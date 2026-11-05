@@ -168,7 +168,9 @@ export function hidingPrefix(hiding: Hiding, platform: NodeJS.Platform = process
 /** The bwrap arguments of a read-only shell, before the hidden paths; each command gets a fresh /tmp. */
 const READ_ONLY_BWRAP = ["--dev", "/dev", "--unshare-pid", "--unshare-ipc", "--proc", "/proc", "--tmpfs", "/tmp",
 	// git status and diff refresh the index when they can take its lock; this tells them not to try.
-	"--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"];
+	"--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0",
+	// Main's TMPDIR, if it has one, is read-only here; the fresh /tmp is the only place that takes writes.
+	"--setenv", "TMPDIR", "/tmp"];
 
 /**
  * The fresh /tmp would hide a working folder under /tmp, so the top folder
