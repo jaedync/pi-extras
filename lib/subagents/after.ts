@@ -26,8 +26,13 @@ const live = (record: AgentRecord | undefined): boolean => record !== undefined 
  * answer but no longer runs is not waited on (team.ts `waitsFor`).
  */
 function blockers(record: AgentRecord, children: ReadonlyMap<string, readonly string[]>, get: Lookup): string[] {
+	return [...waitsOn(record, children, get), ...(record.state === "queued" ? waitingFor(record, get) : [])];
+}
+
+/** The blockers of `record` other than its after agents: its live subagents and the live agents that owe it an answer. */
+function waitsOn(record: AgentRecord, children: ReadonlyMap<string, readonly string[]>, get: Lookup): string[] {
 	const owed = (record.owed ?? []).filter((name) => live(get(name)));
-	return [...(children.get(record.name) ?? []), ...owed, ...(record.state === "queued" ? waitingFor(record, get) : [])];
+	return [...(children.get(record.name) ?? []), ...owed];
 }
 
 /** The records by name, and the live children of each parent: the graph that the two walks below follow. */
@@ -73,7 +78,7 @@ export function heldBetween(name: string, target: string, records: readonly Agen
 		const record = get(at);
 		if (!record) continue;
 		const waits = record.state === "queued" ? waitingFor(record, get) : [];
-		next.push(...[...(children.get(at) ?? []), ...(record.owed ?? [])].map((other) => ({ at: other, held })));
+		next.push(...waitsOn(record, children, get).map((other) => ({ at: other, held })));
 		next.push(...waits.map((other) => ({ at: other, held: held ?? at })));
 	}
 	return undefined;
