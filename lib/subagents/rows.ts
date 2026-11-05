@@ -189,6 +189,13 @@ const STATE_WORDS: Record<AgentState, string> = {
 	queued: "queued", starting: "starting", running: "running", asking: "asking", waiting: "waiting", idle: "finished", failed: "failed", stopped: "stopped", interrupted: "interrupted",
 };
 
+/** The plain list `/subagents` prints where there is no full-terminal view: one line for each agent, in columns. */
+export function listing(records: readonly AgentRecord[], now: number): string {
+	if (records.length === 0) return "No subagents in this session.";
+	const width = Math.max(...records.map((record) => record.name.length));
+	return records.map((record) => listLabel(record, width, now)).join("\n");
+}
+
 /** One line of the plain list `/subagents` prints where there is no full-terminal view, cut to `maxWidth`. */
 export function listLabel(record: AgentRecord, nameWidth: number, now: number, maxWidth = Number.POSITIVE_INFINITY): string {
 	const parts = [record.name.padEnd(nameWidth), `${STATE_WORDS[record.state]}${record.orphaned ? " (orphan)" : ""}`.padEnd(8), modelWithoutProvider(record.model)];

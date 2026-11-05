@@ -42,7 +42,7 @@ import { chatSettings, mainTrust, type ServeOptions, type Served, serveSession }
 import { blockedTools, mainMessageTool, stopTool, subagentTool } from "../lib/subagents/tools.ts";
 import { LIVE_STATES, type AgentRecord } from "../lib/subagents/types.ts";
 import { createAgentsWidget } from "../lib/subagents/widget.ts";
-import { listLabel } from "../lib/subagents/rows.ts";
+import { listing } from "../lib/subagents/rows.ts";
 import { awaitChildren, isHeadless } from "../lib/subagents/headless.ts";
 import { watchMotion } from "../lib/extras-config.ts";
 import { installSwarm } from "../lib/swarm/extension.ts";
@@ -422,7 +422,7 @@ export default function subagents(pi: ExtensionAPI) {
 			// Every word above is a subcommand, so anything else names an agent, and a name that isn't one is a typo.
 			if (verb && !state.team.get(verb)) return ctx.ui.notify(`No subagent named ${verb}.`, "warning");
 			if (verb && inspectorUi) return inspect(verb);
-			if (!inspectorUi || records.length === 0) return ctx.ui.notify(listing(records), "info");
+			if (!inspectorUi || records.length === 0) return ctx.ui.notify(listing(records, Date.now()), "info");
 			viewAll();
 		},
 	});
@@ -488,8 +488,3 @@ function takeoverQuestion(pid: number, state: OwnerState): string {
 	return `Process ${pid} owns this session's subagents and ${doing}. Takeover ends that Pi with SIGTERM. Its running subagents stop, and this Pi opens them and follows the resume policy.`;
 }
 
-function listing(records: readonly AgentRecord[]): string {
-	if (records.length === 0) return "No subagents in this session.";
-	const width = Math.max(...records.map((record) => record.name.length));
-	return records.map((record) => listLabel(record, width, Date.now())).join("\n");
-}
