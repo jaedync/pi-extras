@@ -27,21 +27,24 @@ export function projectRoot(cwd: string): string {
 	}
 }
 
-function readChildFile(agentDir: string): ContextFile | undefined {
+/** No child file is the normal case. A file that is there but cannot be read gives main's files, and `warn` says why. */
+function readChildFile(agentDir: string, warn: ((why: string) => void) | undefined): ContextFile | undefined {
 	const path = join(agentDir, CHILD_INSTRUCTIONS_FILE);
 	try {
 		const content = readFileSync(path, "utf8");
 		return content.trim().length === 0 ? undefined : { path, content };
-	} catch {
+	} catch (error) {
+		const missing = error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
+		if (!missing) warn?.(`Could not read ${path}: ${error instanceof Error ? error.message : String(error)}`);
 		return undefined;
 	}
 }
 
 const within = (path: string, root: string): boolean => path === root || path.startsWith(`${root}${sep}`);
 
-export function childContextFiles(files: readonly ContextFile[], options: { agentDir: string; cwd: string; full: boolean }): ContextFile[] {
+export function childContextFiles(files: readonly ContextFile[], options: { agentDir: string; cwd: string; full: boolean; warn?: (why: string) => void }): ContextFile[] {
 	if (options.full) return [...files];
-	const child = readChildFile(options.agentDir);
+	const child = readChildFile(options.agentDir, options.warn);
 	if (!child) return [...files];
 	const agentDir = resolve(options.agentDir);
 	const root = projectRoot(options.cwd);

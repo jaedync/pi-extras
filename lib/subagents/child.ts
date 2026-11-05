@@ -36,7 +36,7 @@ import { withChildRetry } from "./retry.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
 import { NO_USAGE, WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type ModelShare, type Usage } from "./types.ts";
 import { editTarget, outsideWorktree, realTarget, sourcePlace, toolPlaces, workspaceError } from "./worktree.ts";
-import { childContextFiles } from "./child-context.ts";
+import { CHILD_INSTRUCTIONS_FILE, childContextFiles } from "./child-context.ts";
 import type { ChildCodemode } from "./config.ts";
 import { promptGate, type GateError, type PromptGate } from "./child-prompt.ts";
 import { allowanceMeter, METER_PATH } from "./allowance-meter.ts";
@@ -442,6 +442,13 @@ export function scopeError(record: Pick<AgentRecord, "model" | "swarm">, modelAl
 
 export function createLauncher(deps: LauncherDeps): Launcher {
 	const generation = deps.generation ?? 0;
+	// Each reason once: a swarm launches hundreds of children, and all read the same file.
+	const told = new Set<string>();
+	const unreadContext = (why: string) => {
+		if (told.has(why)) return;
+		told.add(why);
+		deps.warn?.(`subagents: children get main's AGENTS.md files, because ${CHILD_INSTRUCTIONS_FILE} could not be read. ${why}`);
+	};
 	return {
 		async launch(record: AgentRecord, hooks: ChildHooks): Promise<ChildHandle> {
 			const { sdk, agentDir } = deps;
@@ -489,7 +496,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			// A check runs as the child's own bash would; a child without bash gets one made the same way when it needs it.
 			let checkBash = bash;
 			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden, place), command, options);
-			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, place, codemode, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
+			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
 			await loader.reload();
 			skills = skillPlaces(loader);
 			const stamp = withFiles(settled, resourceFiles(loader), begun);
@@ -575,6 +582,8 @@ interface LoaderInputs {
 	readonly place: VmPlace | undefined;
 	/** The child's codemode mode; its scripts' calls pass the same guards as direct calls (Pi runs tool_call handlers for them). */
 	readonly codemode: ChildCodemode;
+	/** Hears why AGENTS.child.md could not be read. */
+	readonly unreadContext: (why: string) => void;
 	/** Why every tool call is blocked now (types.ts `ChildHooks.wrapUp`). */
 	readonly blocked: () => string | undefined;
 	/** The Go allowance its replies used so far (allowance-meter.ts). */
@@ -584,7 +593,7 @@ interface LoaderInputs {
 }
 
 function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInputs) {
-	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, place, codemode, blocked, allowance, telemetryOptions } = inputs;
+	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked, allowance, telemetryOptions } = inputs;
 	// Read at each launch, as main reads it at each session start.
 	const timeout = resolveDefaultSeconds(process.env.PI_BASH_DEFAULT_TIMEOUT);
 	return new deps.sdk.DefaultResourceLoader({
@@ -596,7 +605,7 @@ function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInpu
 		// After APPEND_SYSTEM.md, which Pi finds as it finds SYSTEM.md, project trust and all; a plain
 		// appendSystemPrompt would take its place.
 		appendSystemPromptOverride: (base) => [...base, deps.instructions(record, place)],
-		agentsFilesOverride: (base) => ({ agentsFiles: childContextFiles(base.agentsFiles, { agentDir: deps.agentDir, cwd, full: record.fullInstructions === true }) }),
+		agentsFilesOverride: (base) => ({ agentsFiles: childContextFiles(base.agentsFiles, { agentDir: deps.agentDir, cwd, full: record.fullInstructions === true, warn: unreadContext }) }),
 		// The budget guard comes first: a call it blocks takes no edit lock.
 		extensionFactories: [budgetGuard(blocked), guard.extension, editGuard(editCheck, editTracker(deps.activity, record.name, cwd)),
 			...(hidden ? [readGuard(hidden, cwd)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)]), allowanceMeter(allowance, record.allowance ?? 0), limitTelemetry(telemetryOptions),
