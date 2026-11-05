@@ -56,18 +56,25 @@ function skip(watch: ChangeWatch, error: unknown): undefined {
 	return undefined;
 }
 
-interface Before { root: string; print: Fingerprint; stop(): Watched }
+/** A call watched for changes, or (`holds`) one that may change files, whose shell other watches must still see. */
+type Before = { root: string; holds: false; print: Fingerprint; stop(): Watched } | { root: string; holds: true; stop(): void };
 
 async function before(watch: ChangeWatch, id: string, rootOf: () => Promise<string | undefined>): Promise<Before | undefined> {
 	let root: string | undefined;
 	try { root = await rootOf(); }
 	catch (error) { return skip(watch, error); }
 	// Outside git there is nothing to compare. That is a usual place for a child to work, not a fault, so it gets no warning.
-	if (root === undefined || watch.mayEdit(root)) return undefined;
+	if (root === undefined) return undefined;
+	// Its changes are its own, so it is not fingerprinted; a call that runs meanwhile can't tell them from its own, as with main's shell.
+	if (watch.mayEdit(root)) {
+		const own = callId(watch.agent, id);
+		watch.activity.shellStart(own, root);
+		return { root, holds: true, stop: () => watch.activity.end(own) };
+	}
 	// Watch first: an edit that lands while the fingerprint is taken must not count either.
 	// By work tree, not directory: agents that start in different directories of one tree change the same files.
 	const stop = watch.activity.watch(callId(watch.agent, id), root);
-	try { return { root, print: await fingerprint(root, watch.worktree), stop }; }
+	try { return { root, holds: false, print: await fingerprint(root, watch.worktree), stop }; }
 	catch (error) {
 		stop();
 		return skip(watch, error);
@@ -81,6 +88,7 @@ function rootLookup(cwd: string, fixed?: string): () => Promise<string | undefin
 }
 
 async function after(watch: ChangeWatch, start: Before): Promise<string | undefined> {
+	if (start.holds) { start.stop(); return undefined; }
 	let print: Fingerprint;
 	try { print = await fingerprint(start.root, watch.worktree); }
 	catch (error) { start.stop(); return skip(watch, error); }
