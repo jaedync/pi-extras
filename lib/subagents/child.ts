@@ -265,8 +265,8 @@ export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, reco
 		? sandboxFor(record.worktree, (why) => warn(`subagents: bash in worktrees runs without a sandbox, so it can write into your checkout. ${why}`),
 			(why) => warn(`subagents: ${record.name}'s sandbox keeps all git data read-only, so its commits will fail. ${why}`), hiding)
 		: undefined;
-	// A worktree child's sandbox hides them too; without one, a sandbox only hides.
-	const hide = !record.worktree && hiding ? hidingFor(hiding, (why) => warn(`subagents: a subagent's bash can read other agents' sessions, because no sandbox runs here. ${why}`)) : undefined;
+	// A worktree child's sandbox hides them too; without one (no worktree, or none for its checkout), a sandbox only hides.
+	const hide = !sandbox && hiding ? hidingFor(hiding, (why) => warn(`subagents: a subagent's bash can read other agents' sessions, because no sandbox runs here. ${why}`)) : undefined;
 	const prefix = sandbox?.prefix ?? hide;
 	const { activity, bashChanged } = deps;
 	const changes = activity && bashChanged ? {

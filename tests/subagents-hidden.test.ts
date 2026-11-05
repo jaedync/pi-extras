@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { childEditCheck, readGuard } from "../lib/subagents/child.ts";
+import { childEditCheck, createLauncher, readGuard } from "../lib/subagents/child.ts";
 import { hiddenEdit, hiddenFrom, hiddenReason, type HiddenPaths, withReach } from "../lib/subagents/hidden.ts";
 import { reachOf } from "../lib/subagents/reach.ts";
 import { bwrapHiding, hidingFor, seatbeltHiding, seatbeltProfile, NO_GIT_WRITES } from "../lib/subagents/sandbox.ts";
@@ -194,5 +194,39 @@ test("a real bwrap sandbox: bash can't read the hidden folder or main's session,
 		assert.equal(run(`cat ${JSON.stringify(p.main)}`).stdout, "", "main's session reads as empty");
 		assert.equal(run("cat plain.txt").stdout, "plain");
 		assert.equal(run("echo made > made.txt && cat made.txt").stdout, "made\n", "it can still write outside");
+	} finally { p.done(); }
+});
+
+test("a worktree child whose checkout has no sandbox still gets its hidden paths hidden from bash", { skip: !bwrapWorks && "needs a working bwrap" }, async () => {
+	const p = place();
+	try {
+		// A worktree whose source checkout is gone (moved, say): there is no checkout to confine bash to.
+		const tree = join(p.root, "moved", "iso");
+		mkdirSync(tree, { recursive: true });
+		const hooks: Array<{ spawnHook?: unknown }> = [];
+		const session = { sessionFile: undefined, bindExtensions: async () => {}, subscribe: () => () => {}, dispose() {} };
+		const sdk = {
+			SettingsManager: { create: () => ({ getDefaultProjectTrust: () => "ask", setProjectTrusted() {}, getShellPath: () => undefined, getShellCommandPrefix: () => undefined,
+				getRetrySettings: () => ({ enabled: true, maxRetries: 3, baseDelayMs: 2_000, maxAgentDelayMs: 60_000 }),
+				getCompactionSettings: () => ({ enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 }), applyOverrides() {} }) },
+			hasTrustRequiringProjectResources: () => false,
+			ProjectTrustStore: class { get() { return null; } },
+			SessionManager: { inMemory: () => ({}) },
+			DefaultResourceLoader: class { async reload() {} },
+			createBashToolDefinition: (_cwd: string, options: { spawnHook?: unknown }) => { hooks.push(options); return { name: "bash", label: "bash", description: "", parameters: {}, execute: async () => ({ content: [] }) }; },
+			resolveCliModel: () => ({ model: { provider: "test", api: "test", id: "model" } }),
+			createAgentSession: async () => ({ session }),
+		};
+		const warnings: string[] = [];
+		const launcher = createLauncher({ sdk: sdk as never, agentDir: p.project, cwd: p.project, sessionDir: null, warn: (message) => warnings.push(message), hidden: () => p.hidden,
+			modelRuntime: async () => ({}) as never, toolsFor: () => ({ tools: ["bash"], customTools: [] }), instructions: () => "" });
+		const child = await launcher.launch({ name: "iso", parent: "main", depth: 1, task: "Work", model: "test/model", readOnly: false, fork: false, blocking: false,
+			state: "idle", activity: null, runs: 1, createdAt: 1, toolCalls: 0, usage: NO_USAGE, cwd: tree, checkout: tree,
+			worktree: { path: tree, branch: "subagent/iso", base: "a".repeat(40) } }, { update() {} });
+		await child.dispose();
+		assert.equal(hooks.length, 1);
+		assert.ok(hooks[0]!.spawnHook !== undefined || warnings.some((warning) => /read other agents' sessions/.test(warning)),
+			`bash hides the paths, or the user is told it can't: ${warnings.join("\n")}`);
+		assert.ok(hooks[0]!.spawnHook, "bwrap runs here, so the paths are hidden");
 	} finally { p.done(); }
 });
