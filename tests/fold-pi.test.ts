@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AssistantMessageComponent, initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
-import { Container, Spacer, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { Container, Spacer, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { FoldView, installFold, type Box } from "../lib/fold/transcript.ts";
 import { installThinkingTail } from "../lib/tool-display/thinking.ts";
 
@@ -72,5 +72,39 @@ test("a real reply's Thought line opens to its thinking in full, right under the
 	} finally {
 		undo();
 		undoThinking();
+	}
+});
+
+// Pi 1.6's Container reuses its last child layout when the children and their lines match, and fold mode writes that layout.
+test("with fold mode turned off and nothing invalidated, Pi's container draws what it draws by itself", () => {
+	let enabled = true;
+	const view = new FoldView({
+		enabled: () => enabled, theme: () => undefined, busy: () => false, now: () => 9_000, reduced: () => true,
+		toolEndedAt: () => 3_000, thoughtMs: () => undefined, nestedOf: () => undefined, animate() {}, redraw() {},
+	});
+	const plainChat = () => {
+		const chat = new Container();
+		chat.children = [new Spacer(1), new Text("first", 0, 0), new Spacer(1), new Text("second", 0, 0)];
+		return chat;
+	};
+	const own = plain(plainChat().render(80));
+	const chat = plainChat();
+	const undo = installFold(chat as unknown as Box, view, () => enabled);
+	try {
+		assert.deepEqual(plain(chat.render(80)), own, "nothing folds here");
+		enabled = false;
+		assert.deepEqual(plain(chat.render(80)), own, "off, with the layout fold mode wrote");
+		chat.children[1] = new Text("changed", 0, 0);
+		assert.deepEqual(plain(chat.render(80)), ["", "changed", "", "second"]);
+		const folded = transcript();
+		const foldedUndo = installFold(folded.chat as unknown as Box, view, () => enabled);
+		const pi = plain(folded.chat.render(80));
+		enabled = true;
+		assert.notDeepEqual(plain(folded.chat.render(80)), pi, "on, the run folds");
+		enabled = false;
+		assert.deepEqual(plain(folded.chat.render(80)), pi, "off again, Pi's own lines, with no invalidate");
+		foldedUndo();
+	} finally {
+		undo();
 	}
 });

@@ -444,7 +444,7 @@ export class AssistantText implements Component {
 		this.host = host;
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		if (width <= 0) return [];
 		const input = this.child.render(Math.max(1, width - ROW_MARGIN));
 		const theme = this.host.theme();

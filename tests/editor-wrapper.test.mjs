@@ -117,3 +117,22 @@ test("a decoration that throws leaves the base editor's lines and reports the er
 	assert.deepEqual(editor.render(12), ["─".repeat(12), "input"]);
 	assert.deepEqual(errors, ["Invalid time value"]);
 });
+
+test("the wrapper gives Pi its own array, never the base's or the decoration's (Pi 1.6 lines are readonly)", () => {
+	const kept = Object.freeze(["─".repeat(12), "input"]);
+	const base = { ...baseEditor(), render: () => kept };
+	const ctx = host(() => base);
+	new EditorSlot().install(ctx, () => ({ render: (lines) => lines }));
+	const editor = ctx.factory(tui, theme, {});
+	const drawn = editor.render(12);
+	assert.deepEqual(drawn, kept);
+	assert.notEqual(drawn, kept, "a copy, so Pi can change it");
+	drawn.push("extra");
+	assert.deepEqual(editor.render(12), kept);
+	const failing = { ...baseEditor(), render: () => kept };
+	const failingHost = host(() => failing);
+	new EditorSlot().install(failingHost, () => ({ render: () => { throw new Error("no"); }, onRenderError() {} }));
+	const shown = failingHost.factory(tui, theme, {}).render(12);
+	assert.deepEqual(shown, kept);
+	assert.notEqual(shown, kept, "a copy on the error path too");
+});
