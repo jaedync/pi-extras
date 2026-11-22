@@ -20,7 +20,7 @@ import { OPENCODE_GO_WINDOW_SHARE, openCodeGoMonthlyCap, type OpenCodeGoPlan } f
 import { activeMultiplier, type GoCatalogResult } from "./opencode-go-catalog.ts";
 import { localTime } from "../usage-time.ts";
 import { sameReset, type WindowEvidence } from "./resets.ts";
-import { ANTIGRAVITY_PROVIDER } from "../antigravity-quota.ts";
+import { ANTIGRAVITY_PROVIDER, STALE_READING_MS as ANTIGRAVITY_STALE_READING_MS } from "../antigravity-quota.ts";
 
 /** Below this, the provider's rounding of the percent swamps the estimate (Tokenfold uses the same floor). */
 export const MIN_PCT_FOR_IMPLIED = 5;
@@ -366,9 +366,19 @@ function openCodeGoDollars(entry: LimitEntry, inputs: DollarInputs): WindowDolla
  * group's models, so the figures go under perModel by group: the summary then
  * keeps one tightest figure per group, not one for the whole provider.
  */
-function antigravityDollars(entry: LimitEntry): WindowDollars | undefined {
+function antigravityDollars(entry: LimitEntry, now: number): WindowDollars | undefined {
+	if (!finite(entry.usedPct)) return undefined;
+	// A kept reading (the file stopped parsing) keeps no dollars: the poll that marks it stale never ran.
+	if (!finite(entry.sampledMs) || now - entry.sampledMs > ANTIGRAVITY_STALE_READING_MS) return undefined;
 	const limitUsd = entry.calibratedLimitUsd;
-	if (!finite(limitUsd) || limitUsd <= 0 || !finite(entry.usedPct)) return undefined;
+	if (!finite(limitUsd) || limitUsd <= 0) {
+		// Sizeless, so the summary lists it in unsizedWindows instead of leaving it out.
+		return {
+			basis: "implied",
+			source: "agy-quota calibration",
+			note: `No agy-quota calibration for this window yet, and it is ${entry.usedPct}% used. Other windows of its group can show more headroom than this one has.`,
+		};
+	}
 	const group = entry.label.slice(entry.label.indexOf("-") + 1) || entry.label;
 	const size = { limitUsd: money(limitUsd), remainingUsd: remainingOf(limitUsd, entry.usedPct) };
 	const samples = entry.calibrationSamples ?? 1;
@@ -386,7 +396,7 @@ function windowDollars(provider: string, entry: LimitEntry, inputs: DollarInputs
 	// Claude Code's last reading can read high; a size implied from it would be wrong.
 	if (!finite(entry.usedPct) || entry.approximate) return undefined;
 	if (provider === "opencode-go") return openCodeGoDollars(entry, inputs);
-	if (provider === ANTIGRAVITY_PROVIDER) return antigravityDollars(entry);
+	if (provider === ANTIGRAVITY_PROVIDER) return antigravityDollars(entry, inputs.now);
 	const window = tokenfoldWindow(provider, entry, inputs);
 	const matches = !!window && finite(entry.resetMs) && Math.abs(window.resetsAtMs - entry.resetMs) <= TOKENFOLD_RESET_TOLERANCE_MS;
 	const last = inputs.lastSizes?.[sizeKey(provider, entry)];
@@ -523,7 +533,7 @@ const BASE_NOTES = [
 ];
 
 /** Antigravity sizes are per model group (antigravityDollars), so the summary has no provider-wide remainingUsd. */
-export const ANTIGRAVITY_SUMMARY_NOTE = "antigravity: remainingUsdByModel keys are agy model groups (gemini, claude-gpt, argon), not model ids, and there is no provider-wide remainingUsd. Size an agy task from its group's figure.";
+export const ANTIGRAVITY_SUMMARY_NOTE = "antigravity: remainingUsdByModel keys are agy model groups (gemini, claude-gpt, argon), not model ids, and there is no provider-wide remainingUsd. Size an agy task from its group's figure; a window in unsizedWindows (no calibration yet) can have less headroom than that figure.";
 
 function tightest(provider: ProviderDollars, window: string, dollars: WindowDollars): ProviderDollars {
 	if (dollars.perModel) {

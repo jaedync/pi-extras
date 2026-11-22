@@ -17,7 +17,10 @@ import type { FetchLike } from "./sources.ts";
 
 export const OPENCODE_GO_MODELS_URL = "https://opencode.ai/inference/go/v1/models";
 export const CATALOG_TTL_MS = 24 * 3_600_000;
-const FETCH_TIMEOUT_MS = 5_000;
+const FETCH_TIMEOUT_MS = 3_000;
+/** After a failed fetch, this process waits this long before it asks again, so a list outage does not slow every report. */
+export const FAILED_FETCH_BACKOFF_MS = 15 * 60_000;
+const FUTURE_SLACK_MS = 5 * 60_000;
 const MODEL_ID = /^[A-Za-z0-9._:-]{1,96}$/;
 const PLAN_KEY = /^[a-z0-9-]{1,32}$/;
 
@@ -64,7 +67,7 @@ export function parseGoCatalog(body: unknown, readAtMs: number): GoCatalog | und
 function isCatalog(value: unknown): value is GoCatalog {
 	if (!isRecord(value) || !positive(value.readAtMs) || !isRecord(value.models)) return false;
 	return Object.values(value.models).every((model) => isRecord(model) && isRecord(model.monthly)
-		&& Object.values(model.monthly).every(positive));
+		&& Object.values(model.monthly).every(positive) && (model.multipliers === undefined || Array.isArray(model.multipliers)));
 }
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -72,12 +75,25 @@ const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 function minutesOf(text: unknown): number | undefined {
 	if (typeof text !== "string") return undefined;
 	const match = /^(\d{2}):(\d{2})$/.exec(text);
-	return match ? Number(match[1]) * 60 + Number(match[2]) : undefined;
+	if (!match || Number(match[1]) > 24 || Number(match[2]) > 59) return undefined;
+	const minutes = Number(match[1]) * 60 + Number(match[2]);
+	return minutes <= 24 * 60 ? minutes : undefined;
+}
+
+function dayIn(value: unknown, day: string): boolean | undefined {
+	// Only `in` with lowercase day names is known; another key or form could invert the meaning.
+	if (!isRecord(value) || Object.keys(value).length !== 1 || !Array.isArray(value.in)) return undefined;
+	if (!value.in.every((name) => typeof name === "string" && DAYS.includes(name))) return undefined;
+	return value.in.includes(day);
 }
 
 /** Compare against `gte` and `lt`; undefined when a bound is unreadable. */
 function inRange(value: number | string, range: unknown, parse: (text: unknown) => number | string | undefined): boolean | undefined {
-	if (!isRecord(range)) return undefined;
+	if (!isRecord(range) || Object.keys(range).length === 0) return undefined;
+	const low = range.gte === undefined ? undefined : parse(range.gte);
+	const high = range.lt === undefined ? undefined : parse(range.lt);
+	// A range that wraps past midnight (gte 22:00, lt 02:00) is a form we do not read.
+	if (low !== undefined && high !== undefined && low >= high) return undefined;
 	for (const [op, bound] of Object.entries(range)) {
 		const limit = parse(bound);
 		if (limit === undefined || (op !== "gte" && op !== "lt")) return undefined;
@@ -92,7 +108,7 @@ function holds(condition: unknown, at: Date): boolean | undefined {
 	let result = true;
 	for (const [key, value] of Object.entries(condition)) {
 		let part: boolean | undefined;
-		if (key === "utc_days") part = isRecord(value) && Array.isArray(value.in) ? value.in.includes(DAYS[at.getUTCDay()]) : undefined;
+		if (key === "utc_days") part = dayIn(value, DAYS[at.getUTCDay()] ?? "");
 		else if (key === "utc_hours") part = inRange(at.getUTCHours() * 60 + at.getUTCMinutes(), value, minutesOf);
 		else if (key === "date") part = inRange(at.toISOString().slice(0, 10), value, (text) => typeof text === "string" && /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : undefined);
 		else if (key === "all" || key === "any") part = combine(key, value, at);
@@ -173,22 +189,30 @@ async function fetchCatalog(fetchImpl: FetchLike, nowMs: number): Promise<Fetche
 
 export function createGoCatalogSource(options: { file: string; fetch: FetchLike }) {
 	let inflight: Promise<GoCatalogResult> | undefined;
-	async function load(nowMs: number, force: boolean): Promise<GoCatalogResult> {
+	let failed: { atMs: number; error: string } | undefined;
+	/** `refresh: true` does not skip the day: the list changes rarely and the docs ask for few reads. */
+	async function load(nowMs: number): Promise<GoCatalogResult> {
 		const stored = readFile(options.file);
-		if (stored && !force && nowMs - stored.readAtMs < CATALOG_TTL_MS) return { catalog: stored, stale: false };
+		const age = stored ? nowMs - stored.readAtMs : Infinity;
+		// A stamp from the future (a wrong clock) counts as old, so the list is read again.
+		if (stored && age >= -FUTURE_SLACK_MS && age < CATALOG_TTL_MS) return { catalog: stored, stale: false };
+		if (failed && nowMs - failed.atMs >= 0 && nowMs - failed.atMs < FAILED_FETCH_BACKOFF_MS) {
+			return { ...(stored ? { catalog: stored } : {}), stale: !!stored, error: failed.error };
+		}
 		const fetched = await fetchCatalog(options.fetch, nowMs);
+		failed = "catalog" in fetched ? undefined : { atMs: nowMs, error: fetched.error };
 		if ("catalog" in fetched) {
 			// An unsaved file only costs the next process a fetch.
 			writeFile(options.file, fetched.catalog);
 			return { catalog: fetched.catalog, stale: false };
 		}
-		const stale = !!stored && nowMs - stored.readAtMs >= CATALOG_TTL_MS;
+		const stale = !!stored && !(age >= -FUTURE_SLACK_MS && age < CATALOG_TTL_MS);
 		return { ...(stored ? { catalog: stored } : {}), stale, error: fetched.error };
 	}
 	return {
 		/** Calls that overlap share one fetch. */
-		load(nowMs: number, force: boolean): Promise<GoCatalogResult> {
-			inflight ??= load(nowMs, force).finally(() => { inflight = undefined; });
+		load(nowMs: number): Promise<GoCatalogResult> {
+			inflight ??= load(nowMs).finally(() => { inflight = undefined; });
 			return inflight;
 		},
 	};

@@ -384,12 +384,12 @@ export function createDollarsCollector(options: CollectorOptions) {
 		if (isOffline() || !context.snapshots.some(([provider]) => provider === "opencode-go")) return undefined;
 		let result: GoCatalogResult;
 		try {
-			result = await goCatalog.load(context.now, context.force === true);
+			result = await goCatalog.load(context.now);
 		} catch (error) {
 			// An unreadable cache file (permissions) must not cost the report its other figures.
 			result = { stale: false, error: `cache file unreadable (${error instanceof Error ? error.name : "error"})` };
 		}
-		if (!result.catalog) notes.push(`The OpenCode Go model list could not be read (${result.error ?? "error"}), so Go caps come from the built-in table of 2026-10-16.`);
+		if (!result.catalog) notes.push(`The OpenCode Go model list could not be read (${result.error ?? "error"}), so Go caps come from the built-in table of 2026-11-22.`);
 		return result.catalog ? result : undefined;
 	}
 

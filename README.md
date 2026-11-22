@@ -1173,10 +1173,11 @@ a top-level `dollars` summary.
   the weekly window 50%.
   - The caps come from the public model list
     (`https://opencode.ai/inference/go/v1/models`, no credentials). The tool
-    reads it at most once a day, only when a session polls OpenCode Go, and
+    reads it at most once a day (`refresh: true` does not change this; after a
+    failed read, a process waits 15 minutes), only when a session polls OpenCode Go, and
     keeps it in `usage-dollars/opencode-go-models.json`.
   - When a fetch fails, the tool keeps the last good list and says so in the
-    note. With no good list, it uses its built-in table (read 2026-10-16) and
+    note. With no good list, it uses its built-in table (read 2026-11-22) and
     adds a note. A settings cap wins over both.
   - With the list, `perModel` gives the remaining dollars of every model in
     the list (and of the models you use that it does not list, as "no

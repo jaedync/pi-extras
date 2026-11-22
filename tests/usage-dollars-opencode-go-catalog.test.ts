@@ -9,6 +9,7 @@ import { createDollarsCollector } from "../lib/usage-dollars/collect.ts";
 import { entryDollars } from "../lib/usage-dollars/core.ts";
 import {
 	CATALOG_TTL_MS,
+	FAILED_FETCH_BACKOFF_MS,
 	OPENCODE_GO_MODELS_URL,
 	activeMultiplier,
 	createGoCatalogSource,
@@ -68,6 +69,11 @@ test("a price multiplier applies only inside its UTC days and hours", () => {
 	assert.equal(activeMultiplier([{ when: { date: { gte: "2026-12-01" } }, factor: 2 }], Date.UTC(2026, 11, 1, 1)), 2);
 	// A condition we cannot read gives no multiplier, not a guess.
 	assert.equal(activeMultiplier([{ when: { moon: "full" }, factor: 3 }], NOW), undefined);
+	assert.equal(activeMultiplier([{ when: { utc_days: { in: ["mon"], not_in: ["mon"] } }, factor: 2 }], NOW), undefined);
+	assert.equal(activeMultiplier([{ when: { utc_days: { in: ["Mon"] } }, factor: 2 }], NOW), undefined);
+	assert.equal(activeMultiplier([{ when: { utc_hours: { gte: "22:00", lt: "02:00" } }, factor: 2 }], NOW), undefined);
+	assert.equal(activeMultiplier([{ when: { utc_hours: { gte: "99:99" } }, factor: 2 }], NOW), undefined);
+	assert.equal(activeMultiplier([{ when: { utc_hours: {} }, factor: 2 }], NOW), undefined);
 	assert.equal(activeMultiplier(undefined, NOW), 1);
 });
 
@@ -89,16 +95,16 @@ test("the source fetches once a day, shares the file, and keeps the last good li
 		() => new Response("busy", { status: 503 }),
 	]);
 	const source = createGoCatalogSource({ file, fetch });
-	const first = await source.load(NOW, false);
+	const first = await source.load(NOW);
 	assert.equal(first.catalog?.models["big-b"]!.monthly.go, 200);
 	assert.equal(first.stale, false);
 	assert.deepEqual(calls, [OPENCODE_GO_MODELS_URL]);
 	// Within the day: no fetch, from the file (another process reads the same file).
 	const other = createGoCatalogSource({ file, fetch });
-	assert.equal((await other.load(NOW + HOUR, false)).catalog?.readAtMs, NOW);
+	assert.equal((await other.load(NOW + HOUR)).catalog?.readAtMs, NOW);
 	assert.equal(calls.length, 1);
 	// After a day the fetch fails: the last good list stays, marked stale.
-	const later = await other.load(NOW + CATALOG_TTL_MS + 1, false);
+	const later = await other.load(NOW + CATALOG_TTL_MS + 1);
 	assert.equal(calls.length, 2);
 	assert.equal(later.catalog?.readAtMs, NOW);
 	assert.equal(later.stale, true);
@@ -106,18 +112,39 @@ test("the source fetches once a day, shares the file, and keeps the last good li
 	assert.equal(JSON.parse(readFileSync(file, "utf8")).catalog.readAtMs, NOW);
 });
 
+test("after a failed fetch the process waits before it asks again; a future or bad cache file is read again", async () => {
+	const file = join(tempDir(), "opencode-go-models.json");
+	const { calls, fetch } = fakeFetch([() => new Response("down", { status: 502 }), () => new Response(JSON.stringify(LIST))]);
+	const source = createGoCatalogSource({ file, fetch });
+	assert.equal((await source.load(NOW)).error, "HTTP 502");
+	assert.equal((await source.load(NOW + 60_000)).error, "HTTP 502");
+	assert.equal(calls.length, 1);
+	assert.ok((await source.load(NOW + FAILED_FETCH_BACKOFF_MS)).catalog);
+	assert.equal(calls.length, 2);
+	for (const stored of [
+		{ catalog: { ...parseGoCatalog(LIST, NOW)!, readAtMs: Date.UTC(2100, 0, 1) } },
+		{ catalog: { readAtMs: NOW, models: { "flash-a": { monthly: { go: 100 }, multipliers: {} } } } },
+	]) {
+		writeFileSync(file, JSON.stringify(stored));
+		const again = fakeFetch([() => new Response(JSON.stringify(LIST))]);
+		const result = await createGoCatalogSource({ file, fetch: again.fetch }).load(NOW);
+		assert.equal(again.calls.length, 1, JSON.stringify(stored).slice(0, 60));
+		assert.equal(result.catalog?.readAtMs, NOW);
+	}
+});
+
 test("with no good list ever, the source gives none, and a bad body never replaces a good file", async () => {
 	const file = join(tempDir(), "opencode-go-models.json");
 	const none = createGoCatalogSource({ file, fetch: fakeFetch([() => new Response("{}")]).fetch });
-	const empty = await none.load(NOW, false);
+	const empty = await none.load(NOW);
 	assert.equal(empty.catalog, undefined);
 	assert.equal(empty.error, "no paid models in the answer");
 	writeFileSync(file, "{cut");
 	const cut = createGoCatalogSource({ file, fetch: fakeFetch([() => { throw new TypeError("fetch failed"); }]).fetch });
-	assert.deepEqual(await cut.load(NOW, false), { stale: false, error: "request failed (TypeError)" });
+	assert.deepEqual(await cut.load(NOW), { stale: false, error: "request failed (TypeError)" });
 	writeFileSync(file, JSON.stringify({ catalog: parseGoCatalog(LIST, NOW) }));
 	const bad = createGoCatalogSource({ file, fetch: fakeFetch([() => new Response(JSON.stringify({ data: [] }))]).fetch });
-	const result = await bad.load(NOW + CATALOG_TTL_MS + 1, true);
+	const result = await bad.load(NOW + CATALOG_TTL_MS + 1);
 	assert.equal(result.catalog?.readAtMs, NOW);
 	assert.equal(result.stale, true);
 });

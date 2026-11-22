@@ -63,6 +63,8 @@ test("a bad bucket or an unknown schema gives no reading, never a full window", 
 		latest([]),
 		{ ...latest(), schema: 2 },
 		latest([bucket()], "yesterday"),
+		latest([bucket()], "2099-01-01T00:00:00Z"),
+		latest([bucket()], "2026-11-22T20:24:12"),
 		null,
 		"text",
 	]) {
@@ -99,7 +101,7 @@ test("the state directory follows AGY_QUOTA_STATE_DIR, then XDG_STATE_HOME", () 
 	assert.equal(antigravityStateDir({ XDG_STATE_HOME: "/x" }), "/x/agy-quota");
 });
 
-test("calibrated windows get implied dollars by group; uncalibrated ones get none", () => {
+test("calibrated windows get implied dollars by group; uncalibrated ones get a sizeless figure", () => {
 	const entries = antigravityEntries(FULL, NOW)!;
 	const inputs = { now: NOW, timeZone: "UTC" };
 	const weekly = entryDollars("antigravity", entries[0]!, inputs) as Record<string, any>;
@@ -109,7 +111,9 @@ test("calibrated windows get implied dollars by group; uncalibrated ones get non
 	assert.equal(weekly.spentUsd, 26.25);
 	assert.equal(weekly.remainingUsd, 78.74);
 	assert.deepEqual(weekly.perModel, { gemini: { limitUsd: 104.98, remainingUsd: 78.74 } });
-	assert.equal(entryDollars("antigravity", entries[2]!, inputs), undefined);
+	const unsized = entryDollars("antigravity", entries[2]!, inputs) as Record<string, any>;
+	assert.equal(unsized.limitUsd, undefined);
+	assert.equal(unsized.perModel, undefined);
 	const stale = antigravityEntries(FULL, NOW + STALE_READING_MS * 2)!;
 	assert.equal(entryDollars("antigravity", stale[0]!, inputs), undefined);
 });
@@ -133,4 +137,25 @@ test("the usage report lists Antigravity only with all, never as applying, with 
 	assert.equal(summary.providers.antigravity?.remainingUsd, undefined);
 	assert.ok(summary.notes.some((note) => note.startsWith("antigravity: remainingUsdByModel keys are agy model groups")));
 	assert.ok(!dollarsSummary([], inputs).notes.some((note) => note.startsWith("antigravity:")));
+});
+
+test("a window with no calibration is listed as unsized, so its group figure does not hide it", () => {
+	const doc = latest([
+		bucket({ remaining_fraction: 0.9, implied_window_usd: 100 }),
+		bucket({ bucket_id: "gemini-5h", window: "5h", window_seconds: 18000, remaining_fraction: 0.05, reset_at: "2026-11-23T01:19:14Z", implied_window_usd: null, implied_samples: 0 }),
+	]);
+	const entries = antigravityEntries(doc, NOW)!;
+	const inputs = { now: NOW, timeZone: "UTC" };
+	const snapshots: Array<[string, { entries: typeof entries; atMs: number; source: "poll" }]> = [["antigravity", { entries, atMs: NOW, source: "poll" }]];
+	const report = usageReport(snapshots, { provider: "anthropic", id: "x" }, DEFAULT_GUARD_CONFIG, undefined, NOW, true, "UTC", { inputs, notes: [] });
+	const five = report.limits.find((limit) => limit.window === "5h-gemini")!;
+	assert.match((five.dollars as { note?: string }).note ?? "", /95% used/);
+	const summary = dollarsSummary(report.limits, inputs);
+	assert.deepEqual(summary.providers.antigravity, { remainingUsdByModel: { gemini: 90 }, unsizedWindows: ["5h-gemini"] });
+});
+
+test("a kept reading with no stale mark still loses its dollars after 45 minutes", () => {
+	const entry = antigravityEntries(latest([bucket({ remaining_fraction: 0.5 })]), NOW)![0]!;
+	assert.ok(entryDollars("antigravity", entry, { now: NOW, timeZone: "UTC" }));
+	assert.equal(entryDollars("antigravity", entry, { now: Date.parse(READ_AT) + STALE_READING_MS + 1, timeZone: "UTC" }), undefined);
 });

@@ -17,6 +17,9 @@ export const ANTIGRAVITY_PROVIDER = "antigravity";
 /** The timer runs every 15 minutes; three missed reads make the reading stale. */
 export const STALE_READING_MS = 45 * 60_000;
 const SCHEMA_VERSION = 1;
+const FUTURE_SLACK_MS = 5 * 60_000;
+/** read_at must name its zone: agy-quota writes UTC with "Z". */
+const ZONED_TIME = /(Z|[+-]\d{2}:\d{2})$/;
 
 /** Short window suffixes, like Anthropic's `7d-fable`. Unknown groups use their own id. */
 const GROUP_TOKENS: Readonly<Record<string, string>> = {
@@ -35,7 +38,7 @@ export function antigravityStateDir(env: NodeJS.ProcessEnv = process.env): strin
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
 function timeMs(value: unknown): number | undefined {
-	if (typeof value !== "string") return undefined;
+	if (typeof value !== "string" || !ZONED_TIME.test(value)) return undefined;
 	const ms = Date.parse(value);
 	return Number.isFinite(ms) ? ms : undefined;
 }
@@ -80,6 +83,8 @@ export function antigravityEntries(document: unknown, nowMs: number): LimitEntry
 	if (doc.schema !== SCHEMA_VERSION || !Array.isArray(doc.windows)) return undefined;
 	const sampledMs = timeMs(doc.read_at);
 	if (sampledMs === undefined) return undefined;
+	// A reading from the future (a wrong clock, or a time with no zone) would never go stale.
+	if (sampledMs > nowMs + FUTURE_SLACK_MS) return undefined;
 	const stale = nowMs - sampledMs > STALE_READING_MS;
 	const entries = doc.windows.map((window) => windowEntry(window, sampledMs, stale));
 	// One bad bucket means the schema moved under us: show nothing rather than a partial plan.
