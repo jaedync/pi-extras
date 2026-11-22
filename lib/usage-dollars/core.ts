@@ -19,6 +19,7 @@ import { businessDaysLeft, calendarDaysLeft, isBusinessDay, localDateKey, localD
 import { OPENCODE_GO_WINDOW_SHARE, openCodeGoMonthlyCap, type OpenCodeGoPlan } from "./opencode-go.ts";
 import { localTime } from "../usage-time.ts";
 import { sameReset, type WindowEvidence } from "./resets.ts";
+import { ANTIGRAVITY_PROVIDER } from "../antigravity-quota.ts";
 
 /** Below this, the provider's rounding of the percent swamps the estimate (Tokenfold uses the same floor). */
 export const MIN_PCT_FOR_IMPLIED = 5;
@@ -102,7 +103,7 @@ export interface ModelDollars {
 
 export interface WindowDollars {
 	basis: "implied" | "plan cap";
-	source: "tokenfold" | "local" | "plan table";
+	source: "tokenfold" | "local" | "plan table" | "agy-quota calibration";
 	scope?: "all personal machines" | "this machine";
 	/** The window governs only models of this family; its dollars say nothing about others. */
 	modelFamily?: string;
@@ -330,10 +331,33 @@ function openCodeGoDollars(entry: LimitEntry, inputs: DollarInputs): WindowDolla
 	};
 }
 
+/**
+ * Antigravity windows are sized by agy-quota's calibration tasks, not by Pi
+ * transcripts (Pi does not run agy). Each group's windows bind only that
+ * group's models, so the figures go under perModel by group: the summary then
+ * keeps one tightest figure per group, not one for the whole provider.
+ */
+function antigravityDollars(entry: LimitEntry): WindowDollars | undefined {
+	const limitUsd = entry.calibratedLimitUsd;
+	if (!finite(limitUsd) || limitUsd <= 0 || !finite(entry.usedPct)) return undefined;
+	const group = entry.label.slice(entry.label.indexOf("-") + 1) || entry.label;
+	const size = { limitUsd: money(limitUsd), remainingUsd: remainingOf(limitUsd, entry.usedPct) };
+	const samples = entry.calibrationSamples ?? 1;
+	return {
+		basis: "implied",
+		source: "agy-quota calibration",
+		spentUsd: money(limitUsd * entry.usedPct / 100),
+		...size,
+		perModel: { [group]: size },
+		note: `Size from ${samples} agy-quota calibration task${samples === 1 ? "" : "s"} at API list price (cost / fraction used). It moves with the model mix. perModel keys are model groups.`,
+	};
+}
+
 function windowDollars(provider: string, entry: LimitEntry, inputs: DollarInputs): WindowDollars | undefined {
 	// Claude Code's last reading can read high; a size implied from it would be wrong.
 	if (!finite(entry.usedPct) || entry.approximate) return undefined;
 	if (provider === "opencode-go") return openCodeGoDollars(entry, inputs);
+	if (provider === ANTIGRAVITY_PROVIDER) return antigravityDollars(entry);
 	const window = tokenfoldWindow(provider, entry, inputs);
 	const matches = !!window && finite(entry.resetMs) && Math.abs(window.resetsAtMs - entry.resetMs) <= TOKENFOLD_RESET_TOLERANCE_MS;
 	const last = inputs.lastSizes?.[sizeKey(provider, entry)];

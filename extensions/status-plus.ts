@@ -33,6 +33,7 @@ import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, 
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
 import { TWEEN_FRAME_MS, flashIntensity, incrementAt, isActive, retarget, valueAt, type Tween } from "../lib/status-plus-tween.ts";
 import { EMPTY_PROVIDER, cacheState, cacheTtl } from "../lib/status-plus-render.ts";
+import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
 import {
 	BILLING_SOURCE_ENTRY,
 	collect,
@@ -634,6 +635,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			const family = limitFamily(provider);
 			if (family && !members.has(family)) members.set(family, provider);
 		}
+		// No Pi model uses Antigravity, so no session would ask for its poll; agy-quota's file is the sign it is set up.
+		if (!members.has(ANTIGRAVITY_PROVIDER) && antigravityConfigured()) members.set(ANTIGRAVITY_PROVIDER, ANTIGRAVITY_PROVIDER);
 		for (const member of members.values()) void refreshProviderLimits(member, ctx);
 	}
 

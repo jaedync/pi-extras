@@ -1192,6 +1192,16 @@ a top-level `dollars` summary.
   - When this machine spent $1 or more before the first meter reading of the
     day, a note gives that amount and a meter estimate.
     `meterSpentTodayUsd` and `leftTodayUsd` do not include it.
+- **Antigravity:** Pi has no Antigravity provider, so these windows never
+  apply to the active model and show only with `all: true`. The
+  agy-quota poller (a separate tool, not part of pi-extras: a 15-minute timer that
+  runs `agy -p /quota`) writes `~/.local/state/agy-quota/latest.json`
+  (`AGY_QUOTA_STATE_DIR` or `XDG_STATE_HOME` moves it). Each model group
+  has its own windows: `7d-gemini`, `5h-gemini`, `7d-claude-gpt`,
+  `5h-claude-gpt`, `7d-argon`. A reading older than 45 minutes is
+  approximate. The dollar size comes from agy-quota's calibration tasks (list
+  cost divided by the fraction used), and `perModel` keys are model groups.
+  Without a calibration, a window has no dollars.
 - **OpenRouter:** the credit balance, the key's spend for the current UTC day,
   the key limit that remains, and the budget that blocks first.
 - **Tool row:** the band adds the dollars left for the active provider. The

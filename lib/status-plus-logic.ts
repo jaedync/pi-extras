@@ -38,6 +38,12 @@ export interface LimitEntry {
 	 * warns on it like a window (usedUsd over limitUsd). Other balances are never capped.
 	 */
 	capped?: boolean;
+	/**
+	 * Antigravity: the window's size in API list-price USD, implied by agy-quota's
+	 * calibration tasks (cost / fraction used), and how many tasks it comes from.
+	 */
+	calibratedLimitUsd?: number;
+	calibrationSamples?: number;
 	/** Prepaid credits left, in USD. */
 	balanceUsd?: number;
 	resetApprox?: boolean;

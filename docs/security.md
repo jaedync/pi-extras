@@ -29,6 +29,9 @@ Provider-limit polling can send authenticated requests to:
 - `opencode.ai` for OpenCode Go usage.
 - `openrouter.ai` for remaining credits.
 
+Antigravity limits come from a local file, `~/.local/state/agy-quota/latest.json`,
+that a separate poller writes. Status Plus only reads it: no request and no credential.
+
 Set `STATUS_PLUS_POLL_LIMITS=0` to disable polling. `PI_OFFLINE` also disables it;
 recorded usage and response-header limits remain available. As in Pi, only
 `PI_OFFLINE=1`, `true` or `yes` turns offline mode on.
