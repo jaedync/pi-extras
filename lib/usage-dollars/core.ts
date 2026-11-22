@@ -17,6 +17,7 @@
 import type { LimitEntry } from "../status-plus-logic.ts";
 import { businessDaysLeft, calendarDaysLeft, isBusinessDay, localDateKey, localDayStartMs, nextUtcMonthStartMs } from "./calendar.ts";
 import { OPENCODE_GO_WINDOW_SHARE, openCodeGoMonthlyCap, type OpenCodeGoPlan } from "./opencode-go.ts";
+import { activeMultiplier, type GoCatalogResult } from "./opencode-go-catalog.ts";
 import { localTime } from "../usage-time.ts";
 import { sameReset, type WindowEvidence } from "./resets.ts";
 import { ANTIGRAVITY_PROVIDER } from "../antigravity-quota.ts";
@@ -89,7 +90,8 @@ export interface DollarInputs {
 	/** Meter growth from the first reading of the local day (sinceMs) to the latest one (atMs), by provider. */
 	meterToday?: Record<string, { spentUsd: number; sinceMs: number; atMs: number }>;
 	openRouterKey?: OpenRouterKeyInfo;
-	openCodeGo?: { plan: OpenCodeGoPlan; caps: Record<string, number>; models: string[] };
+	/** catalog: the public model list (opencode-go-catalog.ts); without it the built-in table sets the caps. */
+	openCodeGo?: { plan: OpenCodeGoPlan; caps: Record<string, number>; models: string[]; catalog?: GoCatalogResult };
 	/** By sizeKey(); covers the start of a cycle, before 5% is used. */
 	lastSizes?: Record<string, WindowSize>;
 	/** By sizeKey(): confirmed granted resets and decreases this machine saw in each window's readings. */
@@ -99,11 +101,13 @@ export interface DollarInputs {
 export interface ModelDollars {
 	limitUsd: number;
 	remainingUsd: number;
+	/** OpenCode Go: the list's price factor now (DeepSeek costs 2x in peak hours), when above 1. */
+	priceMultiplierNow?: number;
 }
 
 export interface WindowDollars {
 	basis: "implied" | "plan cap";
-	source: "tokenfold" | "local" | "plan table" | "agy-quota calibration";
+	source: "tokenfold" | "local" | "plan table" | "opencode-go model list" | "agy-quota calibration";
 	scope?: "all personal machines" | "this machine";
 	/** The window governs only models of this family; its dollars say nothing about others. */
 	modelFamily?: string;
@@ -307,27 +311,52 @@ function fromLocal(provider: string, entry: LimitEntry, inputs: DollarInputs, re
 	};
 }
 
+/** A settings override, then the live list (when there is one), then the built-in table. */
+function goMonthlyCap(model: string, config: NonNullable<DollarInputs["openCodeGo"]>): number | undefined {
+	const catalog = config.catalog?.catalog;
+	if (!catalog) return openCodeGoMonthlyCap(model, config.plan, config.caps);
+	const override = config.caps[model];
+	if (finite(override) && override > 0) return override;
+	// A model that the live list does not have gets no cap: the table's figure for it can be months old.
+	return catalog.models[model]?.monthly[config.plan];
+}
+
+function goModelDollars(model: string, monthly: number, share: number, usedPct: number, config: NonNullable<DollarInputs["openCodeGo"]>, now: number): ModelDollars {
+	const limitUsd = money(monthly * share);
+	const factor = activeMultiplier(config.catalog?.catalog?.models[model]?.multipliers, now);
+	return { limitUsd, remainingUsd: remainingOf(limitUsd, usedPct), ...(factor !== undefined && factor > 1 ? { priceMultiplierNow: factor } : {}) };
+}
+
+function goSourceNote(config: NonNullable<DollarInputs["openCodeGo"]>, timeZone: string): string {
+	const result = config.catalog;
+	if (!result?.catalog) return "";
+	const read = localTime(result.catalog.readAtMs, timeZone);
+	return result.stale ? `Caps from the OpenCode Go model list read ${read}; the last fetch failed (${result.error ?? "error"}).` : `Caps from the OpenCode Go model list read ${read}.`;
+}
+
 function openCodeGoDollars(entry: LimitEntry, inputs: DollarInputs): WindowDollars | undefined {
 	const share = OPENCODE_GO_WINDOW_SHARE[entry.key ?? ""];
 	const config = inputs.openCodeGo;
 	if (share === undefined || !config || !finite(entry.usedPct)) return undefined;
 	const perModel: Record<string, ModelDollars> = {};
 	const unknown: string[] = [];
-	for (const model of config.models) {
-		const monthly = openCodeGoMonthlyCap(model, config.plan, config.caps);
+	// The plan's one allowance covers every listed model, so each gets a figure, not only the ones in use.
+	const listed = Object.keys(config.catalog?.catalog?.models ?? {});
+	for (const model of [...new Set([...config.models, ...listed])]) {
+		const monthly = goMonthlyCap(model, config);
 		if (monthly === undefined) {
 			unknown.push(model);
 			continue;
 		}
-		const limitUsd = money(monthly * share);
-		perModel[model] = { limitUsd, remainingUsd: remainingOf(limitUsd, entry.usedPct) };
+		perModel[model] = goModelDollars(model, monthly, share, entry.usedPct, config, inputs.now);
 	}
 	if (Object.keys(perModel).length === 0 && unknown.length === 0) return undefined;
+	const notes = [unknown.length ? `No published cap for: ${unknown.join(", ")}.` : "", goSourceNote(config, inputs.timeZone)].filter(Boolean);
 	return {
 		basis: "plan cap",
-		source: "plan table",
+		source: config.catalog?.catalog ? "opencode-go model list" : "plan table",
 		perModel,
-		...(unknown.length ? { note: `No published cap for: ${unknown.join(", ")}.` } : {}),
+		...(notes.length ? { note: notes.join(" ") } : {}),
 	};
 }
 

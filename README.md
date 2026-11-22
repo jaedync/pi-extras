@@ -1167,12 +1167,25 @@ a top-level `dollars` summary.
 - **Model-family windows (such as `7d-fable`):** the dollars count only that
   family's spend and carry `modelFamily`. They set a provider's summary only
   when they govern the active model.
-- **OpenCode Go:** the caps are dollars per model, from the OpenCode Go docs
-  (read 2026-10-10). The 5h window allows 20% of a model's monthly cap and
-  the weekly window 50%. The tool gives the remaining dollars per model
-  (`perModel`) for the scoped models, the active model, and the models used
-  in the last 7 days. With `all: true`, the tool polls a scoped model's
-  provider that has no snapshot yet. The usage endpoint does not report the plan, so set it.
+- **OpenCode Go:** the plan has one shared allowance. Its caps are dollars
+  per model: the list-price use that the monthly allowance covers if only
+  that model is used. The 5h window allows 20% of a model's monthly cap and
+  the weekly window 50%.
+  - The caps come from the public model list
+    (`https://opencode.ai/inference/go/v1/models`, no credentials). The tool
+    reads it at most once a day, only when a session polls OpenCode Go, and
+    keeps it in `usage-dollars/opencode-go-models.json`.
+  - When a fetch fails, the tool keeps the last good list and says so in the
+    note. With no good list, it uses its built-in table (read 2026-10-16) and
+    adds a note. A settings cap wins over both.
+  - With the list, `perModel` gives the remaining dollars of every model in
+    the list (and of the models you use that it does not list, as "no
+    published cap"). With the table, it gives them for the scoped models, the
+    active model, and the models used in the last 7 days.
+  - `priceMultiplierNow` shows when the list's price factor applies now (for
+    example, DeepSeek at 2x in peak hours): the same dollars buy fewer tokens.
+  - With `all: true`, the tool polls a scoped model's provider that has no
+    snapshot yet. The usage endpoint does not report the plan, so set it.
 - **Monthly meters (Claude Enterprise, extra usage):** the provider's own
   spend and limit, the calendar days and business days (Monday to Friday,
   local time zone) until the reset, and `perBusinessDayUsd`. That share

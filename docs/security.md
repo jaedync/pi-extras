@@ -26,7 +26,8 @@ Provider-limit polling can send authenticated requests to:
 - `api.anthropic.com` for Anthropic usage, or a quota route derived from your
   configured Anthropic-compatible proxy URL.
 - `chatgpt.com` for Codex usage.
-- `opencode.ai` for OpenCode Go usage.
+- `opencode.ai` for OpenCode Go usage, and (without credentials, at most once
+  a day) its public model list for the plan's caps.
 - `openrouter.ai` for remaining credits.
 
 Antigravity limits come from a local file, `~/.local/state/agy-quota/latest.json`,

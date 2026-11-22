@@ -16,6 +16,7 @@ import { localDateKey, localDayStartMs } from "./calendar.ts";
 import { entryDollars, sizeKey, type DollarInputs, type OpenRouterKeyInfo, type TokenfoldSnapshot, type WindowSize } from "./core.ts";
 import { createSpendLedger, type SpendLedger } from "./ledger.ts";
 import { INDEX_FILE_NAME } from "./ledger-index.ts";
+import { createGoCatalogSource, type GoCatalogResult } from "./opencode-go-catalog.ts";
 import { advanceReading, evidenceOf, isWindowReading, type WindowEvidence, type WindowReading } from "./resets.ts";
 import {
 	advanceMeterDay,
@@ -183,6 +184,7 @@ export function createDollarsCollector(options: CollectorOptions) {
 	const readingsFile = join(options.agentDir, "usage-dollars", "window-readings.json");
 	const timeZone = options.timeZone ?? STATUS_TIME_ZONE;
 	const fetchImpl = options.fetch ?? fetch;
+	const goCatalog = createGoCatalogSource({ file: join(options.agentDir, "usage-dollars", "opencode-go-models.json"), fetch: fetchImpl });
 	const ledger: SpendLedger = createSpendLedger({
 		root: join(options.agentDir, "sessions"), maxAgeMs: LEDGER_MAX_AGE_MS, minRefreshMs: LEDGER_MIN_REFRESH_MS,
 		indexFile: join(options.agentDir, "usage-dollars", LEDGER_INDEX),
@@ -377,6 +379,20 @@ export function createDollarsCollector(options: CollectorOptions) {
 			next[key]?.limitUsd === size.limitUsd ? next : { ...next, [key]: size }, stored));
 	}
 
+	/** Only for a user of OpenCode Go: one whose session already polls its windows. */
+	async function openCodeGoCatalogFor(context: CollectContext, notes: string[]): Promise<GoCatalogResult | undefined> {
+		if (isOffline() || !context.snapshots.some(([provider]) => provider === "opencode-go")) return undefined;
+		let result: GoCatalogResult;
+		try {
+			result = await goCatalog.load(context.now, context.force === true);
+		} catch (error) {
+			// An unreadable cache file (permissions) must not cost the report its other figures.
+			result = { stale: false, error: `cache file unreadable (${error instanceof Error ? error.name : "error"})` };
+		}
+		if (!result.catalog) notes.push(`The OpenCode Go model list could not be read (${result.error ?? "error"}), so Go caps come from the built-in table of 2026-10-16.`);
+		return result.catalog ? result : undefined;
+	}
+
 	function openCodeGoModels(context: CollectContext): string[] {
 		const scoped = context.scopedModels.filter((model) => model.provider === "opencode-go").map((model) => model.id);
 		const active = context.model.provider === "opencode-go" && context.model.id ? [context.model.id] : [];
@@ -386,9 +402,10 @@ export function createDollarsCollector(options: CollectorOptions) {
 	async function collect(context: CollectContext): Promise<{ inputs: DollarInputs; notes: string[] }> {
 		const notes: string[] = [];
 		const config = normalizeDollarsConfig((readJson(configFile) as Record<string, unknown> | undefined)?.[CONFIG_SECTION]);
-		const [snapshot, openRouterKey, ledgerOk] = await Promise.all([
+		const [snapshot, openRouterKey, goList, ledgerOk] = await Promise.all([
 			tokenfoldFor(config, context.now, context.force === true, notes),
 			openRouterFor(context),
+			openCodeGoCatalogFor(context, notes),
 			ledger.refresh(context.now).then(() => true, () => false),
 		]);
 		if (!ledgerOk) notes.push("Local session files could not be read; spend on this machine is missing.");
@@ -408,7 +425,7 @@ export function createDollarsCollector(options: CollectorOptions) {
 			...(Object.keys(meterToday).length ? { meterToday } : {}),
 			...(openRouterKey ? { openRouterKey } : {}),
 			...(Object.keys(resetEvidence).length ? { resetEvidence } : {}),
-			openCodeGo: { ...config.openCodeGo, models: openCodeGoModels(context) },
+			openCodeGo: { ...config.openCodeGo, models: openCodeGoModels(context), ...(goList ? { catalog: goList } : {}) },
 		};
 		const lastSizes = rememberSizes(context.snapshots, inputs);
 		// A state file whose lock was busy is still being tried; its note depends on how that ends.
