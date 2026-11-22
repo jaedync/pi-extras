@@ -1,4 +1,5 @@
 import { after, test } from "node:test";
+import { createDollarsCollector } from "../lib/usage-dollars/collect.ts";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,7 +81,9 @@ function setup(model = { provider: "anthropic", id: "claude-sonnet-5" }, idle = 
 	const store = createLimitStore();
 	const pi = fakePi();
 	const clock = { now: NOW };
-	usageGuard(pi as never, { store, configFile, now: () => clock.now });
+	// No network in unit tests: the OpenCode Go model list is refused, so the built-in table sets the caps.
+	const dollars = createDollarsCollector({ agentDir: dir, configFile, fetch: async () => { throw new TypeError("no network in tests"); } });
+	usageGuard(pi as never, { store, configFile, now: () => clock.now, dollars });
 	const ctx = fakeCtx(pi, model, idle);
 	return { pi, store, ctx, configFile, clock };
 }
