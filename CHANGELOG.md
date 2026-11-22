@@ -2,6 +2,28 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Added
+
+- Usage: Antigravity windows. Status Plus reads the file that the separate
+  agy-quota poller writes (`~/.local/state/agy-quota/latest.json`) as the
+  provider `antigravity`: `7d-gemini`, `5h-gemini`, `7d-claude-gpt`,
+  `5h-claude-gpt` and `7d-argon`, with `all: true` only. They never apply
+  to a Pi model and never warn. Calibrated windows get implied dollars per
+  model group; a reading older than 45 minutes is approximate.
+- Usage: OpenCode Go caps from the public model list
+  (`opencode.ai/inference/go/v1/models`), read at most once a day and shared
+  by the Pi processes. A failed fetch keeps the last good list; with none,
+  the built-in table is the fallback, with a note. `perModel` covers every
+  listed model, and `priceMultiplierNow` shows a price factor that applies now.
+
+### Fixed
+
+- Usage: the built-in OpenCode Go table was out of date. DeepSeek V4.1 Flash
+  is $100 a month on Go (was $80) and GLM-5.3 $200 (was $15), and six models
+  were missing.
+
 ## 0.47.3 - 2026-11-17
 
 ### Fixed
