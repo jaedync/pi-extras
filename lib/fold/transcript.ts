@@ -9,8 +9,9 @@
  * Pi's chat container, the third child of the document Pi mounts first. Every
  * row still renders on every frame, folded or not, because tool rows keep
  * their timing and animation state in their own render; a folded row's lines
- * are dropped. The container's mouse layout is written to match the lines,
- * so clicks land on the rows drawn. Any other layout is left alone.
+ * are dropped. The container's child layout (Pi's `childLines`) is written to
+ * match the lines, so clicks land on the rows drawn. Any other layout is left
+ * alone.
  */
 import { Spacer, Text, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { isBlockingPeer } from "../band/glyph.ts";
@@ -60,10 +61,21 @@ export interface FoldHost extends FoldRowHost {
 	liveOpen?(open: boolean): void;
 }
 
+/**
+ * Pi's Container keeps its children's lines here (`renderChildLines` in pi-tui) and sends a click to the child
+ * whose part covers its row, while the width matches. The lines are the parts joined, in order.
+ */
+export interface ChildLayout {
+	readonly width: number;
+	readonly children: readonly Component[];
+	readonly parts: ReadonlyArray<readonly string[]>;
+	readonly lines: string[];
+}
+
 export interface Box {
 	children: Component[];
-	mouseLayout?: { width: number; children: Array<{ component: Component; height: number }> };
-	render(width: number): string[];
+	childLines?: ChildLayout;
+	render(width: number): readonly string[];
 }
 
 /** The parts of Pi's tool row this reads. */
@@ -334,12 +346,12 @@ export class FoldView {
 		return this.host.enabled() && this.revealed.has(reply);
 	}
 
-	render(chat: Box, width: number): string[] {
+	render(chat: Box, width: number): readonly string[] {
 		const children = chat.children;
 		for (const child of children) if (isReply(child)) this.ours.add(child);
 		const kinds = children.map(kindOf);
 		// Rows that fold are drawn once the plan says how wide; the rest now, since their height can split a group.
-		const drawn: Array<string[] | undefined> = children.map((child, index) => (FOLDING.has(kinds[index]!) ? undefined : child.render(width)));
+		const drawn: Array<readonly string[] | undefined> = children.map((child, index) => (FOLDING.has(kinds[index]!) ? undefined : child.render(width)));
 		const plan = planFold(kinds.map((kind, index) => ({ kind, height: drawn[index]?.length ?? 0 })));
 		const groups = this.groups(children, plan, drawn);
 		groups.forEach((group, at) => this.reveal(children, plan.groups[at]!, group.row, group.open && thoughtOnly(group.facts)));
@@ -349,9 +361,11 @@ export class FoldView {
 		const widths = ruleWidths(plan, groups, width);
 		const rows = children.map((child, index) => drawn[index] ?? child.render(widths.get(index) ?? width));
 		const lines: string[] = [];
-		const layout: Array<{ component: Component; height: number }> = [];
+		const placed: Component[] = [];
+		const parts: Array<readonly string[]> = [];
 		const put = (component: Component, drawnRows: readonly string[]) => {
-			layout.push({ component, height: drawnRows.length });
+			placed.push(component);
+			parts.push(drawnRows);
 			for (const row of drawnRows) lines.push(row);
 		};
 		/** Replies right under a line of their thinking alone, which lose their blank line. */
@@ -376,13 +390,13 @@ export class FoldView {
 			if (thoughtOnly(facts)) for (const index of group.said) tucked.add(index);
 			if (shown) this.drawRun(row, facts, [...group.members, ...group.dropped].sort((a, b) => a - b), children, rows, width, put);
 		}
-		chat.mouseLayout = { width, children: layout };
+		chat.childLines = { width, children: placed, parts, lines };
 		this.host.animate(live);
 		return lines;
 	}
 
 	/** Each group's line, facts and look. A click flips a group from what Pi's expand key (ctrl+o) chose for every row. */
-	private groups(children: readonly Component[], plan: FoldPlan, drawn: ReadonlyArray<string[] | undefined>): Drawn[] {
+	private groups(children: readonly Component[], plan: FoldPlan, drawn: ReadonlyArray<readonly string[] | undefined>): Drawn[] {
 		const before = new Map<number, PlanEntry | undefined>();
 		plan.entries.forEach((entry, at) => { if (entry.kind === "group") before.set(entry.group, plan.entries[at - 1]); });
 		const pi = this.toolsExpanded();
@@ -419,7 +433,7 @@ export class FoldView {
 	}
 
 	/** An open group's rows in a rule under its line, the first without its blank line, then the rule's end. */
-	private drawRun(row: FoldRow, facts: FoldFacts, members: readonly number[], children: readonly Component[], rows: readonly string[][], width: number, put: (component: Component, lines: readonly string[]) => void): void {
+	private drawRun(row: FoldRow, facts: FoldFacts, members: readonly number[], children: readonly Component[], rows: ReadonlyArray<readonly string[]>, width: number, put: (component: Component, lines: readonly string[]) => void): void {
 		if (members.length === 0) return;
 		const rule = row.rule();
 		const dx = row.ruleWidth();
@@ -614,8 +628,8 @@ export class FoldView {
 
 interface Slot {
 	/** Lines for the transcript, or undefined for Pi's own; replaced, never wrapped again, by a reload. */
-	draw: ((width: number) => string[] | undefined) | undefined;
-	readonly own: (width: number) => string[];
+	draw: ((width: number) => readonly string[] | undefined) | undefined;
+	readonly own: (width: number) => readonly string[];
 }
 
 // On the container and keyed globally, so a reloaded copy of this module takes over the one patch.
@@ -634,7 +648,7 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 		slot = created;
 		hooked[SLOT] = created;
 		chat.render = (width: number) => {
-			let lines: string[] | undefined;
+			let lines: readonly string[] | undefined;
 			try {
 				lines = created.draw?.(width);
 			} catch {

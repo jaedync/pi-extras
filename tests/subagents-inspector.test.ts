@@ -191,6 +191,20 @@ test("a failure from outside its replies shows under the chat, once (the row nam
 	failed.view.dispose();
 });
 
+// Pi 1.6's Container gives the same lines back while its children are unchanged, so a note added to them stays added.
+test("each frame shows a queued agent's task and an outside failure once, however often it draws", () => {
+	const queued = open("queued");
+	for (let frame = 0; frame < 3; frame++) queued.view.render(100);
+	assert.equal(queued.screen().split("Queued; it hasn't started yet.").length, 2);
+	assert.equal(queued.screen().split("Survey the files").length, 2);
+	queued.view.dispose();
+	const failed = open("failed");
+	failed.record.error = "Quota exceeded until 14:00.";
+	for (let frame = 0; frame < 3; frame++) failed.view.render(100);
+	assert.equal(failed.lines().slice(1).join("\n").split("Quota exceeded until 14:00.").length, 2);
+	failed.view.dispose();
+});
+
 test("the top rule carries the facts the row leaves out", () => {
 	const { view, record, lines } = open();
 	Object.assign(record, { contextTokens: 50_000, contextWindow: 200_000, toolCalls: 1, runs: 2, readOnly: true, parent: "lead" });

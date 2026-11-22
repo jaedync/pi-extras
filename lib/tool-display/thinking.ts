@@ -246,7 +246,7 @@ export interface ViewOptions {
 
 /** A block's last drawing and what it was drawn at. */
 export interface ViewMemo {
-	drawing?: { key: string; theme: ThinkingTheme | undefined; lines: string[] };
+	drawing?: { key: string; theme: ThinkingTheme | undefined; lines: readonly string[] };
 }
 
 /**
@@ -265,7 +265,7 @@ export class ThinkingView implements Component {
 		this.memo = options.memo ?? {};
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		if (width <= 0) return [];
 		const view = this.options.view();
 		const theme = this.options.host.theme();
@@ -277,7 +277,7 @@ export class ThinkingView implements Component {
 		return lines;
 	}
 
-	private draw(width: number, view: ThinkingMode, theme: ThinkingTheme | undefined): string[] {
+	private draw(width: number, view: ThinkingMode, theme: ThinkingTheme | undefined): readonly string[] {
 		const { full, pad } = this.options;
 		if (view === "full") return full.render(width);
 		const paint = (key: string, text: string) => {
@@ -433,7 +433,7 @@ function foldThinking(self: Internals, regions: readonly Component[]): void {
  * swaps a Markdown it finds here for its card view (see copy-blocks/view.ts).
  */
 export class AssistantText implements Component {
-	private cached?: { width: number; input: string[]; theme: ThinkingTheme | undefined; lines: string[] };
+	private cached?: { width: number; input: readonly string[]; theme: ThinkingTheme | undefined; lines: string[] };
 	child: Component;
 	private readonly first: boolean;
 	private readonly host: ThinkingHost;

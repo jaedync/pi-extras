@@ -46,7 +46,7 @@ const {
 } = widget;
 const { completionView, renderStartResult, splitCompletionText } = render;
 const { stripTerminalSequences, visibleWidth } = tui;
-const bare = (lines: string[]) => lines.map((line) => stripTerminalSequences(line));
+const bare = (lines: readonly string[]) => lines.map((line) => stripTerminalSequences(line));
 
 afterEach(cleanup);
 

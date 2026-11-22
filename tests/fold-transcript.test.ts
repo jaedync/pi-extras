@@ -115,9 +115,10 @@ test("a run of work between replies draws as one line, with every row still rend
 	assert.deepEqual([read.widths, bash.widths], [[96], [96]], "at the width they have when the run opens");
 	assert.deepEqual([thinking.invalidations, thinking.renders], [1, 1], "a reply Pi built before it was in the transcript is built again, without its thinking, before it draws");
 	assert.equal(thinking.folded, true);
-	const layout = chat.mouseLayout!;
-	assert.equal(layout.children.reduce((sum, child) => sum + child.height, 0), lines.length, "the mouse layout matches the lines");
-	assert.ok(layout.children[3]!.component instanceof FoldRow);
+	const layout = chat.childLines!;
+	assert.equal(layout.parts.reduce((sum, part) => sum + part.length, 0), lines.length, "the child layout matches the lines");
+	assert.deepEqual(layout.lines, lines, "its lines are the lines drawn");
+	assert.ok(layout.children[3] instanceof FoldRow);
 	assert.ok(lines.every((line) => visibleWidth(line) <= 100));
 });
 
@@ -144,7 +145,7 @@ test("a click opens a group, showing its rows and its replies' thinking, and ano
 	assert.equal(view.foldsThinking(thinking), false, "not before it is in this transcript");
 	view.render(chat, 80);
 	assert.equal(view.foldsThinking(thinking), true);
-	const row = chat.mouseLayout!.children[0]!.component as FoldRow;
+	const row = chat.childLines!.children[0]! as FoldRow;
 	assert.equal(row.handleMouse({ type: "click", button: "left", y: 0 } as never), undefined, "the blank line above is not the target");
 	assert.deepEqual(row.handleMouse({ type: "click", button: "left", y: 1 } as never), { handled: true });
 	assert.equal(calls.redraws, 1);
@@ -301,7 +302,7 @@ test("with ctrl+o's rows expanded, a click closes a group; an open group keeps i
 	const chat = chatOf([read, new Spacer(1), new ToolRow("bash", "b"), new Reply(said())]);
 	const view = viewOf(value);
 	assert.deepEqual(text(view.render(chat, 80)).slice(1, 7), ["● Read 1 file, ran 1 command", "│ ● read", "│", "│", "│ ● bash", "╰─ close"], "the spacer between the rows stays");
-	const row = chat.mouseLayout!.children[0]!.component as FoldRow;
+	const row = chat.childLines!.children[0]! as FoldRow;
 	row.handleMouse({ type: "click", button: "left", y: 1 } as never);
 	assert.deepEqual(text(view.render(chat, 80)), ["", "● Read 1 file, ran 1 command", "", "● said"]);
 });
@@ -439,7 +440,7 @@ test("an open run hangs its rows in a rule under its line, and the rule's end cl
 	const chat = chatOf([new Reply(said({ content: [{ type: "text", text: "looking" }, { type: "toolCall" }], timestamp: 1_000 })), read, new Reply(said())]);
 	const view = viewOf(value);
 	view.render(chat, 80);
-	const row = chat.mouseLayout!.children[1]!.component as FoldRow;
+	const row = chat.childLines!.children[1]! as FoldRow;
 	assert.equal(row.handleMouse({ type: "click", button: "left", y: 0 } as never)?.handled, true, "a hung line has no blank line above it");
 	const lines = view.render(chat, 80);
 	assert.deepEqual(text(lines), ["", "● said", "  ● Read 1 file, ↓50 2.0s", "  │ ● read", "  ╰─ close", "", "● said"]);
@@ -461,7 +462,7 @@ test("an open run's line is brighter than a closed one", () => {
 	const chat = chatOf([new ToolRow("read", "a")]);
 	const view = viewOf(value);
 	view.render(chat, 80);
-	(chat.mouseLayout!.children[0]!.component as FoldRow).open = true;
+	(chat.childLines!.children[0]! as FoldRow).open = true;
 	keys.length = 0;
 	view.render(chat, 80);
 	assert.deepEqual(keys.slice(0, 3), ["text", "muted", "dim"], "the words in the text color, the bullet muted, the figures dim");
@@ -474,7 +475,7 @@ test("an open Thought line shows the reply's thinking in full right under it", (
 	const view = viewOf(value);
 	view.render(chat, 80);
 	assert.equal(view.expandsThinking(reply), false);
-	const row = chat.mouseLayout!.children[1]!.component as FoldRow;
+	const row = chat.childLines!.children[1]! as FoldRow;
 	row.handleMouse({ type: "click", button: "left", y: 1 } as never);
 	assert.deepEqual(text(view.render(chat, 80)), ["", " prompt", "", "∴ Thought for 2.5s", "  plan", "", "● said"], "no rule: the thinking is the reply's own");
 	assert.equal(view.expandsThinking(reply), true);
@@ -508,7 +509,7 @@ test("Pi's expand key (ctrl+o) opens a line of thinking alone as it opens a line
 	expanded = true;
 	view.render(chat, 80);
 	assert.equal(view.expandsThinking(reply), true, "a reply has no setExpanded, so the view asks Pi");
-	const row = chat.mouseLayout!.children[1]!.component as FoldRow;
+	const row = chat.childLines!.children[1]! as FoldRow;
 	row.handleMouse({ type: "click", button: "left", y: 1 } as never);
 	view.render(chat, 80);
 	assert.equal(view.expandsThinking(reply), false);
@@ -521,7 +522,7 @@ test("a row's own expand, a click on its result, leaves its open group open", ()
 	const chat = chatOf([read]);
 	const view = viewOf(value);
 	view.render(chat, 80);
-	(chat.mouseLayout!.children[0]!.component as FoldRow).toggle();
+	(chat.childLines!.children[0]! as FoldRow).toggle();
 	assert.ok(text(view.render(chat, 80)).includes("╰─ close"));
 	read.expanded = true;
 	assert.ok(text(view.render(chat, 80)).includes("╰─ close"), "Pi's rows expand one at a time on a click; only Pi's key opens every group");
@@ -537,7 +538,7 @@ test("a reply in an open group shows its live thinking itself, and the view says
 	view.render(chat, 80);
 	assert.equal(view.opensThinking(streaming), false);
 	assert.deepEqual(heard, [false]);
-	(chat.mouseLayout!.children[1]!.component as FoldRow).toggle();
+	(chat.childLines!.children[1]! as FoldRow).toggle();
 	view.render(chat, 80);
 	view.render(chat, 80);
 	assert.equal(view.opensThinking(streaming), true);
@@ -552,8 +553,8 @@ test("an open group with nothing to draw says so, so its rule is never empty", (
 	const chat = chatOf([new Row(["", " prompt"]), hidden]);
 	const view = viewOf(value);
 	assert.deepEqual(text(view.render(chat, 80)), ["", " prompt", "", "∴ Thought"], "a provider that keeps its thinking to itself still spent tokens on it");
-	(chat.mouseLayout!.children[1]!.component as FoldRow).toggle();
+	(chat.childLines!.children[1]! as FoldRow).toggle();
 	const open = text(view.render(chat, 80));
 	assert.deepEqual(open, ["", " prompt", "", "∴ Thought", "│ no thinking text", "╰─ close"]);
-	assert.equal(chat.mouseLayout!.children.reduce((sum, child) => sum + child.height, 0), open.length);
+	assert.equal(chat.childLines!.parts.reduce((sum, part) => sum + part.length, 0), open.length);
 });

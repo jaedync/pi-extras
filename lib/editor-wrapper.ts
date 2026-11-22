@@ -12,7 +12,7 @@ type EditorHost = { ui: Pick<ExtensionContext["ui"], "getEditorComponent" | "set
 
 export interface EditorDecoration {
 	/** Redraws some of the base editor's rows; never called with an empty render. */
-	render(lines: string[], width: number, editor: WrappedEditor): string[];
+	render(lines: readonly string[], width: number, editor: WrappedEditor): readonly string[];
 	/** Pi's working status changed; undefined clears it. */
 	onWorkingStatus?(indicator: StatusIndicator | undefined): void;
 	/** Observes Pi's actual cancel action, after overlays and autocomplete have consumed their own Escape. */
@@ -35,16 +35,17 @@ export class WrappedEditor extends CustomEditor {
 		if (base instanceof CustomEditor) this.actionHandlers = base.actionHandlers;
 	}
 
+	// Pi's Editor gives its caller a mutable array, but the base can be any component, whose lines Pi 1.6 makes readonly.
 	render(width: number): string[] {
 		this.syncBase();
 		const lines = this.base.render(width);
-		if (lines.length === 0) return lines;
+		if (lines.length === 0) return [];
 		// Pi does not catch an editor's render, and a throw there ends Pi; a row that cannot draw is left out.
 		try {
-			return this.decoration.render(lines, width, this);
+			return [...this.decoration.render(lines, width, this)];
 		} catch (error) {
 			this.decoration.onRenderError?.(error);
-			return lines;
+			return [...lines];
 		}
 	}
 

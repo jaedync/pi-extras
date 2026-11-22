@@ -50,7 +50,7 @@ export class CopyBlocksView implements Component {
 	private readonly recorder: Recorder = newRecorder();
 	private readonly source: string;
 	private sources?: SourceBlock[];
-	private drawn?: { raw: string[]; width: number; theme: unknown; labels: boolean; copied: string; blocks: Block[]; lines: string[]; buttons: Button[] };
+	private drawn?: { raw: readonly string[]; width: number; theme: unknown; labels: boolean; copied: string; blocks: Block[]; lines: string[]; buttons: Button[] };
 
 	private readonly original: PiMarkdown;
 	private readonly host: CopyHost;
@@ -69,7 +69,7 @@ export class CopyBlocksView implements Component {
 		this.inner = new Make(original.text, original.paddingX, original.paddingY, taggedTheme(original.theme, this.recorder), original.defaultTextStyle, original.options);
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		try {
 			return this.draw(width).lines;
 		} catch {

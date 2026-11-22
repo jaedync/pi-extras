@@ -483,7 +483,7 @@ test("a popup Pi took off screen without closing it doesn't stop a row click fro
 	}
 });
 
-const drawn = (row: { render(width: number): string[] }) => stripTerminalSequences(row.render(60).join("\n"));
+const drawn = (row: { render(width: number): readonly string[] }) => stripTerminalSequences(row.render(60).join("\n"));
 
 test("rows a reload builds before session start are rebuilt once it runs, tools registered then included", () => {
 	forgetLate();

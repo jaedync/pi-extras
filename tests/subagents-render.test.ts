@@ -216,7 +216,7 @@ test("unstarted agent calls use a hollow avatar; message calls keep their arrow 
 		subagent: (context: object, streaming: () => boolean) => subagentCallRow({ task: "Find it" }, theme, context, () => undefined, streaming),
 		message: (context: object, streaming: () => boolean) => messageCallRow({ to: "scout", text: "hi" }, theme, context, streaming),
 	};
-	const identity = (lines: string[]) => strip(lines[0]!).slice(0, 4);
+	const identity = (lines: readonly string[]) => strip(lines[0]!).slice(0, 4);
 	for (const [kind, row] of Object.entries(rows)) {
 		const writing = { state: {}, isPartial: true, executionStarted: false, argsComplete: false };
 		const expected = kind === "subagent" ? "  ◇ " : "  → ";
@@ -249,7 +249,7 @@ test("every row of an agent wears its provider's color: joining, reporting, its 
 	const record: AgentRecord = { name: "scout", parent: "main", depth: 1, task: "Find it", model: "openai-codex/gpt-6-luna", readOnly: false, fork: false,
 		blocking: false, state: "running", createdAt: 0, startedAt: Date.now() - 3_000, activity: "bash ls", toolCalls: 1, usage: NO_USAGE, runs: 1 };
 	const lookup = (name: string) => (name === "scout" ? record : undefined);
-	const first = (component: { render(width: number): string[] }) => component.render(80)[0]!;
+	const first = (component: { render(width: number): readonly string[] }) => component.render(80)[0]!;
 	const done = { state: { agent: "scout" }, isPartial: false, executionStarted: true };
 	assert.equal(colorOf(first(subagentCallRow({ task: "Find it" }, theme, done, lookup)), "◆ scout"), codex);
 	const report = createReportRenderer()({ details: { id: "2", kind: "report", reports: [

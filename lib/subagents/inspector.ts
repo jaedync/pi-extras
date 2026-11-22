@@ -104,7 +104,8 @@ export class AgentView implements SheetSource {
 	body(width: number): string[] {
 		const record = this.source.record();
 		this.chat.sync(this.source.messages(), this.source.streaming?.(), record !== undefined && LIVE_STATES.has(record.state));
-		const lines = this.chat.render(width);
+		// A copy: the chat's lines are its Container's, which Pi keeps and gives back while the chat is unchanged.
+		const lines = [...this.chat.render(width)];
 		const pad = " ".repeat(this.source.outputPad ?? 1);
 		if (this.chat.empty && record) {
 			lines.push(pad + this.paint("dim", record.state === "queued" ? "Queued; it hasn't started yet. Its task:" : "Nothing yet. Its task:"));

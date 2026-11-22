@@ -19,7 +19,7 @@ const message = { role: "compactionSummary", summary, tokensBefore: 385625, time
 const entry = { type: "compaction", id: "cmp-1", timestamp, summary, tokensBefore: message.tokensBefore, firstKeptEntryId: "kept", usage: { cost: { total: 0.0123 } } };
 const record = { entryId: entry.id, reason: "threshold", startedAt: Date.parse(timestamp) - 12500, durationMs: 12500, tokensAfter: 42000 } as const;
 const host = (over: Partial<CompactionHost> = {}): CompactionHost => ({ enabled: () => true, theme: () => theme, moreHint: () => "click for all", lookup: () => ({ ...record, cost: 0.0123 }), ...over });
-const plain = (lines: string[]) => lines.map((line) => stripTerminalSequences(line).trimEnd());
+const plain = (lines: readonly string[]) => lines.map((line) => stripTerminalSequences(line).trimEnd());
 const click = (row: CompactionSummaryMessageComponent, y = 0) => row.handleMouse({ type: "click", button: "left", x: 2, y, screenX: 2, screenY: y, width: 84, height: 30 } as never);
 
 test("compaction is a purple band over a three-line Markdown preview on the compaction purple", () => {

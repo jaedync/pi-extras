@@ -20,7 +20,7 @@ interface Hook {
 
 interface Box {
 	children: unknown[];
-	render(width: number): string[];
+	render(width: number): readonly string[];
 }
 
 /** Pi's layout: the queue follows the transcript, the editor comes fifth (tests/tail-row.test.ts checks it). */

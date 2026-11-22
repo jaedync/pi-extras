@@ -2,6 +2,28 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Changed
+
+- pi-extras requires Pi 1.6.0 or newer. Development uses Pi 1.6.0. Update Pi
+  before you update pi-extras.
+
+### Fixed
+
+- Fold mode: on Pi 1.6, a click on a folded line or on the rows of an open
+  group did not reach that row. Pi 1.6 keeps the child layout of a container
+  in a new field (`childLines`), and fold mode wrote the old field. Fold mode
+  now writes the new field, so Pi sends each click to the row drawn there.
+- Subagents: on Pi 1.6, the inspector added the task note of a queued agent,
+  or a failure from outside its replies, again on each frame. Pi 1.6 gives a
+  container's cached lines back while its children do not change, and the
+  inspector added its notes to those lines. It now adds them to a copy.
+- The typecheck passes on Pi 1.6. Pi 1.6 makes `render()` return
+  `readonly string[]`. The components that pass on Pi's lines now say so.
+  The editor wrapper gives Pi a copy, because Pi's editor contract is a
+  mutable array.
+
 ## 0.47.4 - 2026-11-22
 
 ### Added

@@ -167,7 +167,7 @@ const keyOf = (c: Case, over: Partial<Case> = {}) => {
 };
 
 interface Drawing {
-	readonly lines: string[];
+	readonly lines: readonly string[];
 	readonly layout: Array<{ component: Component; height: number }>;
 	/** What each layout entry draws when asked again, at once. */
 	readonly owned: string[][];
@@ -220,13 +220,19 @@ function build(c: Case): { chat: Container; replies: AssistantMessageComponent[]
 
 const isEnd = (component: Component) => component.constructor.name === "FoldEnd";
 
+/** The chat's child layout as Pi's Container keeps it (its `childLines`): each child with the height of its part. */
+function layoutOf(chat: Container): Array<{ component: Component; height: number }> {
+	const layout = (chat as unknown as Box).childLines;
+	return layout ? layout.children.map((component, index) => ({ component, height: layout.parts[index]!.length })) : [];
+}
+
 /** Clicks each fold line once, from the top, or each rule's end, or each line of a group still open: a click opens or closes that group. */
 function clickLines(chat: Container, how: "lines" | "ends" | "open" = "lines"): void {
 	const viaEnd = how === "ends";
 	const done = new Set<Component>();
 	for (let guard = 0; guard < 20; guard++) {
 		const lines = chat.render(WIDTH);
-		const layout = (chat as unknown as Box).mouseLayout?.children ?? [];
+		const layout = layoutOf(chat);
 		let y = 0;
 		let target: number | undefined;
 		layout.forEach((entry) => {
@@ -258,7 +264,7 @@ const THINKING = /∴ Thought|Mull|LIVE/;
 
 function clickThinking(chat: Container): boolean {
 	const lines = chat.render(WIDTH);
-	const fold = foldLines((chat as unknown as Box).mouseLayout?.children ?? []);
+	const fold = foldLines(layoutOf(chat));
 	const y = lines.findIndex((line, index) => !fold.has(index) && THINKING.test(plain(line)));
 	if (y < 0) return false;
 	chat.handleMouse({ type: "click", button: "left", x: 6, y, width: WIDTH, height: lines.length } as never);
@@ -330,7 +336,7 @@ function draw(c: Case): Drawing {
 		const clicked = c.clickThinking ? clickThinking(chat) : false;
 		const lines = chat.render(WIDTH);
 		// Pi's container writes the layout too, so it is there with fold mode off.
-		const layout = [...((chat as unknown as Box).mouseLayout?.children ?? [])];
+		const layout = layoutOf(chat);
 		const owned = layout.map((entry) => entry.component.render(WIDTH).map(plain));
 		const runs = [...state.durations.values()].flat();
 		const times = new Set([...subsetSums(runs), ...subsetSums(runs).map((sum) => sum + LIVE_MS), LIVE_MS].map(elapsed));
@@ -381,7 +387,7 @@ function checkOne(c: Case, d: Drawing, fail: (invariant: string, detail: string)
 	const empty = (line: string) => blank(line) && !/\x1b\[[\d;]*\b48[;:]/.test(line);
 	d.lines.forEach((line, index) => { if (index > 0 && empty(line) && empty(d.lines[index - 1]!)) fail("I8", `two blank lines at ${index}`); });
 	if (!c.fold) return;
-	// I7: the mouse layout matches the lines, and each entry drew its own lines.
+	// I7: the child layout matches the lines, and each entry drew its own lines.
 	const total = d.layout.reduce((sum, entry) => sum + entry.height, 0);
 	if (total !== d.lines.length) fail("I7", `layout ${total} lines, drawn ${d.lines.length}`);
 	let y = 0;

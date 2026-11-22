@@ -22,7 +22,7 @@ const theme = {
 	bg: (key: string, value: string) => key === "customMessageBg" ? `${purpleBg}${value}\x1b[49m` : base.bg(key, value),
 	fg: (key: string, value: string) => key === "customMessageLabel" ? `${purpleFg}${value}\x1b[39m` : base.fg(key, value),
 };
-const plain = (lines: string[]) => lines.map((line) => stripTerminalSequences(line).trimEnd());
+const plain = (lines: readonly string[]) => lines.map((line) => stripTerminalSequences(line).trimEnd());
 const envelope = (body = "Found **three** files.", re?: string) => `[agent-network] message from "/workspace/demo@scout" (id=msg-1${re ? `, re=${re}` : ""}):\n${body}\n\n${re ? "(This is a reply to a previous message of yours.)" : '(If a reply is expected, call agent_send with to="/workspace/demo@scout" and re="msg-1".)'}`;
 const mesh = () => import("../lib/tool-display/mesh.ts");
 

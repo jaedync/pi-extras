@@ -80,7 +80,7 @@ export class ChatLog {
 		if (!canFinish) for (const [id, row] of this.calls) if (!this.answered.has(id)) this.answer(id, row, failed("Stopped before this call returned."));
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		return this.parts.render(width);
 	}
 

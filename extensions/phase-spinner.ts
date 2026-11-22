@@ -582,7 +582,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		return truncateToWidth(`─ ${glyph} ${wave.theme.fg("dim", "─".repeat(Math.max(0, width - 7)))}`, width, "");
 	}
 
-	function lastRunRow(lines: string[], width: number, paint: Paint, hiddenLineCount: number): string[] {
+	function lastRunRow(lines: readonly string[], width: number, paint: Paint, hiddenLineCount: number): readonly string[] {
 		// A recording borrows the idle row; the summary returns when it ends.
 		if (lastTotalElapsedMs === undefined || topBorder?.peerActive) return lines;
 		return [renderLastRunBorder(lastTotalElapsedMs, width, paint("accent"), hiddenLineCount, metrics), ...lines.slice(1)];
@@ -592,7 +592,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	 * The editor divider owns status, metrics and the one elapsed clock.
 	 * Voice uses the bottom border while this row is busy.
 	 */
-	function drawTopRow(lines: string[], width: number, paint: Paint, editor: WrappedEditor): string[] {
+	function drawTopRow(lines: readonly string[], width: number, paint: Paint, editor: WrappedEditor): readonly string[] {
 		// Pi draws the editor once it is mounted, so its place in Pi's layout is known by now.
 		if (!tailRow.attached && activeTui) tailRow.attach(activeTui, editor, drawTail);
 		const match = stripTerminalSequences(lines[0] ?? "").match(/↑\s*(\d+)/);
