@@ -437,8 +437,8 @@ test("all: true polls the scoped models' providers that have no snapshot, so a G
 	// Not forced: the shared poll gap still applies; anthropic already has a snapshot.
 	assert.deepEqual(refreshed, [["opencode-go", false]]);
 	const go = report.limits.find((limit: { provider: string }) => limit.provider === "opencode-go");
-	assert.deepEqual(go.dollars.perModel, { "glm-5.3": { limitUsd: 3, remainingUsd: 1.5 } });
-	assert.deepEqual(report.dollars.providers["opencode-go"].remainingUsdByModel, { "glm-5.3": 1.5 });
+	assert.deepEqual(go.dollars.perModel, { "glm-5.3": { limitUsd: 40, remainingUsd: 20 } });
+	assert.deepEqual(report.dollars.providers["opencode-go"].remainingUsdByModel, { "glm-5.3": 20 });
 });
 
 test("all: true with no scoped models reads every model with credentials and names the paid providers with no reading", async (t) => {

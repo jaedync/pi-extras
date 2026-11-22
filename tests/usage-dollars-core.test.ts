@@ -105,16 +105,18 @@ test("OpenCode Go windows give exact dollars per model from the plan caps", () =
 		basis: "plan cap",
 		source: "plan table",
 		perModel: {
-			"deepseek-v4.1-flash": { limitUsd: 16, remainingUsd: 9.6 },
-			"glm-5.3": { limitUsd: 3, remainingUsd: 1.8 },
+			"deepseek-v4.1-flash": { limitUsd: 20, remainingUsd: 12 },
+			"glm-5.3": { limitUsd: 40, remainingUsd: 24 },
 		},
 		note: "No published cap for: not-a-go-model.",
 	});
 });
 
-test("OpenCode Go caps include the models added on 2026-10-16, at their limited-time caps", () => {
-	assert.equal(openCodeGoMonthlyCap("step-5-preview", "go"), 60);
-	assert.equal(openCodeGoMonthlyCap("step-5-preview", "go-plus"), 240);
+test("OpenCode Go fallback caps match the model list of 2026-11-22, and keep a retired model's last cap", () => {
+	assert.equal(openCodeGoMonthlyCap("step-5-preview", "go"), 15);
+	assert.equal(openCodeGoMonthlyCap("step-5-preview", "go-plus"), 60);
+	assert.equal(openCodeGoMonthlyCap("deepseek-v4.1-flash", "go"), 100);
+	assert.equal(openCodeGoMonthlyCap("glm-5.3", "go"), 200);
 	assert.equal(openCodeGoMonthlyCap("gemini-4-argon-contributor", "go"), 60);
 	assert.equal(openCodeGoMonthlyCap("gemini-4-argon-contributor", "go-plus"), 240);
 });
@@ -126,7 +128,7 @@ test("OpenCode Go settings choose Go Plus and override one cap", () => {
 	}));
 	assert.deepEqual(dollars?.perModel, {
 		"glm-5.3": { limitUsd: 100, remainingUsd: 50 },
-		"deepseek-v4.1-flash": { limitUsd: 160, remainingUsd: 80 },
+		"deepseek-v4.1-flash": { limitUsd: 200, remainingUsd: 100 },
 		"kimi-k3": { limitUsd: 60, remainingUsd: 30 },
 	});
 });

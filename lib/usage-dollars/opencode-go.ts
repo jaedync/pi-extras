@@ -4,9 +4,11 @@
  * window 50%. The usage endpoint reports one percentage per window and no
  * plan, so the plan and any changed caps come from settings.
  *
- * Source: https://opencode.ai/docs/go/ "Usage limits", read 2026-10-10;
- * all rows checked again 2026-10-16. Free preview models are unlimited and
- * are left out. Models that the page no longer lists keep their last caps.
+ * This table is the fallback for the public model list (opencode-go-catalog.ts).
+ * Source: https://opencode.ai/docs/go/ "Usage limits", read 2026-10-10 and
+ * 2026-10-16; the rows that the model list has were set from it 2026-11-22.
+ * Free preview models are unlimited and are left out. Models that the list no
+ * longer has keep their last caps.
  */
 
 export type OpenCodeGoPlan = "go" | "go-plus";
@@ -16,7 +18,7 @@ export const OPENCODE_GO_PLANS: readonly OpenCodeGoPlan[] = ["go", "go-plus"];
 /** Monthly cap in USD per model id, [Go, Go Plus]. */
 const MONTHLY_CAPS: Record<string, readonly [number, number]> = {
 	"glm-5.3-flash": [60, 180],
-	"glm-5.3": [15, 120],
+	"glm-5.3": [200, 400],
 	"glm-5.2": [60, 180],
 	"kimi-k3": [15, 60],
 	"kimi-k2.7-code": [60, 180],
@@ -33,7 +35,7 @@ const MONTHLY_CAPS: Record<string, readonly [number, number]> = {
 	"qwen3.8-max": [15, 60],
 	"qwen3.8-flash": [30, 90],
 	"qwen3.7-plus": [60, 180],
-	"deepseek-v4.1-flash": [80, 160],
+	"deepseek-v4.1-flash": [100, 200],
 	"deepseek-v4-pro": [15, 60],
 	"deepseek-v4-flash": [30, 120],
 	"deepseek-v4-flash-vision-exp": [15, 60],
@@ -45,8 +47,14 @@ const MONTHLY_CAPS: Record<string, readonly [number, number]> = {
 	"gpt-6-luna": [15, 60],
 	"gpt-5.6-luna": [15, 60],
 	"claude-haiku-5-5": [15, 60],
-	// Limited-time caps (4x and 2x); the usual ones are [15, 60] and [30, 120]. Settings can set them back when the offer ends.
-	"step-5-preview": [60, 240],
+	"step-5-preview": [15, 60],
+	"minimax-m3.1-flash": [20, 80],
+	"kimi-k3.1-pro": [15, 60],
+	"gemini-4-argon": [30, 120],
+	"hy4": [60, 240],
+	"qwen4-max": [15, 60],
+	"longcat-2.5": [60, 240],
+	// Limited-time cap (2x) from 2026-10-16; the list no longer has this model.
 	"gemini-4-argon-contributor": [60, 240],
 };
 
