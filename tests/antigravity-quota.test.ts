@@ -130,4 +130,7 @@ test("the usage report lists Antigravity only with all, never as applying, with 
 	assert.ok(weekly.reset);
 	const summary = dollarsSummary(report.limits, inputs);
 	assert.deepEqual(summary.providers.antigravity?.remainingUsdByModel, { gemini: 15 });
+	assert.equal(summary.providers.antigravity?.remainingUsd, undefined);
+	assert.ok(summary.notes.some((note) => note.startsWith("antigravity: remainingUsdByModel keys are agy model groups")));
+	assert.ok(!dollarsSummary([], inputs).notes.some((note) => note.startsWith("antigravity:")));
 });

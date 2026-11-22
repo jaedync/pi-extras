@@ -493,6 +493,9 @@ const BASE_NOTES = [
 	"Subscription windows report percent only: their dollar size is implied by spend in the window divided by the percent used, and moves with the model mix.",
 ];
 
+/** Antigravity sizes are per model group (antigravityDollars), so the summary has no provider-wide remainingUsd. */
+export const ANTIGRAVITY_SUMMARY_NOTE = "antigravity: remainingUsdByModel keys are agy model groups (gemini, claude-gpt, argon), not model ids, and there is no provider-wide remainingUsd. Size an agy task from its group's figure.";
+
 function tightest(provider: ProviderDollars, window: string, dollars: WindowDollars): ProviderDollars {
 	if (dollars.perModel) {
 		const byModel = { ...provider.remainingUsdByModel };
@@ -531,6 +534,6 @@ export function dollarsSummary(limits: readonly SummaryLimit[], inputs: DollarIn
 		listSpentTodayThisMachineUsd: money(thisMachine),
 		...(finite(inputs.tokenfold?.costTodayUsd) ? { listSpentTodayAllPersonalMachinesUsd: money(inputs.tokenfold.costTodayUsd) } : {}),
 		providers,
-		notes: [...BASE_NOTES],
+		notes: providers[ANTIGRAVITY_PROVIDER] ? [...BASE_NOTES, ANTIGRAVITY_SUMMARY_NOTE] : [...BASE_NOTES],
 	};
 }

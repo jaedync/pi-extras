@@ -47,7 +47,7 @@ test("PI_CLAUDE_CODE_CONFIG_DIR, then CLAUDE_CONFIG_DIR, moves Claude Code's cre
 });
 
 test("pollers are keyed by family: claude-code and openai poll their family's plan, not a second time", () => {
-	assert.deepEqual(Object.keys(LIMIT_POLLERS).sort(), ["anthropic", "openai-codex", "opencode-go", "openrouter"]);
+	assert.deepEqual(Object.keys(LIMIT_POLLERS).sort(), ["anthropic", "antigravity", "openai-codex", "opencode-go", "openrouter"]);
 	assert.equal(limitFamily("claude-code"), "anthropic");
 	assert.equal(limitFamily("meridian"), "anthropic");
 	assert.equal(limitFamily("openai-codex"), "openai-codex");
