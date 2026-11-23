@@ -2,6 +2,23 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.47.6 - 2026-11-23
+
+### Fixed
+
+- Usage: Antigravity (`agy`) use was hard to see. The Status Plus footer now
+  has an `Agy` row with the 5-hour and weekly percent of each model group, a
+  `full` mark for an exhausted window, the reset time of the tightest window,
+  and the reading age when it is over 10 minutes.
+- Usage: the `usage` tool and the `/usage` command now list every Antigravity
+  window (percent used, status, reset time, reading age) and the exhausted
+  ones, also without `all: true`. In the dollar figures, every model group is
+  listed, and a group with an exhausted window shows 0 USD left.
+- Usage: a session that ran an `agy` command gets one notice per window and
+  reset when an Antigravity window reaches 95 %.
+- Usage: an Antigravity reading is stale after 20 minutes (was 45), and Status
+  Plus reads the agy-quota file every minute (was 5 minutes).
+
 ## 0.47.5 - 2026-11-22
 
 ### Changed
