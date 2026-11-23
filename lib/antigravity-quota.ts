@@ -2,7 +2,8 @@
  * Antigravity quota windows, read from the file that the agy-quota poller
  * (a systemd user timer that runs `agy -p /quota`) writes. Pi has no
  * Antigravity provider, so these windows never govern a Pi model: the usage
- * report lists them with `all: true`, for subagents and tasks run through agy.
+ * report lists them in short form, and in full with `all: true`, for subagents
+ * and tasks run through agy. The footer gives them a line of their own.
  *
  * latest.json holds only good reads; a failed read writes error.json beside
  * it. A reading older than STALE_READING_MS shows as approximate, so an agent
@@ -14,8 +15,8 @@ import { join } from "node:path";
 import { windowLabel, type LimitEntry } from "./status-plus-logic.ts";
 
 export const ANTIGRAVITY_PROVIDER = "antigravity";
-/** The timer runs every 15 minutes; three missed reads make the reading stale. */
-export const STALE_READING_MS = 45 * 60_000;
+/** The timer runs every 5 minutes; three missed reads, and its random delay, make the reading stale. */
+export const STALE_READING_MS = 20 * 60_000;
 const SCHEMA_VERSION = 1;
 const FUTURE_SLACK_MS = 5 * 60_000;
 /** read_at must name its zone: agy-quota writes UTC with "Z". */

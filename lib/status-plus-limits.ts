@@ -409,8 +409,8 @@ export const LIMIT_POLLERS: Record<string, { interval: (ctx: PollerContext) => P
 	"openai-codex": { interval: () => ({ normalMs: 60_000, hotMs: REFRESH_INTERVAL_MS }), poll: pollCodexEntries },
 	"opencode-go": { interval: () => ({ normalMs: 60_000, hotMs: REFRESH_INTERVAL_MS }), poll: pollOpenCodeGoEntries },
 	openrouter: { interval: () => ({ normalMs: 10 * 60_000, hotMs: 5 * 60_000 }), poll: pollOpenRouterCredits },
-	// A local file that a 15-minute timer writes (lib/antigravity-quota.ts): reading it often costs nothing.
-	[ANTIGRAVITY_PROVIDER]: { interval: () => ({ normalMs: 5 * 60_000, hotMs: 2 * 60_000 }), poll: () => pollAntigravityEntries() },
+	// A local file that a 5-minute timer writes (lib/antigravity-quota.ts): reading it each minute costs nothing.
+	[ANTIGRAVITY_PROVIDER]: { interval: () => ({ normalMs: 60_000, hotMs: 60_000 }), poll: () => pollAntigravityEntries() },
 };
 
 /**

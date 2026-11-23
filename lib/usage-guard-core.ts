@@ -11,6 +11,7 @@ import { familyMembers, providerFamily } from "./provider-family.ts";
 import { limitKey, planBilled, storeKey } from "./plan-billing.ts";
 import { paceText, usagePace, type UsagePace } from "./usage-pace.ts";
 import { dollarsSummary, entryDollars, type DollarInputs, type DollarsSummary, type EntryDollars } from "./usage-dollars/core.ts";
+import { ANTIGRAVITY_PROVIDER } from "./antigravity-quota.ts";
 export { localTime } from "./usage-time.ts";
 
 export interface GuardConfig {
@@ -166,6 +167,11 @@ function thresholdLapsed(
 export function warningApplies(details: unknown, model: ActiveModel, now?: number, snapshot?: LimitSnapshot, budget?: SessionBudget | null): boolean {
 	if (!details || typeof details !== "object") return true;
 	const record = details as Record<string, unknown>;
+	// An Antigravity window binds agy jobs whatever the active model is, so only its reset ends the notice.
+	if (record.reason === ANTIGRAVITY_REASON && typeof record.key === "string") {
+		const reset = keyResetMs(record.key);
+		return now === undefined || reset === undefined || now < reset;
+	}
 	if (typeof record.key !== "string" || !["band", "budget", "exhausted"].includes(String(record.reason))) return true;
 	const resetMs = keyResetMs(record.key);
 	if (now !== undefined && resetMs !== undefined && now >= resetMs) return false;
@@ -222,16 +228,21 @@ export function alreadyFired(
 	threshold: number,
 	reason: WarningReason,
 ): boolean {
-	const prefix = `${cyclePrefix(provider, entry, threshold, reason)}|`;
+	return firedInCycle(fired, cyclePrefix(provider, entry, threshold, reason), entry.resetMs);
+}
+
+/** True when a fired key has this prefix and a reset within tolerance of `resetMs`. */
+function firedInCycle(fired: ReadonlySet<string>, cycle: string, resetMs: number | undefined): boolean {
+	const prefix = `${cycle}|`;
 	for (const key of fired) {
 		if (!key.startsWith(prefix)) continue;
 		const tail = key.slice(prefix.length);
-		if (tail === "none" || entry.resetMs === undefined) {
-			if (tail === "none" && entry.resetMs === undefined) return true;
+		if (tail === "none" || resetMs === undefined) {
+			if (tail === "none" && resetMs === undefined) return true;
 			continue;
 		}
 		const firedReset = Number(tail);
-		if (Number.isFinite(firedReset) && Math.abs(firedReset - entry.resetMs) <= CYCLE_TOLERANCE_MS) return true;
+		if (Number.isFinite(firedReset) && Math.abs(firedReset - resetMs) <= CYCLE_TOLERANCE_MS) return true;
 	}
 	return false;
 }
@@ -475,6 +486,96 @@ export function warningMessage(warning: Warning, config: GuardConfig, now: numbe
 	return `Usage warning: ${cause}${reset}${pace}${codexNote} ${guidance(warning, timing, config)}${scopeNote(warning)}`;
 }
 
+/**
+ * Antigravity windows bind agy jobs, which agents start outside Pi, and never
+ * a Pi model. A window at or over this percent warns once per reset cycle, in
+ * a session that ran agy (usage-guard.ts): two short agy starts emptied a
+ * five-hour window and nobody saw it.
+ */
+export const ANTIGRAVITY_WARN_PCT = 95;
+/** The `reason` of an Antigravity notice's details. */
+export const ANTIGRAVITY_REASON = "antigravity";
+
+export interface AntigravityWarning {
+	key: string;
+	entry: LimitEntry;
+	message: string;
+	details: { key: string; provider: string; reason: typeof ANTIGRAVITY_REASON; window: string; pct: number; sampledMs?: number };
+}
+
+const AGY_SCOPE = "This window does not limit your own model.";
+
+/** Windows of the Antigravity reading at or over ANTIGRAVITY_WARN_PCT not yet warned on this cycle. Stale readings and passed resets never warn. */
+export function antigravityWarnings(
+	snapshots: Iterable<[string, LimitSnapshot]>,
+	config: GuardConfig,
+	fired: ReadonlySet<string>,
+	now: number,
+	timeZone?: string,
+): AntigravityWarning[] {
+	if (!config.enabled) return [];
+	const snapshot = [...snapshots].find(([provider]) => provider === ANTIGRAVITY_PROVIDER)?.[1];
+	const warnings: AntigravityWarning[] = [];
+	for (const entry of snapshot?.entries ?? []) {
+		if (entry.approximate || entry.usedPct === undefined || entry.resetMs === undefined || entry.resetMs <= now) continue;
+		if (!entry.exhausted && entry.usedPct < ANTIGRAVITY_WARN_PCT) continue;
+		const cycle = [ANTIGRAVITY_PROVIDER, entry.key ?? entry.label, `a${ANTIGRAVITY_WARN_PCT}`].join("|");
+		if (firedInCycle(fired, cycle, entry.resetMs)) continue;
+		const key = `${cycle}|${entry.resetMs}`;
+		const pct = Math.round(entry.usedPct);
+		const timing = resetTiming(entry, config, now, timeZone);
+		const reset = timing ? `Resets ${timing.resetsAtLocal} (in ${formatDuration(timing.resetsInSeconds * 1000, false)}).` : "Its reset time is unknown.";
+		const state = entry.exhausted ? `is exhausted (${pct}% used). ${reset} An agy job on its models fails until then: use another model group or wait.`
+			: `is at ${pct}%. ${reset} An agy job on its models can stop at the limit: keep agy work on them small, or use another model group.`;
+		warnings.push({
+			key, entry,
+			message: `Usage notice: Antigravity ${entry.label} (agy jobs on its models) ${state} ${AGY_SCOPE}`,
+			details: {
+				key, provider: ANTIGRAVITY_PROVIDER, reason: ANTIGRAVITY_REASON, window: entry.key ?? entry.label, pct,
+				...(entry.sampledMs !== undefined ? { sampledMs: entry.sampledMs } : {}),
+			},
+		});
+	}
+	return warnings;
+}
+
+export interface AntigravityWindow {
+	window: string;
+	usedPct?: number;
+	status: "ok" | "exhausted" | "reset";
+	resetsAt?: string;
+	readingAgeSeconds?: number;
+	/** The reading is older than agy-quota's stale limit: the timer may have stopped. */
+	approximate?: true;
+}
+
+export interface AntigravityBlock {
+	note: string;
+	windows: AntigravityWindow[];
+	exhausted?: string[];
+}
+
+export const ANTIGRAVITY_BLOCK_NOTE = "Antigravity windows from agy-quota. They do not govern the active model or any Pi model: they limit only agy jobs, " +
+	"per model group (gemini, claude-gpt, argon). Before an agy job, check its group: an exhausted window refuses that group's models until resetsAt. " +
+	"Call usage with all: true for their pace and dollar sizes.";
+
+function antigravityBlock(snapshot: LimitSnapshot, now: number): AntigravityBlock {
+	const windows = snapshot.entries.filter((entry) => entryKind(entry) === "window").map((entry): AntigravityWindow => {
+		const passed = entry.resetMs !== undefined && entry.resetMs <= now;
+		const sampled = entry.sampledMs ?? snapshot.atMs;
+		return {
+			window: entry.label,
+			...(entry.usedPct !== undefined ? { usedPct: Math.round(entry.usedPct * 10) / 10 } : {}),
+			status: passed ? "reset" : entry.exhausted ? "exhausted" : "ok",
+			...(entry.resetMs !== undefined && Number.isFinite(new Date(entry.resetMs).getTime()) ? { resetsAt: new Date(entry.resetMs).toISOString() } : {}),
+			readingAgeSeconds: Math.max(0, Math.round((now - sampled) / 1000)),
+			...(entry.approximate ? { approximate: true as const } : {}),
+		};
+	});
+	const exhausted = windows.filter((window) => window.status === "exhausted").map((window) => window.window);
+	return { note: ANTIGRAVITY_BLOCK_NOTE, windows, ...(exhausted.length ? { exhausted } : {}) };
+}
+
 /** A reading this much older than its snapshot was kept from an earlier poll. */
 const KEPT_READING_MS = 60_000;
 const APPROXIMATE_SOURCE = "from Claude Code's last response";
@@ -528,6 +629,8 @@ export interface UsageReport {
 	/** Paid providers in scope with no limit reading, and why; listed only with includeAll. */
 	limitsUnavailable?: Record<string, string>;
 	notes: string[];
+	/** Antigravity windows in short form, with or without includeAll: they bind agy jobs, never a Pi model. */
+	antigravity?: AntigravityBlock;
 	dollars?: DollarsSummary;
 }
 
@@ -694,7 +797,8 @@ export function usageReport(
 	const limits: UsageReportLimit[] = [];
 	const snapshotAgeSeconds: Record<string, number> = {};
 	let sawActiveProvider = false;
-	for (const [provider, snapshot] of snapshots) {
+	const snapshotList = [...snapshots];
+	for (const [provider, snapshot] of snapshotList) {
 		const active = model.provider !== undefined && provider === limitKey(model.provider);
 		if (active) sawActiveProvider = true;
 		if (!active && !includeAll) continue;
@@ -707,12 +811,19 @@ export function usageReport(
 	}
 	const listed = includeAll ? [...unmeteredModels] : [];
 	const missing = includeAll ? { ...unavailable } : {};
-	const notes = reportNotes(limits, model, budget, sawActiveProvider, listed, missing);
+	const agySnapshot = [...snapshotList].find(([provider]) => provider === ANTIGRAVITY_PROVIDER)?.[1];
+	const antigravity = agySnapshot ? antigravityBlock(agySnapshot, now) : undefined;
+	const notes = [
+		...reportNotes(limits, model, budget, sawActiveProvider, listed, missing),
+		...antigravity?.windows.filter((window) => window.status === "exhausted").map((window) =>
+			`antigravity ${window.window} is exhausted until ${window.resetsAt ?? "an unknown reset"}: agy jobs on its models fail until then. It does not limit the active model.`) ?? [],
+	];
 	// Notes go before the figures: a model reads the JSON in order and must know which limits are its own first.
 	const report: UsageReport = {
 		asOf: new Date(now).toISOString(),
 		model,
 		notes,
+		...(antigravity ? { antigravity } : {}),
 		...(listed.length ? { unmeteredModels: listed } : {}),
 		...(Object.keys(missing).length ? { limitsUnavailable: missing } : {}),
 		warnings: config.enabled ? "on" : "off",

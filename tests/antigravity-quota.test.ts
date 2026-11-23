@@ -118,7 +118,7 @@ test("calibrated windows get implied dollars by group; uncalibrated ones get a s
 	assert.equal(entryDollars("antigravity", stale[0]!, inputs), undefined);
 });
 
-test("the usage report lists Antigravity only with all, never as applying, with pace and thresholds", () => {
+test("the usage report lists Antigravity in full only with all, never as applying, with pace and thresholds", () => {
 	const entries = antigravityEntries(FULL, NOW)!;
 	const snapshots: Array<[string, { entries: typeof entries; atMs: number; source: "poll" }]> = [["antigravity", { entries, atMs: NOW, source: "poll" }]];
 	const model = { provider: "anthropic", id: "claude-opus-5-5" };
@@ -133,7 +133,9 @@ test("the usage report lists Antigravity only with all, never as applying, with 
 	assert.ok(weekly.pace);
 	assert.ok(weekly.reset);
 	const summary = dollarsSummary(report.limits, inputs);
-	assert.deepEqual(summary.providers.antigravity?.remainingUsdByModel, { gemini: 15 });
+	// The exhausted 7d-argon leaves its group nothing.
+	assert.deepEqual(summary.providers.antigravity?.remainingUsdByModel, { gemini: 15, argon: 0 });
+	assert.deepEqual(summary.providers.antigravity?.exhausted, ["7d-argon"]);
 	assert.equal(summary.providers.antigravity?.remainingUsd, undefined);
 	assert.ok(summary.notes.some((note) => note.startsWith("antigravity: remainingUsdByModel keys are agy model groups")));
 	assert.ok(!dollarsSummary([], inputs).notes.some((note) => note.startsWith("antigravity:")));
@@ -151,10 +153,13 @@ test("a window with no calibration is listed as unsized, so its group figure doe
 	const five = report.limits.find((limit) => limit.window === "5h-gemini")!;
 	assert.match((five.dollars as { note?: string }).note ?? "", /95% used/);
 	const summary = dollarsSummary(report.limits, inputs);
-	assert.deepEqual(summary.providers.antigravity, { remainingUsdByModel: { gemini: 90 }, unsizedWindows: ["5h-gemini"] });
+	assert.deepEqual(summary.providers.antigravity, {
+		remainingUsdByModel: { gemini: 90 }, unsizedWindows: ["5h-gemini"],
+		windows: { "7d-gemini": { usedPct: 10, status: "ok" }, "5h-gemini": { usedPct: 95, status: "ok" } },
+	});
 });
 
-test("a kept reading with no stale mark still loses its dollars after 45 minutes", () => {
+test("a kept reading with no stale mark still loses its dollars after 20 minutes", () => {
 	const entry = antigravityEntries(latest([bucket({ remaining_fraction: 0.5 })]), NOW)![0]!;
 	assert.ok(entryDollars("antigravity", entry, { now: NOW, timeZone: "UTC" }));
 	assert.equal(entryDollars("antigravity", entry, { now: Date.parse(READ_AT) + STALE_READING_MS + 1, timeZone: "UTC" }), undefined);

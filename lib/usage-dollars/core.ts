@@ -506,8 +506,12 @@ export interface ProviderDollars {
 	bindingWindow?: string;
 	/** Windows too early in their cycle to size: remainingUsd does not cover them. */
 	unsizedWindows?: string[];
-	/** OpenCode Go: the tightest window per model. */
+	/** OpenCode Go: the tightest window per model. Antigravity: per model group, 0 for a group with an exhausted window. */
 	remainingUsdByModel?: Record<string, number>;
+	/** Antigravity: every window, sized or not, by label. */
+	windows?: Record<string, { usedPct?: number; status?: string }>;
+	/** Antigravity: the windows that refuse their group's models now. */
+	exhausted?: string[];
 }
 
 export interface DollarsSummary {
@@ -523,6 +527,8 @@ export interface SummaryLimit {
 	provider: string;
 	window: string;
 	applies: boolean;
+	usedPct?: number;
+	status?: string;
 	dollars?: EntryDollars;
 }
 
@@ -533,7 +539,24 @@ const BASE_NOTES = [
 ];
 
 /** Antigravity sizes are per model group (antigravityDollars), so the summary has no provider-wide remainingUsd. */
-export const ANTIGRAVITY_SUMMARY_NOTE = "antigravity: remainingUsdByModel keys are agy model groups (gemini, claude-gpt, argon), not model ids, and there is no provider-wide remainingUsd. Size an agy task from its group's figure; a window in unsizedWindows (no calibration yet) can have less headroom than that figure.";
+export const ANTIGRAVITY_SUMMARY_NOTE = "antigravity: remainingUsdByModel keys are agy model groups (gemini, claude-gpt, argon), not model ids, and there is no provider-wide remainingUsd. Size an agy task from its group's figure; a group with a window in exhausted has 0. windows gives every window's usedPct and status; a window in unsizedWindows (no calibration yet) can have less headroom than its group's figure.";
+
+/** Every Antigravity window's percent and status, the exhausted ones, and 0 left for their groups: an empty window refuses its group whatever its size. */
+function antigravityStatus(provider: ProviderDollars, limits: readonly SummaryLimit[]): ProviderDollars {
+	const windows = Object.fromEntries(limits.map((limit) => [limit.window, {
+		...(limit.usedPct !== undefined ? { usedPct: limit.usedPct } : {}),
+		...(limit.status !== undefined ? { status: limit.status } : {}),
+	}]));
+	const exhausted = limits.filter((limit) => limit.status === "exhausted").map((limit) => limit.window);
+	const byModel = { ...provider.remainingUsdByModel };
+	for (const window of exhausted) byModel[window.slice(window.indexOf("-") + 1) || window] = 0;
+	return {
+		...provider,
+		...(Object.keys(byModel).length ? { remainingUsdByModel: byModel } : {}),
+		windows,
+		...(exhausted.length ? { exhausted } : {}),
+	};
+}
 
 function tightest(provider: ProviderDollars, window: string, dollars: WindowDollars): ProviderDollars {
 	if (dollars.perModel) {
@@ -566,6 +589,8 @@ export function dollarsSummary(limits: readonly SummaryLimit[], inputs: DollarIn
 		if (!limit.applies && !dollars.perModel && limits.some((other) => other.provider === limit.provider && other.applies)) continue;
 		providers[limit.provider] = tightest(providers[limit.provider] ?? {}, limit.window, dollars);
 	}
+	const agy = limits.filter((limit) => limit.provider === ANTIGRAVITY_PROVIDER);
+	if (agy.length) providers[ANTIGRAVITY_PROVIDER] = antigravityStatus(providers[ANTIGRAVITY_PROVIDER] ?? {}, agy);
 	const thisMachine = Object.values(inputs.today?.byProvider ?? {}).reduce((total, usd) => total + usd, 0);
 	return {
 		date: localDateKey(inputs.now, inputs.timeZone),

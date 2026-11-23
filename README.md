@@ -1207,15 +1207,27 @@ a top-level `dollars` summary.
     day, a note gives that amount and a meter estimate.
     `meterSpentTodayUsd` and `leftTodayUsd` do not include it.
 - **Antigravity:** Pi has no Antigravity provider, so these windows never
-  apply to the active model and show only with `all: true`. The
-  agy-quota poller (a separate tool, not part of pi-extras: a 15-minute timer that
-  runs `agy -p /quota`) writes `~/.local/state/agy-quota/latest.json`
-  (`AGY_QUOTA_STATE_DIR` or `XDG_STATE_HOME` moves it). Each model group
-  has its own windows: `7d-gemini`, `5h-gemini`, `7d-claude-gpt`,
-  `5h-claude-gpt`, `7d-argon`. A reading older than 45 minutes is
-  approximate. The dollar size comes from agy-quota's calibration tasks (list
-  cost divided by the fraction used), and `perModel` keys are model groups.
-  Without a calibration, a window has no dollars.
+  apply to the active model. The agy-quota poller (a separate tool, not part
+  of pi-extras: a 5-minute timer that runs `agy -p /quota`) writes
+  `~/.local/state/agy-quota/latest.json` (`AGY_QUOTA_STATE_DIR` or
+  `XDG_STATE_HOME` moves it). Each model group has its own windows:
+  `7d-gemini`, `5h-gemini`, `7d-claude-gpt`, `5h-claude-gpt`, `7d-argon`.
+  - Every report has an `antigravity` block when the file exists: each
+    window's `usedPct`, `status`, `resetsAt` and `readingAgeSeconds`, and an
+    `exhausted` list. `notes` names each exhausted window.
+  - With `all: true`, the windows are also full limits (pace, thresholds,
+    dollars), and `dollars.providers.antigravity` gives `windows` (percent
+    and status of every window, sized or not), `exhausted`, and
+    `remainingUsdByModel` by group, 0 for a group with an exhausted window.
+  - A reading older than 20 minutes is approximate and fires no warning. The
+    dollar size comes from agy-quota's calibration tasks (list cost divided
+    by the fraction used). Without a calibration, a window has no dollars.
+  - A session that ran an `agy` command (in `bash` or `shell_job_start`) gets
+    one notice per window and reset when a window reaches 95%, if warnings
+    are on. Other sessions do not: they do not spend Antigravity.
+  - The footer shows an `Agy` line: each group's windows, `full` for an
+    exhausted one, the reset of the tightest window, and the reading age
+    when it is over 10 minutes.
 - **OpenRouter:** the credit balance, the key's spend for the current UTC day,
   the key limit that remains, and the budget that blocks first.
 - **Tool row:** the band adds the dollars left for the active provider. The

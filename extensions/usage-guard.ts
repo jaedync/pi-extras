@@ -19,8 +19,10 @@ import { markRow } from "../lib/tool-row.ts";
 import { parseRateLimit } from "../lib/rate-limit-recovery/core.ts";
 import { routedModel } from "../lib/routed-model.ts";
 import { createDollarsCollector, type DollarsCollector } from "../lib/usage-dollars/collect.ts";
+import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
 import {
 	FRESH_EVIDENCE_MS,
+	antigravityWarnings,
 	entryApplies,
 	hotProviders,
 	isUnmetered,
@@ -55,6 +57,22 @@ interface GuardEntry {
 	/** Keys armed again after a granted reset. */
 	rearmed?: string[];
 	budget?: SessionBudget | null;
+	/** This session ran an agy command: Antigravity warnings apply to it from then on. */
+	agy?: boolean;
+}
+
+/**
+ * A shell command that runs agy (`agy -p ...`, `~/.local/bin/agy ...`), not
+ * agy-quota or a path that only contains the word. Only a session that starts
+ * agy jobs spends Antigravity, so only it gets Antigravity warnings.
+ */
+const AGY_COMMAND = /(?:^|[\s;&|(`'"])(?:[\w.~-]*\/)*agy(?=$|[\s;&|)`'"])/;
+/** Tools whose `command` input runs in a shell. */
+const SHELL_TOOLS = new Set(["bash", "shell_job_start"]);
+
+export function runsAgy(toolName: string, input: unknown): boolean {
+	const command = (input as { command?: unknown } | undefined)?.command;
+	return SHELL_TOOLS.has(toolName) && typeof command === "string" && AGY_COMMAND.test(command);
 }
 
 type DeliverAs = "steer" | "nextTurn";
@@ -208,6 +226,8 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 	/** By limit family: when a stale final warning last asked for a forced poll. */
 	const confirmAskedAt = new Map<string, number>();
 	let budget: SessionBudget | undefined;
+	/** The session ran agy (runsAgy): Antigravity windows at ANTIGRAVITY_WARN_PCT warn it. */
+	let ranAgy = false;
 	let latestCtx: ExtensionContext | undefined;
 	/**
 	 * Set at session_shutdown. Pi stops this instance's ctx right after it, yet
@@ -221,6 +241,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		firedPct = new Map();
 		queued = [];
 		budget = undefined;
+		ranAgy = false;
 		for (const entry of ctx.sessionManager.getEntries()) {
 			if (entry.type !== "custom" || entry.customType !== GUARD_CUSTOM_TYPE) continue;
 			const data = (entry as { data?: GuardEntry }).data;
@@ -233,6 +254,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 				firedPct.delete(key);
 			}
 			if (data && "budget" in data) budget = data.budget ?? undefined;
+			if (data?.agy === true) ranAgy = true;
 		}
 	}
 
@@ -409,6 +431,11 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		return [...unknown].map(([key, provider]) => [key, store.refresh(provider, false)]);
 	}
 
+	/** No Pi model uses Antigravity, so a report asks for its first read itself when agy-quota is set up (a local file read). */
+	function agyFirstRead(): string[] {
+		return antigravityConfigured() ? [ANTIGRAVITY_PROVIDER] : [];
+	}
+
 	/**
 	 * After a quota rejection, poll once and show the block warnings that the
 	 * new reading supports: a proxy samples the window that rejected the
@@ -426,7 +453,22 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		flush(ctx);
 	}
 
-	function evaluate(ctx: ExtensionContext, deliverWarnings = false, only: (warning: Warning) => boolean = () => true): CustomMessage[] {
+	/** Antigravity notices for a session that ran agy; they enter the request and the turn end shows them, like the others. */
+	function antigravityNotices(snapshots: Array<[string, LimitSnapshot]>): CustomMessage[] {
+		if (!ranAgy) return [];
+		return antigravityWarnings(snapshots, config, fired, now()).map((warning) => {
+			const notice: CustomMessage = {
+				role: "custom", customType: GUARD_CUSTOM_TYPE, display: true, timestamp: now(),
+				content: warning.message, details: warning.details,
+			};
+			fired.add(warning.key);
+			firedPct.set(warning.key, warning.details.pct);
+			queued.push({ notice, sampledMs: warning.entry.sampledMs ?? -Infinity });
+			return notice;
+		});
+	}
+
+	function evaluate(ctx: ExtensionContext, deliverWarnings = false, only: (warning: Warning) => boolean = () => true, external = false): CustomMessage[] {
 		try {
 			const snapshots = store.entries();
 			const model = activeModel(ctx);
@@ -434,7 +476,8 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			const hot = hotProviders(snapshots, model, config, budget, now());
 			for (const [provider] of snapshots) store.setHot(provider, hot.has(provider));
 			if (!deliverWarnings) return [];
-			return pendingWarnings(snapshots, model, config, budget, fired, now()).filter((warning) => only(warning) && supported(warning)).map((warning) => {
+			const agy = external ? antigravityNotices(snapshots) : [];
+			return [...agy, ...pendingWarnings(snapshots, model, config, budget, fired, now()).filter((warning) => only(warning) && supported(warning)).map((warning) => {
 				// A block counts as 100% when its reading has no exact percent, so a granted reset can re-arm it.
 				const pct = warning.entry.approximate ? (warning.reason === "exhausted" ? warning.entry.usedPct ?? 100 : undefined) : warning.entry.usedPct;
 				const sampledMs = sampledAt(warning);
@@ -454,7 +497,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 				// records it, if a newer reading has not disproved it by then (flush).
 				queued.push({ notice, sampledMs });
 				return notice;
-			});
+			})];
 		} catch (error) {
 			operationalError(logFile, "usage-guard", `evaluate failed: ${(error as Error)?.message ?? "error"}`);
 			return [];
@@ -476,11 +519,14 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			"business days left and a per-business-day share. The top-level `dollars` gives spend today in the local time zone " +
 			"and the tightest remaining USD per provider. " +
 			"Providers of one plan report as one family, under its id: claude-code as anthropic, openai as openai-codex. " +
+			"When the agy-quota poller is set up, `antigravity` lists the Antigravity windows in short form (usedPct, status, resetsAt, reading age) " +
+			"in every report: they limit only agy jobs, per model group, never the active model; an exhausted one is also named in `notes`. " +
 			"setBudget records a session budget: a warning point (not a stop) that fires once when that window reaches pct.",
 		promptSnippet: "Check subscription usage limits, resets, and the session usage budget",
 		promptGuidelines: [
 			"Use usage before long autonomous work and whenever the user names a usage point (for example: tell me at 60% of the weekly limit); pass setBudget so a warning fires at that point. A budget warns; it does not stop work unless the user said to stop there.",
 			"Usage warnings are not a reason to cut work short: finish tasks that fit in the remaining headroom.",
+			"Before an agy job, check usage's antigravity windows for the job's model group (gemini, claude-gpt): an exhausted window refuses that group until resetsAt, so pick another group or wait.",
 			"Before starting subagents, call usage with all: true and size each run's maxCost from dollars.providers.<provider family>.remainingUsd (remainingUsdByModel for OpenCode Go) and, for a monthly meter, leftTodayUsd. maxCost is list price: when the meter's dollars give meterPerListDollar, set maxCost to the meter dollars divided by it. Report the meter figures (meterSpentTodayUsd, leftTodayUsd), not the list* figures, as the spend against a meter budget. Treat implied figures as estimates and leave margin.",
 			"When a window near its limit is waitable (resets within a few hours) and work remains, keep going past it: at a clean checkpoint start a background shell job running `sleep <resumeAfterSeconds>` titled \"Wait for usage reset\", end the turn, and continue the task when it completes. Stop and report only when the reset is too far away to wait for, or at a point where the user said to stop.",
 		],
@@ -514,7 +560,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			// it starts. Not forced: the shared poll gap still holds, and a provider with no poller is skipped.
 			// One budget for both waits: first reads get what the forced polls left.
 			const left = Math.max(0, pollBudgetMs - (Date.now() - started));
-			const slow = [...slowForced, ...await withinBudget(readUnknown([model.provider, ...inScope.filter((entry) => !unmeteredModel(entry, priced)).map((entry) => entry.provider)]), left)];
+			const slow = [...slowForced, ...await withinBudget(readUnknown([model.provider, ...agyFirstRead(), ...inScope.filter((entry) => !unmeteredModel(entry, priced)).map((entry) => entry.provider)]), left)];
 			const collected = await collectDollars(ctx, params.refresh === true, model);
 			const snapshots = store.entries();
 			const full = usageReport(snapshots, model, config, budget, now(), params.all === true, undefined, collected,
@@ -553,7 +599,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			}
 			if (words.length) return ctx.ui.notify(USAGE_HELP, "warning");
 			const model = activeModel(ctx);
-			const slow = await withinBudget(readUnknown([model.provider]));
+			const slow = await withinBudget(readUnknown([model.provider, ...agyFirstRead()]));
 			const collected = await collectDollars(ctx, false, model);
 			const full = usageReport(store.entries(), model, config, budget, now(), false, undefined, collected);
 			const report = slow.length ? { ...full, notes: [...full.notes, slowPollNote(slow, pollBudgetMs)] } : full;
@@ -596,6 +642,13 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		store.recordRejection(family, message.model, now());
 	});
 
+	// Marked at the call, before agy runs: its first reading after the job then warns this session.
+	pi.on("tool_call", async (event) => {
+		if (closed || ranAgy || !runsAgy(event.toolName, event.input)) return;
+		ranAgy = true;
+		pi.appendEntry(GUARD_CUSTOM_TYPE, { agy: true } satisfies GuardEntry);
+	});
+
 	pi.on("turn_end", async (_event, ctx) => {
 		if (closed) return;
 		latestCtx = ctx;
@@ -620,7 +673,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		latestCtx = ctx;
 		await confirmStale(ctx);
 		if (closed) return undefined;
-		const notices = evaluate(ctx, true);
+		const notices = evaluate(ctx, true, undefined, true);
 		const model = activeModel(ctx);
 		return {
 			messages: [...event.messages.filter((message) => message.role !== "custom" ||
