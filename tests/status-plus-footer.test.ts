@@ -494,3 +494,51 @@ test("on a line of its own the counters keep the compaction count in front", () 
 	assert.match(plain, /^↻ 3 12 prompts/);
 	assert.equal(plain.slice(tools.x0, tools.x1), "48 tools");
 });
+
+/** Antigravity windows as lib/antigravity-quota.ts builds them: label `<window>-<group>`. */
+function agyEntries(readAgoMs: number): FooterRow["entries"] {
+	const sampledMs = NOON - readAgoMs;
+	const at = (hours: number) => NOON + hours * 3_600_000;
+	return [
+		{ label: "7d-gemini", key: "gemini-weekly", kind: "window", windowSeconds: 604_800, usedPct: 6.6, resetMs: at(150), sampledMs },
+		{ label: "5h-gemini", key: "gemini-5h", kind: "window", windowSeconds: 18_000, usedPct: 23.4, resetMs: at(4), sampledMs },
+		{ label: "7d-claude-gpt", key: "3p-weekly", kind: "window", windowSeconds: 604_800, usedPct: 56.7, resetMs: at(150), sampledMs },
+		{ label: "5h-claude-gpt", key: "3p-5h", kind: "window", windowSeconds: 18_000, usedPct: 100, exhausted: true, resetMs: at(4) + 60_000, sampledMs },
+	];
+}
+const AGY: FooterRow = { id: "antigravity", cost: 0, airtimeMs: 0, tokens: { input: 0, output: 0 }, entries: agyEntries(60_000), external: "via agy" };
+
+test("Antigravity gets one line per configured reading: each group's 5h and 7d, a full mark and the tightest reset", () => {
+	const plain = renderFooter(model({ rows: [...model().rows.slice(0, 1), model().rows[3]!, AGY] }), 200, paint).map(stripAnsi);
+	assert.deepEqual(plain.slice(2).map((line) => line.split(/\s+/)[0]), ["Ant", "Go", "Agy"], plain.join("\n"));
+	const agy = plain[4]!;
+	// The tightest window is the full 5h-claude-gpt: its reset (4:01pm Central) is the one shown.
+	assert.match(agy, /^Agy\s+via agy\s+│ gemini 5h 23% 7d 7% · claude-gpt 5h full \(4:01pm\) 7d 57%$/, plain.join("\n"));
+	// Its limit cell lines up with the Pi rows' limit cells.
+	assert.equal(agy.indexOf("│"), plain[2]!.lastIndexOf("│", plain[2]!.indexOf("5h 47%")), plain.join("\n"));
+	for (const line of plain) assert.ok(visibleWidth(line) <= 200);
+});
+
+test("the Antigravity line shows the reading age past 10 minutes, and no line without windows", () => {
+	const old = renderFooter(model({ rows: [{ ...AGY, entries: agyEntries(22 * 60_000) }] }), 200, paint).map(stripAnsi);
+	assert.match(old[2]!, /claude-gpt 5h full \(4:01pm\) 7d 57% · read 22m ago$/, old.join("\n"));
+	const fresh = renderFooter(model({ rows: [{ ...AGY, entries: agyEntries(9 * 60_000) }] }), 200, paint).map(stripAnsi);
+	assert.ok(!fresh[2]!.includes("read"), fresh.join("\n"));
+	assert.equal(renderFooter(model({ rows: [{ ...AGY, entries: [] }] }), 200, paint).length, 2);
+	// The full mark is painted as an error; a quiet group stays dim.
+	const toned = { fg: (tone: string, text: string) => `<${tone}>${text}` };
+	const line = renderFooter(model({ rows: [AGY] }), 200, toned)[2]!;
+	assert.ok(line.includes("<error>5h full"), line);
+	assert.ok(line.includes("<dim>5h 23%"), line);
+});
+
+test("a narrow terminal keeps the Antigravity line within its width", () => {
+	for (const width of [120, 80, 60, 40]) {
+		const lines = renderFooter(model({ rows: [...model().rows, AGY] }), width, paint);
+		for (const line of lines) assert.ok(visibleWidth(line) <= width, `${width}: ${stripAnsi(line)}`);
+		const agy = lines.map(stripAnsi).find((line) => line.startsWith("Agy"));
+		assert.ok(agy, String(width));
+		// Too narrow to line up: the note and padding go first, so the full window stays on screen.
+		if (width === 80 || width === 60) assert.match(agy, /^Agy  gemini 5h 23% 7d 7% · claude-gpt 5h full/, agy);
+	}
+});

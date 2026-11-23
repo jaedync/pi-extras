@@ -59,6 +59,8 @@ const CREDENTIAL_WAIT_MS = 1_000;
 /** Follow-up walks in a row: enough for 320 MB of children; a cache too small for them could otherwise keep going. */
 const MAX_CATCH_UPS = 4;
 const GO_BILLING_NOTE = "billing Zen";
+/** The Antigravity row: its windows bind agy jobs, never a Pi model. */
+const AGY_NOTE = "via agy";
 const FOOTER_FAILED = "status-plus: footer failed, see status-plus.log";
 /** Distinct readings remembered for the disagreement log; past this the memory starts again. */
 const LOGGED_READINGS_MAX = 200;
@@ -236,7 +238,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const selectedFamily = selected === undefined ? undefined : limitKey(selected);
 		// The transcript knows only providers that did work; the selected one shows its limits before its first request.
 		if (selected && selectedFamily && !families.has(selectedFamily)) add(selected, EMPTY_PROVIDER);
-		return [...families].map(([id, { members, cost, airtimeMs, inputTokens, outputTokens }]) => ({
+		return [...[...families].map(([id, { members, cost, airtimeMs, inputTokens, outputTokens }]) => ({
 			id,
 			cost,
 			airtimeMs,
@@ -246,7 +248,14 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			...(id === "opencode" ? { note: ZEN_NOTE } : {}),
 			...(members.every((member) => free.has(member)) ? { free: true } : {}),
 			...(id === selectedFamily ? { selected: true } : {}),
-		}));
+		})), ...antigravityRow()];
+	}
+
+	/** agy jobs spend Antigravity outside Pi, so its row comes from agy-quota's reading alone (lib/antigravity-quota.ts). */
+	function antigravityRow(): FooterRow[] {
+		const entries = providerLimits.get(ANTIGRAVITY_PROVIDER)?.entries ?? [];
+		if (!entries.length) return [];
+		return [{ id: ANTIGRAVITY_PROVIDER, cost: 0, airtimeMs: 0, tokens: { input: 0, output: 0 }, entries, external: AGY_NOTE }];
 	}
 
 	/**

@@ -18,7 +18,7 @@
  */
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { overlayVisible, padEndVisible, padStartVisible, truncateStart, truncateVisible, visibleWidth } from "./ansi.ts";
-import { formatDuration, formatMoney, hhmm, shownLimits, type LimitEntry } from "./status-plus-logic.ts";
+import { formatDuration, formatMoney, hhmm, orderLimits, shownLimits, type LimitEntry } from "./status-plus-logic.ts";
 import { spendText } from "./status-plus-spend.ts";
 import { meshText, type ExtensionStatus, type MeshState } from "./status-plus-mesh.ts";
 import {
@@ -36,6 +36,7 @@ import {
 	resetLabel,
 	rgb,
 	thinkingTone,
+	toneForPct,
 	type CacheState,
 	type Painter,
 } from "./status-plus-render.ts";
@@ -55,6 +56,12 @@ export interface FooterRow {
 	free?: boolean;
 	/** The selected model's provider: its limits show before its first request. */
 	selected?: boolean;
+	/**
+	 * Usage outside Pi (Antigravity, which agy jobs use): this note stands in for
+	 * the spend and token cells, the row shows while it has windows, and its
+	 * windows are grouped by the suffix of their label (`5h-gemini`).
+	 */
+	external?: string;
 }
 
 export interface FooterModel {
@@ -292,8 +299,48 @@ function gridLines(model: FooterModel, paint: Painter, width: number, compact: b
 	return { lines, meshOverflow, tools: { y: 1, x0: end - visibleWidth(toolsText(model)), x1: end } };
 }
 
+/** An external reading older than this shows its age: the poller may have stopped, or work moved it since. */
+const EXTERNAL_AGE_MS = 10 * 60_000;
+
+/** The window that limits first: a full one, else the most used. */
+function tightestWindow(entries: readonly LimitEntry[]): LimitEntry | undefined {
+	return [...entries].sort((a, b) => Number(Boolean(b.exhausted)) - Number(Boolean(a.exhausted)) || (b.usedPct ?? 0) - (a.usedPct ?? 0))[0];
+}
+
+/**
+ * "gemini 5h 23% 7d 7% · claude-gpt 5h full (4pm) 7d 57%": windows by group, in
+ * the order the groups first appear, shortest window first. The tightest window
+ * carries its reset, so the row needs no reset column; the reading age follows
+ * once it is over 10 minutes.
+ */
+function groupedLimits(paint: Painter, entries: readonly LimitEntry[], now: number): string {
+	const groups = new Map<string, LimitEntry[]>();
+	for (const entry of entries) {
+		const dash = entry.label.indexOf("-");
+		const group = dash > 0 ? entry.label.slice(dash + 1) : "";
+		groups.set(group, [...groups.get(group) ?? [], entry]);
+	}
+	const tight = tightestWindow(entries.filter((entry) => entry.usedPct !== undefined && entry.resetMs !== undefined && entry.resetMs > now));
+	const parts = [...groups].map(([group, windows]) => {
+		const shown = orderLimits(windows).filter((entry) => entry.usedPct !== undefined).map((entry) => {
+			const dash = entry.label.indexOf("-");
+			const span = dash > 0 ? entry.label.slice(0, dash) : entry.label;
+			const figure = entry.exhausted ? "full" : `${entry.approximate ? "~" : ""}${Math.round(entry.usedPct as number)}%`;
+			const text = paint.fg(entry.exhausted ? "error" : toneForPct(entry.usedPct as number), `${span} ${figure}`);
+			return entry === tight ? `${text} ${paint.fg("dim", `(${resetLabel(entry.resetMs as number, now, entry.resetApprox)})`)}` : text;
+		});
+		return shown.length ? `${group ? paint.fg("dim", `${group} `) : ""}${shown.join(" ")}` : "";
+	}).filter(Boolean);
+	const sampled = Math.min(...entries.map((entry) => entry.sampledMs ?? Infinity));
+	if (Number.isFinite(sampled) && now - sampled > EXTERNAL_AGE_MS) parts.push(paint.fg("dim", `read ${formatDuration(now - sampled, false)} ago`));
+	// The dot separates groups, so compact layouts keep it: without it "7d 7% claude-gpt" reads as one window.
+	return parts.join(paint.fg("dim", fieldSeparator(false)));
+}
+
 interface RowCells {
 	tag: string;
+	/** Set for an external row: its note, in place of the cost, airtime and token cells. */
+	external?: string;
 	cost: string;
 	airtime: string;
 	tokens: string;
@@ -301,7 +348,22 @@ interface RowCells {
 	resets: string;
 }
 
+function externalCells(row: FooterRow, paint: Painter, now: number): RowCells {
+	return {
+		tag: truncateVisible(providerTag(paint, row.id), TAG_MAX, ELLIPSIS),
+		external: paint.fg("dim", row.external ?? ""),
+		cost: "", airtime: "", tokens: "", resets: "",
+		limits: groupedLimits(paint, row.entries, now),
+	};
+}
+
+/** An external row too wide to line up: tag and limits only, so its full windows stay on screen. */
+function externalShort(row: FooterRow, paint: Painter, now: number): string {
+	return `${truncateVisible(providerTag(paint, row.id), TAG_MAX, ELLIPSIS)}  ${groupedLimits(paint, row.entries, now)}`;
+}
+
 function rowCells(row: FooterRow, paint: Painter, now: number, variant: RowVariant, compact: boolean): RowCells {
+	if (row.external !== undefined) return externalCells(row, paint, now);
 	const inline = !rowKeeps(variant, "resets");
 	const entries = shownLimits(row.entries);
 	const limitParts = entries.map((entry) => limitText(paint, entry, now, inline)).filter(Boolean);
@@ -334,15 +396,24 @@ function rowLines(rows: FooterRow[], paint: Painter, now: number, variant: RowVa
 	const costWidth = width((cell) => cell.cost);
 	const airWidth = width((cell) => cell.airtime);
 	const tokensWidth = width((cell) => cell.tokens);
-	const limitsWidth = width((cell) => cell.limits);
+	// An external row's long grouped limits must not push the Pi rows' resets across: it sets no width.
+	const limitsWidth = Math.max(0, ...cells.filter((cell) => cell.external === undefined).map((cell) => visibleWidth(cell.limits)));
 	const anyResets = cells.some((cell) => visibleWidth(cell.resets) > 0);
 	const fieldSep = paint.fg("dim", fieldSeparator(compact));
+	// An external row's note fills the spend and token cells, so its limits line up with the Pi rows' limits.
+	const lead = (cell: RowCells): string => {
+		if (cell.external !== undefined) return cell.external;
+		let text = padStartVisible(cell.cost, costWidth);
+		if (rowKeeps(variant, "airtime")) text += `${fieldSep}${padStartVisible(cell.airtime, airWidth)}`;
+		if (rowKeeps(variant, "tokens")) text += `${joiner(paint)}${padEndVisible(cell.tokens, tokensWidth)}`;
+		return text;
+	};
+	const leadWidth = Math.max(0, ...cells.map((cell) => visibleWidth(lead(cell))));
 	return cells.map((cell) => {
-		let line = `${padEndVisible(cell.tag, tagWidth)}  ${padStartVisible(cell.cost, costWidth)}`;
-		if (rowKeeps(variant, "airtime")) line += `${fieldSep}${padStartVisible(cell.airtime, airWidth)}`;
-		if (rowKeeps(variant, "tokens")) line += `${joiner(paint)}${padEndVisible(cell.tokens, tokensWidth)}`;
+		let line = `${padEndVisible(cell.tag, tagWidth)}  ${padEndVisible(lead(cell), leadWidth)}`;
 		// A row with no limits and no resets (a local server) ends here, without empty cells.
 		if (!visibleWidth(cell.limits) && !visibleWidth(cell.resets)) return line.trimEnd();
+		if (cell.external !== undefined) return `${line}${joiner(paint)}${cell.limits}`.trimEnd();
 		line += `${joiner(paint)}${padEndVisible(cell.limits, limitsWidth)}`;
 		if (anyResets) line += visibleWidth(cell.resets) ? `${joiner(paint)}${cell.resets}` : paint.fg("dim", " │");
 		return line.trimEnd();
@@ -353,9 +424,15 @@ function fits(lines: string[], width: number): boolean {
 	return lines.every((line) => visibleWidth(line) <= width);
 }
 
-function firstFitting(candidates: string[][], width: number, paint: Painter): string[] {
-	const chosen = candidates.find((lines) => fits(lines, width)) ?? candidates[candidates.length - 1];
-	return chosen.map((line) => truncateVisible(line, width, paint.fg("dim", ELLIPSIS)));
+/**
+ * `loose[i]` holds a short form for a line that must not choose a narrower
+ * variant for all rows (an external row): it is used when the line does not fit.
+ */
+function firstFitting(candidates: string[][], width: number, paint: Painter, loose: ReadonlyArray<string | undefined> = []): string[] {
+	const chosen = candidates.find((lines) => fits(lines.filter((_line, index) => loose[index] === undefined), width)) ?? candidates[candidates.length - 1];
+	return chosen
+		.map((line, index) => (visibleWidth(line) > width ? loose[index] ?? line : line))
+		.map((line) => truncateVisible(line, width, paint.fg("dim", ELLIPSIS)));
 }
 
 export function renderFooter(model: FooterModel, width: number, paint: Painter): string[] {
@@ -367,6 +444,7 @@ export function renderFooter(model: FooterModel, width: number, paint: Painter):
  * The selected paid provider shows as soon as it has limits, so a switch to it shows its headroom before the first request.
  */
 function shown(row: FooterRow): boolean {
+	if (row.external !== undefined) return row.entries.some((entry) => entry.usedPct !== undefined);
 	if (row.cost > 0) return true;
 	if (row.selected && !row.free && row.entries.length > 0) return true;
 	return Boolean(row.free) && (row.tokens.input > 0 || row.tokens.output > 0);
@@ -376,7 +454,8 @@ function shown(row: FooterRow): boolean {
 export function footerLayout(model: FooterModel, width: number, paint: Painter): { lines: string[]; tools: Span; statusRows: StatusRow[] } {
 	const rows = model.rows
 		.filter(shown)
-		.sort((left, right) => Number(Boolean(left.free)) - Number(Boolean(right.free)) || compareProviderIds(left.id, right.id));
+		.sort((left, right) => Number(left.external !== undefined) - Number(right.external !== undefined)
+			|| Number(Boolean(left.free)) - Number(Boolean(right.free)) || compareProviderIds(left.id, right.id));
 	// Decoration is negotiated from the resting grid, never from the temporary overpaint.
 	const settledModel = model.spend ? { ...model, spend: { ...model.spend, delta: undefined } } : model;
 	const decorated = [...gridLines(settledModel, paint, Infinity, false).lines, ...rowLines(rows, paint, model.nowMs, "full", false)];
@@ -386,7 +465,7 @@ export function footerLayout(model: FooterModel, width: number, paint: Painter):
 	const rowBlock = rows.length
 		? firstFitting(
 			ROW_VARIANTS.map((variant) => rowLines(rows, paint, model.nowMs, variant, compact)),
-			width, paint,
+			width, paint, rows.map((row) => (row.external === undefined ? undefined : externalShort(row, paint, model.nowMs))),
 		)
 		: [];
 	const meshLine = meshOverflow ? [truncateVisible(meshText(paint, model.mesh, compact), width, paint.fg("dim", ELLIPSIS))] : [];
