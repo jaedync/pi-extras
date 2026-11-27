@@ -705,7 +705,7 @@ function reportLimitFigures(
 export const NO_ENDPOINT_REASON = "It has no usage endpoint to poll. Limits show only if its responses carry rate-limit headers.";
 export const NO_READING_REASON = "No reading yet: the poll is pending, failed, or waits for its gap. Call again later with refresh: true.";
 /** A family whose plan limits come only from reply headers (status-plus-limits.ts HEADER_FAMILIES). */
-export const HEADER_READING_REASON = "Its plan limits come only from the rate-limit headers of its replies, in this or another Pi session on this machine, and no reply has carried them yet. refresh: true does not poll them.";
+export const HEADER_READING_REASON = "Its plan limits come only from the rate-limit headers of its replies, in this or another Pi session on this machine (or from a proxy's quota route), and no reply has carried them yet. refresh: true does not poll them.";
 /** Sign in with ChatGPT reports no usage itself; openai-codex replies carry the same plan's windows (status-plus-limits.ts). */
 export const OPENAI_METER_REASON = "Sign in with ChatGPT reports no usage. Its ChatGPT plan windows show only after an openai-codex reply carried them, in this or another Pi session on this machine, and only for an OAuth openai login, not an API key.";
 

@@ -105,9 +105,7 @@ async function exercise(footer, member) {
 	await settle();
 }
 
-const MERIDIAN = { ...CLAUDE, baseUrl: "http://127.0.0.1:3456" };
-
-for (const [name, model] of [["anthropic (Pi OAuth login)", CLAUDE], ["anthropic through a Meridian proxy", MERIDIAN], ["claude-code", CLAUDE_CODE], ["openai-codex", CODEX]]) {
+for (const [name, model] of [["anthropic (Pi OAuth login)", CLAUDE], ["claude-code", CLAUDE_CODE], ["openai-codex", CODEX]]) {
 	test(`a ${name} session makes no request for limits`, async (t) => {
 		const footer = app({ model, branch: [reply("r1", model.provider)] });
 		t.after(() => footer.emit("session_shutdown"));
@@ -240,7 +238,7 @@ test("no source file names a removed usage endpoint or reads Claude Code's crede
 	};
 	walk(join(root, "lib"));
 	walk(join(root, "extensions"));
-	const banned = [/api\/oauth\/usage/, /backend-api\/wham/, /usage\/quota/, /\.credentials\.json/, /claudeAiOauth/];
+	const banned = [/api\/oauth\/usage/, /backend-api\/wham/, /\.credentials\.json/, /claudeAiOauth/];
 	const found = files.flatMap((file) => banned.filter((pattern) => pattern.test(readFileSync(file, "utf8"))).map((pattern) => `${file.slice(root.length)}: ${pattern}`));
 	assert.deepEqual(found, []);
 	assert.equal(existsSync(join(root, "lib", "claude-code-login.ts")), false);

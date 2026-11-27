@@ -152,11 +152,6 @@ function slowPollNote(providers: readonly string[], budgetMs: number): string {
 	return `The limit poll for ${names} did not answer within ${budgetMs / 1000} s, so this report uses the last reading (none for a provider not read yet). The poll goes on; the next usage call sees its result.`;
 }
 
-/** The plan families among these reading keys whose limits come only from reply headers; an API key's own key is none. */
-function headerOnlyFamilies(keys: readonly string[]): string[] {
-	return [...new Set(keys.filter((key) => providerFamily(key) === key && headerOnly(key)))].sort();
-}
-
 /** refresh: true asks no usage endpoint of these families: their readings come from reply headers alone. */
 function headerRefreshNote(families: readonly string[]): string {
 	return `refresh: true did not poll ${families.join(", ")}: these plan limits come only from the rate-limit headers of the last reply, in this or another Pi session on this machine. snapshotAgeSeconds gives the age of that reading.`;
@@ -543,7 +538,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			"When a window near its limit is waitable (resets within a few hours) and work remains, keep going past it: at a clean checkpoint start a background shell job running `sleep <resumeAfterSeconds>` titled \"Wait for usage reset\", end the turn, and continue the task when it completes. Stop and report only when the reset is too far away to wait for, or at a point where the user said to stop.",
 		],
 		parameters: Type.Object({
-			refresh: Type.Optional(Type.Boolean({ description: "Poll the provider now instead of reading the cached snapshot. Anthropic and Codex plan limits are never polled: they come from the rate-limit headers of the last reply." })),
+			refresh: Type.Optional(Type.Boolean({ description: "Poll the provider now instead of reading the cached snapshot. Anthropic and Codex plan limits are not polled (except through a proxy quota route): they come from the rate-limit headers of the last reply." })),
 			all: Type.Optional(Type.Boolean({ description: "Include other providers and windows that do not govern the active model." })),
 			setBudget: Type.Optional(Type.Object({
 				window: Type.String({ minLength: 1, maxLength: 32, description: "Window label or key, e.g. \"7d\", \"5h\", \"7d-fable\"." }),
@@ -577,12 +572,17 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			const snapshots = store.entries();
 			const full = usageReport(snapshots, model, config, budget, now(), params.all === true, undefined, collected,
 				unmeteredScoped(inScope, priced), unavailableLimits(inScope.map((entry) => ({ provider: entry.provider, ...(unmeteredModel(entry, priced) ? { unmetered: true } : {}) })), snapshots));
-			const fromHeaders = params.refresh ? headerOnlyFamilies(forced.map(([key]) => key)) : [];
+			const fromHeaders = params.refresh ? headerOnlyFamilies(forced.map(([key]) => key), ctx) : [];
 			const notes = [...full.notes, ...(fromHeaders.length ? [headerRefreshNote(fromHeaders)] : []), ...(slow.length ? [slowPollNote(slow, pollBudgetMs)] : [])];
 			const report = notes.length === full.notes.length ? full : { ...full, notes };
 			return { content: [{ type: "text", text: JSON.stringify(report, null, 1) }], details: report };
 		},
 	}), "usage"));
+
+	/** The plan families among these reading keys whose limits come only from reply headers in this session. */
+	function headerOnlyFamilies(keys: readonly string[], ctx: ExtensionContext): string[] {
+		return [...new Set(keys.filter((key) => providerFamily(key) === key && headerOnly(key, ctx)))].sort();
+	}
 
 	pi.registerCommand("usage", {
 		description: "Inject usage limits into context; `budget <window> <pct>|clear`; `warnings on|off`",

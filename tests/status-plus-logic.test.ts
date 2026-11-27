@@ -11,7 +11,7 @@ import {
 	shownLimits,
 	hhmm,
 	parseProxyQuota,
-	isProxyBaseUrl,
+	proxyQuotaUrl,
 	toEpochMs,
 	windowLabel,
 	withPolledBalances,
@@ -80,11 +80,11 @@ test("Proxy quota maps fractional utilization and extra usage", () => {
 	]);
 });
 
-test("a proxy base URL is any http origin but Anthropic's own", () => {
-	assert.equal(isProxyBaseUrl("http://127.0.0.1:3456/v1"), true);
-	assert.equal(isProxyBaseUrl("https://api.anthropic.com"), false);
-	assert.equal(isProxyBaseUrl("file:///tmp/not-http"), false);
-	assert.equal(isProxyBaseUrl(undefined), false);
+test("proxy quota url never rewrites Anthropic's own origin", () => {
+	assert.equal(proxyQuotaUrl("http://127.0.0.1:3456/v1"), "http://127.0.0.1:3456/v1/usage/quota");
+	assert.equal(proxyQuotaUrl("https://api.anthropic.com"), undefined);
+	assert.equal(proxyQuotaUrl("file:///tmp/not-http"), undefined);
+	assert.equal(proxyQuotaUrl(undefined), undefined);
 });
 
 test("catalog cost recovery uses every token bucket", () => {

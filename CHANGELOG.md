@@ -32,13 +32,7 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   `refresh: true` sends no request for these limits and says that they come
   from the last reply. After a Sign in with ChatGPT plan limit, Rate Limit
   Recovery waits only when an `openai-codex` reply of the last minute gave the
-  plan's windows.
-- Usage: Status Plus no longer polls a proxy's quota route (Meridian's
-  `/v1/usage/quota`), which calls Anthropic's usage endpoint for it. Meridian
-  sends no rate-limit headers, so `anthropic` sessions through Meridian and
-  `claude-code` sessions show plan limits only when a direct `anthropic`
-  session on this machine has a reading. The Meridian extra-usage budget is
-  gone from the footer and the `usage` tool.
+  plan's windows. A Meridian proxy's quota route is still polled.
 
 ## 0.47.7 - 2026-11-26
 

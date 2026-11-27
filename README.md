@@ -458,12 +458,10 @@ Claude Code CLI shows Pi no headers) and an `openai` session with Sign in with
 ChatGPT (it sends none) show the plan's last reading. Before any reply has
 carried the headers, the row shows no limits. A reading older than 30 minutes
 shows as approximate (`~`) until its reset, then goes. A reply-header reading
-has no monthly extra-usage budget. A proxy such as Meridian sends no rate-limit
-headers, and Status Plus does not poll its quota route (it calls Anthropic's
-usage endpoint). Thus an `anthropic` session through such a proxy shows the
-plan's limits only from another session's direct `anthropic` replies. OpenCode
-Go and OpenRouter limits come from their documented usage endpoints, with your
-own key.
+has no monthly extra-usage budget. When the `anthropic` provider's base URL is a
+proxy such as Meridian, Status Plus polls the proxy's quota route instead.
+OpenCode Go and OpenRouter limits come from their documented usage endpoints,
+with your own key.
 
 **Provider families.** pi-extras counts provider ids that use one plan as one
 provider: `anthropic`, `claude-code` and `meridian` are the Anthropic family,
@@ -1103,6 +1101,25 @@ a window, because requests stop at the cap.
   from the applicable model clears that flag below 95% used.
   A new structured quota error restores the block. A rejection without newer evidence stays blocked.
   Cleared block warnings remain in history but do not enter later model requests.
+- A proxy such as Meridian can answer the quota poll without its usage-endpoint
+  source. Then it sends only Claude Code's last readings, which can lag or read high.
+  - Such a reading does not replace a usage-endpoint reading that is less than
+    30 minutes old. A window that the answer does not include keeps its last
+    reading until its reset.
+  - A Claude Code reading that is more than 15 minutes old is ignored. A
+    rejection with a future reset still blocks the window. A rejection with
+    no percent blocks the window and shows as an approximate 100%.
+  - A Claude Code reading is approximate. A kept usage-endpoint reading that is
+    more than 30 minutes old is also approximate.
+  - The footer shows `~` before the percent of an approximate reading, for
+    example `7d ~96%`. The `usage` tool marks it with `approximate`.
+  - An approximate reading fires no band or budget warning, has no dollar
+    figures, and does not go into the granted-reset readings.
+  - A Claude Code reading can differ by 20 points or more from the last
+    usage-endpoint reading of its window, more than normal use explains. Then
+    each Pi process that polls writes one line with both readings to
+    `status-plus.log`. The line gives the percentages, reset times, ages and
+    the proxy's status and warning threshold.
 - `/usage` queues the current snapshot for the next turn, or steers it into
   the run while the agent works; `/usage budget 7d 60`
   and `/usage budget clear` manage the session budget; `/usage warnings on|off`
@@ -1179,9 +1196,8 @@ a top-level `dollars` summary.
     example, DeepSeek at 2x in peak hours): the same dollars buy fewer tokens.
   - With `all: true`, the tool polls a scoped model's provider that has no
     snapshot yet. The usage endpoint does not report the plan, so set it.
-- **Monthly meters (Claude Enterprise, extra usage):** Anthropic's reply
-  headers carry no meter, so these figures show only for a meter that another
-  source reports. They give the provider's own
+- **Monthly meters (Claude Enterprise, extra usage):** only a proxy quota
+  route (Meridian's extra usage) reports one; reply headers do not. The provider's own
   spend and limit, the calendar days and business days (Monday to Friday,
   local time zone) until the reset, and `perBusinessDayUsd`. That share
   includes today's spend, so it does not change during the day.
