@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { DEFAULT_GUARD_CONFIG, usageReport, warningMessage, type Warning } from "../lib/usage-guard-core.ts";
 import type { LimitSnapshot } from "../lib/limit-store.ts";
 import { parseProxyQuota, type LimitEntry } from "../lib/status-plus-logic.ts";
-import { codexEntries, openCodeGoEntries, parseAnthropicLimits, parseCodexLimits, pollAnthropicUsage } from "../lib/status-plus-limits.ts";
-import { parseOpenCodeGoUsage, parseCodexUsage } from "../lib/provider-limits.ts";
+import { openCodeGoEntries, parseAnthropicLimits, parseCodexLimits } from "../lib/status-plus-limits.ts";
+import { parseOpenCodeGoUsage } from "../lib/provider-limits.ts";
 
 const NOW = Date.parse("2026-10-02T06:10:00Z");
 const RESET = Date.parse("2026-10-02T09:10:00Z");
@@ -90,9 +90,9 @@ test("known Anthropic and named Go windows carry duration; Codex uses its report
 		rolling: { percent: 20 }, weekly: { percent: 30 }, monthly: { percent: 40 },
 	} })!);
 	assert.deepEqual(go.map((entry) => entry.windowSeconds), [18000, 604800, 2592000]);
-	const codex = codexEntries(parseCodexUsage({ rate_limit: { primary_window: { used_percent: 50, limit_window_seconds: 604800 } } })!);
+	const codex = parseCodexLimits({ "x-codex-primary-used-percent": "50", "x-codex-primary-window-minutes": "10080" });
 	assert.equal(codex[0].windowSeconds, 604800, "primary can be weekly");
-	assert.equal(codexEntries({ provider: "codex", windows: [{ key: "primary", pct: 50 }] })[0].windowSeconds, undefined);
+	assert.equal(parseCodexLimits({ "x-codex-primary-used-percent": "50" })[0].windowSeconds, undefined);
 	assert.equal(parseCodexLimits({ "x-codex-primary-used-percent": "10", "x-codex-primary-window-minutes": "300" })[0].windowSeconds, 18000);
 });
 
@@ -100,7 +100,8 @@ test("the full report gives pace for weekly family, weekly Codex primary, and al
 	const weeklyReset = NOW + 0.5 * 604800_000;
 	const snapshots: Array<[string, LimitSnapshot]> = [
 		["anthropic", { entries: parseProxyQuota({ buckets: [{ type: "seven_day_opus", utilization: 0.6, resetsAt: weeklyReset }] }), atMs: NOW, source: "poll" }],
-		["openai-codex", { entries: codexEntries({ provider: "codex", windows: [{ key: "primary", pct: 60, windowSeconds: 604800, resetsAtMs: weeklyReset }] }), atMs: NOW, source: "poll" }],
+		["openai-codex", { entries: parseCodexLimits({ "x-codex-primary-used-percent": "60", "x-codex-primary-window-minutes": "10080",
+			"x-codex-primary-reset-after-seconds": String((weeklyReset - NOW) / 1000) }, NOW), atMs: NOW, source: "headers" }],
 		["opencode-go", { entries: openCodeGoEntries({ provider: "opencode-go", windows: [
 			{ key: "rolling", pct: 60, windowSeconds: 18000, resetsAtMs: NOW + 9000_000 },
 			{ key: "weekly", pct: 60, windowSeconds: 604800, resetsAtMs: weeklyReset },
@@ -115,18 +116,4 @@ test("the full report gives pace for weekly family, weekly Codex primary, and al
 		assert.equal(entry.pace?.state, "above pace");
 		assert.match(entry.pace?.reaches100AtLocal ?? "", /UTC$/);
 	}
-});
-
-test("Anthropic OAuth windows carry duration without exposing credentials", async () => {
-	const original = globalThis.fetch;
-	globalThis.fetch = async () => new Response(JSON.stringify({
-		five_hour: { utilization: 20, resets_at: new Date(RESET).toISOString() },
-		seven_day_opus: { utilization: 30, resets_at: new Date(RESET).toISOString() },
-	}));
-	try {
-		const entries = await pollAnthropicUsage({ modelRegistry: {
-			getProvider: () => undefined, getApiKeyForProvider: async () => "test-only-token",
-		} });
-		assert.deepEqual(entries?.map((entry) => entry.windowSeconds), [18000, 604800]);
-	} finally { globalThis.fetch = original; }
 });

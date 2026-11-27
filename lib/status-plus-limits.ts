@@ -1,13 +1,16 @@
 /**
  * Provider usage limits for status-plus: response-header parsers with a
- * generic fallback, and throttled pollers for providers whose quotas are not
- * in headers. A fresh poll snapshot outranks header parses so richer data is
- * not clobbered between polls. Adding a provider means adding a table entry.
- * Pollers and parsers are keyed by provider family (lib/provider-family.ts):
- * one poll reads the plan that every member of a family uses.
+ * generic fallback, and throttled pollers for providers that document a usage
+ * endpoint for the user's own key. A fresh poll snapshot outranks header
+ * parses so richer data is not clobbered between polls. Adding a provider
+ * means adding a table entry. Pollers and parsers are keyed by provider
+ * family (lib/provider-family.ts): one reading serves every member of a family.
+ *
+ * Anthropic and Codex limits come only from the rate-limit headers of real
+ * replies (HEADER_FAMILIES): their usage endpoints are undocumented, and
+ * nothing here reads another app's login.
  */
 import {
-	pollCodexUsage,
 	pollOpenCodeGoUsage,
 	refused,
 	type FetchLike,
@@ -26,7 +29,6 @@ import {
 	type LimitEntry,
 } from "./status-plus-logic.ts";
 import { dateMs, resetTimeMs } from "./date-format.ts";
-import { readClaudeCodeLogin, type ClaudeCodeLogin } from "./claude-code-login.ts";
 import { providerFamily } from "./provider-family.ts";
 import { noteAnthropicApiKey, planBilled } from "./plan-billing.ts";
 import { ANTIGRAVITY_PROVIDER, pollAntigravityEntries } from "./antigravity-quota.ts";
@@ -222,35 +224,6 @@ export function parseLimitHeaders(provider: string, headers: Record<string, stri
 	return parsed.length > 0 ? parsed : parseGenericLimits(headers, now);
 }
 
-/**
- * Which window the account-level limit_reached blocks: a full one, or the
- * fullest when none reads 100%. The other windows still have room, and a
- * warning that called them blocked would contradict their percent.
- */
-function codexBlocked(usage: ProviderUsage, pct: number): boolean | undefined {
-	if (usage.limitReached === undefined) return undefined;
-	if (!usage.limitReached) return false;
-	const fullest = Math.max(...usage.windows.map((window) => window.pct));
-	return pct >= 100 || (fullest < 100 && pct === fullest);
-}
-
-/**
- * Codex reports its window length, so the label follows it ("5h", "7d").
- * The percentage saturates at 100 while requests still succeed, so the
- * account-level allowed flag is carried on every window.
- */
-export function codexEntries(usage: ProviderUsage): LimitEntry[] {
-	return usage.windows.map((window) => ({
-		label: window.windowSeconds ? windowLabel(window.windowSeconds / 60) : KEY_LABELS[window.key] ?? window.key,
-		key: codexWindowKey(window.key, window.windowSeconds),
-		...(window.windowSeconds !== undefined ? { windowSeconds: window.windowSeconds } : {}),
-		usedPct: window.pct,
-		resetMs: window.resetsAtMs,
-		...(codexBlocked(usage, window.pct) !== undefined ? { exhausted: codexBlocked(usage, window.pct) } : {}),
-		...(usage.allowed !== undefined ? { allowed: usage.allowed } : {}),
-	}));
-}
-
 /** Go windows are fixed by name; "mo" reads better than "30d" for a calendar quota. */
 export function openCodeGoEntries(usage: ProviderUsage): LimitEntry[] {
 	return usage.windows.map((window) => ({
@@ -263,118 +236,47 @@ export function openCodeGoEntries(usage: ProviderUsage): LimitEntry[] {
 	}));
 }
 
-export const ANTHROPIC_OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-
-/** Anthropic OAuth windows are keyed five_hour, seven_day, seven_day_<family>. */
-const OAUTH_WINDOW_KEY = /^(five_hour|seven_day)(_[a-z0-9_]+)?$/;
-
 function providerBaseUrl(ctx: PollerContext): string | undefined {
-	return ctx.model?.provider === "anthropic" ? ctx.model.baseUrl : ctx.modelRegistry.getProvider("anthropic")?.baseUrl;
+	return ctx.model?.provider === "anthropic" ? ctx.model.baseUrl : ctx.modelRegistry?.getProvider("anthropic")?.baseUrl;
 }
 
-/** The local proxy route is cheap and self-caching; Anthropic's own endpoint is not. */
-export function anthropicPollInterval(ctx: PollerContext): PollInterval {
-	return proxyQuotaUrl(providerBaseUrl(ctx))
-		? { normalMs: 60_000, hotMs: 20_000 }
-		: { normalMs: 5 * 60_000, hotMs: 60_000 };
-}
+/** The local proxy route is cheap and self-caching. */
+export const anthropicPollInterval = (): PollInterval => ({ normalMs: 60_000, hotMs: 20_000 });
 
-/** An Anthropic API key bills per token; the OAuth usage endpoint refuses it. */
+/** Whether the anthropic family's limits come from a proxy's quota route: only when its base URL is a proxy. */
+export const anthropicProxyQuota = (ctx: PollerContext): boolean => proxyQuotaUrl(providerBaseUrl(ctx)) !== undefined;
+
+/** An Anthropic API key bills per token, so it reads no plan windows. */
 const ANTHROPIC_API_KEY = /^sk-ant-api/;
 
 /**
- * Usage of the anthropic family: prefer the anthropic provider's proxy quota
- * route, else Pi's anthropic OAuth login, else Claude Code's own login. The
- * claude-code provider runs the Claude Code CLI, so Pi holds no login for
- * it and sees none of its headers. Claude Code's file is read again at each
- * poll and never refreshed here: a refresh could rotate its refresh token.
+ * Usage of the anthropic family from the anthropic provider's proxy quota
+ * route. Without a proxy there is no poll: the limits come from the headers
+ * of anthropic replies.
  */
-export async function pollAnthropicUsage(
-	ctx: PollerContext,
-	fetchImpl: FetchLike = fetch,
-	claudeCodeLogin: () => Pick<ClaudeCodeLogin, "token"> | undefined = readClaudeCodeLogin,
-): Promise<LimitEntry[] | undefined> {
+export async function pollAnthropicUsage(ctx: PollerContext, fetchImpl: FetchLike = fetch): Promise<LimitEntry[] | undefined> {
 	const quotaUrl = proxyQuotaUrl(providerBaseUrl(ctx));
-	if (quotaUrl) {
-		noteAnthropicApiKey(false);
-		const response = await fetchImpl(quotaUrl, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
-		if (!response.ok) throw refused(response);
-		const entries = parseProxyQuota(await response.json());
-		return entries.length > 0 ? entries : undefined;
-	}
-
-	const token = (await noteAnthropicCredential(ctx)) || claudeCodeLogin()?.token;
-	return token ? pollAnthropicOAuth(token, fetchImpl) : undefined;
+	if (!quotaUrl) return undefined;
+	noteAnthropicApiKey(false);
+	const response = await fetchImpl(quotaUrl, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
+	if (!response.ok) throw refused(response);
+	const entries = parseProxyQuota(await response.json());
+	return entries.length > 0 ? entries : undefined;
 }
 
 /**
  * Note for lib/plan-billing.ts whether Pi's anthropic credential is an API
  * key: it bills per token, so the anthropic provider then reads no plan
- * windows. A proxy quota route is the plan. Returns the OAuth token, if any.
+ * windows. A proxy is the plan. Only the credential's kind is kept; it is
+ * sent nowhere.
  */
-export async function noteAnthropicCredential(ctx: PollerContext): Promise<string | undefined> {
+export async function noteAnthropicCredential(ctx: PollerContext): Promise<void> {
 	if (proxyQuotaUrl(providerBaseUrl(ctx))) {
 		noteAnthropicApiKey(false);
-		return undefined;
+		return;
 	}
 	const piToken = await ctx.modelRegistry.getApiKeyForProvider("anthropic").catch(() => undefined);
-	const apiKey = piToken !== undefined && ANTHROPIC_API_KEY.test(piToken);
-	noteAnthropicApiKey(apiKey);
-	return apiKey ? undefined : piToken;
-}
-
-/** Windows and the optional monthly spend from Anthropic's OAuth usage endpoint. */
-async function pollAnthropicOAuth(token: string, fetchImpl: FetchLike = fetch): Promise<LimitEntry[]> {
-	const response = await fetchImpl(ANTHROPIC_OAUTH_USAGE_URL, {
-		headers: { authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20" },
-		// The token is for api.anthropic.com alone: a redirect fails the poll instead of carrying it elsewhere.
-		redirect: "error",
-		signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
-	});
-	if (!response.ok) throw refused(response);
-	const body = (await response.json()) as Record<string, unknown>;
-	const entries: LimitEntry[] = [];
-	for (const [key, raw] of Object.entries(body)) {
-		if (!OAUTH_WINDOW_KEY.test(key)) continue;
-		const window = raw as { utilization?: unknown; resets_at?: unknown } | null | undefined;
-		if (!window || typeof window.utilization !== "number") continue;
-		const { family } = quotaKeyParts(key);
-		entries.push({
-			label: quotaLabel(key),
-			key,
-			windowSeconds: quotaWindowSeconds(key),
-			...(family ? { modelFamily: family } : {}),
-			usedPct: window.utilization,
-			resetMs: typeof window.resets_at === "string" ? Date.parse(window.resets_at) || undefined : undefined,
-		});
-	}
-
-	const spend = body.spend as {
-		enabled?: unknown;
-		used?: { amount_minor?: unknown; exponent?: unknown };
-		limit?: { amount_minor?: unknown };
-	} | null | undefined;
-	if (spend?.enabled && typeof spend.used?.amount_minor === "number" && typeof spend.limit?.amount_minor === "number") {
-		const scale = 10 ** (typeof spend.used.exponent === "number" ? spend.used.exponent : 2);
-		const used = spend.used.amount_minor / scale;
-		const limit = spend.limit.amount_minor / scale;
-		if (limit > 0) {
-			// Dollars only: a percent would render in alarm colors for a quota
-			// that is expected to be consumed. No reset is reported, so the
-			// next UTC month boundary stands in, marked approximate.
-			const nowDate = new Date();
-			entries.push({
-				label: "",
-				kind: "budget",
-				remainingText: `$${formatMoney(limit - used)}/$${formatMoney(limit)}`,
-				usedUsd: used,
-				limitUsd: limit,
-				resetMs: Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() + 1, 1),
-				resetApprox: true,
-			});
-		}
-	}
-	return entries;
+	noteAnthropicApiKey(piToken !== undefined && ANTHROPIC_API_KEY.test(piToken));
 }
 
 /** OpenRouter has no quota headers; poll the credits endpoint instead. */
@@ -393,20 +295,21 @@ export async function pollOpenRouterCredits(ctx: PollerContext): Promise<LimitEn
 	return [{ label: "", kind: "credits", remainingText: `$${formatMoney(total - used)} credits`, balanceUsd: total - used }];
 }
 
-async function pollCodexEntries(ctx: PollerContext): Promise<LimitEntry[] | undefined> {
-	const usage = await pollCodexUsage(ctx.modelRegistry);
-	return usage ? codexEntries(usage) : undefined;
-}
-
 async function pollOpenCodeGoEntries(ctx: PollerContext): Promise<LimitEntry[] | undefined> {
 	const usage = await pollOpenCodeGoUsage(ctx.modelRegistry);
 	return usage ? openCodeGoEntries(usage) : undefined;
 }
 
+export interface LimitPollerEntry {
+	interval: (ctx: PollerContext) => PollInterval;
+	poll: LimitPoller;
+	/** Absent: the family always polls. False: this session's family reads reply headers instead. */
+	applies?: (ctx: PollerContext) => boolean;
+}
+
 /** Throttled non-header limit sources, one per provider family. */
-export const LIMIT_POLLERS: Record<string, { interval: (ctx: PollerContext) => PollInterval; poll: LimitPoller }> = {
-	anthropic: { interval: anthropicPollInterval, poll: pollAnthropicUsage },
-	"openai-codex": { interval: () => ({ normalMs: 60_000, hotMs: REFRESH_INTERVAL_MS }), poll: pollCodexEntries },
+export const LIMIT_POLLERS: Record<string, LimitPollerEntry> = {
+	anthropic: { interval: anthropicPollInterval, poll: pollAnthropicUsage, applies: anthropicProxyQuota },
 	"opencode-go": { interval: () => ({ normalMs: 60_000, hotMs: REFRESH_INTERVAL_MS }), poll: pollOpenCodeGoEntries },
 	openrouter: { interval: () => ({ normalMs: 10 * 60_000, hotMs: 5 * 60_000 }), poll: pollOpenRouterCredits },
 	// A local file that a 5-minute timer writes (lib/antigravity-quota.ts): reading it each minute costs nothing.
@@ -414,17 +317,31 @@ export const LIMIT_POLLERS: Record<string, { interval: (ctx: PollerContext) => P
 };
 
 /**
- * The family whose poll a session's use of `provider` asks for, or none.
- * Sign in with ChatGPT gives apps no usage endpoint and no rate-limit headers
- * (openai/codex#54219), but its requests count toward the same ChatGPT plan,
- * which an openai-codex login, kept only as a meter, reads. A member that
- * bills per token (an openai or anthropic API key) starts no plan poll
- * (lib/plan-billing.ts). A plan member still does: with an anthropic API key,
- * claude-code's poll reads the plan through Claude Code's login. Callers pass
- * a member, not a family id (lib/plan-billing.ts planMember).
+ * Families whose plan limits come only from the rate-limit headers of real
+ * replies. Their usage endpoints are undocumented, so they are never polled.
+ * Each Pi process shares its last header reading with the others (status-plus),
+ * so a member that sees no headers itself (claude-code runs the Claude Code
+ * CLI; Sign in with ChatGPT sends none, openai/codex#54219) still shows the
+ * plan's last reading, with its age.
+ */
+export const HEADER_FAMILIES: ReadonlySet<string> = new Set(["anthropic", "openai-codex"]);
+
+/** True when this session reads the family's limits from reply headers alone, with no poll. */
+export function headerOnly(family: string, ctx: PollerContext): boolean {
+	if (!HEADER_FAMILIES.has(family)) return false;
+	const poller = LIMIT_POLLERS[family];
+	return !poller || poller.applies?.(ctx) === false;
+}
+
+/**
+ * The family whose limit reading a session's use of `provider` asks for (a
+ * poll, or the shared header reading), or none. A member that bills per token
+ * (an openai or anthropic API key) asks for no plan reading
+ * (lib/plan-billing.ts). Callers pass a member, not a family id
+ * (lib/plan-billing.ts planMember).
  */
 export function limitFamily(provider: string): string | undefined {
 	const family = providerFamily(provider);
-	if (!Object.hasOwn(LIMIT_POLLERS, family)) return undefined;
+	if (!Object.hasOwn(LIMIT_POLLERS, family) && !HEADER_FAMILIES.has(family)) return undefined;
 	return planBilled(provider) ? family : undefined;
 }

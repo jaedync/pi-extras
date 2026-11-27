@@ -278,9 +278,10 @@ that no set and no session uses is removed after 1 hour.
   recorded usage and response-header limits. `PI_OFFLINE` also suppresses polling.
   As in Pi, only `PI_OFFLINE=1`, `true` or `yes` turns offline mode on.
   Pi processes that share an agent directory poll each provider one time
-  between them. They share the result in
+  between them. They share the result, and the newest reply-header reading of
+  the Anthropic and Codex families, in
   `PI_CODING_AGENT_DIR/status-plus-limits/`, so a new session shows the last
-  budget immediately.
+  reading immediately.
 - `PI_EXTRAS_USAGE_GUARD=1` or `0`: turn band warnings on or off for one run.
   See below for the persistent setting.
 - `PI_CODING_AGENT_DIR/pi-extras.json` (default `~/.pi/agent/pi-extras.json`):
@@ -448,23 +449,27 @@ Status Plus reads that provider's limits at once. A poll that another Pi
 process made recently counts, so the switch usually does not ask the provider
 again.
 
+**Where limits come from.** Anthropic and Codex plan limits come only from the
+rate-limit headers of real replies (`anthropic-ratelimit-unified-*` and
+`x-codex-*`). Status Plus does not poll their usage endpoints, which are not
+documented, and reads no other app's login. Each Pi process shares its newest
+header reading with the others, so a new session, a `claude-code` session (the
+Claude Code CLI shows Pi no headers) and an `openai` session with Sign in with
+ChatGPT (it sends none) show the plan's last reading. Before any reply has
+carried the headers, the row shows no limits. A reading older than 30 minutes
+shows as approximate (`~`) until its reset, then goes. A reply-header reading
+has no monthly extra-usage budget. When the `anthropic` provider's base URL is a
+proxy such as Meridian, Status Plus polls the proxy's quota route instead.
+OpenCode Go and OpenRouter limits come from their documented usage endpoints,
+with your own key.
+
 **Provider families.** pi-extras counts provider ids that use one plan as one
 provider: `anthropic`, `claude-code` and `meridian` are the Anthropic family,
 and `openai-codex` and `openai` are the Codex family. Each family has one row,
 which adds up the spend, airtime and tokens of its members, and one limit
-reading, which one poll reads for all Pi processes. The Anthropic poll uses the
-proxy quota route of the `anthropic` provider when it has one, else Pi's
-`anthropic` OAuth login, else the Claude Code login of the `claude-code` provider
-(`~/.claude/.credentials.json`, or the folder in `PI_CLAUDE_CODE_CONFIG_DIR` or
-`CLAUDE_CONFIG_DIR`). Thus a `claude-code` session needs no setup. Status Plus
-does not refresh an expired Claude Code login: Claude Code does that itself.
-On macOS, Claude Code keeps its login in the Keychain, so a `claude-code`
-session there shows limits only when Pi has its own `anthropic` login.
-
-A family shows the limits of one account: the first login in the poll order
-above. If two members use different accounts, for example Pi's `anthropic`
-login and Claude Code's login, the row shows the account of Pi's `anthropic`
-login for both. A per-token API key is not part of the plan: an `anthropic` API
+reading for all Pi processes. A family shows the limits of one account: the
+newest reading wins. If two members use different accounts, the row shows the
+account of the newest reply. A per-token API key is not part of the plan: an `anthropic` API
 key or an `openai` API key gets no plan windows and no plan cooldown, and its
 spend shows on a row of its own ("Ant key" for an `anthropic` API key).
 Status Plus checks Pi's `anthropic` credential at session start; without Status
@@ -982,6 +987,8 @@ for what is kept in memory.
 
 Usage Guard reads the limit snapshots Status Plus polls. It polls limits on
 its own only for a provider that has no snapshot yet, and for `refresh: true`.
+Anthropic and Codex plan limits are never polled: for them `refresh: true` reads
+the last reply-header reading of any Pi process, and the report says so.
 A `usage` call or `/usage` reads the active model's provider first when it has
 no snapshot. `all: true` also reads each provider of a scoped model (with no
 scoped models, of each model that has credentials). These first reads keep the
@@ -1002,12 +1009,12 @@ a window, because requests stop at the cap.
 
 - OpenAI through Sign in with ChatGPT (`/login openai`) gives apps no usage
   endpoint and no rate-limit headers (openai/codex#54219). Its requests count
-  toward the same ChatGPT plan as Codex, so a second login, `/login
-  openai-codex`, works as a meter: Status Plus reads the plan's 5h and 7d
-  windows with it and shows them on the Codex family's row, which the `openai`
-  provider shares. You do not have to use the `openai-codex` models. An
-  `openai` API key is billed per token, so it does not start the plan poll,
-  reads no plan windows and keeps its own cooldown and fallback scope.
+  toward the same ChatGPT plan as Codex, and the replies of `openai-codex`
+  models carry the plan's 5h and 7d windows. Status Plus shows the newest of
+  those readings, from any Pi process, on the Codex family's row, which the
+  `openai` provider shares. Thus an `openai` session shows the plan's windows
+  only after an `openai-codex` reply. An `openai` API key is billed per token,
+  so it reads no plan windows and keeps its own cooldown and fallback scope.
 - `usage` tool: percent used, thresholds, reset time, seconds until reset and
   `resumeAfterSeconds` (reset plus margin) per window, and `waitable` when the
   reset is exact and within `maxWaitSeconds`. `setBudget` records a
@@ -1187,7 +1194,8 @@ a top-level `dollars` summary.
     example, DeepSeek at 2x in peak hours): the same dollars buy fewer tokens.
   - With `all: true`, the tool polls a scoped model's provider that has no
     snapshot yet. The usage endpoint does not report the plan, so set it.
-- **Monthly meters (Claude Enterprise, extra usage):** the provider's own
+- **Monthly meters (Claude Enterprise, extra usage):** only a proxy quota
+  route (Meridian's extra usage) reports one; reply headers do not. The provider's own
   spend and limit, the calendar days and business days (Monday to Friday,
   local time zone) until the reset, and `perBusinessDayUsd`. That share
   includes today's spend, so it does not change during the day.
@@ -1287,9 +1295,11 @@ from one of two sources:
   `limit_window_minutes`, in an HTTP 429 body or a WebSocket `error` event.
   The transport keeps only these fields. That reset time is exact.
 - Sign in with ChatGPT sends only `subscription_sharing_usage_limit_exceeded`
-  or its text. Recovery then forces one poll of the plan's windows (the
-  readings that Status Plus and the `usage` tool show). Only a reading from
-  the last minute counts. A window counts as full when the provider marks it
+  or its text. Recovery then reads the plan's windows (the readings that
+  Status Plus and the `usage` tool show), which come from the headers of
+  `openai-codex` replies. Only a reading from the last minute counts, so with
+  no `openai-codex` reply in that minute in a Pi session on this machine,
+  recovery does not wait and says that the reset time is unknown. A window counts as full when the provider marks it
   blocked. When more than one window is full, the wait ends at the last reset.
 
 With no fresh reading, no full window, or no reset time, the turn stops as

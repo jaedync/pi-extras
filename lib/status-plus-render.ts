@@ -342,7 +342,7 @@ export function limitText(paint: Painter, entry: LimitEntry, now: number, inline
 	let text = entry.label ? `${entry.label} ` : "";
 	if (entry.usedPct !== undefined) {
 		const reset = dateMs(entry.resetMs);
-		// "~": Claude Code's last reading, or an old one kept while the usage endpoint did not answer.
+		// "~": Claude Code's last reading through a proxy, or a reading more than 30 minutes old.
 		text += `${entry.approximate ? "~" : ""}${Math.round(entry.usedPct)}%`;
 		if (entry.remainingText) text += ` (${entry.remainingText})`;
 		else if (inlineCountdown && entry.usedPct >= WARN_PCT && reset !== undefined && reset > now) {

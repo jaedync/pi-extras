@@ -63,9 +63,12 @@ test("the no-data note offers refresh only for a provider that can be polled", (
 	const none = usageReport([], { provider: "groq", id: "llama" }, DEFAULT_GUARD_CONFIG, undefined, NOW);
 	assert.doesNotMatch(none.notes.join(" "), /refresh: true/);
 	assert.match(none.notes.join(" "), /response headers/);
+	const go = usageReport([], { provider: "opencode-go", id: "glm-5.3" }, DEFAULT_GUARD_CONFIG, undefined, NOW);
+	assert.match(go.notes.join(" "), /call again with refresh: true/);
+	// Anthropic and Codex plan limits come only from reply headers: refresh does not poll them.
 	const anthropic = usageReport([], OPUS, DEFAULT_GUARD_CONFIG, undefined, NOW);
-	assert.match(anthropic.notes.join(" "), /refresh: true/);
-	// Sign in with ChatGPT has a poller, but only through a second login: the note says which.
+	assert.match(anthropic.notes.join(" "), /rate-limit headers of its replies.*refresh: true does not poll them/);
+	// Sign in with ChatGPT sends no headers: openai-codex replies carry the same plan's windows.
 	const openai = usageReport([], { provider: "openai", id: "gpt-6.1-sol" }, DEFAULT_GUARD_CONFIG, undefined, NOW);
-	assert.match(openai.notes.join(" "), /\/login openai-codex/);
+	assert.match(openai.notes.join(" "), /after an openai-codex reply carried them/);
 });

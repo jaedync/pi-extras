@@ -2,6 +2,26 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- Usage: Status Plus no longer polls the undocumented usage endpoints of
+  Anthropic (`api.anthropic.com/api/oauth/usage`) and ChatGPT
+  (`chatgpt.com/backend-api/wham/usage`), and no longer reads Claude Code's
+  login file (`~/.claude/.credentials.json`). A provider can flag an account
+  for such calls. Anthropic and Codex plan limits now come only from the
+  rate-limit headers of real replies. Each Pi process shares its newest
+  reading with the others, so a new session, a `claude-code` session and an
+  `openai` session (Sign in with ChatGPT) show the plan's last reading. Before
+  the first reply with these headers, the row shows no limits. A reading older
+  than 30 minutes shows as approximate until its reset. The Claude Enterprise
+  monthly meter from Anthropic's usage endpoint is gone. The `usage` tool's
+  `refresh: true` sends no request for these limits and says that they come
+  from the last reply. After a Sign in with ChatGPT plan limit, Rate Limit
+  Recovery waits only when an `openai-codex` reply of the last minute gave the
+  plan's windows. A Meridian proxy's quota route is still polled.
+
 ## 0.47.7 - 2026-11-26
 
 ### Fixed

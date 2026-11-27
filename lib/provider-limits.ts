@@ -1,11 +1,11 @@
 /**
- * Subscription-limit fetching, parsing and credential lookup for the footer.
- * Credentials are sent only to the matching provider's usage endpoint.
+ * Subscription-limit fetching and parsing for the footer, for providers that
+ * document a usage endpoint for the user's own key (OpenCode Go). Anthropic
+ * and Codex limits come only from reply headers (lib/status-plus-limits.ts).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { dateMs } from "./date-format.ts";
 
 export type UsageWindowKey = "primary" | "secondary" | "rolling" | "weekly" | "monthly";
 
@@ -18,14 +18,8 @@ export interface UsageWindow {
 }
 
 export interface ProviderUsage {
-	provider: "codex" | "opencode-go";
+	provider: "opencode-go";
 	windows: UsageWindow[];
-	/** The provider's own plan label ("plus", "enterprise"), lowercased. */
-	plan?: string;
-	/** Codex: requests still go through, even when a window reads 100%. */
-	allowed?: boolean;
-	/** Codex: the account is blocked until a window resets. */
-	limitReached?: boolean;
 }
 
 export interface RegistryLike {
@@ -34,13 +28,11 @@ export interface RegistryLike {
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
-export const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 export const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
 export const USAGE_REQUEST_TIMEOUT_MS = 3000;
-/** Pi's agent directory, as Pi resolves it: PI_CODING_AGENT_DIR="~/x" means the home folder's x. */
+/** Pi's auth.json in its agent directory, as Pi resolves it: PI_CODING_AGENT_DIR="~/x" means the home folder's x. */
 export const CODEX_AUTH_FILE = join(getAgentDir(), "auth.json");
 
-const PLAN_LABEL = /^[a-z0-9_-]{1,32}$/;
 const OPENCODE_GO_WINDOWS: ReadonlyArray<readonly [UsageWindowKey, number]> = [
 	["rolling", 5 * 3600],
 	["weekly", 7 * 86400],
@@ -72,14 +64,9 @@ export function usageWindowLabel(window: UsageWindow): string {
 	return FALLBACK_WINDOW_LABELS[window.key];
 }
 
-export function planLabel(value: unknown): string | undefined {
-	if (typeof value !== "string") return undefined;
-	const plan = value.trim().toLowerCase();
-	return PLAN_LABEL.test(plan) ? plan : undefined;
-}
+type AuthRecord = { type?: unknown };
 
-type AuthRecord = { type?: unknown; access?: unknown; accountId?: unknown };
-
+/** Only the login type is used: no token from this file is sent anywhere. */
 function readAuth(authFile: string, provider: string): AuthRecord {
 	try {
 		const auth = JSON.parse(readFileSync(authFile, "utf8")) as Record<string, AuthRecord>;
@@ -89,89 +76,12 @@ function readAuth(authFile: string, provider: string): AuthRecord {
 	}
 }
 
-const readCodexAuth = (authFile: string): AuthRecord => readAuth(authFile, "openai-codex");
-
 /**
  * Whether the openai provider is a Sign in with ChatGPT login (OAuth), which
  * uses the ChatGPT plan, rather than an API key billed per token.
  */
 export function chatgptLogin(authFile = CODEX_AUTH_FILE): boolean {
 	return readAuth(authFile, "openai").type === "oauth";
-}
-
-const ACCOUNT_CLAIM = "https://api.openai.com/auth";
-
-/** The ChatGPT account a Codex access token names, as Pi itself reads it; undefined for anything else. */
-function tokenAccountId(token: string | undefined): string | undefined {
-	const payload = token?.split(".")[1];
-	if (!payload) return undefined;
-	try {
-		const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Record<string, { chatgpt_account_id?: unknown } | undefined>;
-		return nonEmpty(claims[ACCOUNT_CLAIM]?.chatgpt_account_id);
-	} catch {
-		return undefined;
-	}
-}
-
-function nonEmpty(value: unknown): string | undefined {
-	return typeof value === "string" && value ? value : undefined;
-}
-
-/** The env override, the stored id, else the claim in the stored token (a login that saved no id). */
-export function codexAccountId(authFile = CODEX_AUTH_FILE): string | undefined {
-	const auth = readCodexAuth(authFile);
-	return nonEmpty(process.env.PI_CODEX_ACCOUNT_ID) ?? nonEmpty(auth.accountId) ?? tokenAccountId(nonEmpty(auth.access));
-}
-
-/**
- * openai-codex is an OAuth credential (access/refresh), so the registry's
- * getApiKeyForProvider() returns nothing for it; the live access token is
- * read from the same auth file that holds the account id.
- */
-export function codexAccessToken(authFile = CODEX_AUTH_FILE): string | undefined {
-	return nonEmpty(process.env.PI_CODEX_ACCESS_TOKEN) ?? nonEmpty(readCodexAuth(authFile).access);
-}
-
-export async function codexCredentials(
-	registry?: RegistryLike,
-	authFile = CODEX_AUTH_FILE,
-): Promise<{ token: string; accountId: string } | undefined> {
-	const token = (await registry?.getApiKeyForProvider("openai-codex")) || codexAccessToken(authFile);
-	const accountId = codexAccountId(authFile) ?? tokenAccountId(token);
-	return token && accountId ? { token, accountId } : undefined;
-}
-
-export function parseCodexUsage(body: unknown): ProviderUsage | undefined {
-	if (!body || typeof body !== "object") return undefined;
-	const record = body as {
-		plan_type?: unknown;
-		rate_limit?: Record<string, { used_percent?: unknown; limit_window_seconds?: unknown; reset_at?: unknown } | null> & {
-			allowed?: unknown;
-			limit_reached?: unknown;
-		};
-	};
-	const windows: UsageWindow[] = [];
-	for (const [source, key] of [["primary_window", "primary"], ["secondary_window", "secondary"]] as const) {
-		const window = record.rate_limit?.[source];
-		if (!window || typeof window.used_percent !== "number") continue;
-		windows.push({
-			key,
-			pct: window.used_percent,
-			...(typeof window.limit_window_seconds === "number" ? { windowSeconds: window.limit_window_seconds } : {}),
-			...(typeof window.reset_at === "number" && dateMs(window.reset_at * 1000) !== undefined ? { resetsAtMs: window.reset_at * 1000 } : {}),
-		});
-	}
-	if (!windows.length) return undefined;
-	const plan = planLabel(record.plan_type);
-	const allowed = record.rate_limit?.allowed;
-	const limitReached = record.rate_limit?.limit_reached;
-	return {
-		provider: "codex",
-		windows,
-		...(plan ? { plan } : {}),
-		...(typeof allowed === "boolean" ? { allowed } : {}),
-		...(typeof limitReached === "boolean" ? { limitReached } : {}),
-	};
 }
 
 export function parseOpenCodeGoUsage(body: unknown): ProviderUsage | undefined {
@@ -223,20 +133,6 @@ async function fetchJson(fetchImpl: FetchLike, url: string, headers: Record<stri
 	const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(USAGE_REQUEST_TIMEOUT_MS) });
 	if (!response.ok) throw refused(response);
 	return response.json();
-}
-
-/** Codex usage, the same endpoint the Codex CLI reads. */
-export async function pollCodexUsage(
-	registry?: RegistryLike,
-	fetchImpl: FetchLike = fetch,
-	authFile = CODEX_AUTH_FILE,
-): Promise<ProviderUsage | undefined> {
-	const credentials = await codexCredentials(registry, authFile);
-	if (!credentials) return undefined;
-	return parseCodexUsage(await fetchJson(fetchImpl, CODEX_USAGE_URL, {
-		authorization: `Bearer ${credentials.token}`,
-		"chatgpt-account-id": credentials.accountId,
-	}));
 }
 
 /** OpenCode Go rolling, weekly, and monthly windows. */

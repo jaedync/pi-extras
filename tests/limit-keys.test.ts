@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseCodexUsage } from "../lib/provider-limits.ts";
-import { codexEntries, parseAnthropicLimits, parseCodexLimits } from "../lib/status-plus-limits.ts";
+import { parseAnthropicLimits, parseCodexLimits } from "../lib/status-plus-limits.ts";
 import { DEFAULT_GUARD_CONFIG, pendingWarnings } from "../lib/usage-guard-core.ts";
 import type { LimitSnapshot } from "../lib/limit-store.ts";
 import type { LimitEntry } from "../lib/status-plus-logic.ts";
@@ -50,32 +49,14 @@ test("a model-family header window warns only that family", () => {
 	assert.equal(fable.length, 1);
 });
 
-test("Codex header and poll windows share keys by window length", () => {
+test("Codex header windows are keyed by window length", () => {
 	const headers = parseCodexLimits({
 		"x-codex-primary-used-percent": "35", "x-codex-primary-window-minutes": "300",
 		"x-codex-secondary-used-percent": "80", "x-codex-secondary-window-minutes": "10080",
 	}, NOW);
 	assert.deepEqual(headers.map((entry) => entry.key), ["five_hour", "seven_day"]);
-	const polled = codexEntries({ provider: "codex", windows: [
-		{ key: "primary", pct: 35, windowSeconds: 18_000 }, { key: "secondary", pct: 80, windowSeconds: 604_800 },
-	] });
-	assert.deepEqual(polled.map((entry) => entry.key), ["five_hour", "seven_day"]);
 	// A plan whose primary slot is weekly gets the weekly key, not the 5h one.
-	assert.deepEqual(codexEntries({ provider: "codex", windows: [{ key: "primary", pct: 1, windowSeconds: 604_800 }] }).map((entry) => entry.key), ["seven_day"]);
-	// With no window length, the slot name stays the key on both paths.
+	assert.deepEqual(parseCodexLimits({ "x-codex-primary-used-percent": "1", "x-codex-primary-window-minutes": "10080" }, NOW).map((entry) => entry.key), ["seven_day"]);
+	// With no window length, the slot name stays the key.
 	assert.equal(parseCodexLimits({ "x-codex-secondary-used-percent": "3" }, NOW)[0].key, "secondary");
-	assert.equal(codexEntries({ provider: "codex", windows: [{ key: "secondary", pct: 3 }] })[0].key, "secondary");
-});
-
-test("Codex limit_reached marks only the full window exhausted", () => {
-	const usage = parseCodexUsage({ plan_type: "plus", rate_limit: { allowed: false, limit_reached: true,
-		primary_window: { used_percent: 100, limit_window_seconds: 18_000, reset_at: Math.floor(NOW / 1000) + 3600 },
-		secondary_window: { used_percent: 31, limit_window_seconds: 604_800, reset_at: Math.floor(NOW / 1000) + 5 * 86_400 } } })!;
-	const entries = codexEntries(usage);
-	assert.deepEqual(entries.map((entry) => [entry.label, entry.exhausted]), [["5h", true], ["7d", false]]);
-	// No window reads full: the fullest one is the block.
-	const odd = codexEntries({ provider: "codex", limitReached: true, windows: [
-		{ key: "primary", pct: 90, windowSeconds: 18_000 }, { key: "secondary", pct: 99, windowSeconds: 604_800 },
-	] });
-	assert.deepEqual(odd.map((entry) => entry.exhausted), [false, true]);
 });

@@ -6,7 +6,7 @@
 import type { LimitSnapshot } from "./limit-store.ts";
 import { formatDuration, formatMoney, formatMoneyLike, quotaKeyParts, quotaLabel, type LimitEntry, type LimitKind } from "./status-plus-logic.ts";
 import { localTime } from "./usage-time.ts";
-import { LIMIT_POLLERS } from "./status-plus-limits.ts";
+import { HEADER_FAMILIES, LIMIT_POLLERS } from "./status-plus-limits.ts";
 import { familyMembers, providerFamily } from "./provider-family.ts";
 import { limitKey, planBilled, storeKey } from "./plan-billing.ts";
 import { paceText, usagePace, type UsagePace } from "./usage-pace.ts";
@@ -579,10 +579,10 @@ function antigravityBlock(snapshot: LimitSnapshot, now: number): AntigravityBloc
 /** A reading this much older than its snapshot was kept from an earlier poll. */
 const KEPT_READING_MS = 60_000;
 const APPROXIMATE_SOURCE = "from Claude Code's last response";
-const STALE_SOURCE = "an earlier usage-endpoint reading, more than 30 minutes old";
+const STALE_SOURCE = "an earlier reading, more than 30 minutes old";
 const NO_PERCENT_SOURCE = "a rejection with no percent, so 100% is inferred";
-const APPROXIMATE_NOTE = "Limits marked approximate come from Claude Code's last response, or are usage-endpoint readings more than 30 minutes old, " +
-	"because the usage endpoint did not answer, or are rejections that gave no percent, shown as 100%. " +
+const APPROXIMATE_NOTE = "Limits marked approximate come from Claude Code's last response, or are readings more than 30 minutes old " +
+	"(a usage endpoint that did not answer, or no newer reply with rate-limit headers), or are rejections that gave no percent, shown as 100%. " +
 	"They can lag or read high, fire no threshold warnings, and have no dollar figures.";
 
 const RESET_PASSED_NOTE = "Limits with status \"reset\" already reset since their last reading, so their percent is from the previous cycle. " +
@@ -702,20 +702,24 @@ function reportLimitFigures(
 
 export const NO_ENDPOINT_REASON = "It has no usage endpoint to poll. Limits show only if its responses carry rate-limit headers.";
 export const NO_READING_REASON = "No reading yet: the poll is pending, failed, or waits for its gap. Call again later with refresh: true.";
-/** Sign in with ChatGPT reports no usage itself; an openai-codex login reads the same plan (status-plus-limits.ts). */
-export const OPENAI_METER_REASON = "Sign in with ChatGPT reports no usage. Its ChatGPT plan windows show only when an openai-codex login is also present (/login openai-codex), and only for an OAuth openai login, not an API key.";
+/** A family whose plan limits come only from reply headers (status-plus-limits.ts HEADER_FAMILIES). */
+export const HEADER_READING_REASON = "Its plan limits come only from the rate-limit headers of its replies, in this or another Pi session on this machine (or from a proxy's quota route), and no reply has carried them yet. refresh: true does not poll them.";
+/** Sign in with ChatGPT reports no usage itself; openai-codex replies carry the same plan's windows (status-plus-limits.ts). */
+export const OPENAI_METER_REASON = "Sign in with ChatGPT reports no usage. Its ChatGPT plan windows show only after an openai-codex reply carried them, in this or another Pi session on this machine, and only for an OAuth openai login, not an API key.";
 
 /** Why a provider that can be polled may still have no reading, when that is not just a pending poll. A Pi login decision, so by provider id. */
 const PROVIDER_REASONS: Readonly<Record<string, string>> = { openai: OPENAI_METER_REASON };
 
 /** Whether the provider's family has a usage poller (status-plus-limits.ts). */
 const polled = (provider: string): boolean => Object.hasOwn(LIMIT_POLLERS, providerFamily(provider));
+/** Whether the provider's family reads its plan limits from reply headers (status-plus-limits.ts). */
+export const headerFamily = (provider: string): boolean => HEADER_FAMILIES.has(providerFamily(provider));
 
 /** A per-token API key in a plan's family (lib/plan-billing.ts). */
 export const API_KEY_REASON = "It bills per token with an API key, so its plan's windows do not apply. Limits show only if its responses carry rate-limit headers.";
 
 export const missingReason = (provider: string): string =>
-	PROVIDER_REASONS[provider] ?? (!planBilled(provider) ? API_KEY_REASON : polled(provider) ? NO_READING_REASON : NO_ENDPOINT_REASON);
+	PROVIDER_REASONS[provider] ?? (!planBilled(provider) ? API_KEY_REASON : headerFamily(provider) ? HEADER_READING_REASON : polled(provider) ? NO_READING_REASON : NO_ENDPOINT_REASON);
 
 /**
  * Paid providers in scope that have no limit snapshot, by the key of their
@@ -757,6 +761,8 @@ function reportNotes(
 	} else if (!sawActiveProvider) {
 		notes.push(model.provider && Object.hasOwn(PROVIDER_REASONS, model.provider)
 			? `No usage data yet for ${provider}. ${PROVIDER_REASONS[model.provider]}`
+			: model.provider && planBilled(model.provider) && headerFamily(model.provider)
+			? `No usage data yet for ${provider}. ${HEADER_READING_REASON}`
 			: model.provider && !polled(model.provider)
 			? `No usage data yet for ${provider}. It has no usage endpoint to poll, so limits come only from response headers after its next request.`
 			: `No usage data yet for ${provider}; call again with refresh: true after a request has been made.`);

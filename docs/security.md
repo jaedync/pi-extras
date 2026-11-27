@@ -21,11 +21,18 @@ The footer reads the active session branch and linked local subagent evidence to
 compute totals. Missing evidence remains missing; optional subagent and mesh
 extensions are not required. It does not upload those transcripts.
 
+Anthropic and Codex plan limits come only from the rate-limit headers of real
+replies (`anthropic-ratelimit-unified-*`, `x-codex-*`). Status Plus sends no
+request of its own for them, does not call their undocumented usage endpoints
+(`api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`),
+and reads no other app's login: not Claude Code's `.credentials.json`, not a
+token from Pi's `auth.json`.
+
 Provider-limit polling can send authenticated requests to:
 
-- `api.anthropic.com` for Anthropic usage, or a quota route derived from your
-  configured Anthropic-compatible proxy URL.
-- `chatgpt.com` for Codex usage.
+- a quota route derived from your configured Anthropic-compatible proxy URL
+  (for example Meridian's `/v1/usage/quota`), only when the `anthropic`
+  provider's base URL is such a proxy.
 - `opencode.ai` for OpenCode Go usage, and (without credentials, at most once
   a day) its public model list for the plan's caps.
 - `openrouter.ai` for remaining credits.
@@ -41,21 +48,13 @@ Status Plus saves the newest poll result for each provider family in
 `status-plus-limits/<family>.json` in the Pi agent directory, with mode
 `0600`: window percentages, reset times, a budget or credit balance, and when
 the last poll was tried. The Pi processes that share the agent directory read
-it, so they poll each provider family one time between them. It holds no credentials.
+it, so they poll each provider family one time between them. For the Anthropic
+and Codex families the file holds the newest reply-header reading of any of
+those processes instead. It holds no credentials.
 
-It uses your existing provider authentication. Codex fallback reads only the
-configured Pi agent directory's `auth.json` (default `~/.pi/agent/auth.json`),
-or the explicit `PI_CODEX_ACCESS_TOKEN` / `PI_CODEX_ACCOUNT_ID` overrides.
-When Pi has no `anthropic` OAuth login and the proxy quota route does not
-apply, the Anthropic poll reads the access token of Claude Code's own login
-from `.credentials.json` in `PI_CLAUDE_CODE_CONFIG_DIR`, `CLAUDE_CONFIG_DIR`
-or `~/.claude`, and sends it only to `api.anthropic.com`. It reads the file
-again at each poll, keeps no copy, writes nothing to it and never refreshes the token.
-It refuses a file larger than 64 KiB and a token that expires within one minute.
-The usage request does not follow redirects. A family shows the limits of one
-account: the first in the order proxy quota route, Pi's `anthropic` OAuth login,
-Claude Code's login. When two members of a family use different logins, the
-footer and the `usage` tool show the account that comes first in that order.
+Polls use your existing provider authentication through Pi's model registry.
+To tell a Sign in with ChatGPT login from an `openai` API key, Status Plus
+reads the login type from Pi's `auth.json`; it sends no token from that file.
 Provider endpoints are not guaranteed stable. Missing credentials, unavailable
 quotas and provider errors should not prevent Pi from running.
 
@@ -87,7 +86,9 @@ This adds no network request or transcript log. Disable it with
 Usage Guard reads the snapshots Status Plus polls. Two `usage` tool options
 ask Status Plus to poll: `refresh` polls again, and `all` polls each scoped
 model's provider that has no snapshot yet. The same `STATUS_PLUS_POLL_LIMITS`
-and `PI_OFFLINE` switches apply to these polls.
+and `PI_OFFLINE` switches apply to these polls. For the Anthropic and Codex
+families neither option sends a request: they read the last shared reply-header
+reading.
 
 For dollar figures, a `usage` call and `/usage` can send two more requests:
 

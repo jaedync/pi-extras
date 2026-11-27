@@ -8,7 +8,8 @@
  * session: cost, airtime, total input and output tokens, limits, resets. A row
  * is a provider family (lib/provider-family.ts): `claude-code` spend and
  * limits show on the anthropic row. Limits come from response headers
- * and throttled pollers (lib/status-plus-limits.ts); everything durable is
+ * (Anthropic and Codex: only from them, shared between Pi processes) and
+ * throttled pollers of documented endpoints (lib/status-plus-limits.ts); everything durable is
  * recomputed from the transcript on every update (lib/status-plus-transcript.ts).
  */
 import { homedir } from "node:os";
@@ -23,11 +24,11 @@ import { CHAIN_EVENT } from "../lib/chain/run.ts";
 import { footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterModel, type FooterRow, type Span, type StatusRow } from "../lib/status-plus-footer.ts";
 import { isRemoteSession, keepLinkCopy, linkCopier, linkOpener, readCopyLinks, readOpenLinksOn, runSsh, type LinkCopier } from "../lib/status-plus-links.ts";
 import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../lib/tool-count.ts";
-import { disagreementText, disagreements, markUnsampled, mergePolled, windowName } from "../lib/limit-merge.ts";
+import { agedReading, disagreementText, disagreements, markUnsampled, mergePolled, windowName } from "../lib/limit-merge.ts";
 import { isVirtualModel, routedModel } from "../lib/routed-model.ts";
 import { sharedLimitStore, type LimitSnapshot } from "../lib/limit-store.ts";
 import { nextPollMs, readShared, writeShared, type SharedPoll } from "../lib/limit-share.ts";
-import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, limitFamily, noteAnthropicCredential, parseLimitHeaders, pollGapMs } from "../lib/status-plus-limits.ts";
+import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, headerOnly, limitFamily, noteAnthropicCredential, parseLimitHeaders, pollGapMs, type PollerContext } from "../lib/status-plus-limits.ts";
 import { limitKey } from "../lib/plan-billing.ts";
 import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, withPolledBalances, type LimitEntry, type PricedModel } from "../lib/status-plus-logic.ts";
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
@@ -588,14 +589,18 @@ export default function statusPlus(pi: ExtensionAPI): void {
 
 	/**
 	 * Poll a provider family's limits at most once a gap across every Pi process
-	 * of this agent directory: Anthropic rate-limits its usage endpoint per
+	 * of this agent directory: a provider can rate-limit its usage endpoint per
 	 * account, and processes that each polled on their own clock got 429s and no
 	 * budget. Every member's call polls, shares and reads under the family id.
+	 * A header-only family (HEADER_FAMILIES) reads the shared reply-header
+	 * reading instead: a local file, never a request.
 	 */
 	async function refreshProviderLimits(member: string, ctx: ExtensionContext, force = false): Promise<void> {
-		if (isOffline() || process.env.STATUS_PLUS_POLL_LIMITS === "0") return;
 		const provider = limitFamily(member);
 		if (!provider) return;
+		// A forced refresh too: these limits come only from reply headers, never from a request of our own.
+		if (headerOnly(provider, ctx)) return adoptHeaderReading(provider);
+		if (isOffline() || process.env.STATUS_PLUS_POLL_LIMITS === "0") return;
 		const poller = LIMIT_POLLERS[provider]!;
 		const shared = readShared(SHARE_DIR, provider);
 		adoptShared(provider, shared);
@@ -630,6 +635,40 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		}
 	}
 
+	/**
+	 * A header-only family's reading: the newer of this process's and the one
+	 * another Pi process shared, aged so that an old one shows as approximate.
+	 * A local file read, never a request.
+	 */
+	function adoptHeaderReading(provider: string): void {
+		const now = Date.now();
+		const shared = readShared(SHARE_DIR, provider);
+		const existing = providerLimits.get(provider);
+		const fromFile: LimitSnapshot | undefined = shared?.atMs !== undefined && shared.entries?.length
+			? { entries: markUnsampled(shared.entries), atMs: shared.atMs, source: "headers" } : undefined;
+		const newer = fromFile !== undefined && fromFile.atMs > (existing?.atMs ?? -Infinity);
+		const current = newer ? fromFile : existing;
+		if (!current) return;
+		const entries = agedReading(current.entries, current.atMs, now);
+		if (!newer && entries === current.entries) return;
+		providerLimits.set(provider, { ...current, entries });
+		requestFooterRender?.();
+	}
+
+	/** Give the other Pi processes this reply's reading, unless one of them shared a newer one. */
+	function shareHeaderReading(provider: string, snapshot: LimitSnapshot): void {
+		const previous = readShared(SHARE_DIR, provider);
+		if ((previous?.atMs ?? -Infinity) > snapshot.atMs) return;
+		share(provider, {
+			...previous,
+			triedAtMs: previous?.triedAtMs ?? snapshot.atMs,
+			failures: previous?.failures ?? 0,
+			atMs: snapshot.atMs,
+			entries: snapshot.entries,
+			source: "headers",
+		});
+	}
+
 	function pollFailed(provider: string, claimed: SharedPoll): void {
 		pollFailures.set(provider, claimed.failures + 1);
 		share(provider, { ...claimed, failures: claimed.failures + 1 });
@@ -661,20 +700,26 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			virtualHeaders = event.headers;
 			return;
 		}
-		applyHeaders(ctx.model?.provider, event.headers);
+		applyHeaders(ctx.model?.provider, event.headers, ctx);
 	});
 
-	function applyHeaders(member: string | undefined, headers: Record<string, string>): void {
+	function applyHeaders(member: string | undefined, headers: Record<string, string>, ctx: PollerContext): void {
 		if (!member) return;
-		const entries = parseLimitHeaders(member, headers);
+		const parsed = parseLimitHeaders(member, headers);
 		// The plan's reading for a plan login, the key's own for an API key (lib/plan-billing.ts).
 		const provider = limitKey(member);
-		if (entries.length === 0) return;
-		// Headers must not clobber a fresh, richer poll snapshot between polls.
+		if (parsed.length === 0) return;
 		const existing = providerLimits.get(provider);
-		if (existing?.source === "poll" && Date.now() - existing.atMs < POLL_FRESH_MS) return;
+		const atMs = Date.now();
+		const shared = headerOnly(provider, ctx);
+		// Headers must not clobber a fresh, richer poll snapshot between polls; a header-only family has no poll.
+		if (!shared && existing?.source === "poll" && atMs - existing.atMs < POLL_FRESH_MS) return;
+		// A shared reading carries its sample time, so the next process can tell its age.
+		const entries = shared ? parsed.map((entry) => ({ ...entry, sampledMs: atMs })) : parsed;
 		// Headers carry windows but never money: keep the balance the last poll found.
-		providerLimits.set(provider, { entries: withPolledBalances(entries, existing?.entries, Date.now()), atMs: Date.now(), source: "headers" });
+		const snapshot: LimitSnapshot = { entries: withPolledBalances(entries, existing?.entries, atMs), atMs, source: "headers" };
+		providerLimits.set(provider, snapshot);
+		if (shared) shareHeaderReading(provider, snapshot);
 		requestFooterRender?.();
 	}
 
@@ -698,7 +743,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	pi.on("message_end", async (event, ctx) => {
 		if (event.message.role !== "assistant") return;
 		awaitingReply = false;
-		if (virtualHeaders) applyHeaders(event.message.provider, virtualHeaders);
+		if (virtualHeaders) applyHeaders(event.message.provider, virtualHeaders, ctx);
 		virtualHeaders = undefined;
 		if (event.message.provider === "opencode-go" && inflight?.provider === "opencode") {
 			pi.appendEntry(BILLING_SOURCE_ENTRY, {

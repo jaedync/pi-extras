@@ -33,20 +33,23 @@ beforeEach(() => {
 	requests = 0;
 });
 
-function share(poll) {
+function share(poll, provider = "anthropic") {
 	mkdirSync(SHARE, { recursive: true });
-	writeFileSync(join(SHARE, "anthropic.json"), JSON.stringify(poll));
+	writeFileSync(join(SHARE, `${provider}.json`), JSON.stringify(poll));
 }
 
-function app(baseUrl = "https://api.anthropic.com") {
+const ROW_TAGS = { anthropic: "Ant", "opencode-go": "Go" };
+
+/** An anthropic session (its limits come from reply headers, or a proxy's quota route), or an OpenCode Go one (a documented usage poll). */
+function app(baseUrl = "https://api.anthropic.com", provider = "anthropic") {
 	const handlers = new Map();
 	let component;
 	const branch = [{ type: "message", id: "r1", timestamp: new Date(NOW - 1000).toISOString(), message: {
-		role: "assistant", provider: "anthropic", model: "claude", timestamp: NOW - 3000, content: [],
+		role: "assistant", provider, model: "claude", timestamp: NOW - 3000, content: [],
 		usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, cost: { total: 0.5 } },
 	} }];
 	const ctx = {
-		mode: "tui", model: { id: "claude", provider: "anthropic", baseUrl },
+		mode: "tui", model: { id: "claude", provider, baseUrl },
 		modelRegistry: { getAll: () => [], find: () => undefined, getApiKeyForProvider: async () => "test-token", getProvider: () => undefined },
 		sessionManager: {
 			getBranch: () => branch, getLeafId: () => "r1",
@@ -62,7 +65,7 @@ function app(baseUrl = "https://api.anthropic.com") {
 	statusPlus({ on: (name, handler) => handlers.set(name, handler), events: { on() {}, emit() {} }, appendEntry() {} });
 	return {
 		emit: (name, event = {}) => handlers.get(name)(event, ctx),
-		row: () => component.render(240).map(stripAnsi).find((line) => line.startsWith("Ant")) ?? "",
+		row: () => component.render(240).map(stripAnsi).find((line) => line.startsWith(ROW_TAGS[provider])) ?? "",
 	};
 }
 
@@ -79,36 +82,40 @@ test("a new session shows the budget another Pi process polled, without asking A
 });
 
 test("response headers update the windows and keep the budget", async (t) => {
-	// The poll is older than 15 minutes, so headers replace its windows; a recent failed try holds off a new poll.
-	share({ atMs: NOW - 20 * 60_000, entries: [{ label: "5h", key: "five_hour", usedPct: 12 }, budget], triedAtMs: NOW - 60_000, failures: 1 });
+	// Another process's reading from 20 minutes ago: shown as it is until a reply brings a newer one.
+	share({ atMs: NOW - 20 * 60_000, entries: [{ label: "5h", key: "five_hour", usedPct: 12, sampledMs: NOW - 20 * 60_000 }, budget], triedAtMs: NOW - 60_000, failures: 1 });
 	const footer = app();
 	await footer.emit("session_start");
 	t.after(() => footer.emit("session_shutdown"));
 	await settle();
-	// An old shared poll lends its budget, not windows that may have moved since.
 	assert.match(footer.row(), /\$1106\.83\/\$2000\.00 left/);
-	assert.doesNotMatch(footer.row(), /5h 12%/);
+	assert.match(footer.row(), /5h 12%/);
 	await footer.emit("after_provider_response", { headers: { "anthropic-ratelimit-unified-5h-utilization": "0.3" } });
 	const row = footer.row();
 	assert.match(row, /5h 30%/);
 	assert.match(row, /\$1106\.83\/\$2000\.00 left/);
 	assert.equal(requests, 0);
+	// The reply's reading goes to the shared file, with its sample time, and keeps the poll schedule of the file.
+	const shared = JSON.parse(readFileSync(join(SHARE, "anthropic.json"), "utf8"));
+	assert.equal(shared.source, "headers");
+	assert.equal(shared.failures, 1);
+	assert.ok(shared.entries.every((entry) => entry.kind === "budget" || entry.sampledMs === shared.atMs), JSON.stringify(shared.entries));
 });
 
 test("a refused poll is logged, and the next Pi process waits instead of asking again", async (t) => {
 	respond = () => new Response(JSON.stringify({ error: { type: "rate_limit_error" } }), { status: 429, headers: { "retry-after": "120" } });
-	const first = app();
+	const first = app(undefined, "opencode-go");
 	await first.emit("session_start");
 	t.after(() => first.emit("session_shutdown"));
 	await settle();
 	assert.equal(requests, 1);
-	assert.match(readFileSync(join(agentDir, "status-plus.log"), "utf8"), /anthropic limit poll failed: HTTP 429/);
-	const shared = JSON.parse(readFileSync(join(SHARE, "anthropic.json"), "utf8"));
+	assert.match(readFileSync(join(agentDir, "status-plus.log"), "utf8"), /opencode-go limit poll failed: HTTP 429/);
+	const shared = JSON.parse(readFileSync(join(SHARE, "opencode-go.json"), "utf8"));
 	assert.equal(shared.failures, 1);
 	assert.ok(shared.retryAtMs >= Date.now() + 110_000);
 
 	delete globalThis[STORE];
-	const second = app();
+	const second = app(undefined, "opencode-go");
 	await second.emit("session_start");
 	t.after(() => second.emit("session_shutdown"));
 	await settle();
@@ -143,7 +150,7 @@ test("a Retry-After holds this process's polls when the shared poll file cannot 
 	writeFileSync(SHARE, "not a folder");
 	t.after(() => rmSync(SHARE, { force: true }));
 	respond = () => new Response("{}", { status: 429, headers: { "retry-after": "120" } });
-	const footer = app();
+	const footer = app(undefined, "opencode-go");
 	await footer.emit("session_start");
 	t.after(() => footer.emit("session_shutdown"));
 	await settle();
@@ -151,18 +158,18 @@ test("a Retry-After holds this process's polls when the shared poll file cannot 
 	const realNow = Date.now;
 	Date.now = () => realNow() + 10_000;
 	t.after(() => { Date.now = realNow; });
-	await globalThis[STORE].refresh("anthropic", true);
+	await globalThis[STORE].refresh("opencode-go", true);
 	assert.equal(requests, 1);
 });
 
 test("every polled entry in the shared file carries its sample time", async (t) => {
-	respond = () => new Response(JSON.stringify({ five_hour: { utilization: 12, resets_at: new Date(NOW + 3_600_000).toISOString() } }));
-	const footer = app();
+	respond = () => new Response(JSON.stringify({ usage: { rolling: { percent: 12, status: "ok", resetsAt: new Date(NOW + 3_600_000).toISOString() } } }));
+	const footer = app(undefined, "opencode-go");
 	await footer.emit("session_start");
 	t.after(() => footer.emit("session_shutdown"));
 	await settle();
 	assert.equal(requests, 1);
-	const shared = JSON.parse(readFileSync(join(SHARE, "anthropic.json"), "utf8"));
+	const shared = JSON.parse(readFileSync(join(SHARE, "opencode-go.json"), "utf8"));
 	assert.ok(shared.entries.length > 0);
 	assert.ok(shared.entries.every((entry) => entry.sampledMs === shared.atMs), JSON.stringify(shared.entries));
 });

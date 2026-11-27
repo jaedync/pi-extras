@@ -1,10 +1,12 @@
 /**
  * Limit polls shared by every Pi process of one agent directory. Pi sessions on
- * one machine share one account, and Anthropic rate-limits its usage endpoint
- * per account: processes that each polled on their own clock got 429s, and a
+ * one machine share one account, and a provider can rate-limit its usage
+ * endpoint per account: processes that each polled on their own clock got 429s, and a
  * new session showed no budget. One file per provider records the newest
  * successful poll and the last try by any process, so the processes poll once
- * between them and a new session shows the last result at once.
+ * between them and a new session shows the last result at once. For a family
+ * whose limits come only from reply headers, the file holds the newest header
+ * reading of any process instead (`source: "headers"`).
  *
  * Writes go through a temporary file and a rename, so a reader sees the old
  * file or the new one. A lost race costs one extra poll, never a wrong value.
@@ -25,6 +27,8 @@ export interface SharedPoll {
 	failures: number;
 	/** The provider asked to wait until then (Retry-After). */
 	retryAtMs?: number;
+	/** "headers": the entries came from a reply's rate-limit headers, not a poll. */
+	source?: "headers";
 }
 
 /** Retry-After is held to an hour (MAX_RETRY_AFTER_MS in provider-limits.ts); a later wait came from a clock that ran ahead. */
@@ -43,6 +47,7 @@ function valid(value: unknown, now: number): value is SharedPoll {
 	if (aheadOfClock(poll.triedAtMs, now)) return false;
 	if (poll.atMs !== undefined && (!isTime(poll.atMs) || aheadOfClock(poll.atMs, now))) return false;
 	if (poll.retryAtMs !== undefined && (!isTime(poll.retryAtMs) || poll.retryAtMs > now + MAX_RETRY_AHEAD_MS)) return false;
+	if (poll.source !== undefined && poll.source !== "headers") return false;
 	return poll.entries === undefined || (Array.isArray(poll.entries) && poll.entries.every(isEntry));
 }
 

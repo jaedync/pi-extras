@@ -231,6 +231,22 @@ test("the tool reports governing windows, refreshes on request and honours all",
 	assert.equal(everything.limits[3].status, "full-but-allowed");
 });
 
+test("refresh: true says that Anthropic and Codex plan limits come from the last reply, not a poll", async () => {
+	const { pi, store, ctx } = setup({ provider: "claude-code", id: "claude-opus-5-5" });
+	store.setRefresher(async () => {});
+	anthropicSnapshot(store, 31);
+	await pi.handlers.get("session_start")!({}, ctx);
+	const report = JSON.parse((await pi.tool!.execute("t1", { refresh: true }, undefined, undefined, ctx)).content[0].text);
+	assert.ok(report.notes.some((note: string) => /^refresh: true did not poll anthropic: .*rate-limit headers of the last reply/.test(note)), report.notes.join(" | "));
+	const plain = JSON.parse((await pi.tool!.execute("t2", {}, undefined, undefined, ctx)).content[0].text);
+	assert.ok(!plain.notes.some((note: string) => /did not poll/.test(note)), "no note without refresh");
+	const go = setup({ provider: "opencode-go", id: "glm-5.3" });
+	go.store.setRefresher(async () => {});
+	await go.pi.handlers.get("session_start")!({}, go.ctx);
+	const polled = JSON.parse((await go.pi.tool!.execute("t3", { refresh: true }, undefined, undefined, go.ctx)).content[0].text);
+	assert.ok(!polled.notes.some((note: string) => /did not poll/.test(note)), "OpenCode Go is polled");
+});
+
 test("/usage injects a snapshot and toggles warnings in the config file", async () => {
 	const { pi, store, ctx, configFile } = setup();
 	await pi.handlers.get("session_start")!({}, ctx);
@@ -464,7 +480,7 @@ test("all: true with no scoped models reads every model with credentials and nam
 	assert.match(report.limitsUnavailable["opencode-go"], /No reading yet/);
 	// openai has no Sign in with ChatGPT login here, so it bills per token and keeps its own id.
 	assert.deepEqual(Object.keys(report.limitsUnavailable), ["openai", "opencode-go"]);
-	assert.match(report.limitsUnavailable.openai, /\/login openai-codex/);
+	assert.match(report.limitsUnavailable.openai, /openai-codex reply/);
 	assert.match(report.limitsUnavailable["opencode-go"], /No reading yet/);
 	assert.deepEqual(report.unmeteredModels, ["lan-box/local"]);
 	assert.ok(report.notes.some((note: string) => /limitsUnavailable/.test(note)));

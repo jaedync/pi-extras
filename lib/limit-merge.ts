@@ -94,6 +94,24 @@ export function markUnsampled(entries: readonly LimitEntry[]): LimitEntry[] {
 	return entries.map((entry) => isWindow(entry) && entry.sampledMs === undefined && !entry.approximate ? { ...entry, approximate: true } : entry);
 }
 
+/**
+ * A reply-header reading as it ages with no newer reply: other clients of the
+ * plan may have used it since. A window older than OAUTH_READING_KEEP_MS shows
+ * as approximate until its reset, then goes; a recent one stays as it is.
+ * Returns the same array when nothing changed.
+ */
+export function agedReading(entries: LimitEntry[], atMs: number, now: number): LimitEntry[] {
+	let changed = false;
+	const aged = entries.flatMap((entry) => {
+		if (!isWindow(entry)) return [entry];
+		const sampledMs = entry.sampledMs ?? atMs;
+		if (now - sampledMs < OAUTH_READING_KEEP_MS || (entry.stale && !resetPassed(entry, now))) return [entry];
+		changed = true;
+		return entry.resetMs === undefined || resetPassed(entry, now) ? [] : [{ ...entry, sampledMs, approximate: true, stale: true }];
+	});
+	return changed ? aged : entries;
+}
+
 /** Points between an approximate reading and the last usage-endpoint reading that are worth a log line. */
 export const DISAGREE_MIN_POINTS = 20;
 /** The most a window's use can grow per window length: a 5h window can fill in about an hour. */

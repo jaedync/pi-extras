@@ -1,0 +1,210 @@
+import { after, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * Anthropic and Codex limits come only from the rate-limit headers of real
+ * replies: no poll of an undocumented usage endpoint, and no read of another
+ * app's login. Each Pi process shares its last header reading with the others.
+ */
+const agentDir = mkdtempSync(join(tmpdir(), "status-plus-headers-only-"));
+const claudeDir = join(agentDir, "claude-config");
+process.env.PI_CODING_AGENT_DIR = agentDir;
+process.env.PI_CLAUDE_CODE_CONFIG_DIR = claudeDir;
+process.env.CLAUDE_CONFIG_DIR = claudeDir;
+delete process.env.PI_OFFLINE;
+delete process.env.STATUS_PLUS_POLL_LIMITS;
+const { default: statusPlus } = await import("../extensions/status-plus.ts");
+const { stripAnsi } = await import("../lib/ansi.ts");
+const { noteAnthropicApiKey, setPlanAuthFile } = await import("../lib/plan-billing.ts");
+
+const SHARE = join(agentDir, "status-plus-limits");
+const STORE = Symbol.for("pi-extras.limit-store");
+const AUTH = join(agentDir, "auth.json");
+const NOW = Date.now();
+const PRICE = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
+const CLAUDE = { id: "claude-opus-5-5", provider: "anthropic", baseUrl: "https://api.anthropic.com", cost: PRICE };
+const CLAUDE_CODE = { id: "claude-opus-5-5", provider: "claude-code", baseUrl: "process://claude-code", cost: PRICE };
+const CODEX = { id: "gpt-6.2-sol", provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api", cost: PRICE };
+
+const realFetch = globalThis.fetch;
+let calls = [];
+// Any request from the footer fails the test: it records the URL and throws.
+globalThis.fetch = async (url) => {
+	calls.push(String(url));
+	throw new Error(`unexpected request to ${String(url)}`);
+};
+after(() => {
+	globalThis.fetch = realFetch;
+	rmSync(agentDir, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+	delete globalThis[STORE];
+	rmSync(SHARE, { recursive: true, force: true });
+	calls = [];
+	// Every login a removed poll used: Pi's Codex login, and Claude Code's own credentials file.
+	writeFileSync(AUTH, JSON.stringify({ "openai-codex": { type: "oauth", access: "codex-test-token", accountId: "acct-test" }, openai: { type: "oauth" } }));
+	setPlanAuthFile(undefined);
+	mkdirSync(claudeDir, { recursive: true });
+	writeFileSync(join(claudeDir, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "cc-test-token", expiresAt: NOW + 3_600_000 } }));
+	noteAnthropicApiKey(false);
+});
+
+const reply = (id, provider) => ({ type: "message", id, timestamp: new Date(NOW - 1000).toISOString(), message: {
+	role: "assistant", provider, model: "m", timestamp: NOW - 3000, content: [],
+	usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, cost: { total: 0.5 } },
+} });
+
+function app({ model, branch = [] }) {
+	const handlers = new Map();
+	let component;
+	const ctx = {
+		mode: "tui", model,
+		modelRegistry: {
+			getAll: () => [CLAUDE, CLAUDE_CODE, CODEX], find: () => undefined,
+			// Pi holds an OAuth login for both plans: the removed polls sent it to the usage endpoints.
+			getApiKeyForProvider: async (provider) => ({ anthropic: "pi-oauth-token", "openai-codex": "codex-test-token" })[provider],
+			getProvider: () => undefined,
+		},
+		sessionManager: {
+			getBranch: () => branch, getLeafId: () => branch.at(-1)?.id,
+			getSessionDir: () => "/nonexistent-status-plus-test", getSessionFile: () => undefined, getCwd: () => "~", getSessionName: () => undefined,
+		},
+		getContextUsage: () => undefined,
+		ui: { setWidget() {}, setStatus() {}, setFooter(factory) {
+			component = factory({ requestRender() {} }, { fg: (_tone, text) => text }, {
+				getGitBranch: () => null, getExtensionStatuses: () => new Map(), onBranchChange: () => () => {},
+			});
+		} },
+	};
+	statusPlus({ on: (name, handler) => handlers.set(name, handler), events: { on() {}, emit() {} }, appendEntry() {} });
+	return {
+		ctx,
+		emit: (name, event = {}) => handlers.get(name)(event, ctx),
+		lines: () => component.render(240).map(stripAnsi),
+	};
+}
+
+/** Lets the extension's unawaited reads finish: they are file reads, so a few turns of the event loop are enough. */
+const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise((resolve) => setImmediate(resolve)); };
+const row = (footer, tag) => footer.lines().find((line) => line.startsWith(tag)) ?? "";
+
+/** Session start, a reply, the timer's work and a forced refresh (the usage tool's refresh: true). */
+async function exercise(footer, member) {
+	await footer.emit("session_start");
+	await footer.emit("model_select", { model: footer.ctx.model, source: "set" });
+	await footer.emit("message_end", { message: reply("r9", member).message });
+	await settle();
+	await globalThis[STORE].refresh(member, true);
+	await globalThis[STORE].refresh(member, false);
+	await settle();
+}
+
+for (const [name, model] of [["anthropic (Pi OAuth login)", CLAUDE], ["claude-code", CLAUDE_CODE], ["openai-codex", CODEX]]) {
+	test(`a ${name} session makes no request for limits`, async (t) => {
+		const footer = app({ model, branch: [reply("r1", model.provider)] });
+		t.after(() => footer.emit("session_shutdown"));
+		await exercise(footer, model.provider);
+		assert.deepEqual(calls, []);
+	});
+}
+
+test("an openai session with Sign in with ChatGPT makes no request for the Codex plan", async (t) => {
+	const footer = app({ model: { ...CODEX, provider: "openai" }, branch: [reply("r1", "openai")] });
+	t.after(() => footer.emit("session_shutdown"));
+	await exercise(footer, "openai");
+	assert.deepEqual(calls, []);
+});
+
+test("anthropic reply headers set the footer and reach the next Pi process with no request", async (t) => {
+	const first = app({ model: CLAUDE, branch: [reply("r1", "anthropic")] });
+	t.after(() => first.emit("session_shutdown"));
+	await first.emit("session_start");
+	await first.emit("after_provider_response", { headers: {
+		"anthropic-ratelimit-unified-5h-utilization": "0.3",
+		"anthropic-ratelimit-unified-5h-reset": String(Math.round((NOW + 3_600_000) / 1000)),
+	} });
+	assert.match(row(first, "Ant"), /5h 30%/);
+	const shared = JSON.parse(readFileSync(join(SHARE, "anthropic.json"), "utf8"));
+	assert.deepEqual(shared.entries.map((entry) => [entry.key, entry.usedPct]), [["five_hour", 30]]);
+
+	// A new process: a claude-code session, whose own requests show Pi no headers.
+	delete globalThis[STORE];
+	const second = app({ model: CLAUDE_CODE, branch: [reply("r2", "claude-code")] });
+	t.after(() => second.emit("session_shutdown"));
+	await second.emit("session_start");
+	await settle();
+	assert.match(row(second, "Ant"), /5h 30%/);
+	assert.deepEqual(calls, []);
+});
+
+test("codex reply headers reach an openai (Sign in with ChatGPT) session in another process", async (t) => {
+	const first = app({ model: CODEX, branch: [reply("r1", "openai-codex")] });
+	t.after(() => first.emit("session_shutdown"));
+	await first.emit("session_start");
+	await first.emit("after_provider_response", { headers: {
+		"x-codex-primary-used-percent": "42", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-after-seconds": "600",
+	} });
+	assert.match(row(first, "Cdx"), /5h 42%/);
+	delete globalThis[STORE];
+	const second = app({ model: { ...CODEX, provider: "openai" }, branch: [reply("r2", "openai")] });
+	t.after(() => second.emit("session_shutdown"));
+	await second.emit("session_start");
+	await settle();
+	assert.match(row(second, "Cdx"), /5h 42%/);
+	assert.deepEqual(calls, []);
+});
+
+test("a shared header reading older than 30 minutes shows as approximate until its reset", async (t) => {
+	mkdirSync(SHARE, { recursive: true });
+	const atMs = NOW - 40 * 60_000;
+	writeFileSync(join(SHARE, "anthropic.json"), JSON.stringify({ atMs, triedAtMs: atMs, failures: 0, source: "headers", entries: [
+		{ label: "5h", key: "five_hour", windowSeconds: 18_000, usedPct: 55, resetMs: NOW + 3_600_000, sampledMs: atMs },
+		{ label: "7d", key: "seven_day", windowSeconds: 604_800, usedPct: 20, resetMs: NOW - 60_000, sampledMs: atMs },
+	] }));
+	const footer = app({ model: CLAUDE, branch: [reply("r1", "anthropic")] });
+	t.after(() => footer.emit("session_shutdown"));
+	await footer.emit("session_start");
+	await settle();
+	const ant = row(footer, "Ant");
+	assert.match(ant, /5h ~55%/);
+	assert.doesNotMatch(ant, /7d ~?20%/, "a window past its reset says nothing about now");
+	assert.deepEqual(calls, []);
+});
+
+test("no source file names a removed usage endpoint or reads Claude Code's credentials", () => {
+	const root = new URL("..", import.meta.url).pathname;
+	const files = [];
+	const walk = (dir) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const path = join(dir, entry.name);
+			if (entry.isDirectory()) walk(path);
+			else if (/\.(ts|mts|mjs|js)$/.test(entry.name)) files.push(path);
+		}
+	};
+	walk(join(root, "lib"));
+	walk(join(root, "extensions"));
+	const banned = [/api\/oauth\/usage/, /backend-api\/wham/, /\.credentials\.json/, /claudeAiOauth/];
+	const found = files.flatMap((file) => banned.filter((pattern) => pattern.test(readFileSync(file, "utf8"))).map((pattern) => `${file.slice(root.length)}: ${pattern}`));
+	assert.deepEqual(found, []);
+	assert.equal(existsSync(join(root, "lib", "claude-code-login.ts")), false);
+});
+
+test("an own header reading ages too: approximate after 30 minutes, gone after its reset", async () => {
+	const { agedReading } = await import("../lib/limit-merge.ts");
+	const atMs = NOW - 31 * 60_000;
+	const entries = [
+		{ label: "5h", key: "five_hour", usedPct: 40, resetMs: NOW + 60_000, sampledMs: atMs },
+		{ label: "7d", key: "seven_day", usedPct: 10, resetMs: NOW - 1, sampledMs: atMs },
+		{ label: "", kind: "budget", remainingText: "$1/$2" },
+	];
+	assert.deepEqual(agedReading(entries, atMs, NOW), [{ ...entries[0], approximate: true, stale: true }, entries[2]]);
+	const fresh = entries.map((entry) => ({ ...entry, sampledMs: NOW - 60_000 }));
+	assert.equal(agedReading(fresh, NOW - 60_000, NOW), fresh, "a recent reading is the same array");
+	const aged = agedReading(entries, atMs, NOW);
+	assert.equal(agedReading(aged, atMs, NOW), aged, "aging twice changes nothing");
+	assert.deepEqual(agedReading(aged, atMs, NOW + 120_000), [entries[2]], "a stale window goes at its reset");
+});

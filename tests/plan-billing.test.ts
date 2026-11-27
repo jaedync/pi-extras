@@ -6,7 +6,7 @@ import { limitKey, noteAnthropicApiKey, planBilled } from "../lib/plan-billing.t
 import { scopeFor } from "../lib/rate-limit-recovery/core.ts";
 import { windowReading } from "../lib/subagents/windows.ts";
 import { DEFAULT_GUARD_CONFIG, pendingWarnings, unavailableLimits, usageReport } from "../lib/usage-guard-core.ts";
-import { pollAnthropicUsage } from "../lib/status-plus-limits.ts";
+import { noteAnthropicCredential } from "../lib/status-plus-limits.ts";
 import { openaiLogin } from "./support/plan-login.ts";
 
 const NOW = 1_800_000_000_000;
@@ -47,10 +47,9 @@ test("an openai API-key model gets no Codex plan limits, window reading or coold
 
 test("an anthropic API key gets no plan limits, while claude-code keeps them", async (t) => {
 	t.after(() => noteAnthropicApiKey(false));
-	const fetchImpl = async () => new Response(JSON.stringify({ seven_day: { utilization: 96 } }));
 	const ctx = { modelRegistry: { getApiKeyForProvider: async () => "sk-ant-api03-test", getProvider: () => undefined } };
-	await pollAnthropicUsage(ctx, fetchImpl, () => ({ token: "cc-test-token" }));
-	assert.equal(planBilled("anthropic"), false, "the poll notes that Pi's anthropic credential is an API key");
+	await noteAnthropicCredential(ctx);
+	assert.equal(planBilled("anthropic"), false, "Pi's anthropic credential is noted as an API key");
 	const snapshots: Array<[string, LimitSnapshot]> = [["anthropic", snap(96)]];
 	const api = { provider: "anthropic", id: "claude-opus-5-5" };
 	assert.ok(usageReport(snapshots, api, ON, undefined, NOW, true).limits.every((limit) => !limit.applies));
@@ -58,7 +57,10 @@ test("an anthropic API key gets no plan limits, while claude-code keeps them", a
 	assert.notEqual(scopeFor({ ...api, api: "anthropic-messages" }), scopeFor({ provider: "claude-code", id: "claude-opus-5-5" }), "an API key keeps its own cooldown");
 	const plan = usageReport(snapshots, { provider: "claude-code", id: "claude-opus-5-5" }, ON, undefined, NOW, true);
 	assert.ok(plan.limits.some((limit) => limit.applies));
-	// A proxy route, or an OAuth login, is the plan again.
-	await pollAnthropicUsage({ modelRegistry: { getApiKeyForProvider: async () => "pi-oauth-token", getProvider: () => undefined } }, fetchImpl, () => undefined);
+	// An OAuth login is the plan again, and so is a proxy, whatever Pi's credential.
+	await noteAnthropicCredential({ modelRegistry: { getApiKeyForProvider: async () => "pi-oauth-token", getProvider: () => undefined } });
+	assert.equal(planBilled("anthropic"), true);
+	noteAnthropicApiKey(true);
+	await noteAnthropicCredential({ model: { provider: "anthropic", baseUrl: "http://127.0.0.1:3456" }, modelRegistry: ctx.modelRegistry });
 	assert.equal(planBilled("anthropic"), true);
 });

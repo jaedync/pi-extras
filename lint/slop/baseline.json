@@ -118,7 +118,7 @@
 			}
 		},
 		"ts-catch-returns-default": {
-			"count": 142,
+			"count": 140,
 			"files": {
 				"extensions/auto-update.ts": 1,
 				"extensions/release-notes.ts": 1,
@@ -145,7 +145,6 @@
 				"lib/band/surface.ts": 1,
 				"lib/cache-compaction/core.ts": 1,
 				"lib/cache-compaction/warmer.ts": 1,
-				"lib/claude-code-login.ts": 1,
 				"lib/computer-use/mcp-link.ts": 1,
 				"lib/copy-blocks/draw.ts": 2,
 				"lib/copy-blocks/index.ts": 1,
@@ -167,7 +166,7 @@
 				"lib/link-context/media/video.ts": 1,
 				"lib/link-context/reader.ts": 1,
 				"lib/phase-status.ts": 1,
-				"lib/provider-limits.ts": 2,
+				"lib/provider-limits.ts": 1,
 				"lib/rate-limit-recovery/connection.ts": 1,
 				"lib/rate-limit-recovery/controller.ts": 1,
 				"lib/rate-limit-recovery/core.ts": 1,

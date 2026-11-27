@@ -260,7 +260,7 @@ test("a kept usage-endpoint reading older than 30 minutes stays on show, but onl
 		assert.equal(week?.approximate, true);
 		assert.deepEqual(pendingWarnings([["anthropic", after]], OPUS, ON, undefined, new Set(), BAD_AT), []);
 		const report = usageReport([["anthropic", after]], OPUS, ON, undefined, BAD_AT);
-		assert.equal(report.limits.find((limit) => limit.key === "seven_day")?.approximate, "an earlier usage-endpoint reading, more than 30 minutes old");
+		assert.equal(report.limits.find((limit) => limit.key === "seven_day")?.approximate, "an earlier reading, more than 30 minutes old");
 		assert.equal(report.limits.find((limit) => limit.key === "seven_day")?.dollars, undefined);
 		const collector = createDollarsCollector({ agentDir: dir, timeZone: "UTC" });
 		collector.observe([["anthropic", after]], BAD_AT);

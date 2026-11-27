@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseCodexUsage } from "../lib/provider-limits.ts";
 import { parseAnthropicLimits, parseCodexLimits, parseGenericLimits, parseLimitHeaders } from "../lib/status-plus-limits.ts";
 import { hhmm, parseProxyQuota } from "../lib/status-plus-logic.ts";
 import { resetLabel } from "../lib/status-plus-render.ts";
@@ -38,8 +37,6 @@ test("a Codex reset countdown beyond the Date range is dropped", () => {
 });
 
 test("polled resets beyond the Date range are dropped", () => {
-	const codex = parseCodexUsage({ rate_limit: { primary_window: { used_percent: 10, reset_at: 1e300 } } });
-	assert.equal(codex?.windows[0].resetsAtMs, undefined);
 	const proxy = parseProxyQuota({ buckets: [{ type: "five_hour", utilization: 0.5, resetsAt: 1e300 }] });
 	assert.equal(proxy[0].resetMs, undefined);
 });
