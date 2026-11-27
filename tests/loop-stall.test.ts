@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import loopStallExtension, { stallThreshold, startLoopStall } from "../extensions/loop-stall.ts";
-import { appendStallLine, formatStall, inStallOrder, stallLinesWritten, loopStallWatch, SETTLE_MS, shortPressure, STALL_MS, TICK_MS, type Stall } from "../lib/loop-stall.ts";
+import { appendStallLine, formatStall, inStallOrder, stallLinesWritten, loopStallWatch, SETTLE_MS, SHUTDOWN_WAIT_MS, shortPressure, STALL_MS, TICK_MS, type Stall } from "../lib/loop-stall.ts";
 import { clearSyncOps, syncOpsBetween, timedSync, type SyncOp } from "../lib/sync-ops.ts";
 
 /** A clock and timers the test moves by hand; `block` stands for main-thread work that holds every timer back. */
@@ -236,6 +236,22 @@ test("session shutdown waits for the log lines still queued", async (t) => {
 	await handlers.get("session_shutdown")!({}, {});
 	assert.equal(readFileSync(file, "utf8"), "last line\n", "the line is on disk when shutdown ends");
 	await queued;
+});
+
+// A write that never ends (a FIFO with no reader, a hung network disk) must not keep Pi from quitting.
+test("session shutdown stops waiting for a stuck write after its bound", async (t) => {
+	let release!: () => void;
+	const stuck = inStallOrder(() => new Promise<void>((resolve) => { release = resolve; }));
+	// The queue is shared by the whole file: let the stuck write end, so later tests are not held behind it.
+	t.after(async () => { release(); await stuck; });
+	const handlers = install(undefined);
+	const started = Date.now();
+	const outcome = await Promise.race([
+		Promise.resolve(handlers.get("session_shutdown")!({}, {})).then(() => "returned"),
+		new Promise((resolve) => setTimeout(() => resolve("still waiting"), SHUTDOWN_WAIT_MS + 1_000)),
+	]);
+	assert.equal(outcome, "returned", "shutdown returns although the write never ends");
+	assert.ok(Date.now() - started >= SHUTDOWN_WAIT_MS - 50, "shutdown first gives the write its time");
 });
 
 test("a note written in stall order lands after the lines queued before it", async (t) => {

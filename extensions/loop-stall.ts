@@ -11,7 +11,7 @@ import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance, PerformanceObserver } from "node:perf_hooks";
-import { appendStallLine, formatStall, inStallOrder, isMissing, loopStallWatch, type LoopStallWatch, shortPressure, STALL_MS, stallLinesWritten } from "../lib/loop-stall.ts";
+import { appendStallLine, formatStall, inStallOrder, isMissing, loopStallWatch, type LoopStallWatch, shortPressure, STALL_MS, stallLinesWrittenWithin } from "../lib/loop-stall.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
 import { syncOpsBetween } from "../lib/sync-ops.ts";
 
@@ -104,6 +104,6 @@ export default function loopStallExtension(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", async () => {
 		slot[SLOT]?.stop();
 		slot[SLOT] = undefined;
-		await stallLinesWritten();
+		await stallLinesWrittenWithin();
 	});
 }

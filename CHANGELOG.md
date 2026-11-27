@@ -13,11 +13,12 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   Markdown of every body again. The cache now keeps the bodies that the last 8
   frames drew, and lets go of the others once it holds more than 4 million
   characters. A theme switch still shows the bodies in the new colors. In a
-  test with 500 messages, a frame takes about one tenth of the time that it
-  took before.
+  benchmark with 500 messages, a frame takes about one tenth of the time that
+  it took before or less.
 - Loop Stall writes its log line off the main thread. A slow disk no longer
   adds a blocking write to each stall that it logs. When Pi quits, it waits
-  for the lines that are not written yet.
+  for the lines that are not written yet, for 1 second at most, so a write
+  that hangs does not keep Pi open.
 
 ## 0.47.6 - 2026-11-23
 

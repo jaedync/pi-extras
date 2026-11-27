@@ -155,8 +155,21 @@ export function inStallOrder(task: () => void | Promise<void>): Promise<void> {
 }
 
 /** Settles once every write queued so far is done. Pi quits with process.exit, which does not wait for them. */
+/** How long a quitting Pi waits for queued stall lines; a write that hangs must not keep Pi open. */
+export const SHUTDOWN_WAIT_MS = 1_000;
+
 export function stallLinesWritten(): Promise<void> {
 	return Promise.allSettled([writes]).then(() => undefined);
+}
+
+/** stallLinesWritten, but done after `limitMs` at most: a stuck write then stays behind and Pi can quit. */
+export function stallLinesWrittenWithin(limitMs = SHUTDOWN_WAIT_MS): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const bound = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, limitMs);
+		timer.unref?.();
+	});
+	return Promise.race([stallLinesWritten(), bound]).finally(() => clearTimeout(timer));
 }
 
 /**
