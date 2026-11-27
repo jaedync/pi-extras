@@ -1371,7 +1371,7 @@ usually off or restarting, and it comes back. A provider is local when its model
 costs 0 and its `baseUrl` host is not public: `localhost`, a loopback, LAN,
 link-local or Tailscale (100.64.0.0/10) address, an IPv6 ULA, a name that ends in
 `.local`, `.lan`, `.internal`, `.home.arpa` or `.ts.net`, or a name with no dot
-(`fw01`). Meridian listens on loopback but bills a cloud model, so it is not
+(`gpu-box`). Meridian listens on loopback but bills a cloud model, so it is not
 local. Add a provider that this rule misses to `localProviders`. Set
 `localRetry: false` to give local providers the budget again.
 
@@ -1389,7 +1389,7 @@ not a failed request every 10 min. Only when the check gets no reply at all
 (a timeout) for 10 min does the request go again, with a message that says the
 server still does not answer. Only the last of these messages stays in the model's context. One line
 below the chat shows the wait, for example
-`fw01/qwen3.8-flash-next not answering for 4m10s · local server, checked every
+`gpu-box/qwen3.8-flash-next not answering for 4m10s · local server, checked every
 10 s · Esc / Ctrl+C cancels`. Esc or Ctrl+C ends the wait when the editor is
 empty; with a draft in the editor, they work on the draft as usual.
 `/rate-limit-recovery cancel` ends it too. A message that you send ends it, and

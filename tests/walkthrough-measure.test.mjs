@@ -103,7 +103,7 @@ test("without a storyboard, measure finds hard cuts in the picture", { skip: has
 	}
 });
 
-// Not in /tmp: on op01 /tmp is RAM with a quota, and its 10-day cleaner would delete the golden film.
+// Not in /tmp: on a machine where /tmp is RAM with a quota, and its 10-day cleaner would delete the golden film.
 const GOLDEN_DIR = process.env.WV_GOLDEN_DIR || join(homedir(), ".cache/pi-walkthrough-video/golden");
 const GOLDEN = join(GOLDEN_DIR, "pointer-film.mp4");
 const GOLDEN_SB = join(GOLDEN_DIR, "src/storyboard.json");
