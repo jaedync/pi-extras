@@ -339,7 +339,7 @@
 			}
 		},
 		"ts-non-null-assertion": {
-			"count": 404,
+			"count": 403,
 			"files": {
 				"extensions/cache-compaction.ts": 5,
 				"extensions/phase-spinner.ts": 2,
@@ -372,7 +372,7 @@
 				"lib/band/glow.ts": 2,
 				"lib/band/glyph.ts": 20,
 				"lib/band/job-look.ts": 1,
-				"lib/band/message.ts": 2,
+				"lib/band/message.ts": 1,
 				"lib/band/popup.ts": 1,
 				"lib/band/sheet.ts": 2,
 				"lib/band/surface.ts": 1,

@@ -25,8 +25,16 @@ const PLAIN_MAX_CHARS = 64_000;
 export const MAX_EXPANDED_LINES = 1_000;
 /** Text sits under the band's title, which starts after the row's margin. */
 const BODY_INDENT = 2 + ROW_MARGIN;
-/** Laid-out bodies kept across redraws, newest last. */
-const LAYOUT_CACHE_SIZE = 32;
+/**
+ * Over this many characters (texts and laid-out rows), bodies that were not drawn since the
+ * last sweep are let go after the frame. Bodies drawn in it stay: fold mode draws every row on
+ * each frame, so a cache smaller than one frame missed on every body, every frame.
+ */
+const LAYOUT_BUDGET_CHARS = 4_000_000;
+/** Past this, the oldest bodies go at once, also ones the frame still needs: memory comes first. */
+const LAYOUT_HARD_CHARS = 64_000_000;
+/** Layouts of one body kept, for its last widths and colors. */
+const LAYOUTS_PER_BODY = 4;
 
 /** Whether `text` is small and shallow enough to hand to the Markdown parser. */
 export function markdownIsSafe(text: string): boolean {
@@ -48,24 +56,87 @@ interface Layout {
 	readonly lines: readonly string[];
 	/** Finished rows by width, preview limit and background: padding and backgrounds cost as much as parsing on long bodies. */
 	readonly framed: Map<string, readonly string[]>;
+	chars: number;
 }
-const layouts = new Map<string, Layout>();
+interface Body {
+	/** The sweep count when it was last drawn. */
+	seen: number;
+	chars: number;
+	/** By inner width and color, oldest use first. */
+	readonly layouts: Map<string, Layout>;
+}
+/** By body text, so no key string is built for each lookup. Oldest use first. */
+const bodies = new Map<string, Body>();
+const cache = { chars: 0, sweeps: 0, sweeping: false };
+const charsOf = (lines: readonly string[]) => lines.reduce((sum, line) => sum + line.length, 0);
+
+function grow(body: Body, layout: Layout | undefined, chars: number): void {
+	if (layout) layout.chars += chars;
+	body.chars += chars;
+	cache.chars += chars;
+}
+
+/** Lets go of the oldest bodies past the hard limit now, and past the budget after the frame. */
+function trim(): void {
+	for (const [text, body] of bodies) {
+		if (cache.chars <= LAYOUT_HARD_CHARS || bodies.size <= 1) break;
+		bodies.delete(text);
+		cache.chars -= body.chars;
+	}
+	if (cache.chars <= LAYOUT_BUDGET_CHARS || cache.sweeping) return;
+	cache.sweeping = true;
+	// Pi draws a frame in one synchronous pass, so this runs once the frame is done.
+	setImmediate(() => {
+		cache.sweeping = false;
+		for (const [text, body] of bodies) {
+			// Bodies are in order of use: from here on, all were drawn since the last sweep.
+			if (cache.chars <= LAYOUT_BUDGET_CHARS || body.seen === cache.sweeps) break;
+			bodies.delete(text);
+			cache.chars -= body.chars;
+		}
+		cache.sweeps++;
+	});
+}
+
+/** For tests: the bodies kept and the characters they hold. */
+export const layoutCacheSize = () => ({ bodies: bodies.size, chars: cache.chars });
 
 /** Pi redraws every frame; parsing and highlighting a long body each time stalls typing. */
-function layout(theme: BandTheme, text: string, inner: number, color: string, markdown: MarkdownTheme | undefined, paint: (key: string, value: string) => string): Layout {
-	const key = `${inner}\u0000${color}\u0000${text}`;
-	const cached = layouts.get(key);
+function layout(theme: BandTheme, text: string, inner: number, color: string, markdown: MarkdownTheme | undefined, paint: (key: string, value: string) => string): { body: Body; layout: Layout } {
+	let body = bodies.get(text);
+	if (body) bodies.delete(text);
+	else {
+		body = { seen: cache.sweeps, chars: 0, layouts: new Map() };
+		grow(body, undefined, text.length);
+	}
+	bodies.set(text, body);
+	body.seen = cache.sweeps;
+	const key = `${inner}\u0000${color}`;
+	const cached = body.layouts.get(key);
 	// Pi builds a new Markdown theme object per call, always from the active Theme, so
 	// the Theme's identity (it changes on a theme switch) is what invalidates a layout.
 	if (cached && cached.theme === theme && cached.markdown === !!markdown) {
-		layouts.delete(key);
-		layouts.set(key, cached);
-		return cached;
+		if (body.layouts.size > 1) {
+			body.layouts.delete(key);
+			body.layouts.set(key, cached);
+		}
+		return { body, layout: cached };
 	}
-	const entry: Layout = { theme, markdown: !!markdown, lines: render(text, inner, color, markdown, paint), framed: new Map() };
-	layouts.set(key, entry);
-	if (layouts.size > LAYOUT_CACHE_SIZE) layouts.delete(layouts.keys().next().value!);
-	return entry;
+	if (cached) {
+		body.layouts.delete(key);
+		grow(body, undefined, -cached.chars);
+	}
+	const lines = render(text, inner, color, markdown, paint);
+	const entry: Layout = { theme, markdown: !!markdown, lines, framed: new Map(), chars: 0 };
+	body.layouts.set(key, entry);
+	grow(body, entry, charsOf(lines));
+	for (const [old, oldest] of body.layouts) {
+		if (body.layouts.size <= LAYOUTS_PER_BODY) break;
+		body.layouts.delete(old);
+		grow(body, undefined, -oldest.chars);
+	}
+	trim();
+	return { body, layout: entry };
 }
 
 function render(text: string, inner: number, color: string, markdown: MarkdownTheme | undefined, paint: (key: string, value: string) => string): string[] {
@@ -95,7 +166,7 @@ export function messageBody(theme: BandTheme, width: number, text: string, color
 	};
 	const pad = " ".repeat(Math.min(BODY_INDENT, Math.max(0, width - 1)));
 	const inner = Math.max(1, width - pad.length);
-	const entry = layout(theme, trimmed, inner, color, markdown, paint);
+	const { body, layout: entry } = layout(theme, trimmed, inner, color, markdown, paint);
 	const frameKey = `${width}\u0000${limit}\u0000${background}`;
 	const framed = entry.framed.get(frameKey);
 	if (framed) return [...framed];
@@ -109,6 +180,8 @@ export function messageBody(theme: BandTheme, width: number, text: string, color
 	if (hidden > 0) lines.push(pad + truncateToWidth(paint("dim", hint), inner, "…"));
 	const result = onBackground(lines, width, background ?? undefined);
 	entry.framed.set(frameKey, result);
+	grow(body, entry, charsOf(result));
+	trim();
 	return [...result];
 }
 

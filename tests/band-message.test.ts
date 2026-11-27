@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { markdownIsSafe, MAX_EXPANDED_LINES, messageBody } from "../lib/band/message.ts";
+import { layoutCacheSize, markdownIsSafe, MAX_EXPANDED_LINES, messageBody } from "../lib/band/message.ts";
 import { createMeshMessageRenderer } from "../lib/tool-display/mesh.ts";
 import { quiet } from "./support/quiet-theme.ts";
 
@@ -73,4 +73,69 @@ test("repeated redraws reuse the rendered body until width or theme changes", ()
 	assert.equal(counter.calls, 2, "a new width lays out again");
 	messageBody(quiet(), 90, text, "text", 8, markdown);
 	assert.equal(counter.calls, 3, "a new theme lays out again");
+});
+
+// Fold mode draws every row of the transcript on each frame, so one frame can hold far more bodies than a small cache.
+const coded = (i: number, extra = "") => `Body ${i}${extra}\n\n\`\`\`js\nconst n${i} = ${i};\n\`\`\``;
+const nextFrame = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("a frame with a hundred bodies parses each body once, also on the next frames", async () => {
+	const { markdown, counter } = counting();
+	for (let frame = 0; frame < 3; frame++) {
+		for (let i = 0; i < 100; i++) messageBody(theme, 100, coded(i, " frames"), "text", 8, markdown);
+		await nextFrame();
+	}
+	assert.equal(counter.calls, 100, "frames 2 and 3 reuse the layouts of frame 1");
+});
+
+test("a width change or a theme switch lays out every body of a large frame again, once", async () => {
+	const { markdown, counter } = counting();
+	const frame = (bandTheme: typeof theme, width: number) => {
+		for (let i = 0; i < 100; i++) messageBody(bandTheme, width, coded(i, " switch"), "text", 8, markdown);
+	};
+	frame(theme, 100);
+	await nextFrame();
+	frame(theme, 100);
+	assert.equal(counter.calls, 100);
+	frame(theme, 80);
+	await nextFrame();
+	frame(theme, 80);
+	assert.equal(counter.calls, 200, "a new width lays out again, once");
+	const next = quiet();
+	frame(next, 80);
+	await nextFrame();
+	frame(next, 80);
+	assert.equal(counter.calls, 300, "a new theme lays out again, once");
+});
+
+test("a body whose text changes shows the new text", () => {
+	const markdown = getMarkdownTheme();
+	let text = "The reply so far";
+	assert.match(plain(messageBody(theme, 100, text, "text", null, markdown)).join("\n"), /The reply so far/);
+	text += " and **more words**";
+	const lines = plain(messageBody(theme, 100, text, "text", null, markdown)).join("\n");
+	assert.match(lines, /The reply so far and more words/);
+});
+
+test("over its budget, the cache lets go of bodies that the last frame did not draw, and keeps the ones it drew", async () => {
+	// Plain bodies of 30,000 characters: 200 of them hold far more than the budget of 4 million characters.
+	const big = (set: string, i: number) => `${set} ${i} ` + "word ".repeat(6_000);
+	const frame = (set: string) => {
+		for (let i = 0; i < 200; i++) messageBody(theme, 100, big(set, i), "text", 8);
+	};
+	frame("first");
+	await nextFrame();
+	const drawn = layoutCacheSize();
+	assert.ok(drawn.chars > 4_000_000, `a large frame keeps all its bodies: ${drawn.chars}`);
+	frame("second");
+	await nextFrame();
+	frame("second");
+	await nextFrame();
+	const after = layoutCacheSize();
+	assert.ok(after.chars <= drawn.chars * 1.1, `the first frame's bodies were let go: ${after.chars}`);
+	const { markdown, counter } = counting();
+	for (let i = 0; i < 50; i++) messageBody(theme, 100, coded(i, " kept"), "text", 8, markdown);
+	await nextFrame();
+	for (let i = 0; i < 50; i++) messageBody(theme, 100, coded(i, " kept"), "text", 8, markdown);
+	assert.equal(counter.calls, 50, "bodies drawn since the last sweep stay");
 });
