@@ -13,6 +13,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   the warning says how old it is. After a Sign in with ChatGPT plan limit, a
   full window in a reading of the last minute gives Rate Limit Recovery its
   reset, and an Anthropic window that its headers mark `rejected` shows as full.
+- Usage: a Codex reply that leaves out a window length now updates the
+  window the last reply named, not a second one. A reading another Pi process
+  shared with the same stamp is joined by window, and a plan-level
+  `anthropic-ratelimit-unified-status: rejected` marks the window that its
+  representative claim names.
 - Usage: Status Plus no longer polls the undocumented usage endpoints of
   Anthropic (`api.anthropic.com/api/oauth/usage`) and ChatGPT
   (`chatgpt.com/backend-api/wham/usage`), and no longer reads Claude Code's

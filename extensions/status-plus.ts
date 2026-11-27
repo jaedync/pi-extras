@@ -644,7 +644,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const now = Date.now();
 		const fromFile = sharedHeaderReading(provider);
 		const existing = providerLimits.get(provider);
-		const newer = fromFile !== undefined && fromFile.atMs > (existing?.atMs ?? -Infinity);
+		const newer = fromFile !== undefined && fromFile.atMs >= (existing?.atMs ?? -Infinity);
 		const current = newer ? { ...fromFile, entries: mergeReadings([existing, fromFile], now) } : existing;
 		if (!current) return;
 		const entries = agedReading(current.entries, current.atMs, now);

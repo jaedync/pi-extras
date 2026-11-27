@@ -125,8 +125,17 @@ function headerWindow(name: string): Pick<LimitEntry, "label" | "key" | "modelFa
 	};
 }
 
+/** A representative claim names its window as a utilization header does ("5h") or as its quota key ("five_hour"). */
+function claimedWindow(claimed: string | undefined, name: string, key: string | undefined): boolean {
+	if (claimed === undefined) return false;
+	if (claimed === name || (key !== undefined && claimed === key)) return true;
+	return key !== undefined && headerQuotaKey(claimed) === key;
+}
+
 /** Codex slots are named by position: the key follows the window length, as on the poll path, and the slot name stands in without one. */
 const CODEX_WINDOW_KEYS: Record<number, string> = { [5 * 3600]: "five_hour", [7 * 86400]: "seven_day" };
+/** A reply that leaves out a slot's length still names one window: the slot's usual length, which its label already assumes. */
+const CODEX_SLOT_SECONDS: Record<string, number> = { primary: 5 * 3600, secondary: 7 * 86400 };
 
 export function codexWindowKey(slot: string, windowSeconds: number | undefined): string {
 	return (windowSeconds !== undefined ? CODEX_WINDOW_KEYS[windowSeconds] : undefined) ?? slot;
@@ -151,7 +160,7 @@ export function parseCodexLimits(headers: Record<string, string>, now = Date.now
 			parseNumberHeader(headers[`x-codex-${kind}-reset-after-seconds`]);
 		entries.push({
 			label: windowMinutes ? windowLabel(windowMinutes) : fallbackLabel,
-			key: codexWindowKey(kind, windowSeconds),
+			key: codexWindowKey(kind, windowSeconds ?? CODEX_SLOT_SECONDS[kind]),
 			...(windowSeconds !== undefined ? { windowSeconds } : {}),
 			usedPct,
 			resetMs: resetSeconds !== undefined ? dateMs(now + resetSeconds * 1000) : undefined,
@@ -168,15 +177,22 @@ export function parseCodexLimits(headers: Record<string, string>, now = Date.now
 export function parseAnthropicLimits(headers: Record<string, string>, now = Date.now()): LimitEntry[] {
 	const unified: LimitEntry[] = [];
 	const unifiedReset = parseResetHeader(headers["anthropic-ratelimit-unified-reset"], now);
+	// A plan-level rejection names the window it blocks only in the representative claim.
+	const claimed = headers["anthropic-ratelimit-unified-status"] === "rejected"
+		? headers["anthropic-ratelimit-unified-representative-claim"]
+		: undefined;
 	for (const [key, value] of Object.entries(headers)) {
 		const match = key.match(/^anthropic-ratelimit-unified-(.+)-utilization$/);
 		if (!match || match[1] === "overage") continue;
 		const raw = Number(value);
 		if (!Number.isFinite(raw)) continue;
-		// "rejected" blocks the window; "allowed" and "allowed_warning" say it still takes requests.
-		const status = headers[`anthropic-ratelimit-unified-${match[1]}-status`];
+		const window = headerWindow(match[1]);
+		// "rejected" blocks the window; "allowed" and "allowed_warning" say it still takes requests. A
+		// window's own status wins; the plan-level one with its claim stands in when there is none.
+		const status = headers[`anthropic-ratelimit-unified-${match[1]}-status`]
+			?? (claimedWindow(claimed, match[1], window.key) ? "rejected" : undefined);
 		unified.push({
-			...headerWindow(match[1]),
+			...window,
 			usedPct: clampPct(raw <= 1 ? raw * 100 : raw),
 			resetMs: parseResetHeader(headers[`anthropic-ratelimit-unified-${match[1]}-reset`], now) ?? unifiedReset,
 			...(status === "rejected" ? { exhausted: true } : status === "allowed" || status === "allowed_warning" ? { exhausted: false } : {}),

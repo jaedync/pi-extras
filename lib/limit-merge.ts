@@ -99,16 +99,26 @@ export function markUnsampled(entries: readonly LimitEntry[]): LimitEntry[] {
  * fewer windows than the one before it, so a window that a newer reading
  * leaves out keeps its last reading. For each window the newest sample wins;
  * an entry whose reset has passed goes. Each entry keeps its own sample time.
+ * A window can arrive under two names (a Codex slot, then its length), so the
+ * label joins them: one window, one entry.
  */
 export function mergeReadings(readings: ReadonlyArray<Stored | undefined>, now: number): LimitEntry[] {
 	const merged = new Map<string, LimitEntry & { sampledMs: number }>();
+	/** The merged key of each window, so a window a reading names two ways joins into one entry. */
+	const windows = new Map<string, string>();
 	for (const reading of readings) {
 		if (!reading) continue;
 		for (const entry of reading.entries) {
 			if (resetPassed(entry, now)) continue;
 			const sampled = stamped(entry, reading);
-			const kept = merged.get(identity(entry));
-			if (!kept || sampled.sampledMs >= kept.sampledMs) merged.set(identity(entry), sampled);
+			const window = `${entry.kind ?? ""}|${entry.label}`;
+			const joined = windows.get(window) ?? identity(entry);
+			const kept = merged.get(joined);
+			if (kept && sampled.sampledMs < kept.sampledMs) continue;
+			merged.delete(joined);
+			const id = identity(entry);
+			merged.set(id, sampled);
+			windows.set(window, id);
 		}
 	}
 	return [...merged.values()];

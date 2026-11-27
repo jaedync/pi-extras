@@ -57,6 +57,6 @@ test("Codex header windows are keyed by window length", () => {
 	assert.deepEqual(headers.map((entry) => entry.key), ["five_hour", "seven_day"]);
 	// A plan whose primary slot is weekly gets the weekly key, not the 5h one.
 	assert.deepEqual(parseCodexLimits({ "x-codex-primary-used-percent": "1", "x-codex-primary-window-minutes": "10080" }, NOW).map((entry) => entry.key), ["seven_day"]);
-	// With no window length, the slot name stays the key.
-	assert.equal(parseCodexLimits({ "x-codex-secondary-used-percent": "3" }, NOW)[0].key, "secondary");
+	// With no window length, the slot's usual length keys it, so a later reply updates the same window.
+	assert.equal(parseCodexLimits({ "x-codex-secondary-used-percent": "3" }, NOW)[0].key, "seven_day");
 });

@@ -26,7 +26,7 @@ test("codex headers map to window labels and absolute resets", () => {
 	}, NOW);
 	assert.deepEqual(entries, [
 		{ label: "5h", key: "five_hour", windowSeconds: 18000, usedPct: 35, resetMs: NOW + 600_000 },
-		{ label: "7d", key: "secondary", usedPct: 80, resetMs: NOW + 86_400_000 },
+		{ label: "7d", key: "seven_day", usedPct: 80, resetMs: NOW + 86_400_000 },
 	]);
 });
 

@@ -162,6 +162,55 @@ test("codex reply headers reach an openai (Sign in with ChatGPT) session in anot
 	assert.deepEqual(calls, []);
 });
 
+test("a Codex reply with no window length updates the same window, not a second one", async (t) => {
+	const footer = app({ model: CODEX, branch: [reply("r1", "openai-codex")] });
+	t.after(() => footer.emit("session_shutdown"));
+	await footer.emit("session_start");
+	await footer.emit("after_provider_response", { headers: {
+		"x-codex-primary-used-percent": "90", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-after-seconds": "600",
+	} });
+	await footer.emit("after_provider_response", { headers: {
+		"x-codex-primary-used-percent": "20", "x-codex-primary-reset-after-seconds": "600",
+	} });
+	const entries = globalThis[STORE].get("openai-codex").entries;
+	assert.deepEqual(entries.map((entry) => [entry.key, entry.usedPct]), [["five_hour", 20]], "one 5h window with the newer reading");
+	const cdx = row(footer, "Cdx");
+	assert.match(cdx, /5h 20%/);
+	assert.equal(cdx.match(/5h /g)?.length, 1, `one 5h window in the row: ${cdx}`);
+});
+
+test("a window named by slot and by length joins into one entry", async () => {
+	const { mergeReadings } = await import("../lib/limit-merge.ts");
+	const atMs = NOW - 60_000;
+	const slot = { label: "5h", key: "primary", usedPct: 90, resetMs: NOW + 600_000, sampledMs: atMs };
+	const length = { label: "5h", key: "five_hour", windowSeconds: 18_000, usedPct: 20, resetMs: NOW + 600_000, sampledMs: atMs + 1000 };
+	assert.deepEqual(mergeReadings([{ atMs, entries: [slot] }, { atMs: atMs + 1000, entries: [length] }], NOW)
+		.map((entry) => [entry.key, entry.usedPct]), [["five_hour", 20]]);
+	// The older reading first: the newer sample still wins.
+	assert.deepEqual(mergeReadings([{ atMs: atMs + 1000, entries: [length] }, { atMs, entries: [slot] }], NOW)
+		.map((entry) => [entry.key, entry.usedPct]), [["five_hour", 20]]);
+});
+
+test("a shared reading with the same stamp joins the windows this process lacks", async (t) => {
+	const footer = app({ model: CLAUDE, branch: [reply("r1", "anthropic")] });
+	t.after(() => footer.emit("session_shutdown"));
+	await footer.emit("session_start");
+	await footer.emit("after_provider_response", { headers: {
+		"anthropic-ratelimit-unified-5h-utilization": "0.3", "anthropic-ratelimit-unified-5h-reset": RESET_S,
+	} });
+	assert.match(row(footer, "Ant"), /5h 30%/);
+	// Another process shared a reading with the same stamp and one window more.
+	const shared = JSON.parse(readFileSync(join(SHARE, "anthropic.json"), "utf8"));
+	writeFileSync(join(SHARE, "anthropic.json"), JSON.stringify({ ...shared, entries: [
+		...shared.entries,
+		{ label: "7d", key: "seven_day", windowSeconds: 604_800, usedPct: 80, resetMs: NOW + 5 * 86_400_000, sampledMs: shared.atMs },
+	] }));
+	await globalThis[STORE].refresh("anthropic", false);
+	const ant = row(footer, "Ant");
+	assert.match(ant, /5h 30%/);
+	assert.match(ant, /7d 80%/);
+});
+
 test("a shared header reading older than 30 minutes shows as approximate until its reset", async (t) => {
 	mkdirSync(SHARE, { recursive: true });
 	const atMs = NOW - 40 * 60_000;
@@ -282,4 +331,32 @@ test("Anthropic per-window status headers mark a rejected window exhausted", asy
 	const byKey = Object.fromEntries(entries.map((entry) => [entry.key, entry]));
 	assert.equal(byKey.five_hour.exhausted, true);
 	assert.equal(byKey.seven_day.exhausted, false);
+});
+
+test("a rejected unified status with a representative claim marks that window exhausted", async () => {
+	const { parseAnthropicLimits } = await import("../lib/status-plus-limits.ts");
+	const entries = parseAnthropicLimits({
+		"anthropic-ratelimit-unified-status": "rejected",
+		"anthropic-ratelimit-unified-representative-claim": "5h",
+		"anthropic-ratelimit-unified-5h-utilization": "0.5",
+		"anthropic-ratelimit-unified-7d-utilization": "0.2",
+	}, NOW);
+	const byKey = Object.fromEntries(entries.map((entry) => [entry.key, entry]));
+	assert.equal(byKey.five_hour.exhausted, true);
+	assert.equal(byKey.seven_day.exhausted, undefined, "the other window is not the claim");
+	// A claim in quota-key form names the same window.
+	const keyed = parseAnthropicLimits({
+		"anthropic-ratelimit-unified-status": "rejected",
+		"anthropic-ratelimit-unified-representative-claim": "five_hour",
+		"anthropic-ratelimit-unified-5h-utilization": "0.5",
+	}, NOW);
+	assert.equal(keyed[0].exhausted, true);
+	// The window's own status wins over the plan-level one.
+	const allowed = parseAnthropicLimits({
+		"anthropic-ratelimit-unified-status": "rejected",
+		"anthropic-ratelimit-unified-representative-claim": "5h",
+		"anthropic-ratelimit-unified-5h-utilization": "0.5",
+		"anthropic-ratelimit-unified-5h-status": "allowed",
+	}, NOW);
+	assert.equal(allowed[0].exhausted, false);
 });
