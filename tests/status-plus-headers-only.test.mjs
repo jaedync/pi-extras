@@ -14,6 +14,8 @@ const claudeDir = join(agentDir, "claude-config");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_CLAUDE_CODE_CONFIG_DIR = claudeDir;
 process.env.CLAUDE_CONFIG_DIR = claudeDir;
+// An empty agy-quota folder: a real one on this machine would add an Antigravity read to each session.
+process.env.AGY_QUOTA_STATE_DIR = join(agentDir, "agy-quota");
 delete process.env.PI_OFFLINE;
 delete process.env.STATUS_PLUS_POLL_LIMITS;
 const { default: statusPlus } = await import("../extensions/status-plus.ts");

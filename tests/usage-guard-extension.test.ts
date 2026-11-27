@@ -22,6 +22,8 @@ function tempDir(prefix: string): string {
 	return dir;
 }
 after(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
+// An empty agy-quota folder: a real one on this machine would add Antigravity reads to every report.
+process.env.AGY_QUOTA_STATE_DIR = tempDir("usage-guard-agy-");
 
 interface Sent { content: string; deliverAs?: string; triggerTurn?: boolean; details?: unknown }
 interface FakePi {
