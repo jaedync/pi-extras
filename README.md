@@ -991,6 +991,8 @@ Usage Guard reads the limit snapshots Status Plus polls. It polls limits on
 its own only for a provider that has no snapshot yet, and for `refresh: true`.
 Anthropic and Codex plan limits are never polled: for them `refresh: true` reads
 the last reply-header reading of any Pi process, and the report says so.
+A reading more than 30 minutes old still fires band and budget warnings: use
+does not fall before the reset. The warning says how old the reading is.
 A `usage` call or `/usage` reads the active model's provider first when it has
 no snapshot. `all: true` also reads each provider of a scoped model (with no
 scoped models, of each model that has credentials). These first reads keep the

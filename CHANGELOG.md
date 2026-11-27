@@ -6,6 +6,13 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ### Fixed
 
+- Usage: a reply that carries fewer limit windows than the last one no longer
+  hides the others: each window keeps its last reading until its reset, also
+  across Pi processes, and every window is kept, not only the three fullest. A
+  reading more than 30 minutes old still fires band and budget warnings, and
+  the warning says how old it is. After a Sign in with ChatGPT plan limit, a
+  full window in a reading of the last minute gives Rate Limit Recovery its
+  reset, and an Anthropic window that its headers mark `rejected` shows as full.
 - Usage: Status Plus no longer polls the undocumented usage endpoints of
   Anthropic (`api.anthropic.com/api/oauth/usage`) and ChatGPT
   (`chatgpt.com/backend-api/wham/usage`), and no longer reads Claude Code's

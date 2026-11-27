@@ -10,6 +10,8 @@
  *
  * Writes go through a temporary file and a rename, so a reader sees the old
  * file or the new one. A lost race costs one extra poll, never a wrong value.
+ * For a header reading, a lost race loses only that one reading: the other
+ * process's reading stays, and the next reply writes a new one.
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";

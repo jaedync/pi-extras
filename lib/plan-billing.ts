@@ -3,11 +3,12 @@
  * subscription logins of a family are one identity, but a per-token API key
  * is not billed by the plan: it gets no plan windows, cooldowns or fallback
  * blocks. `openai` is plan-billed only through Sign in with ChatGPT (an OAuth
- * login in Pi's auth.json); `anthropic` is not when the Anthropic poll found
- * that Pi's credential is an API key and no proxy quota route applies.
+ * login in Pi's auth.json); `anthropic` is not when the check at session start
+ * (status-plus-limits.ts noteAnthropicCredential) found that Pi's credential is
+ * an API key and the anthropic provider is no proxy.
  *
  * The state hangs off globalThis, so every module graph and /reload sees the
- * last poll's finding.
+ * last check's finding.
  */
 import { CODEX_AUTH_FILE, chatgptLogin } from "./provider-limits.ts";
 import { familyMembers, isFamilyId, providerFamily } from "./provider-family.ts";
