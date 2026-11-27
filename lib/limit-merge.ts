@@ -95,6 +95,26 @@ export function markUnsampled(entries: readonly LimitEntry[]): LimitEntry[] {
 }
 
 /**
+ * Reply-header readings of one family joined by window. A reply can carry
+ * fewer windows than the one before it, so a window that a newer reading
+ * leaves out keeps its last reading. For each window the newest sample wins;
+ * an entry whose reset has passed goes. Each entry keeps its own sample time.
+ */
+export function mergeReadings(readings: ReadonlyArray<Stored | undefined>, now: number): LimitEntry[] {
+	const merged = new Map<string, LimitEntry & { sampledMs: number }>();
+	for (const reading of readings) {
+		if (!reading) continue;
+		for (const entry of reading.entries) {
+			if (resetPassed(entry, now)) continue;
+			const sampled = stamped(entry, reading);
+			const kept = merged.get(identity(entry));
+			if (!kept || sampled.sampledMs >= kept.sampledMs) merged.set(identity(entry), sampled);
+		}
+	}
+	return [...merged.values()];
+}
+
+/**
  * A reply-header reading as it ages with no newer reply: other clients of the
  * plan may have used it since. A window older than OAUTH_READING_KEEP_MS shows
  * as approximate until its reset, then goes; a recent one stays as it is.

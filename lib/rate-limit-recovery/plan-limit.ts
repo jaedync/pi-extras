@@ -126,8 +126,16 @@ export function windowName(minutes: number): string {
 	return `${minutes}m`;
 }
 
+/**
+ * A window that the provider marks blocked, or one that reads full with no word
+ * either way. Reply headers carry only a percent, and the plan just refused a
+ * request, so a full window there is the block. A full window that the provider
+ * says still accepts requests (Codex caps its percent at 100) is not.
+ */
 function blocked(entry: LimitEntry): boolean {
-	return entry.exhausted === true || (entry.allowed === false && finite(entry.usedPct) && entry.usedPct >= 100);
+	if (entry.exhausted === true) return true;
+	if (!finite(entry.usedPct) || entry.usedPct < 100) return false;
+	return entry.allowed === false || (entry.allowed === undefined && entry.exhausted === undefined);
 }
 
 /**

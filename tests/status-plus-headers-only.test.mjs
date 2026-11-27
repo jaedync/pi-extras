@@ -212,3 +212,74 @@ test("an own header reading ages too: approximate after 30 minutes, gone after i
 	assert.equal(agedReading(aged, atMs, NOW), aged, "aging twice changes nothing");
 	assert.deepEqual(agedReading(aged, atMs, NOW + 120_000), [entries[2]], "a stale window goes at its reset");
 });
+
+const RESET_S = String(Math.round((NOW + 3_600_000) / 1000));
+const WEEK_S = String(Math.round((NOW + 5 * 86_400_000) / 1000));
+
+test("a newer shared reading with fewer windows keeps the windows this process had", async (t) => {
+	const footer = app({ model: CLAUDE, branch: [reply("r1", "anthropic")] });
+	t.after(() => footer.emit("session_shutdown"));
+	await footer.emit("session_start");
+	await footer.emit("after_provider_response", { headers: {
+		"anthropic-ratelimit-unified-5h-utilization": "0.3", "anthropic-ratelimit-unified-5h-reset": RESET_S,
+		"anthropic-ratelimit-unified-7d-utilization": "0.8", "anthropic-ratelimit-unified-7d-reset": WEEK_S,
+	} });
+	assert.match(row(footer, "Ant"), /7d 80%/);
+	// Another process saw a reply that carried only the 5h window.
+	const atMs = Date.now() + 1000;
+	writeFileSync(join(SHARE, "anthropic.json"), JSON.stringify({ atMs, triedAtMs: atMs, failures: 0, source: "headers", entries: [
+		{ label: "5h", key: "five_hour", windowSeconds: 18_000, usedPct: 40, resetMs: NOW + 3_600_000, sampledMs: atMs },
+	] }));
+	await globalThis[STORE].refresh("anthropic", false);
+	const ant = row(footer, "Ant");
+	assert.match(ant, /5h 40%/);
+	assert.match(ant, /7d 80%/);
+});
+
+test("a reply with fewer windows keeps the others, and the shared file gets them all", async (t) => {
+	const footer = app({ model: CLAUDE, branch: [reply("r1", "anthropic")] });
+	t.after(() => footer.emit("session_shutdown"));
+	await footer.emit("session_start");
+	await footer.emit("after_provider_response", { headers: {
+		"anthropic-ratelimit-unified-5h-utilization": "0.3", "anthropic-ratelimit-unified-5h-reset": RESET_S,
+		"anthropic-ratelimit-unified-7d-utilization": "0.8", "anthropic-ratelimit-unified-7d-reset": WEEK_S,
+	} });
+	await footer.emit("after_provider_response", { headers: {
+		"anthropic-ratelimit-unified-5h-utilization": "0.35", "anthropic-ratelimit-unified-5h-reset": RESET_S,
+	} });
+	const ant = row(footer, "Ant");
+	assert.match(ant, /5h 35%/);
+	assert.match(ant, /7d 80%/);
+	const shared = JSON.parse(readFileSync(join(SHARE, "anthropic.json"), "utf8"));
+	assert.deepEqual(shared.entries.map((entry) => [entry.key, entry.usedPct]).sort(), [["five_hour", 35], ["seven_day", 80]]);
+});
+
+test("every unified header window is kept, not only the three fullest", async () => {
+	const { parseAnthropicLimits } = await import("../lib/status-plus-limits.ts");
+	const entries = parseAnthropicLimits({
+		"anthropic-ratelimit-unified-5h-utilization": "0.1", "anthropic-ratelimit-unified-7d-utilization": "0.2",
+		"anthropic-ratelimit-unified-7d_opus-utilization": "0.3", "anthropic-ratelimit-unified-7d_sonnet-utilization": "0.4",
+	}, NOW);
+	assert.equal(entries.length, 4);
+});
+
+test("after a plan limit, a fresh full Codex header window gives Rate Limit Recovery its reset", async () => {
+	const { parseCodexLimits } = await import("../lib/status-plus-limits.ts");
+	const { resetFromReadings } = await import("../lib/rate-limit-recovery/plan-limit.ts");
+	const entries = parseCodexLimits({ "x-codex-primary-used-percent": "100", "x-codex-primary-window-minutes": "300", "x-codex-primary-resets-in-seconds": "1800" }, NOW)
+		.map((entry) => ({ ...entry, sampledMs: NOW }));
+	assert.deepEqual(resetFromReadings({ entries, atMs: NOW, source: "headers" }, NOW), { resetAtMs: NOW + 1_800_000, window: "5h" });
+	// A window that the provider says still accepts requests is not the block.
+	assert.equal(resetFromReadings({ entries: entries.map((entry) => ({ ...entry, allowed: true })), atMs: NOW, source: "headers" }, NOW), "not-blocked");
+});
+
+test("Anthropic per-window status headers mark a rejected window exhausted", async () => {
+	const { parseAnthropicLimits } = await import("../lib/status-plus-limits.ts");
+	const entries = parseAnthropicLimits({
+		"anthropic-ratelimit-unified-5h-utilization": "1", "anthropic-ratelimit-unified-5h-status": "rejected", "anthropic-ratelimit-unified-5h-reset": RESET_S,
+		"anthropic-ratelimit-unified-7d-utilization": "0.5", "anthropic-ratelimit-unified-7d-status": "allowed",
+	}, NOW);
+	const byKey = Object.fromEntries(entries.map((entry) => [entry.key, entry]));
+	assert.equal(byKey.five_hour.exhausted, true);
+	assert.equal(byKey.seven_day.exhausted, false);
+});

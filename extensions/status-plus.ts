@@ -24,7 +24,7 @@ import { CHAIN_EVENT } from "../lib/chain/run.ts";
 import { footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterModel, type FooterRow, type Span, type StatusRow } from "../lib/status-plus-footer.ts";
 import { isRemoteSession, keepLinkCopy, linkCopier, linkOpener, readCopyLinks, readOpenLinksOn, runSsh, type LinkCopier } from "../lib/status-plus-links.ts";
 import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../lib/tool-count.ts";
-import { agedReading, disagreementText, disagreements, markUnsampled, mergePolled, windowName } from "../lib/limit-merge.ts";
+import { agedReading, disagreementText, mergeReadings, disagreements, markUnsampled, mergePolled, windowName } from "../lib/limit-merge.ts";
 import { isVirtualModel, routedModel } from "../lib/routed-model.ts";
 import { sharedLimitStore, type LimitSnapshot } from "../lib/limit-store.ts";
 import { nextPollMs, readShared, writeShared, type SharedPoll } from "../lib/limit-share.ts";
@@ -636,23 +636,28 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	}
 
 	/**
-	 * A header-only family's reading: the newer of this process's and the one
-	 * another Pi process shared, aged so that an old one shows as approximate.
-	 * A local file read, never a request.
+	 * A header-only family's reading: this process's joined by window with a
+	 * newer one that another Pi process shared, aged so that an old one shows as
+	 * approximate. A local file read, never a request.
 	 */
 	function adoptHeaderReading(provider: string): void {
 		const now = Date.now();
-		const shared = readShared(SHARE_DIR, provider);
+		const fromFile = sharedHeaderReading(provider);
 		const existing = providerLimits.get(provider);
-		const fromFile: LimitSnapshot | undefined = shared?.atMs !== undefined && shared.entries?.length
-			? { entries: markUnsampled(shared.entries), atMs: shared.atMs, source: "headers" } : undefined;
 		const newer = fromFile !== undefined && fromFile.atMs > (existing?.atMs ?? -Infinity);
-		const current = newer ? fromFile : existing;
+		const current = newer ? { ...fromFile, entries: mergeReadings([existing, fromFile], now) } : existing;
 		if (!current) return;
 		const entries = agedReading(current.entries, current.atMs, now);
 		if (!newer && entries === current.entries) return;
 		providerLimits.set(provider, { ...current, entries });
 		requestFooterRender?.();
+	}
+
+	/** The reading another Pi process shared for a header-only family, if any. */
+	function sharedHeaderReading(provider: string): LimitSnapshot | undefined {
+		const shared = readShared(SHARE_DIR, provider);
+		return shared?.atMs !== undefined && shared.entries?.length
+			? { entries: markUnsampled(shared.entries), atMs: shared.atMs, source: "headers" } : undefined;
 	}
 
 	/** Give the other Pi processes this reply's reading, unless one of them shared a newer one. */
@@ -714,10 +719,13 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const shared = headerOnly(provider);
 		// Headers must not clobber a fresh, richer poll snapshot between polls; a header-only family has no poll.
 		if (!shared && existing?.source === "poll" && atMs - existing.atMs < POLL_FRESH_MS) return;
-		// A shared reading carries its sample time, so the next process can tell its age.
-		const entries = shared ? parsed.map((entry) => ({ ...entry, sampledMs: atMs })) : parsed;
-		// Headers carry windows but never money: keep the balance the last poll found.
-		const snapshot: LimitSnapshot = { entries: withPolledBalances(entries, existing?.entries, atMs), atMs, source: "headers" };
+		// Headers carry windows but never money: keep the balance the last poll found. A header-only family's
+		// reply can carry fewer windows than the last one: the others keep their last reading, this
+		// process's or another's, with its sample time, so the next process can tell its age.
+		const entries = shared
+			? mergeReadings([sharedHeaderReading(provider), existing, { entries: parsed, atMs }], atMs)
+			: withPolledBalances(parsed, existing?.entries, atMs);
+		const snapshot: LimitSnapshot = { entries, atMs, source: "headers" };
 		providerLimits.set(provider, snapshot);
 		if (shared) shareHeaderReading(provider, snapshot);
 		requestFooterRender?.();

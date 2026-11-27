@@ -173,13 +173,18 @@ export function parseAnthropicLimits(headers: Record<string, string>, now = Date
 		if (!match || match[1] === "overage") continue;
 		const raw = Number(value);
 		if (!Number.isFinite(raw)) continue;
+		// "rejected" blocks the window; "allowed" and "allowed_warning" say it still takes requests.
+		const status = headers[`anthropic-ratelimit-unified-${match[1]}-status`];
 		unified.push({
 			...headerWindow(match[1]),
 			usedPct: clampPct(raw <= 1 ? raw * 100 : raw),
 			resetMs: parseResetHeader(headers[`anthropic-ratelimit-unified-${match[1]}-reset`], now) ?? unifiedReset,
+			...(status === "rejected" ? { exhausted: true } : status === "allowed" || status === "allowed_warning" ? { exhausted: false } : {}),
 		});
 	}
-	if (unified.length > 0) return topEntries(unified);
+	// Every window: header readings are the only source of these limits, and a family-specific window
+	// that is not among the fullest still governs its models. The footer picks what it shows.
+	if (unified.length > 0) return topEntries(unified, Infinity);
 
 	const pairs: LimitEntry[] = [];
 	for (const [key, value] of Object.entries(headers)) {
