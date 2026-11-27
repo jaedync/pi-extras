@@ -143,23 +143,32 @@ export function isMissing(error: unknown): boolean {
 	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
-/** Writes wait here, so the lines and the rotation keep their order. */
+/** Writes wait here, so the lines, the rotation and the notes about failures keep their order. */
 let writes: Promise<void> = Promise.resolve();
+
+/** Runs `task` after the writes queued before it, also when they failed; the caller hears of its own failure. */
+export function inStallOrder(task: () => void | Promise<void>): Promise<void> {
+	const run = async () => { await task(); };
+	const done = writes.then(run, run);
+	writes = done;
+	return done;
+}
+
+/** Settles once every write queued so far is done. Pi quits with process.exit, which does not wait for them. */
+export function stallLinesWritten(): Promise<void> {
+	return Promise.allSettled([writes]).then(() => undefined);
+}
 
 /**
  * Appends a line, first moving a log past `maxBytes` to `<file>.1` (one old copy is kept).
  * The write is off the main thread: in a storm of stalls, a slow disk must not add to each one.
  */
 export function appendStallLine(file: string, line: string, maxBytes = LOG_MAX_BYTES): Promise<void> {
-	const write = async () => {
+	return inStallOrder(async () => {
 		let size = 0;
 		try { size = (await stat(file)).size; }
 		catch (error) { if (!isMissing(error)) throw error; }
 		if (size > maxBytes) await rename(file, `${file}.1`);
 		await appendFile(file, `${line}\n`, { mode: 0o600 });
-	};
-	// The next write runs also when this one fails; the caller hears of the failure.
-	const done = writes.then(write, write);
-	writes = done;
-	return done;
+	});
 }

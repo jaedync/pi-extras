@@ -11,7 +11,7 @@ import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance, PerformanceObserver } from "node:perf_hooks";
-import { appendStallLine, formatStall, isMissing, loopStallWatch, type LoopStallWatch, shortPressure, STALL_MS } from "../lib/loop-stall.ts";
+import { appendStallLine, formatStall, inStallOrder, isMissing, loopStallWatch, type LoopStallWatch, shortPressure, STALL_MS, stallLinesWritten } from "../lib/loop-stall.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
 import { syncOpsBetween } from "../lib/sync-ops.ts";
 
@@ -64,7 +64,11 @@ function gcPauses(): { between(from: number, to: number): number; stop(): void }
 /** `onLine` hears each line after it is written (for tests); a failed write goes to the operational log. */
 export function startLoopStall(logFile: string, stallMs: number, onLine?: (line: string) => void): LoopStallWatch {
 	const gc = gcPauses();
-	const onError = (error: unknown) => operationalError(logFile, "loop-stall", `record failed: ${errorText(error)}`);
+	// The note goes after the lines queued before it; operationalError catches its own write errors.
+	const onError = (error: unknown) => {
+		const text = errorText(error);
+		void inStallOrder(() => operationalError(logFile, "loop-stall", `record failed: ${text}`));
+	};
 	const watch = loopStallWatch({
 		now: () => performance.now(),
 		wallNow: () => Date.now(),
@@ -96,8 +100,10 @@ export default function loopStallExtension(pi: ExtensionAPI): void {
 		slot[SLOT]?.stop();
 		slot[SLOT] = startLoopStall(logFile, stallThreshold(process.env.PI_LOOP_STALL_MS));
 	});
-	pi.on("session_shutdown", () => {
+	// Pi waits for this handler before it quits, so the lines still queued reach the log.
+	pi.on("session_shutdown", async () => {
 		slot[SLOT]?.stop();
 		slot[SLOT] = undefined;
+		await stallLinesWritten();
 	});
 }

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import loopStallExtension, { stallThreshold, startLoopStall } from "../extensions/loop-stall.ts";
-import { appendStallLine, formatStall, loopStallWatch, SETTLE_MS, shortPressure, STALL_MS, TICK_MS, type Stall } from "../lib/loop-stall.ts";
+import { appendStallLine, formatStall, inStallOrder, stallLinesWritten, loopStallWatch, SETTLE_MS, shortPressure, STALL_MS, TICK_MS, type Stall } from "../lib/loop-stall.ts";
 import { clearSyncOps, syncOpsBetween, timedSync, type SyncOp } from "../lib/sync-ops.ts";
 
 /** A clock and timers the test moves by hand; `block` stands for main-thread work that holds every timer back. */
@@ -165,7 +165,7 @@ test("the threshold comes from PI_LOOP_STALL_MS when it is a number of 100 or mo
 	assert.equal(stallThreshold("soon"), STALL_MS);
 });
 
-type Handler = (event: unknown, ctx: unknown) => void;
+type Handler = (event: unknown, ctx: unknown) => unknown;
 
 function install(env: string | undefined): Map<string, Handler> {
 	const handlers = new Map<string, Handler>();
@@ -224,4 +224,27 @@ test("a failed log write is reported and the next write still runs", async (t) =
 	await assert.rejects(appendStallLine(join(dir, "missing", "loop-stall.log"), "lost"), /ENOENT/);
 	await appendStallLine(file, "kept");
 	assert.equal(readFileSync(file, "utf8"), "kept\n");
+});
+
+// Pi quits with process.exit once the shutdown handlers are done: a line still queued then is lost.
+test("session shutdown waits for the log lines still queued", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "loop-stall-quit-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "loop-stall.log");
+	const handlers = install(undefined);
+	const queued = appendStallLine(file, "last line");
+	await handlers.get("session_shutdown")!({}, {});
+	assert.equal(readFileSync(file, "utf8"), "last line\n", "the line is on disk when shutdown ends");
+	await queued;
+});
+
+test("a note written in stall order lands after the lines queued before it", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "loop-stall-order-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "loop-stall.log");
+	const queued = appendStallLine(file, "stall");
+	const noted = inStallOrder(() => appendFileSync(file, "note\n"));
+	await stallLinesWritten();
+	assert.equal(readFileSync(file, "utf8"), "stall\nnote\n");
+	await Promise.all([queued, noted]);
 });
