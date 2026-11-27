@@ -8,7 +8,7 @@
  * run on), the GC pause time, the slow synchronous operations that
  * `timedSync` recorded (lib/sync-ops.ts), and the disk I/O pressure.
  */
-import { appendFileSync, renameSync, statSync } from "node:fs";
+import { appendFile, rename, stat } from "node:fs/promises";
 import type { SyncOp } from "./sync-ops.ts";
 
 /** How often the timer should fire. */
@@ -143,11 +143,23 @@ export function isMissing(error: unknown): boolean {
 	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
-/** Appends a line, first moving a log past `maxBytes` to `<file>.1` (one old copy is kept). */
-export function appendStallLine(file: string, line: string, maxBytes = LOG_MAX_BYTES): void {
-	let size = 0;
-	try { size = statSync(file).size; }
-	catch (error) { if (!isMissing(error)) throw error; }
-	if (size > maxBytes) renameSync(file, `${file}.1`);
-	appendFileSync(file, `${line}\n`, { mode: 0o600 });
+/** Writes wait here, so the lines and the rotation keep their order. */
+let writes: Promise<void> = Promise.resolve();
+
+/**
+ * Appends a line, first moving a log past `maxBytes` to `<file>.1` (one old copy is kept).
+ * The write is off the main thread: in a storm of stalls, a slow disk must not add to each one.
+ */
+export function appendStallLine(file: string, line: string, maxBytes = LOG_MAX_BYTES): Promise<void> {
+	const write = async () => {
+		let size = 0;
+		try { size = (await stat(file)).size; }
+		catch (error) { if (!isMissing(error)) throw error; }
+		if (size > maxBytes) await rename(file, `${file}.1`);
+		await appendFile(file, `${line}\n`, { mode: 0o600 });
+	};
+	// The next write runs also when this one fails; the caller hears of the failure.
+	const done = writes.then(write, write);
+	writes = done;
+	return done;
 }

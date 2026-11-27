@@ -61,7 +61,7 @@ function gcPauses(): { between(from: number, to: number): number; stop(): void }
 	};
 }
 
-/** `onLine` hears each line after it is written (for tests). */
+/** `onLine` hears each line after it is written (for tests); a failed write goes to the operational log. */
 export function startLoopStall(logFile: string, stallMs: number, onLine?: (line: string) => void): LoopStallWatch {
 	const gc = gcPauses();
 	const onError = (error: unknown) => operationalError(logFile, "loop-stall", `record failed: ${errorText(error)}`);
@@ -80,8 +80,7 @@ export function startLoopStall(logFile: string, stallMs: number, onLine?: (line:
 		},
 		onStall: (stall) => {
 			const line = `[loop-stall] ${formatStall(stall)}`;
-			appendStallLine(logFile, line);
-			onLine?.(line);
+			appendStallLine(logFile, line).then(() => onLine?.(line)).catch(onError);
 		},
 		onError,
 		stallMs,

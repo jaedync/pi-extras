@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import loopStallExtension, { stallThreshold, startLoopStall } from "../extensions/loop-stall.ts";
@@ -124,16 +124,27 @@ test("the pressure text keeps the avg10 of each line", () => {
 	assert.equal(shortPressure("garbage"), undefined);
 });
 
-test("the log keeps one old copy once it passes its size", (t) => {
+test("the log keeps one old copy once it passes its size", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "loop-stall-log-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const file = join(dir, "loop-stall.log");
-	appendStallLine(file, "one", 10);
+	await appendStallLine(file, "one", 10);
 	assert.equal(readFileSync(file, "utf8"), "one\n");
 	writeFileSync(file, "x".repeat(11));
-	appendStallLine(file, "two", 10);
+	await appendStallLine(file, "two", 10);
 	assert.equal(readFileSync(file, "utf8"), "two\n");
 	assert.equal(readFileSync(`${file}.1`, "utf8"), "x".repeat(11));
+});
+
+// In a storm of stalls a slow disk must not add a blocking write to each one.
+test("the log line is written off the main thread, and lines keep their order", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "loop-stall-async-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "loop-stall.log");
+	const pending = ["one", "two", "three"].map((line) => appendStallLine(file, line));
+	assert.equal(existsSync(file), false, "nothing is written before the thread is free");
+	await Promise.all(pending);
+	assert.equal(readFileSync(file, "utf8"), "one\ntwo\nthree\n");
 });
 
 test("timedSync records only slow operations, and passes results and errors through", () => {
@@ -204,4 +215,13 @@ test("end to end: a real blocked thread is logged with the slow sync operation t
 	assert.match(line, /^\[loop-stall\] \S+Z main thread stalled \d+ ms \(window \d+ ms: CPU \d+ ms, GC \d+ ms\) sync ops: probe write \d+ ms;/);
 	const stalled = Number(/stalled (\d+) ms/.exec(line)![1]);
 	assert.ok(stalled >= 300 && stalled < 3_000, `stall of ${stalled} ms`);
+});
+
+test("a failed log write is reported and the next write still runs", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "loop-stall-fail-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "loop-stall.log");
+	await assert.rejects(appendStallLine(join(dir, "missing", "loop-stall.log"), "lost"), /ENOENT/);
+	await appendStallLine(file, "kept");
+	assert.equal(readFileSync(file, "utf8"), "kept\n");
 });
