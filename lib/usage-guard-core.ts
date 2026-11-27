@@ -288,8 +288,9 @@ function classify(
 	const thresholds = thresholdsFor(entry, config, budget);
 	if (thresholds.length === 0) return undefined;
 	if (entry.exhausted) return { threshold: 100, reason: "exhausted", final: true };
-	// Claude Code's last reading can overstate a window: alone it is no reason to warn.
-	if (entry.approximate) return undefined;
+	// Claude Code's last reading can overstate a window: alone it is no reason to warn. A reading that is
+	// only old still counts: use does not fall before the reset, so a crossed threshold stays crossed.
+	if (entry.approximate && !entry.stale) return undefined;
 	const threshold = bandFor(entry.usedPct as number, thresholds);
 	if (threshold === undefined) return undefined;
 	const budgeted = budgetMatches(entry, budget);
@@ -480,10 +481,11 @@ export function warningMessage(warning: Warning, config: GuardConfig, now: numbe
 	const codexNote = entry.allowed === true && pct >= 100 && reason !== "exhausted"
 		? " The provider still accepts requests; the percentage is capped at 100."
 		: "";
+	const age = entry.stale && entry.sampledMs !== undefined ? ` The reading is ${Math.max(0, Math.round((now - entry.sampledMs) / 60_000))} minutes old; use may be higher now.` : "";
 	if (!final) {
-		return `Usage notice: ${cause}${reset}${pace}${codexNote} Advance notice only: keep working normally. Use the usage tool for details.`;
+		return `Usage notice: ${cause}${age}${reset}${pace}${codexNote} Advance notice only: keep working normally. Use the usage tool for details.`;
 	}
-	return `Usage warning: ${cause}${reset}${pace}${codexNote} ${guidance(warning, timing, config)}${scopeNote(warning)}`;
+	return `Usage warning: ${cause}${age}${reset}${pace}${codexNote} ${guidance(warning, timing, config)}${scopeNote(warning)}`;
 }
 
 /**
@@ -583,7 +585,7 @@ const STALE_SOURCE = "an earlier reading, more than 30 minutes old";
 const NO_PERCENT_SOURCE = "a rejection with no percent, so 100% is inferred";
 const APPROXIMATE_NOTE = "Limits marked approximate come from Claude Code's last response, or are readings more than 30 minutes old " +
 	"(a usage endpoint that did not answer, or no newer reply with rate-limit headers), or are rejections that gave no percent, shown as 100%. " +
-	"They can lag or read high, fire no threshold warnings, and have no dollar figures.";
+	"They can lag or read high and have no dollar figures. Claude Code's readings fire no threshold warnings; old readings still do, with their age.";
 
 const RESET_PASSED_NOTE = "Limits with status \"reset\" already reset since their last reading, so their percent is from the previous cycle. " +
 	"The next poll or response gives the new reading.";

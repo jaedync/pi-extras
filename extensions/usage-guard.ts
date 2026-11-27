@@ -491,7 +491,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			const agy = external ? antigravityNotices(snapshots) : [];
 			return [...agy, ...pendingWarnings(snapshots, model, config, budget, fired, now()).filter((warning) => only(warning) && supported(warning)).map((warning) => {
 				// A block counts as 100% when its reading has no exact percent, so a granted reset can re-arm it.
-				const pct = warning.entry.approximate ? (warning.reason === "exhausted" ? warning.entry.usedPct ?? 100 : undefined) : warning.entry.usedPct;
+				const pct = warning.entry.approximate && !warning.entry.stale ? (warning.reason === "exhausted" ? warning.entry.usedPct ?? 100 : undefined) : warning.entry.usedPct;
 				const sampledMs = sampledAt(warning);
 				const notice: CustomMessage = {
 					role: "custom", customType: GUARD_CUSTOM_TYPE, display: true, timestamp: now(),

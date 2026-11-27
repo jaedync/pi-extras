@@ -258,7 +258,8 @@ test("a kept usage-endpoint reading older than 30 minutes stays on show, but onl
 		const week = byKey(after.entries, "seven_day");
 		assert.equal(week?.usedPct, 96);
 		assert.equal(week?.approximate, true);
-		assert.deepEqual(pendingWarnings([["anthropic", after]], OPUS, ON, undefined, new Set(), BAD_AT), []);
+		// An old reading still warns: use does not fall before the reset.
+		assert.deepEqual(pendingWarnings([["anthropic", after]], OPUS, ON, undefined, new Set(), BAD_AT).map((warning) => [warning.entry.key, warning.reason]), [["seven_day", "band"]]);
 		const report = usageReport([["anthropic", after]], OPUS, ON, undefined, BAD_AT);
 		assert.equal(report.limits.find((limit) => limit.key === "seven_day")?.approximate, "an earlier reading, more than 30 minutes old");
 		assert.equal(report.limits.find((limit) => limit.key === "seven_day")?.dollars, undefined);
