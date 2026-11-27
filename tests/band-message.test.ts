@@ -5,6 +5,8 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { layoutCacheSize, markdownIsSafe, MAX_EXPANDED_LINES, messageBody } from "../lib/band/message.ts";
 import { createMeshMessageRenderer } from "../lib/tool-display/mesh.ts";
 import { quiet } from "./support/quiet-theme.ts";
+// Pi hands renderers this Proxy; its identity stays the same when the theme changes.
+import { theme as piTheme } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 
 initTheme("dark");
 const theme = quiet();
@@ -127,10 +129,11 @@ test("over its budget, the cache lets go of bodies that the last frame did not d
 	await nextFrame();
 	const drawn = layoutCacheSize();
 	assert.ok(drawn.chars > 4_000_000, `a large frame keeps all its bodies: ${drawn.chars}`);
-	frame("second");
-	await nextFrame();
-	frame("second");
-	await nextFrame();
+	// Bodies not drawn wait 8 frames before they go.
+	for (let i = 0; i < 9; i++) {
+		frame("second");
+		await nextFrame();
+	}
 	const after = layoutCacheSize();
 	assert.ok(after.chars <= drawn.chars * 1.1, `the first frame's bodies were let go: ${after.chars}`);
 	const { markdown, counter } = counting();
@@ -138,4 +141,66 @@ test("over its budget, the cache lets go of bodies that the last frame did not d
 	await nextFrame();
 	for (let i = 0; i < 50; i++) messageBody(theme, 100, coded(i, " kept"), "text", 8, markdown);
 	assert.equal(counter.calls, 50, "bodies drawn since the last sweep stay");
+});
+
+test("a theme switch through Pi's theme proxy lays out the body again in the new colors", () => {
+	const text = "A body drawn before **and after** a theme switch";
+	const band = piTheme as never;
+	try {
+		initTheme("dark");
+		const dark = messageBody(band, 80, text, "text", null, getMarkdownTheme());
+		initTheme("light");
+		const light = messageBody(band, 80, text, "text", null, getMarkdownTheme());
+		assert.notDeepEqual(light, dark, "the light theme does not reuse the dark rows");
+		assert.ok(light.join("").includes(piTheme.getFgAnsi("text")), "the rows have the light text color");
+		assert.ok(!light.join("").includes((initTheme("dark"), piTheme.getFgAnsi("text"))), "no dark text color is left");
+	} finally {
+		initTheme("dark");
+	}
+});
+
+test("the budget holds also when the frames after a large one draw only bodies it has", async () => {
+	const big = (i: number) => `budget ${i} ` + "word ".repeat(9_000);
+	// The 20 frames are more than the 8 that bodies not drawn wait.
+	for (let i = 0; i < 200; i++) messageBody(theme, 100, big(i), "text", 8);
+	await nextFrame();
+	for (let frame = 0; frame < 20; frame++) {
+		for (let i = 0; i < 5; i++) messageBody(theme, 100, big(i), "text", 8);
+		await nextFrame();
+	}
+	const { chars } = layoutCacheSize();
+	assert.ok(chars <= 4_000_000, `bodies no longer drawn were let go: ${chars} characters kept`);
+});
+
+test("over the budget, a frame that draws only some bodies does not let go of the others at once", async () => {
+	const { markdown, counter } = counting();
+	const big = (i: number) => `partial ${i} ` + "word ".repeat(9_000);
+	const all = () => {
+		// The parsed bodies come first, so they are the oldest when the cache lets go.
+		for (let i = 0; i < 20; i++) messageBody(theme, 100, coded(i, " partial"), "text", 8, markdown);
+		for (let i = 0; i < 100; i++) messageBody(theme, 100, big(i), "text", 8);
+	};
+	all();
+	await nextFrame();
+	// An overlay frame over cached transcript rows draws one body only.
+	messageBody(theme, 100, big(0), "text", 8);
+	await nextFrame();
+	all();
+	assert.equal(counter.calls, 20, "the full frame after it parses no body again");
+});
+
+// Keep this test last: it leaves the cache above its hard limit.
+test("a frame that holds more than the hard limit keeps its bodies, so the next frame lays out none again", async () => {
+	let painted = 0;
+	const counted = { ...quiet(), fg: (key: string, text: string) => { painted++; return quiet().fg(key, text); } };
+	const huge = (i: number) => `huge ${i} ` + "x".repeat(1_000_000);
+	const frame = () => {
+		for (let i = 0; i < 70; i++) messageBody(counted, 100, huge(i), "text", 8);
+	};
+	frame();
+	assert.ok(layoutCacheSize().chars > 64_000_000, "the frame is over the hard limit");
+	await nextFrame();
+	painted = 0;
+	frame();
+	assert.equal(painted, 0, "the second frame reuses every layout");
 });

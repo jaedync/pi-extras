@@ -10,12 +10,14 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   thread used almost all of one CPU core. Fold mode draws every row of the
   transcript on each frame, and the cache of laid-out message bodies kept only
   32 bodies. With more bodies on screen, each frame parsed and highlighted the
-  Markdown of every body again. The cache now keeps the bodies that the last
-  frame drew, and lets go of the others once it holds more than 4 million
-  characters. In a test with 500 messages, a frame takes about one tenth of the
-  time that it took before.
+  Markdown of every body again. The cache now keeps the bodies that the last 8
+  frames drew, and lets go of the others once it holds more than 4 million
+  characters. A theme switch still shows the bodies in the new colors. In a
+  test with 500 messages, a frame takes about one tenth of the time that it
+  took before.
 - Loop Stall writes its log line off the main thread. A slow disk no longer
-  adds a blocking write to each stall that it logs.
+  adds a blocking write to each stall that it logs. When Pi quits, it waits
+  for the lines that are not written yet.
 
 ## 0.47.6 - 2026-11-23
 
