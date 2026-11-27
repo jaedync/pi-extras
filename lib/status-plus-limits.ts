@@ -7,20 +7,19 @@
  * family (lib/provider-family.ts): one reading serves every member of a family.
  *
  * Anthropic and Codex limits come only from the rate-limit headers of real
- * replies (HEADER_FAMILIES): their usage endpoints are undocumented, and
- * nothing here reads another app's login.
+ * replies (HEADER_FAMILIES): their usage endpoints are undocumented, a proxy's
+ * quota route (Meridian) calls Anthropic's for us, and nothing here reads
+ * another app's login.
  */
 import {
 	pollOpenCodeGoUsage,
 	refused,
-	type FetchLike,
 	type ProviderUsage,
 	type RegistryLike,
 } from "./provider-limits.ts";
 import {
 	formatMoney,
-	parseProxyQuota,
-	proxyQuotaUrl,
+	isProxyBaseUrl,
 	quotaKeyParts,
 	quotaLabel,
 	quotaWindowSeconds,
@@ -237,32 +236,11 @@ export function openCodeGoEntries(usage: ProviderUsage): LimitEntry[] {
 }
 
 function providerBaseUrl(ctx: PollerContext): string | undefined {
-	return ctx.model?.provider === "anthropic" ? ctx.model.baseUrl : ctx.modelRegistry?.getProvider("anthropic")?.baseUrl;
+	return ctx.model?.provider === "anthropic" ? ctx.model.baseUrl : ctx.modelRegistry.getProvider("anthropic")?.baseUrl;
 }
-
-/** The local proxy route is cheap and self-caching. */
-export const anthropicPollInterval = (): PollInterval => ({ normalMs: 60_000, hotMs: 20_000 });
-
-/** Whether the anthropic family's limits come from a proxy's quota route: only when its base URL is a proxy. */
-export const anthropicProxyQuota = (ctx: PollerContext): boolean => proxyQuotaUrl(providerBaseUrl(ctx)) !== undefined;
 
 /** An Anthropic API key bills per token, so it reads no plan windows. */
 const ANTHROPIC_API_KEY = /^sk-ant-api/;
-
-/**
- * Usage of the anthropic family from the anthropic provider's proxy quota
- * route. Without a proxy there is no poll: the limits come from the headers
- * of anthropic replies.
- */
-export async function pollAnthropicUsage(ctx: PollerContext, fetchImpl: FetchLike = fetch): Promise<LimitEntry[] | undefined> {
-	const quotaUrl = proxyQuotaUrl(providerBaseUrl(ctx));
-	if (!quotaUrl) return undefined;
-	noteAnthropicApiKey(false);
-	const response = await fetchImpl(quotaUrl, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
-	if (!response.ok) throw refused(response);
-	const entries = parseProxyQuota(await response.json());
-	return entries.length > 0 ? entries : undefined;
-}
 
 /**
  * Note for lib/plan-billing.ts whether Pi's anthropic credential is an API
@@ -271,7 +249,7 @@ export async function pollAnthropicUsage(ctx: PollerContext, fetchImpl: FetchLik
  * sent nowhere.
  */
 export async function noteAnthropicCredential(ctx: PollerContext): Promise<void> {
-	if (proxyQuotaUrl(providerBaseUrl(ctx))) {
+	if (isProxyBaseUrl(providerBaseUrl(ctx))) {
 		noteAnthropicApiKey(false);
 		return;
 	}
@@ -300,16 +278,8 @@ async function pollOpenCodeGoEntries(ctx: PollerContext): Promise<LimitEntry[] |
 	return usage ? openCodeGoEntries(usage) : undefined;
 }
 
-export interface LimitPollerEntry {
-	interval: (ctx: PollerContext) => PollInterval;
-	poll: LimitPoller;
-	/** Absent: the family always polls. False: this session's family reads reply headers instead. */
-	applies?: (ctx: PollerContext) => boolean;
-}
-
 /** Throttled non-header limit sources, one per provider family. */
-export const LIMIT_POLLERS: Record<string, LimitPollerEntry> = {
-	anthropic: { interval: anthropicPollInterval, poll: pollAnthropicUsage, applies: anthropicProxyQuota },
+export const LIMIT_POLLERS: Record<string, { interval: (ctx: PollerContext) => PollInterval; poll: LimitPoller }> = {
 	"opencode-go": { interval: () => ({ normalMs: 60_000, hotMs: REFRESH_INTERVAL_MS }), poll: pollOpenCodeGoEntries },
 	openrouter: { interval: () => ({ normalMs: 10 * 60_000, hotMs: 5 * 60_000 }), poll: pollOpenRouterCredits },
 	// A local file that a 5-minute timer writes (lib/antigravity-quota.ts): reading it each minute costs nothing.
@@ -326,12 +296,8 @@ export const LIMIT_POLLERS: Record<string, LimitPollerEntry> = {
  */
 export const HEADER_FAMILIES: ReadonlySet<string> = new Set(["anthropic", "openai-codex"]);
 
-/** True when this session reads the family's limits from reply headers alone, with no poll. */
-export function headerOnly(family: string, ctx: PollerContext): boolean {
-	if (!HEADER_FAMILIES.has(family)) return false;
-	const poller = LIMIT_POLLERS[family];
-	return !poller || poller.applies?.(ctx) === false;
-}
+/** True for a family whose limits come from reply headers alone, with no poll. */
+export const headerOnly = (family: string): boolean => HEADER_FAMILIES.has(family);
 
 /**
  * The family whose limit reading a session's use of `provider` asks for (a

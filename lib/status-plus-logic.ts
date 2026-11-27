@@ -278,16 +278,14 @@ export function windowLabel(minutes: number): string {
 	return `${Math.round(minutes / (24 * 60))}d`;
 }
 
-/** Returns the conventional quota endpoint for an Anthropic-compatible proxy. */
-export function proxyQuotaUrl(baseUrl: string | undefined): string | undefined {
-	if (!baseUrl) return undefined;
+/** Whether an Anthropic-compatible base URL is a proxy (such as Meridian), not Anthropic's own API. */
+export function isProxyBaseUrl(baseUrl: string | undefined): boolean {
+	if (!baseUrl) return false;
 	try {
 		const url = new URL(baseUrl);
-		if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-		if (url.hostname.toLowerCase() === "api.anthropic.com") return undefined;
-		return new URL("/v1/usage/quota", url.origin).toString();
+		return (url.protocol === "http:" || url.protocol === "https:") && url.hostname.toLowerCase() !== "api.anthropic.com";
 	} catch {
-		return undefined;
+		return false;
 	}
 }
 

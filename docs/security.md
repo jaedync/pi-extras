@@ -24,15 +24,13 @@ extensions are not required. It does not upload those transcripts.
 Anthropic and Codex plan limits come only from the rate-limit headers of real
 replies (`anthropic-ratelimit-unified-*`, `x-codex-*`). Status Plus sends no
 request of its own for them, does not call their undocumented usage endpoints
-(`api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`),
+(`api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`)
+or a proxy's quota route that calls one for it (Meridian's `/v1/usage/quota`),
 and reads no other app's login: not Claude Code's `.credentials.json`, not a
 token from Pi's `auth.json`.
 
 Provider-limit polling can send authenticated requests to:
 
-- a quota route derived from your configured Anthropic-compatible proxy URL
-  (for example Meridian's `/v1/usage/quota`), only when the `anthropic`
-  provider's base URL is such a proxy.
 - `opencode.ai` for OpenCode Go usage, and (without credentials, at most once
   a day) its public model list for the plan's caps.
 - `openrouter.ai` for remaining credits.

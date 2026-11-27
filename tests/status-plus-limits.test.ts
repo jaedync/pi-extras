@@ -4,7 +4,6 @@ import {
 	FORCED_POLL_FLOOR_MS,
 	LIMIT_POLLERS,
 	MAX_BACKOFF_MS,
-	anthropicPollInterval,
 	headerOnly,
 	limitFamily,
 	openCodeGoEntries,
@@ -89,17 +88,12 @@ test("poll gaps tighten when hot, back off on failures, and cap", () => {
 	assert.ok(FORCED_POLL_FLOOR_MS < interval.hotMs);
 });
 
-test("Codex never polls; anthropic polls only a proxy's quota route, and reads reply headers otherwise", () => {
-	const registry = (baseUrl?: string) => ({
-		async getApiKeyForProvider() { return undefined; },
-		getProvider: () => (baseUrl ? { baseUrl } : undefined),
-	});
-	assert.equal(Object.hasOwn(LIMIT_POLLERS, "openai-codex"), false);
-	assert.equal(headerOnly("openai-codex", { modelRegistry: registry() }), true);
-	assert.equal(limitFamily("openai-codex"), "openai-codex", "the shared header reading is still asked for");
-	assert.deepEqual(anthropicPollInterval(), { normalMs: 60_000, hotMs: 20_000 });
-	assert.equal(headerOnly("anthropic", { modelRegistry: registry("http://127.0.0.1:3456") }), false);
-	assert.equal(headerOnly("anthropic", { modelRegistry: registry() }), true);
-	assert.equal(headerOnly("anthropic", { model: { provider: "anthropic", baseUrl: "https://api.anthropic.com" }, modelRegistry: registry("http://127.0.0.1:3456") }), true);
-	assert.equal(headerOnly("opencode-go", { modelRegistry: registry() }), false);
+test("Anthropic and Codex never poll: their plan limits come from reply headers", () => {
+	for (const family of ["anthropic", "openai-codex"]) {
+		assert.equal(Object.hasOwn(LIMIT_POLLERS, family), false, family);
+		assert.equal(headerOnly(family), true, family);
+		assert.equal(limitFamily(family), family, `${family}: the shared header reading is still asked for`);
+	}
+	assert.equal(limitFamily("meridian"), "anthropic");
+	assert.equal(headerOnly("opencode-go"), false);
 });

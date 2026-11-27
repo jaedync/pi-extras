@@ -28,7 +28,7 @@ import { agedReading, disagreementText, disagreements, markUnsampled, mergePolle
 import { isVirtualModel, routedModel } from "../lib/routed-model.ts";
 import { sharedLimitStore, type LimitSnapshot } from "../lib/limit-store.ts";
 import { nextPollMs, readShared, writeShared, type SharedPoll } from "../lib/limit-share.ts";
-import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, headerOnly, limitFamily, noteAnthropicCredential, parseLimitHeaders, pollGapMs, type PollerContext } from "../lib/status-plus-limits.ts";
+import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, headerOnly, limitFamily, noteAnthropicCredential, parseLimitHeaders, pollGapMs } from "../lib/status-plus-limits.ts";
 import { limitKey } from "../lib/plan-billing.ts";
 import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, withPolledBalances, type LimitEntry, type PricedModel } from "../lib/status-plus-logic.ts";
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
@@ -599,7 +599,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const provider = limitFamily(member);
 		if (!provider) return;
 		// A forced refresh too: these limits come only from reply headers, never from a request of our own.
-		if (headerOnly(provider, ctx)) return adoptHeaderReading(provider);
+		if (headerOnly(provider)) return adoptHeaderReading(provider);
 		if (isOffline() || process.env.STATUS_PLUS_POLL_LIMITS === "0") return;
 		const poller = LIMIT_POLLERS[provider]!;
 		const shared = readShared(SHARE_DIR, provider);
@@ -700,10 +700,10 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			virtualHeaders = event.headers;
 			return;
 		}
-		applyHeaders(ctx.model?.provider, event.headers, ctx);
+		applyHeaders(ctx.model?.provider, event.headers);
 	});
 
-	function applyHeaders(member: string | undefined, headers: Record<string, string>, ctx: PollerContext): void {
+	function applyHeaders(member: string | undefined, headers: Record<string, string>): void {
 		if (!member) return;
 		const parsed = parseLimitHeaders(member, headers);
 		// The plan's reading for a plan login, the key's own for an API key (lib/plan-billing.ts).
@@ -711,7 +711,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		if (parsed.length === 0) return;
 		const existing = providerLimits.get(provider);
 		const atMs = Date.now();
-		const shared = headerOnly(provider, ctx);
+		const shared = headerOnly(provider);
 		// Headers must not clobber a fresh, richer poll snapshot between polls; a header-only family has no poll.
 		if (!shared && existing?.source === "poll" && atMs - existing.atMs < POLL_FRESH_MS) return;
 		// A shared reading carries its sample time, so the next process can tell its age.
@@ -743,7 +743,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	pi.on("message_end", async (event, ctx) => {
 		if (event.message.role !== "assistant") return;
 		awaitingReply = false;
-		if (virtualHeaders) applyHeaders(event.message.provider, virtualHeaders, ctx);
+		if (virtualHeaders) applyHeaders(event.message.provider, virtualHeaders);
 		virtualHeaders = undefined;
 		if (event.message.provider === "opencode-go" && inflight?.provider === "opencode") {
 			pi.appendEntry(BILLING_SOURCE_ENTRY, {
