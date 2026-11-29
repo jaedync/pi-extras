@@ -2,6 +2,26 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Changed
+
+- Usage: usage now decides when work runs, never what runs. The `usage`
+  report starts with `action` (`none`, `near-limit` at 90% or more, or
+  `exhausted`) and `says`, one sentence on what to do; `walls` lists the
+  windows at or near their limit. The agent's copy of the report has no pace
+  figures unless it passes `pace: true`, and never the `above pace` word; the
+  usage row and popup still show pace to you. Warnings carry no pace clause.
+  Agents had moved reviews and UI work to weaker models and cut work at 20% to
+  47% of a week because the report said "above pace".
+- Usage: the tool's guidelines no longer tell the agent to size each
+  subagent's `maxCost` from the dollars left: `maxCost` is a guard against a
+  runaway run, from the task's size. The subagent tool's `maxCost` text says
+  the same.
+- Usage: a session budget records who set it. The report gives `setBy`
+  (`agent`, `user`, or `unknown` for an older entry) with a note, and a budget
+  warning says who set it, so an agent cannot call its own budget the user's.
+
 ## 0.47.8 - 2026-11-27
 
 ### Fixed

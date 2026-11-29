@@ -9,7 +9,8 @@ import { localTime } from "./usage-time.ts";
 import { HEADER_FAMILIES, LIMIT_POLLERS } from "./status-plus-limits.ts";
 import { familyMembers, providerFamily } from "./provider-family.ts";
 import { limitKey, planBilled, storeKey } from "./plan-billing.ts";
-import { paceText, usagePace, type UsagePace } from "./usage-pace.ts";
+import { usagePace, type UsagePace } from "./usage-pace.ts";
+import { usageDecision, type UsageAction, type UsageWall } from "./usage-decision.ts";
 import { dollarsSummary, entryDollars, type DollarInputs, type DollarsSummary, type EntryDollars } from "./usage-dollars/core.ts";
 import { ANTIGRAVITY_PROVIDER } from "./antigravity-quota.ts";
 export { localTime } from "./usage-time.ts";
@@ -37,10 +38,24 @@ export const DEFAULT_GUARD_CONFIG: GuardConfig = {
 	maxWaitSeconds: 5 * 3600,
 };
 
-/** One window the agent has been told to stay under for this session. */
+/**
+ * Who recorded a session budget: the agent through the usage tool, or the user
+ * through `/usage budget`. An agent once called a budget it set itself "your
+ * 35% budget", so every report and warning names the one who set it.
+ */
+export type BudgetSetter = "agent" | "user";
+
+/** One warning point for one window in this session. */
 export interface SessionBudget {
 	window: string;
 	pct: number;
+	/** Absent in entries that older versions wrote. */
+	setBy?: BudgetSetter;
+}
+
+/** "the agent", "the user", or for an older entry that did not record it, "an earlier session (setter unknown)". */
+export function budgetSetter(budget: Pick<SessionBudget, "setBy"> | undefined): string {
+	return budget?.setBy === "user" ? "the user" : budget?.setBy === "agent" ? "the agent" : "an earlier session (setter unknown)";
 }
 
 export interface ActiveModel {
@@ -85,6 +100,8 @@ export interface Warning {
 	reason: WarningReason;
 	/** Wrap-up warning: highest band, a session budget, or a blocked window. */
 	final: boolean;
+	/** For a budget warning: who set the budget. */
+	budgetSetBy?: BudgetSetter;
 }
 
 function finiteNumbers(value: unknown): number[] {
@@ -377,7 +394,8 @@ export function pendingWarnings(
 		if (!hit) continue;
 		if (alreadyFired(fired, provider, entry, hit.threshold, hit.reason)) continue;
 		if (finalFired(fired, provider, entry, config, budget)) continue;
-		warnings.push({ key: warningKey(provider, entry, hit.threshold, hit.reason), provider, entry, ...hit });
+		const setBy = hit.reason === "budget" ? budget?.setBy : undefined;
+		warnings.push({ key: warningKey(provider, entry, hit.threshold, hit.reason), provider, entry, ...hit, ...(setBy ? { budgetSetBy: setBy } : {}) });
 	}
 	return warnings;
 }
@@ -436,8 +454,9 @@ function guidance(warning: Warning, timing: ResetTiming | undefined, config: Gua
 			"otherwise stop at a clean checkpoint (commit or record state) and summarize where things stand.";
 	}
 	if (warning.reason === "budget") {
-		return "The session budget is a warning point, not a limit: say in your next status note that the window reached it, " +
-			"then keep working on the task. Stop here only if the user told you to stop at this point.";
+		const own = warning.budgetSetBy === "user" ? "" : "The user did not set it, so do not call it the user's. ";
+		return `${own}The session budget is a warning point, not a limit: say in your next status note that the window reached it, ` +
+			"then keep working on the task with the same model and scope. Stop here only if the user told you to stop at this point.";
 	}
 	if (timing?.waitable) {
 		const margin = formatDuration(config.resumeMarginSeconds * 1000, false);
@@ -460,7 +479,11 @@ function windowName(provider: string, entry: LimitEntry): string {
 	return `${provider} ${entry.label || entry.key || "window"}`;
 }
 
-/** Short, self-contained text for the agent; final warnings carry the resume recipe. */
+/**
+ * Short, self-contained text for the agent; final warnings carry the resume recipe.
+ * No pace clause: a projection changes nothing at a threshold, and agents read
+ * "above pace" as a reason to cut work or move it to a weaker model.
+ */
 export function warningMessage(warning: Warning, config: GuardConfig, now: number, timeZone?: string): string {
 	const { entry, threshold, reason, final } = warning;
 	const pct = Math.round(entry.usedPct ?? 0);
@@ -469,23 +492,21 @@ export function warningMessage(warning: Warning, config: GuardConfig, now: numbe
 	const reset = timing
 		? ` Resets ${timing.resetsAtLocal} (in ${formatDuration(timing.resetsInSeconds * 1000, false)}).`
 		: "";
-	const paceClause = paceText(usagePace(entry, now, timeZone), timing?.resetsInSeconds);
-	const pace = paceClause ? ` Pace: ${paceClause}.` : "";
 	const cause = warning.entry.capped
 		? `Extra usage: $${formatMoneyLike(warning.entry.usedUsd ?? 0, warning.entry.limitUsd ?? 0)} of the $${formatMoney(warning.entry.limitUsd ?? 0)} monthly cap is spent (${pct}%). Requests stop at the cap.`
 		: reason === "exhausted"
 		? `${name} is blocked by the provider (${pct}% used).`
 		: reason === "budget"
-			? `${name} reached the session budget: ${pct}% used, budget ${threshold}%.`
+			? `${name} reached the session budget that ${budgetSetter({ setBy: warning.budgetSetBy })} set: ${pct}% used, budget ${threshold}%.`
 			: `${name} is at ${pct}% (threshold ${threshold}%).`;
 	const codexNote = entry.allowed === true && pct >= 100 && reason !== "exhausted"
 		? " The provider still accepts requests; the percentage is capped at 100."
 		: "";
 	const age = entry.stale && entry.sampledMs !== undefined ? ` The reading is ${Math.max(0, Math.round((now - entry.sampledMs) / 60_000))} minutes old; use may be higher now.` : "";
 	if (!final) {
-		return `Usage notice: ${cause}${age}${reset}${pace}${codexNote} Advance notice only: keep working normally. Use the usage tool for details.`;
+		return `Usage notice: ${cause}${age}${reset}${codexNote} Advance notice only: keep working normally. Use the usage tool for details.`;
 	}
-	return `Usage warning: ${cause}${age}${reset}${pace}${codexNote} ${guidance(warning, timing, config)}${scopeNote(warning)}`;
+	return `Usage warning: ${cause}${age}${reset}${codexNote} ${guidance(warning, timing, config)}${scopeNote(warning)}`;
 }
 
 /**
@@ -620,10 +641,14 @@ export interface CollectedDollars {
 }
 
 export interface UsageReport {
+	/** What usage asks of the agent now (usage-decision.ts); first, so a model reads it before any figure. */
+	action: UsageAction;
+	says: string;
+	walls?: UsageWall[];
 	asOf: string;
 	model: ActiveModel;
 	warnings: "on" | "off";
-	budget: SessionBudget | null;
+	budget: (Omit<SessionBudget, "setBy"> & { setBy: BudgetSetter | "unknown" }) | null;
 	snapshotAgeSeconds: Record<string, number>;
 	limits: UsageReportLimit[];
 	/** Scoped models with zero token cost: subagent choices that use no limit. */
@@ -785,6 +810,14 @@ function reportNotes(
 	if (budget && !limits.some((limit) => limit.budgetPct !== undefined)) {
 		notes.push(`Session budget targets window "${budget.window}", which no applicable limit matches; it will not fire.`);
 	}
+	if (budget) {
+		const named = `the session budget (${budget.window} at ${budget.pct}%)`;
+		notes.push(budget.setBy === "user"
+			? `The user set ${named}. It is a warning point, not a stop, unless the user said to stop there.`
+			: budget.setBy === "agent"
+			? `The agent set ${named}, not the user. Never call it the user's budget, and do not let it change the model or the scope.`
+			: `An older version recorded ${named} without who set it. Do not call it the user's unless the user said so, and do not let it change the model or the scope.`);
+	}
 	return notes;
 }
 
@@ -826,8 +859,12 @@ export function usageReport(
 		...antigravity?.windows.filter((window) => window.status === "exhausted").map((window) =>
 			`antigravity ${window.window} is exhausted until ${window.resetsAt ?? "an unknown reset"}: agy jobs on its models fail until then. It does not limit the active model.`) ?? [],
 	];
-	// Notes go before the figures: a model reads the JSON in order and must know which limits are its own first.
+	// The decision, then notes, go before the figures: a model reads the JSON in order.
+	const decision = usageDecision(limits, config.resumeMarginSeconds);
 	const report: UsageReport = {
+		action: decision.action,
+		says: decision.says,
+		...(decision.walls ? { walls: decision.walls } : {}),
 		asOf: new Date(now).toISOString(),
 		model,
 		notes,
@@ -835,11 +872,34 @@ export function usageReport(
 		...(listed.length ? { unmeteredModels: listed } : {}),
 		...(Object.keys(missing).length ? { limitsUnavailable: missing } : {}),
 		warnings: config.enabled ? "on" : "off",
-		budget: budget ?? null,
+		budget: budget ? { ...budget, setBy: budget.setBy ?? "unknown" } : null,
 		snapshotAgeSeconds,
 		limits,
 	};
 	const summary = dollars ? safely(() => dollarsSummary(limits, dollars.inputs)) : undefined;
 	if (!dollars || !summary) return report;
 	return { ...report, dollars: { ...summary, notes: [...summary.notes, ...dollars.notes] } };
+}
+
+/** Pace without its verdict word: the figures only. */
+export type PaceFigures = Omit<UsagePace, "state">;
+
+/** The agent's copy of the report (modelView). */
+export type ModelUsageReport = Omit<UsageReport, "limits"> & { limits: Array<Omit<UsageReportLimit, "pace"> & { pace?: PaceFigures }> };
+
+/**
+ * The report as the agent reads it. Pace stays in the tool's details for the
+ * user's own planning (the usage row shows it) but leaves the agent's copy
+ * unless it asks with `pace: true`, and then without the "above pace" verdict:
+ * a projection must not pick the model or the scope, in either direction.
+ */
+export function modelView(report: UsageReport, withPace = false): ModelUsageReport {
+	return {
+		...report,
+		limits: report.limits.map(({ pace, ...limit }) => {
+			if (!withPace || !pace) return limit;
+			const { state: _verdict, ...figures } = pace;
+			return { ...limit, pace: figures };
+		}),
+	};
 }

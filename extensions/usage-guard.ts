@@ -34,6 +34,7 @@ import {
 	rearmableKeys,
 	unavailableLimits,
 	unmeteredModel,
+	modelView,
 	usageReport,
 	warningApplies,
 	warningMessage,
@@ -76,6 +77,28 @@ export function runsAgy(toolName: string, input: unknown): boolean {
 	const command = (input as { command?: unknown } | undefined)?.command;
 	return SHELL_TOOLS.has(toolName) && typeof command === "string" && AGY_COMMAND.test(command);
 }
+
+/**
+ * The usage tool's prompt guidelines. Usage decides WHEN work runs, never WHAT
+ * runs (lib/usage-decision.ts has the evidence). The old guidelines told agents
+ * to size each subagent's maxCost from the remaining dollars, and the report
+ * said "above pace": agents then moved reviews and UI work to weaker models and
+ * set warning points that they later called the user's.
+ */
+export const USAGE_GUIDELINES: readonly string[] = [
+	"Usage decides when work runs, never what runs. Choose the model, scope, depth and review rounds from the task and the model guide alone. " +
+	"A window above or below its trend line changes none of them, in either direction: only the report's `action` counts.",
+	"action none: do the task as planned, and leave usage out of messages and reports unless the user asks. " +
+	"near-limit: keep the plan, commit at each clean step, and name the window once in your next report. " +
+	"exhausted: finish the current step, then do what `says` tells you.",
+	"At a wall that resets within a few hours, keep going past it: at a clean checkpoint start a background shell job running `sleep <resumeAfterSeconds>` titled \"Wait for usage reset\", end the turn, and continue the task when it completes. " +
+	"When the reset is too far away to wait for, tell the user once; do not move the work to another model unless the user says so.",
+	"Set a subagent's maxCost as a guard against a runaway run: about 2 to 3 times what the task should cost, from its size alone. " +
+	"Do not size it from the dollars or percent left.",
+	"Use setBudget only when the user names a usage point (for example: tell me at 60% of the weekly limit). A budget warns; it does not stop work unless the user said to stop there. " +
+	"A budget that you set is yours: never call it the user's.",
+	"Before an agy job, check usage's antigravity windows for the job's model group (gemini, claude-gpt): an exhausted window refuses that group until resetsAt, so wait for it or tell the user.",
+];
 
 type DeliverAs = "steer" | "nextTurn";
 type CustomMessage = Extract<ContextEvent["messages"][number], { role: "custom" }>;
@@ -516,9 +539,10 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		name: "usage",
 		label: "Usage limits",
 		description:
-			"Report subscription usage limits for the active model: rolling windows (5h, 7d, model-specific weekly), " +
-			"percent used, thresholds, reset time, seconds until reset, a resume delay, and usage pace. " +
-			"Pace estimates usage at reset from the average rate since the window began; early windows omit the projection. " +
+			"Report subscription usage limits for the active model. `action` comes first: none, near-limit (a window at 90% or more) " +
+			"or exhausted (a window refuses requests), with `says`, one sentence on what to do; `walls` lists each window at or near its limit. " +
+			"Then the rolling windows (5h, 7d, model-specific weekly): percent used, thresholds, reset time, seconds until reset and a resume delay. " +
+			"pace: true adds the rate since each window began, for a user who plans the week. " +
 			"Balances (budget, credits) are reported but never warned on, except a proxy's monthly extra-usage cap, " +
 			"which warns at the same bands as a window. " +
 			"Dollar figures: each limit's `dollars` gives spend, size and remaining USD (implied for subscription windows, " +
@@ -528,18 +552,15 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			"Providers of one plan report as one family, under its id: claude-code as anthropic, openai as openai-codex. " +
 			"When the agy-quota poller is set up, `antigravity` lists the Antigravity windows in short form (usedPct, status, resetsAt, reading age) " +
 			"in every report: they limit only agy jobs, per model group, never the active model; an exhausted one is also named in `notes`. " +
-			"setBudget records a session budget: a warning point (not a stop) that fires once when that window reaches pct.",
+			"setBudget records a session budget: a warning point (not a stop) that fires once when that window reaches pct. " +
+			"The report says who set it (agent or user).",
 		promptSnippet: "Check subscription usage limits, resets, and the session usage budget",
-		promptGuidelines: [
-			"Use usage before long autonomous work and whenever the user names a usage point (for example: tell me at 60% of the weekly limit); pass setBudget so a warning fires at that point. A budget warns; it does not stop work unless the user said to stop there.",
-			"Usage warnings are not a reason to cut work short: finish tasks that fit in the remaining headroom.",
-			"Before an agy job, check usage's antigravity windows for the job's model group (gemini, claude-gpt): an exhausted window refuses that group until resetsAt, so pick another group or wait.",
-			"Before starting subagents, call usage with all: true and size each run's maxCost from dollars.providers.<provider family>.remainingUsd (remainingUsdByModel for OpenCode Go) and, for a monthly meter, leftTodayUsd. maxCost is list price: when the meter's dollars give meterPerListDollar, set maxCost to the meter dollars divided by it. Report the meter figures (meterSpentTodayUsd, leftTodayUsd), not the list* figures, as the spend against a meter budget. Treat implied figures as estimates and leave margin.",
-			"When a window near its limit is waitable (resets within a few hours) and work remains, keep going past it: at a clean checkpoint start a background shell job running `sleep <resumeAfterSeconds>` titled \"Wait for usage reset\", end the turn, and continue the task when it completes. Stop and report only when the reset is too far away to wait for, or at a point where the user said to stop.",
-		],
+		// One policy, stated once: usage decides when work runs, never what runs (lib/usage-decision.ts).
+		promptGuidelines: [...USAGE_GUIDELINES],
 		parameters: Type.Object({
 			refresh: Type.Optional(Type.Boolean({ description: "Poll the provider now instead of reading the cached snapshot. Anthropic and Codex plan limits are not polled (except through a proxy quota route): they come from the rate-limit headers of the last reply." })),
 			all: Type.Optional(Type.Boolean({ description: "Include other providers and windows that do not govern the active model." })),
+			pace: Type.Optional(Type.Boolean({ description: "Add each window's rate figures since it began (elapsed, expected and projected percent). Only when the user asks about pace or plans the week." })),
 			setBudget: Type.Optional(Type.Object({
 				window: Type.String({ minLength: 1, maxLength: 32, description: "Window label or key, e.g. \"7d\", \"5h\", \"7d-fable\"." }),
 				pct: Type.Number({ minimum: 1, maximum: 100, description: "Warn once when the window reaches this percent." }),
@@ -549,7 +570,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			latestCtx = ctx;
 			if (params.clearBudget) setBudget(undefined);
-			if (params.setBudget) setBudget({ window: params.setBudget.window.trim(), pct: params.setBudget.pct });
+			if (params.setBudget) setBudget({ window: params.setBudget.window.trim(), pct: params.setBudget.pct, setBy: "agent" });
 			const priced = catalogPriced(ctx);
 			const model = activeModel(ctx, priced);
 			const inScope = params.all ? modelsInScope(ctx, logFile) : [];
@@ -575,7 +596,8 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			const fromHeaders = params.refresh ? headerOnlyFamilies(forced.map(([key]) => key), ctx) : [];
 			const notes = [...full.notes, ...(fromHeaders.length ? [headerRefreshNote(fromHeaders)] : []), ...(slow.length ? [slowPollNote(slow, pollBudgetMs)] : [])];
 			const report = notes.length === full.notes.length ? full : { ...full, notes };
-			return { content: [{ type: "text", text: JSON.stringify(report, null, 1) }], details: report };
+			// The usage row shows the full report (pace included) to the user; the agent reads modelView.
+			return { content: [{ type: "text", text: JSON.stringify(modelView(report, params.pace === true), null, 1) }], details: report };
 		},
 	}), "usage"));
 
@@ -608,7 +630,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			if (words[0] === "budget") {
 				const parsed = parseBudgetArgs(words.slice(1));
 				if (parsed === undefined) return ctx.ui.notify(USAGE_HELP, "warning");
-				setBudget(parsed ?? undefined);
+				setBudget(parsed ? { ...parsed, setBy: "user" } : undefined);
 				return ctx.ui.notify(parsed ? `Session budget: ${parsed.window} at ${parsed.pct}%` : "Session budget cleared", "info");
 			}
 			if (words.length) return ctx.ui.notify(USAGE_HELP, "warning");
@@ -617,7 +639,8 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			const collected = await collectDollars(ctx, false, model);
 			const full = usageReport(store.entries(), model, config, budget, now(), false, undefined, collected);
 			const report = slow.length ? { ...full, notes: [...full.notes, slowPollNote(slow, pollBudgetMs)] } : full;
-			deliver(`Current usage limits:\n${JSON.stringify(report, null, 1)}`, idle(ctx) ? "nextTurn" : "steer", report);
+			// The user asked, so the pace figures go with it (without the verdict word).
+			deliver(`Current usage limits:\n${JSON.stringify(modelView(report, true), null, 1)}`, idle(ctx) ? "nextTurn" : "steer", report);
 			ctx.ui.notify(idle(ctx) ? "Usage snapshot queued for the next turn" : "Usage snapshot queued for the agent", "info");
 		},
 	});

@@ -1017,13 +1017,23 @@ a window, because requests stop at the cap.
   `openai` provider shares. Thus an `openai` session shows the plan's windows
   only after an `openai-codex` reply. An `openai` API key is billed per token,
   so it reads no plan windows and keeps its own cooldown and fallback scope.
-- `usage` tool: percent used, thresholds, reset time, seconds until reset and
-  `resumeAfterSeconds` (reset plus margin) per window, and `waitable` when the
-  reset is exact and within `maxWaitSeconds`. `setBudget` records a
-  session budget ("tell me at 60% of the weekly limit"). It is a warning point:
-  its warning asks the agent to note it and keep working, and to stop only when
-  the user said to stop there. `all` includes other
-  providers and non-governing windows.
+- `usage` tool: the report starts with `action` and `says`. Usage decides when
+  work runs, never what runs: the model, scope, depth and review rounds follow
+  the task. `action` is `none`, `near-limit` (a window of the active model at
+  90% or more) or `exhausted` (a window that refuses requests, or 100%), and
+  `says` is one sentence on what to do: keep the plan, sleep through a near
+  reset, or tell the user once when the reset is too far away. `walls` lists
+  every window in the report at or near its limit. Then come percent used,
+  thresholds, reset time, seconds until reset and `resumeAfterSeconds` (reset
+  plus margin) per window, and `waitable` when the reset is exact and within
+  `maxWaitSeconds`. `setBudget` records a session budget ("tell me at 60% of
+  the weekly limit"). It is a warning point: its warning asks the agent to note
+  it and keep working, and to stop only when the user said to stop there. The
+  report and the warning say who set it: `setBy` is `agent` (the tool), `user`
+  (`/usage budget`) or `unknown` (an entry from an older version). `all`
+  includes other providers and non-governing windows. The tool's guidelines
+  tell the agent to size a subagent's `maxCost` from the task (about 2 to 3
+  times its expected cost), not from the dollars or percent left.
 - Zero-cost models: when every catalog price of the active model is 0 (a
   local model), and no other provider of its family has a priced model, the
   report marks it `unmetered` and its first note says that
@@ -1031,7 +1041,12 @@ a window, because requests stop at the cap.
   with `applies: false` matter only for subagents on that provider. With
   `all: true`, `unmeteredModels` lists the scoped zero-cost models, which a
   subagent can use without any limit. The notes come before the figures.
-- Known window durations and exact reset times add a `pace` object to each limit.
+- Known window durations and exact reset times add a `pace` object to each limit
+  in the tool's details, which the usage row and popup show to the user. The
+  agent's copy leaves it out unless the agent passes `pace: true`, and then
+  without the `state` word: agents that read `above pace` moved work to weaker
+  models and cut reviews. `/usage` gives the agent the figures, also without
+  `state`.
   It gives the elapsed fraction, expected usage at even pace, and projected usage at reset.
   A projection from 90% through 110% is `on pace`.
   This band allows small request bursts and percentage rounding.
@@ -1039,7 +1054,7 @@ a window, because requests stop at the cap.
   Above-pace limits also give the estimated time to 100%, in ISO and local time.
   Before 5% of the window passes, or below 1% used, the state is `too early to tell`.
   These early limits omit the projection and the time estimate.
-  The tool rows, popup, and warning text show pace. Pace does not change warning thresholds.
+  The tool rows and popup show pace; warnings do not. Pace does not change warning thresholds.
   Estimates use the average rate since the window began, not the last request.
 - Warnings are off by default: only a session budget warns, one time, when its
   window is reached. `/usage warnings on` adds band warnings (90 and 95 by

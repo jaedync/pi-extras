@@ -186,7 +186,7 @@ test("a resumed session restores fired keys and the budget instead of repeating 
 	assert.deepEqual(again.sent, []);
 	const result = await again.tool!.execute("t1", {}, undefined, undefined, resumed);
 	const report = JSON.parse(result.content[0].text);
-	assert.deepEqual(report.budget, { window: "7d", pct: 95 });
+	assert.deepEqual(report.budget, { window: "7d", pct: 95, setBy: "user" });
 });
 
 test("a session budget fires once at its own threshold and marks the provider hot nearby", async () => {
@@ -202,7 +202,7 @@ test("a session budget fires once at its own threshold and marks the provider ho
 	await request(pi, ctx);
 	await endTurn(pi, ctx);
 	assert.equal(pi.sent.length, 1);
-	assert.match(pi.sent[0].content, /reached the session budget: 61% used, budget 60%/);
+	assert.match(pi.sent[0].content, /reached the session budget that the agent set: 61% used, budget 60%/);
 	await pi.handlers.get("turn_end")!({ toolResults: [{}] }, ctx);
 	assert.equal(pi.sent.length, 1);
 	await pi.tool!.execute("t2", { clearBudget: true }, undefined, undefined, ctx);
@@ -336,7 +336,7 @@ test("with the default config, bands stay silent but a session budget still warn
 	await request(pi, ctx);
 	await endTurn(pi, ctx);
 	assert.equal(pi.sent.length, 1);
-	assert.match(pi.sent[0].content, /reached the session budget: 96% used, budget 60%/);
+	assert.match(pi.sent[0].content, /reached the session budget that the agent set: 96% used, budget 60%/);
 	assert.doesNotMatch(pi.sent[0].content, /sleep/);
 	await pi.handlers.get("turn_end")!({ toolResults: [{}] }, ctx);
 	assert.equal(pi.sent.length, 1);
@@ -595,4 +595,81 @@ test("a slow limit poll does not hold the report: past the budget it uses the la
 	store.setRefresher(async () => {});
 	const quick = await pi.tool!.execute("t2", { refresh: true }, undefined, undefined, ctx);
 	assert.ok(!(quick.details as { notes: string[] }).notes.some((note) => /last reading/.test(note)));
+});
+
+test("a budget set through the tool is the agent's, and the report and its warning say so", async () => {
+	const { pi, store, ctx } = setup();
+	await pi.handlers.get("session_start")!({}, ctx);
+	anthropicSnapshot(store, 30);
+	const result = await pi.tool!.execute("t1", { setBudget: { window: "7d", pct: 35 } }, undefined, undefined, ctx);
+	const report = JSON.parse(result.content[0].text);
+	assert.deepEqual(report.budget, { window: "7d", pct: 35, setBy: "agent" });
+	assert.ok(report.notes.some((note: string) => /The agent set the session budget \(7d at 35%\), not the user/.test(note)));
+	anthropicSnapshot(store, 41);
+	await request(pi, ctx);
+	await endTurn(pi, ctx);
+	assert.equal(pi.sent.length, 1);
+	assert.match(pi.sent[0].content, /reached the session budget that the agent set: 41% used, budget 35%/);
+	assert.match(pi.sent[0].content, /do not call it the user's/);
+	assert.match(pi.sent[0].content, /same model and scope/);
+});
+
+test("a budget set with /usage budget is the user's", async () => {
+	const { pi, store, ctx } = setup();
+	await pi.handlers.get("session_start")!({}, ctx);
+	anthropicSnapshot(store, 30);
+	await pi.command!.handler("budget 7d 60", ctx);
+	const report = JSON.parse((await pi.tool!.execute("t1", {}, undefined, undefined, ctx)).content[0].text);
+	assert.deepEqual(report.budget, { window: "7d", pct: 60, setBy: "user" });
+	assert.ok(report.notes.some((note: string) => /^The user set the session budget \(7d at 60%\)/.test(note)));
+	anthropicSnapshot(store, 61);
+	await request(pi, ctx);
+	await endTurn(pi, ctx);
+	assert.match(pi.sent[0].content, /reached the session budget that the user set/);
+	assert.doesNotMatch(pi.sent[0].content, /do not call it the user's/);
+});
+
+test("a budget entry from an older version has no setter: the report says unknown, never the user's", async () => {
+	const { pi, store, ctx } = setup();
+	pi.entries.push({ type: "custom", customType: GUARD_CUSTOM_TYPE, data: { budget: { window: "7d", pct: 35 } } });
+	await pi.handlers.get("session_start")!({}, ctx);
+	anthropicSnapshot(store, 30);
+	const report = JSON.parse((await pi.tool!.execute("t1", {}, undefined, undefined, ctx)).content[0].text);
+	assert.deepEqual(report.budget, { window: "7d", pct: 35, setBy: "unknown" });
+	assert.ok(report.notes.some((note: string) => /An older version recorded the session budget \(7d at 35%\) without who set it. Do not call it the user's/.test(note)));
+});
+
+test("the agent's copy of the report has no pace unless it asks, and never the above-pace verdict; the row keeps pace", async () => {
+	const { pi, store, ctx } = setup({ provider: "anthropic", id: "claude-opus-5-5" });
+	await pi.handlers.get("session_start")!({}, ctx);
+	// 47% used with 20% of the week gone: a projection far above 100%.
+	const week = 7 * 86_400;
+	store.set("anthropic", { entries: [{ label: "7d", key: "seven_day", usedPct: 47, windowSeconds: week, resetMs: NOW + 0.8 * week * 1000, allowed: true }], atMs: NOW - 5_000, source: "poll" });
+	const plain = await pi.tool!.execute("t1", {}, undefined, undefined, ctx);
+	assert.doesNotMatch(plain.content[0].text, /pace|projected|reaches100/i);
+	assert.equal(JSON.parse(plain.content[0].text).action, "none");
+	assert.equal((plain.details as any).limits[0].pace.state, "above pace", "the usage row still gets the full figures");
+	const asked = await pi.tool!.execute("t2", { pace: true }, undefined, undefined, ctx);
+	const limit = JSON.parse(asked.content[0].text).limits[0];
+	assert.ok(limit.pace.projectedUsagePct > 200);
+	assert.equal(limit.pace.state, undefined);
+	assert.doesNotMatch(asked.content[0].text, /above pace|below pace|on pace/);
+});
+
+test("the prompt guidelines hold no rule that sizes the model, scope or maxCost from usage", () => {
+	const pi = fakePi();
+	usageGuard(pi as never, { store: createLimitStore(), configFile: join(tempDir("usage-guard-"), "unused.json"), now: () => NOW });
+	const tool = pi.tool as unknown as { promptGuidelines: string[]; description: string };
+	const text = tool.promptGuidelines.join("\n");
+	assert.doesNotMatch(text, /remainingUsd|leftTodayUsd|headroom|size each run|from the remaining/i, "no sizing from the dollars left");
+	assert.doesNotMatch(text, /above pace|below pace|projection|projected/i);
+	for (const line of tool.promptGuidelines) {
+		if (/\bpace\b|trend/i.test(line)) assert.match(line, /never|none|not/i, `a guideline that names the trend must rule it out: ${line}`);
+	}
+	assert.match(text, /never what runs/);
+	assert.match(text, /model, scope, depth and review rounds from the task/);
+	assert.match(text, /in either direction/);
+	assert.match(text, /maxCost as a guard against a runaway run/);
+	assert.match(text, /never call it the user's/);
+	assert.doesNotMatch(tool.description, /usage pace/);
 });

@@ -539,7 +539,7 @@ const BASE_NOTES = [
 ];
 
 /** Antigravity sizes are per model group (antigravityDollars), so the summary has no provider-wide remainingUsd. */
-export const ANTIGRAVITY_SUMMARY_NOTE = "antigravity: remainingUsdByModel keys are agy model groups (gemini, claude-gpt, argon), not model ids, and there is no provider-wide remainingUsd. Size an agy task from its group's figure; a group with a window in exhausted has 0. windows gives every window's usedPct and status; a window in unsizedWindows (no calibration yet) can have less headroom than its group's figure.";
+export const ANTIGRAVITY_SUMMARY_NOTE = "antigravity: remainingUsdByModel keys are agy model groups (gemini, claude-gpt, argon), not model ids, and there is no provider-wide remainingUsd. A group with a window in exhausted has 0. windows gives every window's usedPct and status; a window in unsizedWindows (no calibration yet) can have less headroom than its group's figure.";
 
 /** Every Antigravity window's percent and status, the exhausted ones, and 0 left for their groups: an empty window refuses its group whatever its size. */
 function antigravityStatus(provider: ProviderDollars, limits: readonly SummaryLimit[]): ProviderDollars {

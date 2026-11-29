@@ -237,7 +237,7 @@ test("a session budget replaces the bands for its window and is final", () => {
 	assert.equal(warnings[0].reason, "budget");
 	assert.equal(warnings[0].threshold, 60);
 	assert.equal(warnings[0].final, true);
-	assert.match(warningMessage(warnings[0], ON, NOW, "UTC"), /session budget: 61% used, budget 60%/);
+	assert.match(warningMessage(warnings[0], ON, NOW, "UTC"), /session budget that an earlier session \(setter unknown\) set: 61% used, budget 60%/);
 	// The 5h window still uses the configured bands.
 	const five = pendingWarnings(anthropic(92, 10, 30), SONNET, ON, budget, fired, NOW);
 	assert.equal(five.length, 1);
@@ -323,7 +323,7 @@ test("the report keeps governing windows by default and explains the gaps", () =
 	assert.equal(report.limits[0].reset?.resumeAfterSeconds, 3780);
 	assert.equal(report.limits[1].reset?.waitable, false);
 	assert.deepEqual(report.snapshotAgeSeconds, { anthropic: 10 });
-	assert.deepEqual(report.notes, []);
+	assert.deepEqual(report.notes, ["An older version recorded the session budget (7d at 60%) without who set it. Do not call it the user's unless the user said so, and do not let it change the model or the scope."]);
 	assert.equal(report.budget?.pct, 60);
 
 	const everything = usageReport(snapshots, SONNET, ON, undefined, NOW, true, "UTC");

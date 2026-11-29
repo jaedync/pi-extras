@@ -26,7 +26,8 @@ test("pace uses elapsed time, even usage, projection, and the estimated time to 
 	assert.match(pace?.reaches100AtLocal ?? "", /UTC$/);
 	assert.equal(pace?.reaches100InSeconds, 4800);
 	const warning: Warning = { key: "k", provider: "anthropic", entry: five(60), reason: "budget", threshold: 60, final: true };
-	assert.match(warningMessage(warning, ON, NOW, "UTC"), /above pace: 100% in about 1h20m, before the reset in 3h/);
+	// Warnings carry no pace clause: a projection must not change what the agent does.
+	assert.doesNotMatch(warningMessage(warning, ON, NOW, "UTC"), /pace|100% in about/);
 });
 
 test("the on-pace band is inclusive from 90 through 110 projected percent", () => {
@@ -75,7 +76,7 @@ test("100 percent and overage do not suggest negative waiting times", () => {
 		assert.equal(pace?.state, "above pace");
 		assert.equal(pace?.reaches100InSeconds, 0);
 		assert.ok(Date.parse(pace?.reaches100At ?? "") <= NOW);
-		assert.match(warningMessage({ key: "k", provider: "anthropic", entry: five(pct), threshold: 95, reason: "band", final: false }, ON, NOW), /above pace: 100% already reached/);
+		assert.doesNotMatch(warningMessage({ key: "k", provider: "anthropic", entry: five(pct), threshold: 95, reason: "band", final: false }, ON, NOW), /pace/);
 	}
 });
 
