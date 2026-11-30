@@ -14,7 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { operationalError } from "../operational-log.ts";
 import { allowedTools } from "./allowlist.ts";
 import { childExtensionPaths, childToolNames, createLauncher, describeTool } from "./child.ts";
-import { loadConfig, readGuide, type SubagentsConfig } from "./config.ts";
+import { codemodeFor, codemodeWorkerWarning, loadConfig, readGuide, type SubagentsConfig } from "./config.ts";
 import { HOST_VERSION, type HostActivity, type HostPorts, type HostState, type HostTeam, type ModelScope, type ParkedHost } from "./contract.ts";
 import type { Route } from "./contract.ts";
 import type { Launcher } from "./types.ts";
@@ -261,6 +261,8 @@ interface LauncherInputs {
 function childLauncher(inputs: LauncherInputs): Launcher {
 	const { sdk, ctx, scope, live, team, tools } = inputs;
 	const agentDir = sdk.getAgentDir();
+	const workers = codemodeWorkerWarning(scope.config);
+	if (workers) inputs.warn(workers);
 	return createLauncher({
 		sdk, agentDir, cwd: ctx.cwd, generation: inputs.generation,
 		// Read at this start, a takeover's included: the module that serves the session launches with its own `ctx`'s decision.
@@ -273,6 +275,7 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		activity: inputs.activity,
 		mayEdit: (name, root) => team().mayEdit(name, root),
 		bashChanged: (name, paths, root) => team().bashChanged(name, paths, root),
+		codemode: (record) => codemodeFor(scope.config, record.model),
 		...(scope.config.hideSessions ? { hidden: hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) } : {}),
 		toolsFor: (record) => {
 			const names = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);

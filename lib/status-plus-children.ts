@@ -224,7 +224,8 @@ export class ChildEvidenceCollector {
 	}
 
 	scanBranch(entries: BranchEntry[], origin: string): void {
-		// Children never get codemode (subagents/child.ts), so only main's scripts start children.
+		// Scripts are tracked on main's branch only. A child's scripts (`subagents.codemode`) can start children only
+		// with `maxDepth` above 1, and those are not tracked here.
 		const main = origin === this.main;
 		if (main) {
 			this.mainBranch = entries;

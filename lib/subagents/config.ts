@@ -36,7 +36,16 @@ export interface SubagentsConfig {
 	swapAtTurn: boolean;
 	/** Children can't read other agents' sessions and reports or main's session (hidden.ts); their bash runs in a sandbox that hides them. */
 	hideSessions: boolean;
+	/** Whether children get Pi's `codemode` tool, and its `codemode.mode`: for every model, then by exact `provider/id`. */
+	codemode: { default: ChildCodemode; models: Readonly<Record<string, ChildCodemode>> };
 }
+
+/** `off`: no codemode (the default). `on` and `only` are Pi's `codemode.mode` values for the child's session. */
+export type ChildCodemode = "off" | "on" | "only";
+const CODEMODE_MODES: ReadonlySet<unknown> = new Set(["off", "on", "only"]);
+const isCodemode = (value: unknown): value is ChildCodemode => CODEMODE_MODES.has(value);
+/** Pi's limit when `PI_CODEMODE_MAX_WORKERS` is unset: codemode workers alive at once in one process, over all its sessions. */
+export const PI_CODEMODE_DEFAULT_WORKERS = 2;
 
 export const DEFAULTS: SubagentsConfig = {
 	maxConcurrent: 4,
@@ -50,6 +59,7 @@ export const DEFAULTS: SubagentsConfig = {
 	maxRunCost: null,
 	swapAtTurn: true,
 	hideSessions: true,
+	codemode: { default: "off", models: {} },
 };
 
 export const GUIDE_FILE = "subagent-models.md";
@@ -77,12 +87,43 @@ export function parseConfig(section: Record<string, unknown>): SubagentsConfig {
 		maxRunCost: positive(section.maxRunCost) ? section.maxRunCost : DEFAULTS.maxRunCost,
 		swapAtTurn: typeof section.swapAtTurn === "boolean" ? section.swapAtTurn : DEFAULTS.swapAtTurn,
 		hideSessions: typeof section.hideSessions === "boolean" ? section.hideSessions : DEFAULTS.hideSessions,
+		codemode: parseCodemode(section.codemode),
 	};
 	const fallbacks = Array.isArray(section.fallbackModels)
 		? { fallbackModels: section.fallbackModels.filter((ref): ref is string => typeof ref === "string" && ref.trim().length > 0).map((ref) => ref.trim()) }
 		: {};
 	const model = section.defaultModel;
 	return { ...config, ...fallbacks, ...(typeof model === "string" && model.trim().length > 0 ? { defaultModel: model.trim() } : {}) };
+}
+
+/** A mode for every model (`"only"`), or `{ default, models: { "provider/id": mode } }`; invalid entries are dropped. */
+function parseCodemode(value: unknown): SubagentsConfig["codemode"] {
+	if (isCodemode(value)) return { default: value, models: {} };
+	if (!value || typeof value !== "object" || Array.isArray(value)) return DEFAULTS.codemode;
+	const { default: fallback, models } = value as { default?: unknown; models?: unknown };
+	const entries = models && typeof models === "object" && !Array.isArray(models)
+		? Object.entries(models).filter((entry): entry is [string, ChildCodemode] => isCodemode(entry[1])) : [];
+	return { default: isCodemode(fallback) ? fallback : DEFAULTS.codemode.default, models: Object.fromEntries(entries) };
+}
+
+/** The codemode mode of a child on `model` (an exact `provider/id`). */
+export function codemodeFor(config: Pick<SubagentsConfig, "codemode">, model: string): ChildCodemode {
+	return config.codemode.models[model] ?? config.codemode.default;
+}
+
+/**
+ * Children run in main's process, and Pi lets at most `PI_CODEMODE_MAX_WORKERS` scripts (default 2) run at
+ * once over all its sessions; a script that waits 60 s for a worker fails. With codemode on for children,
+ * main and `maxConcurrent` children need one worker each. Returns the warning to show, if any.
+ */
+export function codemodeWorkerWarning(config: Pick<SubagentsConfig, "codemode" | "maxConcurrent">, env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const modes = [config.codemode.default, ...Object.values(config.codemode.models)];
+	if (modes.every((mode) => mode === "off")) return undefined;
+	const raw = Number(env.PI_CODEMODE_MAX_WORKERS);
+	const workers = Number.isInteger(raw) && raw >= 1 ? raw : PI_CODEMODE_DEFAULT_WORKERS;
+	const needed = config.maxConcurrent + 1;
+	return workers >= needed ? undefined
+		: `subagents.codemode gives children codemode, but PI_CODEMODE_MAX_WORKERS allows ${workers} scripts at once for main and up to ${config.maxConcurrent} children; set it to ${needed} or more in main's environment, or scripts can wait 60 s and fail.`;
 }
 
 /** `PI_SUBAGENTS_MAX_DEPTH` overrides the file for one run; nesting is experimental. */

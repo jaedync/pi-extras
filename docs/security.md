@@ -606,7 +606,10 @@ these:
 - `computer_use`, `windows_use`, `usage`, `codemode` and `tool_search`
 
 A child then gets its own `message` tool, and its own `subagent` and
-`stop_subagent` when it may start subagents. A read-only child keeps only
+`stop_subagent` when it may start subagents. With `subagents.codemode` set to `"on"` or
+`"only"`, a child also gets its own `codemode` tool. Its scripts reach only
+that child's tools, and each call in a script passes the same edit, read,
+budget and bash guards as a direct call. A read-only child keeps only
 tools that can't change your files or run commands that the model chooses.
 These are Pi's `read`, `grep`, `find` and `ls`, and the search and fetch tools
 `pull_link`, `kagi_search`, `web_search`, `fetch_content`,

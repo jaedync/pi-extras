@@ -155,3 +155,22 @@ test("hideSessions is on by default and only a boolean turns it off", () => {
 	assert.equal(parseConfig({ hideSessions: false }).hideSessions, false);
 	assert.equal(parseConfig({ hideSessions: "no" }).hideSessions, true);
 });
+
+test("codemode for children is off unless the config names a mode, for all models or one model", async () => {
+	const { codemodeFor, codemodeWorkerWarning } = await import("../lib/subagents/config.ts");
+	assert.equal(codemodeFor(parseConfig({}), "anthropic/claude-opus-5-5"), "off");
+	assert.equal(codemodeFor(parseConfig({ codemode: "only" }), "anthropic/claude-opus-5-5"), "only");
+	assert.equal(codemodeFor(parseConfig({ codemode: "sometimes" }), "x/y"), "off");
+	const perModel = parseConfig({ codemode: { default: "on", models: { "opencode-go/deepseek-v4.1-flash": "only", "openai/gpt-6.2-sol": "off", "bad/model": 3 } } });
+	assert.equal(codemodeFor(perModel, "opencode-go/deepseek-v4.1-flash"), "only");
+	assert.equal(codemodeFor(perModel, "openai/gpt-6.2-sol"), "off");
+	assert.equal(codemodeFor(perModel, "bad/model"), "on");
+	assert.equal(codemodeFor(perModel, "anthropic/claude-opus-5-5"), "on");
+	assert.equal(codemodeFor(parseConfig({ codemode: { models: { "a/b": "only" } } }), "c/d"), "off");
+	// Pi's default worker limit is 2 for the whole process, which main and its children share.
+	assert.match(codemodeWorkerWarning(parseConfig({ codemode: "only" }), {}) ?? "", /PI_CODEMODE_MAX_WORKERS/);
+	assert.equal(codemodeWorkerWarning(parseConfig({ codemode: "only", maxConcurrent: 4 }), { PI_CODEMODE_MAX_WORKERS: "5" }), undefined);
+	assert.match(codemodeWorkerWarning(parseConfig({ codemode: "only", maxConcurrent: 4 }), { PI_CODEMODE_MAX_WORKERS: "4" }) ?? "", /PI_CODEMODE_MAX_WORKERS/);
+	assert.equal(codemodeWorkerWarning(parseConfig({}), {}), undefined);
+	assert.equal(codemodeWorkerWarning(parseConfig({ codemode: { default: "off", models: { "a/b": "off" } } }), {}), undefined);
+});

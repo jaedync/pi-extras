@@ -31,6 +31,7 @@ import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./
 import { WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type Usage } from "./types.ts";
 import { editTarget, outsideWorktree, realTarget, sourcePlace, workspaceError } from "./worktree.ts";
 import { childContextFiles } from "./child-context.ts";
+import type { ChildCodemode } from "./config.ts";
 import { promptGate, type GateError, type PromptGate } from "./child-prompt.ts";
 
 type Sdk = typeof import("@earendil-works/pi-coding-agent");
@@ -49,6 +50,10 @@ export const CHILD_TOOL_EXCLUDE: readonly string[] = [
 ];
 /** The calls the edit guard checks; `bash` can change files too, but its targets can't be read from its input (bash-guard.ts checks after it). */
 const EDIT_TOOLS = new Set(["edit", "write"]);
+/** Pi's `codemode` tool; a child gets its own copy only when `subagents.codemode` turns it on. */
+const CODEMODE_TOOL = "codemode";
+const CODEMODE_NAME = "subagent-codemode";
+const CODEMODE_PATH = `<inline:${CODEMODE_NAME}>`;
 const EDIT_GUARD_NAME = "subagent-edit-guard";
 const EDIT_GUARD_PATH = `<inline:${EDIT_GUARD_NAME}>`;
 const READ_GUARD_NAME = "subagent-read-guard";
@@ -182,6 +187,8 @@ export interface LauncherDeps {
 	bashChanged?(name: string, paths: readonly string[], root: string): string | undefined;
 	/** What this child may not read (hidden.ts); undefined hides nothing. */
 	hidden?(record: AgentRecord): HiddenPaths | undefined;
+	/** Whether this child gets Pi's `codemode` tool, and its `codemode.mode` (config.ts `codemodeFor`); unset is off. */
+	codemode?(record: AgentRecord): ChildCodemode;
 }
 
 /**
@@ -371,12 +378,18 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			if (record.restored && record.runs > 0 && record.sessionFile && !existsSync(record.sessionFile)) throw new Error(`The saved child session is missing: ${record.sessionFile}. Locate its transcript before resuming.`);
 			if (deps.modelAllowed && !deps.modelAllowed(record.model)) throw new Error(`The child's model ${record.model} is out of scope. Resume explicitly on the current default model.`);
 			const { tools, customTools: listed, extensionPaths = [] } = deps.toolsFor(record);
+			// CHILD_TOOL_EXCLUDE keeps main's codemode from a child; this setting gives the child its own.
+			const asked = deps.codemode?.(record) ?? "off";
+			// A Pi without createCodemodeExtension (before 1.6.0) keeps the child as it was.
+			const codemode = asked !== "off" && typeof deps.sdk.createCodemodeExtension !== "function" ? "off" : asked;
+			if (codemode !== asked) deps.warn?.(`subagents.codemode: this Pi has no createCodemodeExtension, so ${record.name} runs without codemode.`);
+			const scripted = codemode !== "off";
 			const loaded = [...new Set([...extensionPaths, CHILD_CACHE_COMPACTION_PATH])];
 			// Taken before anything is read, so a file that changes during the launch makes this session stale, never current.
 			const begun = Date.now();
 			const settled = stampOf(generation, launchFiles(agentDir, cwd, sdk.CONFIG_DIR_NAME ?? ".pi"));
 			const { modelRuntime, model } = await childModel(deps, record);
-			const wanted = new Set(tools);
+			const wanted = new Set(scripted ? [...tools, CODEMODE_TOOL] : tools);
 			const guard = createChildRateLimitGuard({ configFile: join(agentDir, "pi-extras.json"), onWarning: (code) => operationalError(join(agentDir, "rate-limit-recovery.log"), CHILD_GUARD_NAME, `transport protection: ${code}`) });
 			const settingsManager = childSettings(deps, cwd, record);
 			// An SDK tool wins over a built-in or extension tool of the same name.
@@ -390,7 +403,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			// A check runs as the child's own bash would; a child without bash gets one made the same way when it needs it.
 			let checkBash = bash;
 			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden), command, options);
-			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, blocked: () => hooks.wrapUp?.() });
+			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked: () => hooks.wrapUp?.() });
 			await loader.reload();
 			const stamp = withFiles(settled, resourceFiles(loader), begun);
 			// A path fixed at spawn opens as a new session written there.
@@ -472,12 +485,14 @@ interface LoaderInputs {
 	readonly loaded: readonly string[];
 	readonly editCheck: (path: unknown) => string | undefined;
 	readonly hidden: HiddenPaths | undefined;
+	/** The child's codemode mode; its scripts' calls pass the same guards as direct calls (Pi runs tool_call handlers for them). */
+	readonly codemode: ChildCodemode;
 	/** Why every tool call is blocked now (types.ts `ChildHooks.wrapUp`). */
 	readonly blocked: () => string | undefined;
 }
 
 function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInputs) {
-	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, blocked } = inputs;
+	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked } = inputs;
 	// Read at each launch, as main reads it at each session start.
 	const timeout = resolveDefaultSeconds(process.env.PI_BASH_DEFAULT_TIMEOUT);
 	return new deps.sdk.DefaultResourceLoader({
@@ -492,10 +507,12 @@ function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInpu
 		agentsFilesOverride: (base) => ({ agentsFiles: childContextFiles(base.agentsFiles, { agentDir: deps.agentDir, cwd, full: record.fullInstructions === true }) }),
 		// The budget guard comes first: a call it blocks takes no edit lock.
 		extensionFactories: [budgetGuard(blocked), guard.extension, editGuard(editCheck, editTracker(deps.activity, record.name, cwd)),
-			...(hidden ? [readGuard(hidden, cwd)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)])],
+			...(hidden ? [readGuard(hidden, cwd)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)]),
+			// Pi's own codemode with the child's mode, so main's `codemode.mode` setting does not decide it.
+			...(codemode === "off" ? [] : [{ name: CODEMODE_NAME, factory: deps.sdk.createCodemodeExtension({ mode: codemode }) }])],
 		extensionsOverride: (base) => ({
 			...base,
-			extensions: base.extensions.filter((extension) => [BUDGET_GUARD_PATH, CHILD_GUARD_PATH, EDIT_GUARD_PATH, READ_GUARD_PATH, TIMEOUT_PATH, CHILD_CACHE_COMPACTION_PATH].includes(extension.path)
+			extensions: base.extensions.filter((extension) => [BUDGET_GUARD_PATH, CHILD_GUARD_PATH, EDIT_GUARD_PATH, READ_GUARD_PATH, TIMEOUT_PATH, CHILD_CACHE_COMPACTION_PATH, CODEMODE_PATH].includes(extension.path)
 				|| [...extension.tools.keys()].some((name) => wanted.has(name))),
 		}),
 	});

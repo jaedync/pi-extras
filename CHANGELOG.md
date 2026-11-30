@@ -13,6 +13,14 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   model and the tool's last error. No network; credential-like text becomes
   `***`; one record per problem and at most 10 for each session. Subagents
   keep the tool with an allowlist and when read-only.
+- Subagents: `subagents.codemode` in `pi-extras.json` (default `"off"`) gives
+  children Pi's `codemode` tool with a `codemode.mode` of `"on"` or `"only"`,
+  for all models or by exact `provider/id`. Script calls pass the child's edit,
+  read, budget and bash guards like direct calls. A session start warns when
+  `PI_CODEMODE_MAX_WORKERS` is below `maxConcurrent` + 1, because children
+  share main's process and its codemode workers. Reason: an eval on
+  2026-11-30 (7 tasks, 203 runs) found 14 to 15% fewer turns for Opus 5.5 and
+  DeepSeek V4.1 Flash with codemode `"only"` than with no codemode.
 
 ### Changed
 

@@ -327,7 +327,14 @@ that no set and no session uses is removed after 1 hour.
   `false` keeps a working child on its session until its run ends, also when
   that session is not current), and `hideSessions` (default `true`; `false`
 lets children read other agents' sessions and main's session, and runs a
-child's bash without the sandbox that hides them). The model guide is
+child's bash without the sandbox that hides them), and `codemode` (default
+`"off"`: children get no `codemode` tool; `"on"` or `"only"` gives each child
+Pi's codemode with that `codemode.mode`; or `{ "default": "off", "models":
+{ "opencode-go/deepseek-v4.1-flash": "only" } }` to choose by exact
+`provider/id`). Children share main's process, and Pi runs at most
+`PI_CODEMODE_MAX_WORKERS` scripts at once (default 2) over all its sessions,
+so set it to `maxConcurrent` + 1 or more in main's environment; a session
+start warns when it is lower. The model guide is
   `PI_CODING_AGENT_DIR/subagent-models.md`, plus `.pi/subagent-models.md` in a
   project that main trusts. See below.
 - `PI_BASH_DEFAULT_TIMEOUT`: seconds; `0` or `off` disables the injected timeout.
