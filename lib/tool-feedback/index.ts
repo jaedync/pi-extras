@@ -24,7 +24,7 @@ export const SNIPPET = "Report a tool gap, bug, misleading error or wrong refusa
 /** Added to the system prompt's guidelines while the tool is active. Each sentence follows ASD-STE100. */
 export const GUIDELINES: readonly string[] = Object.freeze([
 	"Call tool_feedback once when a tool fails and its error does not explain why, when it refuses a correct call, or when it misleads you.",
-	"Also call tool_feedback once when you use a workaround in place of a tool, for example bash in place of the tool.",
+	"Also call tool_feedback once when a tool cannot give what the task needs and you use a workaround, for example bash or a local file. A missing field, option or action is such a case.",
 	"Do not call tool_feedback for your own mistake that the error explains, or for a failing command or test inside bash.",
 	"Never call tool_feedback more than once for the same problem. After the call, continue the task.",
 ]);
@@ -33,8 +33,9 @@ type BranchEntry = { type?: string; message?: { role?: string; toolName?: string
 /** How far back the last error of a tool is looked for. */
 const LOOKBACK = 300;
 
-/** The newest error result of `tool` in the branch, on one line and trimmed, or undefined. */
-export function lastToolError(branch: readonly unknown[], tool: string): string | undefined {
+/** The newest error result of `tool` in the branch, on one line and trimmed, or undefined. `bash:systemctl` looks for bash. */
+export function lastToolError(branch: readonly unknown[], name: string): string | undefined {
+	const tool = name.split(":")[0] ?? name;
 	const start = Math.max(0, branch.length - LOOKBACK);
 	for (let i = branch.length - 1; i >= start; i--) {
 		const entry = branch[i] as BranchEntry | undefined;

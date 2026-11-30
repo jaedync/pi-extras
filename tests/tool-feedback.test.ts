@@ -226,6 +226,7 @@ test("lastToolError reads only the newest error of the named tool, trimmed", () 
 	];
 	assert.equal(lastToolError(branch, "read")!.length <= 400, true);
 	assert.equal(lastToolError(branch, "bash"), undefined);
+	assert.equal(lastToolError(branch, "read:png"), "e".repeat(400), "a program after the colon still finds the tool's error");
 	assert.equal(lastToolError([], "read"), undefined);
 });
 
