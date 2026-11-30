@@ -1,0 +1,33 @@
+id: ts-exec-timeout-kills-child-only
+language: typescript
+severity: warning
+message: >-
+  execFile/exec/spawnSync with a timeout (or an AbortSignal) sends SIGTERM to the child only. The
+  processes it started keep running and can hold its pipes. Start it detached (its own process group)
+  and kill the group (process.kill(-pid)) at the limit.
+note: "Real fix: artifact 6600192, a Pi tool left Chromium running after a timeout."
+metadata:
+  family: lifecycle-leak
+  precision: medium
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: '^((child_process|cp)\.)?(execFile|exec|execFileSync|execSync|spawnSync)$'
+    - has:
+        field: arguments
+        has:
+          kind: object
+          has:
+            any:
+              - kind: pair
+                has:
+                  field: key
+                  regex: '^(timeout|signal)$'
+              - kind: shorthand_property_identifier
+                regex: '^(timeout|signal)$'
+ignores:
+  - "**/test/**"
+  - "**/tests/**"
+  - "**/*.test.ts"

@@ -1,0 +1,43 @@
+id: ts-non-atomic-state-write
+language: typescript
+severity: warning
+message: >-
+  writeFileSync on the final path truncates the file, then writes it. A reader or a second writer at
+  that moment sees a torn or empty file. Write a temp file in the same folder, then renameSync() it
+  over the target, in the same function. A lock or marker file made with openSync(path, "wx") is
+  the other safe form.
+note: Real fixes pi-extras e368da9 and a9b8f40, tokenfold 9abc0bc (Python twin).
+metadata:
+  family: atomic-io
+  precision: low
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        regex: '^((fs|node:fs)\.)?(writeFileSync|writeFile)$'
+    - not:
+        has:
+          field: arguments
+          has:
+            nthChild: 1
+            regex: '(?i)(tmp|temp|part|staging|^fd$|\.new)'
+    - not:
+        inside:
+          stopBy: end
+          any:
+            - kind: function_declaration
+            - kind: arrow_function
+            - kind: method_definition
+            - kind: function_expression
+          has:
+            stopBy: end
+            any:
+              - pattern: renameSync($$$)
+              - pattern: rename($$$)
+              - pattern: $F.renameSync($$$)
+              - pattern: $F.rename($$$)
+ignores:
+  - "**/test/**"
+  - "**/tests/**"
+  - "**/*.test.ts"
