@@ -2,6 +2,17 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- Subagents: with `subagents.codemode` on and `PI_CODEMODE_MAX_WORKERS`
+  below `maxConcurrent` + 1, every `subagent` call failed with "Cannot read
+  properties of undefined (reading 'ports')": the start's warning read a host
+  that was not open yet. The start now raises the limit in main's process
+  instead of warning, so sessions that no shell profile sets up (tools,
+  timers, other sessions) get enough codemode workers.
+
 ## 0.48.0 - 2026-11-30
 
 ### Added

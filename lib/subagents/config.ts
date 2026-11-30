@@ -114,16 +114,17 @@ export function codemodeFor(config: Pick<SubagentsConfig, "codemode">, model: st
 /**
  * Children run in main's process, and Pi lets at most `PI_CODEMODE_MAX_WORKERS` scripts (default 2) run at
  * once over all its sessions; a script that waits 60 s for a worker fails. With codemode on for children,
- * main and `maxConcurrent` children need one worker each. Returns the warning to show, if any.
+ * main and `maxConcurrent` children need one worker each. Returns the limit to set, or undefined when the
+ * current one is enough. Pi reads the variable at each script, so setting it in this process is enough: a
+ * session that a tool, a timer or another session started has no shell profile to set it.
  */
-export function codemodeWorkerWarning(config: Pick<SubagentsConfig, "codemode" | "maxConcurrent">, env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function codemodeWorkersNeeded(config: Pick<SubagentsConfig, "codemode" | "maxConcurrent">, env: NodeJS.ProcessEnv = process.env): number | undefined {
 	const modes = [config.codemode.default, ...Object.values(config.codemode.models)];
 	if (modes.every((mode) => mode === "off")) return undefined;
 	const raw = Number(env.PI_CODEMODE_MAX_WORKERS);
 	const workers = Number.isInteger(raw) && raw >= 1 ? raw : PI_CODEMODE_DEFAULT_WORKERS;
 	const needed = config.maxConcurrent + 1;
-	return workers >= needed ? undefined
-		: `subagents.codemode gives children codemode, but PI_CODEMODE_MAX_WORKERS allows ${workers} scripts at once for main and up to ${config.maxConcurrent} children; set it to ${needed} or more in main's environment, or scripts can wait 60 s and fail.`;
+	return workers >= needed ? undefined : needed;
 }
 
 /** `PI_SUBAGENTS_MAX_DEPTH` overrides the file for one run; nesting is experimental. */

@@ -14,7 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { operationalError } from "../operational-log.ts";
 import { allowedTools } from "./allowlist.ts";
 import { childExtensionPaths, childToolNames, createLauncher, describeTool } from "./child.ts";
-import { codemodeFor, codemodeWorkerWarning, loadConfig, readGuide, type SubagentsConfig } from "./config.ts";
+import { codemodeFor, codemodeWorkersNeeded, loadConfig, readGuide, type SubagentsConfig } from "./config.ts";
 import { HOST_VERSION, type HostActivity, type HostPorts, type HostState, type HostTeam, type ModelScope, type ParkedHost } from "./contract.ts";
 import type { Route } from "./contract.ts";
 import type { Launcher } from "./types.ts";
@@ -261,8 +261,6 @@ interface LauncherInputs {
 function childLauncher(inputs: LauncherInputs): Launcher {
 	const { sdk, ctx, scope, live, team, tools } = inputs;
 	const agentDir = sdk.getAgentDir();
-	const workers = codemodeWorkerWarning(scope.config);
-	if (workers) inputs.warn(workers);
 	return createLauncher({
 		sdk, agentDir, cwd: ctx.cwd, generation: inputs.generation,
 		// Read at this start, a takeover's included: the module that serves the session launches with its own `ctx`'s decision.
@@ -382,6 +380,10 @@ async function serve(options: ServeOptions): Promise<Served> {
 	// After the claim: resolving the models can take seconds, and an unclaimed host times out.
 	override = await settingsOverride(sdk, ctx, options.reason);
 	warnDefaultModel(scope, ctx);
+	// Before the first child starts a script. 0.48.0 warned from the launcher here, before the host opened, and the
+	// warning read the host that did not exist yet: every subagent call then failed (found in use, 2026-11-30).
+	const workers = codemodeWorkersNeeded(scope.config);
+	if (workers) process.env.PI_CODEMODE_MAX_WORKERS = String(workers);
 	const service = new Service(options, scope, live, adoptable?.activity ?? new ToolActivity());
 	await service.start(adoptable);
 	return service;
@@ -418,7 +420,7 @@ class Service implements Served {
 			teamChanged: () => { options.teamChanged(); this.lookForQuiet(); },
 			mailChanged: () => { options.mailChanged(); this.lookForQuiet(); },
 			// Warnings go through the host, so one from a launch still under way when Pi reloads waits for the next module.
-			launcher: childLauncher({ sdk, ctx, generation, scope, live, team, tools: this.tools, activity, warn: (message) => this.current.ports.notify(message, "warning") }),
+			launcher: childLauncher({ sdk, ctx, generation, scope, live, team, tools: this.tools, activity, warn: (message) => this.warn(message) }),
 			models: scope.models,
 		};
 		const scanner = createSessionScanner(sdk.parseSessionEntries, sdk.migrateSessionEntries);
@@ -435,6 +437,12 @@ class Service implements Served {
 
 	host(): HostState {
 		return this.current;
+	}
+
+	/** Through the host, so a launch's warning during a /reload waits for the next module; straight to Pi before a host opens. */
+	private warn(message: string): void {
+		if (this.current) this.current.ports.notify(message, "warning");
+		else this.options.ctx.ui.notify(message, "warning");
 	}
 
 	/** Takes over the host a reload left, else opens the index as a start does. */

@@ -333,8 +333,8 @@ Pi's codemode with that `codemode.mode`; or `{ "default": "off", "models":
 { "opencode-go/deepseek-v4.1-flash": "only" } }` to choose by exact
 `provider/id`). Children share main's process, and Pi runs at most
 `PI_CODEMODE_MAX_WORKERS` scripts at once (default 2) over all its sessions,
-so set it to `maxConcurrent` + 1 or more in main's environment; a session
-start warns when it is lower. The model guide is
+so a session start raises it in main's process to `maxConcurrent` + 1 when
+it is lower. The model guide is
   `PI_CODING_AGENT_DIR/subagent-models.md`, plus `.pi/subagent-models.md` in a
   project that main trusts. See below.
 - `PI_BASH_DEFAULT_TIMEOUT`: seconds; `0` or `off` disables the injected timeout.

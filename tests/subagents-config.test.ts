@@ -157,7 +157,7 @@ test("hideSessions is on by default and only a boolean turns it off", () => {
 });
 
 test("codemode for children is off unless the config names a mode, for all models or one model", async () => {
-	const { codemodeFor, codemodeWorkerWarning } = await import("../lib/subagents/config.ts");
+	const { codemodeFor, codemodeWorkersNeeded } = await import("../lib/subagents/config.ts");
 	assert.equal(codemodeFor(parseConfig({}), "anthropic/claude-opus-5-5"), "off");
 	assert.equal(codemodeFor(parseConfig({ codemode: "only" }), "anthropic/claude-opus-5-5"), "only");
 	assert.equal(codemodeFor(parseConfig({ codemode: "sometimes" }), "x/y"), "off");
@@ -167,10 +167,12 @@ test("codemode for children is off unless the config names a mode, for all model
 	assert.equal(codemodeFor(perModel, "bad/model"), "on");
 	assert.equal(codemodeFor(perModel, "anthropic/claude-opus-5-5"), "on");
 	assert.equal(codemodeFor(parseConfig({ codemode: { models: { "a/b": "only" } } }), "c/d"), "off");
-	// Pi's default worker limit is 2 for the whole process, which main and its children share.
-	assert.match(codemodeWorkerWarning(parseConfig({ codemode: "only" }), {}) ?? "", /PI_CODEMODE_MAX_WORKERS/);
-	assert.equal(codemodeWorkerWarning(parseConfig({ codemode: "only", maxConcurrent: 4 }), { PI_CODEMODE_MAX_WORKERS: "5" }), undefined);
-	assert.match(codemodeWorkerWarning(parseConfig({ codemode: "only", maxConcurrent: 4 }), { PI_CODEMODE_MAX_WORKERS: "4" }) ?? "", /PI_CODEMODE_MAX_WORKERS/);
-	assert.equal(codemodeWorkerWarning(parseConfig({}), {}), undefined);
-	assert.equal(codemodeWorkerWarning(parseConfig({ codemode: { default: "off", models: { "a/b": "off" } } }), {}), undefined);
+	// Pi's default worker limit is 2 for the whole process, which main and its children share: main and maxConcurrent children need one each.
+	assert.equal(codemodeWorkersNeeded(parseConfig({ codemode: "only" }), {}), 5);
+	assert.equal(codemodeWorkersNeeded(parseConfig({ codemode: "only", maxConcurrent: 4 }), { PI_CODEMODE_MAX_WORKERS: "5" }), undefined);
+	assert.equal(codemodeWorkersNeeded(parseConfig({ codemode: "only", maxConcurrent: 4 }), { PI_CODEMODE_MAX_WORKERS: "4" }), 5);
+	assert.equal(codemodeWorkersNeeded(parseConfig({ codemode: "only", maxConcurrent: 4 }), { PI_CODEMODE_MAX_WORKERS: "junk" }), 5);
+	assert.equal(codemodeWorkersNeeded(parseConfig({ codemode: "only", maxConcurrent: 4 }), { PI_CODEMODE_MAX_WORKERS: "17" }), undefined);
+	assert.equal(codemodeWorkersNeeded(parseConfig({}), {}), undefined);
+	assert.equal(codemodeWorkersNeeded(parseConfig({ codemode: { default: "off", models: { "a/b": "off" } } }), {}), undefined);
 });
