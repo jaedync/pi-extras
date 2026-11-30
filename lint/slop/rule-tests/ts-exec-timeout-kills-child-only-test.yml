@@ -1,0 +1,8 @@
+id: ts-exec-timeout-kills-child-only
+valid:
+  - "execFile(bin, args, { cwd })"
+  - "spawn(bin, args, { detached: true })"
+invalid:
+  - "execFile(bin, args, { timeout: 30000 }, cb)"
+  - "execFileSync('git', ['log'], { timeout: 5000 })"
+  - "execFile(bin, args, { signal, maxBuffer: 1 << 20 })"

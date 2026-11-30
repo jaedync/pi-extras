@@ -1,0 +1,19 @@
+id: ts-non-atomic-state-write
+valid:
+  - |
+    function save(file: string, text: string) {
+      const temp = `${file}.tmp`;
+      writeFileSync(temp, text);
+      renameSync(temp, file);
+    }
+  - |
+    function own(fd: number) {
+      writeFileSync(fd, "x");
+    }
+invalid:
+  - |
+    function save(request: string, lines: string[]) {
+      writeFileSync(request, lines.join(""), { mode: 0o600 });
+    }
+  - |
+    const save = (file: string) => writeFileSync(join(lock, "owner"), `${process.pid}`);
