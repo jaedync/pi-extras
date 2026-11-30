@@ -1,0 +1,20 @@
+id: sh-sleep-wait
+language: bash
+severity: hint
+message: A fixed sleep waits for time, not for the event.
+note: Wait for the event (wait for a pid, poll a socket, file or port with a deadline). Fixed sleeps make scripts slow and flaky.
+metadata:
+  family: timing-guess
+  # Sleeps that pace a screen recording or hold a state on purpose are right by design: read the sites first.
+  precision: medium
+  overlap: { shellcheck: [] }
+  # Re-implemented from the idea of Landmines' no-fixed-sleep (MIT, Interfere, Inc.); no code copied.
+  source: landmines/no-fixed-sleep
+rule:
+  kind: command
+  regex: '^sleep\s+[\d.]+[smhd]?\s*$'
+  # A sleep inside a loop is a poll that checks its condition each time, not a guess.
+  not:
+    inside:
+      stopBy: end
+      any: [{ kind: while_statement }, { kind: for_statement }, { kind: c_style_for_statement }]

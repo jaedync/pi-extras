@@ -1,6 +1,6 @@
 ---
 name: code-slop-rules
-description: Turn the sloppy code patterns that a repository has (swallowed errors, empty catch blocks, `.catch(() => {})`, `as any`, `as never`, `as unknown as`, non-null `!`, ts-ignore, eslint-disable, type-ignore, noqa, bare and empty Python except blocks, fixed sleeps, empty default branches, "for now" and workaround comments) into tested ast-grep rules and a ratchet. Use when the user asks for slop rules, ast-grep rules, a lint ratchet, deterministic checks in place of review rounds, or to stop agents adding sloppy code, or runs /skill:code-slop-rules.
+description: Turn the sloppy code patterns that a repository has (swallowed errors, empty catch blocks, `.catch(() => {})`, `as any`, non-null `!`, ts-ignore, eslint-disable, type-ignore, noqa, bare Python except blocks, fixed sleeps, wall-clock bounds in tests, test retries, "for now" comments) in TypeScript, Python, Rust or shell into tested ast-grep rules and a ratchet. Use when the user asks for slop rules, ast-grep rules, a lint ratchet, deterministic checks in place of review rounds, or to stop agents adding sloppy code, or runs /skill:code-slop-rules.
 ---
 
 # Code slop rules
@@ -37,9 +37,12 @@ takes `--help`. Run the commands from the repository root.
 | `slop adopt <rule-id...>` | Copies catalog rules into `lint/slop/rules` and their tests into `lint/slop/rule-tests`, and writes `sgconfig.yml` when it is missing. `--exclude-tests a,b` makes the named rules skip test files. `--tsx` adds a tsx copy of each TypeScript rule. |
 | `slop ratchet` | Runs the rule tests, counts the sites of each rule, and compares the counts with `lint/slop/baseline.json`. Exit 1 when a count is higher, a rule has no recorded count, or a rule or `sgconfig.yml` was removed or changed since the baseline (the baseline keeps a hash of each). The output names each file that rose with its sites. Exit 2 when the scan did not finish (a signal, a missing summary, output that is not JSON). `--update` writes the counts; it refuses a higher count, a removed rule and a changed rule unless you also give `--allow-increase`. |
 
-The catalog has TypeScript rules (they also parse `.js` and `.mjs`) and Python rules. Each
-rule has a test file with valid and invalid cases. Each rule's `metadata` gives its family,
-its precision, and the linter rules that overlap it.
+The catalog has TypeScript rules (they also parse `.js` and `.mjs`), Python rules, Rust rules
+and bash rules (`.sh` and `.bash` files). Each rule has a test file with valid and invalid
+cases. Each rule's `metadata` gives its family, its precision, and the linter rules that
+overlap it. A rule with a `source` field re-implements a rule of another linter.
+`references/landmines.md` compares the catalog with the Landmines rules for test honesty,
+with the hits and true-positive rates measured on real repositories.
 
 ## Procedure
 
@@ -154,6 +157,8 @@ Give:
 - One TypeScript rule set parses `.js` and `.mjs` too. The TypeScript grammar accepts plain
   JavaScript, but JSX in a `.js` file does not parse. Map such files to `tsx` in
   `languageGlobs`, and adopt the rules with `--tsx`: a rule has one language.
+- No catalog rule counts `// ast-grep-ignore` in Rust or `# ast-grep-ignore` in shell. In a
+  Rust or shell repository, read new ignore comments in review.
 - A count is a count of syntax sites. A file that moves code to another file keeps the
   total, and the ratchet passes. The ratchet compares totals per rule; the per-file counts
   only explain a failure.

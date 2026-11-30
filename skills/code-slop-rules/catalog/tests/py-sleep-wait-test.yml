@@ -1,0 +1,22 @@
+id: py-sleep-wait
+valid:
+  - 'time.sleep(interval)'
+  - |
+    while not ready():
+        time.sleep(0.05)
+  - |
+    for _ in range(100):
+        if done():
+            break
+        time.sleep(0.01)
+  - 'event.wait(5)'
+  - 'thread.join(timeout=2)'
+invalid:
+  - 'time.sleep(0.4)'
+  - 'time.sleep(2)'
+  - 'await asyncio.sleep(1)'
+  - 'sleep(0.5)'
+  - |
+    def submit():
+        time.sleep(0.4)
+        post()

@@ -1,0 +1,12 @@
+id: py-elapsed-time-bound
+valid:
+  - 'assert aborted_at < deadline'
+  - 'assert time.monotonic() - started >= 0.1'
+  - 'ok = time.monotonic() - started < 2'
+  - 'assert duration < 12'
+invalid:
+  - 'assert time.monotonic() - started < 3'
+  - 'assert time.perf_counter() - t0 <= 0.5, "too slow"'
+  - 'assert resp.status == 200 and time.monotonic() - start < 0.8'
+  - 'assert took < 3, "waited %.0f s" % took'
+  - 'assert (time.time() - t0) < 5'

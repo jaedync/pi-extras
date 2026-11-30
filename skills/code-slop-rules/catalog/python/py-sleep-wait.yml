@@ -1,0 +1,21 @@
+id: py-sleep-wait
+language: python
+severity: hint
+message: A fixed sleep waits for time, not for the event.
+note: Wait for the event (a join, an Event, a queue, a poll with a deadline). Fixed sleeps make tests slow and flaky.
+metadata:
+  family: timing-guess
+  precision: high
+  overlap: { ruff: [] }
+  # Re-implemented from the idea of Landmines' no-fixed-sleep (MIT, Interfere, Inc.); no code copied.
+  source: landmines/no-fixed-sleep
+rule:
+  kind: call
+  all:
+    - has: { field: function, regex: '^(time\.sleep|sleep|asyncio\.sleep|anyio\.sleep|trio\.sleep|gevent\.sleep)$' }
+    - has: { field: arguments, has: { nthChild: 1, any: [{ kind: integer }, { kind: float }] } }
+  # A sleep inside a while or for loop is a poll that checks its condition each time, not a guess.
+  not:
+    inside:
+      stopBy: end
+      any: [{ kind: while_statement }, { kind: for_statement }]

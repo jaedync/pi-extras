@@ -146,3 +146,13 @@ first use, each under its own license: Quint (`@informalsystems/quint`,
 Apache-2.0) and, when no Java 17 or later is on PATH, the Eclipse Temurin 21
 JRE (GPL-2.0 with the Classpath Exception). Quint then downloads Apalache
 (Apache-2.0), which carries TLC (MIT), into `~/.quint`.
+
+# Code slop rules: Landmines attribution
+
+The `code-slop-rules` catalog rules whose metadata has `source: landmines/...`
+(`ts-elapsed-time-bound`, `py-elapsed-time-bound`, `rs-elapsed-time-bound`,
+`py-sleep-wait`, `sh-sleep-wait`, `ts-playwright-timed-wait` and
+`ts-test-retry-timeout`) follow the ideas of the rules `no-elapsed-time-bound`,
+`no-fixed-sleep` and `no-flake-masking` of https://github.com/interfere-inc/landmines,
+MIT, Copyright (c) 2026 Interfere, Inc. The ast-grep rules, their tests and the
+ports to Python, Rust and shell are new; no Landmines code is copied.

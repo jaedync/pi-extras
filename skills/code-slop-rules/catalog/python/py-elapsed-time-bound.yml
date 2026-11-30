@@ -1,0 +1,22 @@
+id: py-elapsed-time-bound
+language: python
+severity: hint
+message: An upper bound on elapsed wall-clock time measures how busy the host was, not the code.
+note: Assert the order of events (the abort came before the deadline), or inject a clock. A loaded CI runner breaks a time bound.
+metadata:
+  family: timing-guess
+  precision: high
+  overlap: { ruff: [] }
+  # Re-implemented from the idea of Landmines' no-elapsed-time-bound (MIT, Interfere, Inc.); no code copied.
+  source: landmines/no-elapsed-time-bound
+rule:
+  kind: comparison_operator
+  regex: '\s<=?\s'
+  all:
+    - has:
+        nthChild: 1
+        any:
+          - { kind: binary_operator, regex: '^(time\.)?(monotonic|perf_counter|time)\(\)\s*-' }
+          - { kind: parenthesized_expression, regex: '^\(\s*(time\.)?(monotonic|perf_counter|time)\(\)\s*-' }
+          - { kind: identifier, regex: '^(elapsed|took|waited|elapsed_s|elapsed_ms)$' }
+    - inside: { stopBy: end, kind: assert_statement }

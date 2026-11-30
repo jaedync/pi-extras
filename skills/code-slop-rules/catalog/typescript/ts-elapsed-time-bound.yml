@@ -1,0 +1,39 @@
+id: ts-elapsed-time-bound
+language: typescript
+severity: hint
+message: An upper bound on elapsed wall-clock time measures how busy the host was, not the code.
+note: Assert the order of events (the abort came before the deadline), or inject a clock. A loaded CI runner breaks a time bound.
+metadata:
+  family: timing-guess
+  precision: high
+  overlap: { eslint: [] }
+  # Re-implemented from the idea of Landmines' no-elapsed-time-bound (MIT, Interfere, Inc.); no code copied.
+  source: landmines/no-elapsed-time-bound
+utils:
+  elapsed:
+    any:
+      - { kind: binary_expression, regex: '^(Date\.now\(\)|performance\.now\(\)|Number\(process\.hrtime\.bigint\(\)\)|process\.hrtime\.bigint\(\))\s*-' }
+      - { kind: identifier, regex: '^(elapsed|elapsedMs|took|tookMs|waited|waitedMs)$' }
+rule:
+  any:
+    # assert.ok(Date.now() - started < 1000) in node:test, and assert(...) or t.assert.ok(...)
+    - kind: binary_expression
+      all:
+        - has: { field: operator, regex: '^<=?$' }
+        - has: { field: left, matches: elapsed }
+        - inside:
+            stopBy: end
+            kind: call_expression
+            has: { field: function, regex: '^((t|ctx)\.)?assert(\.(ok|equal|strictEqual))?$' }
+    # expect(Date.now() - started).toBeLessThan(100) in Vitest, Jest and Playwright
+    - kind: call_expression
+      all:
+        - has: { field: function, kind: member_expression, has: { field: property, regex: '^toBeLessThan(OrEqual)?$' } }
+        - has:
+            field: function
+            has:
+              field: object
+              kind: call_expression
+              all:
+                - has: { field: function, regex: '^expect$' }
+                - has: { field: arguments, has: { nthChild: 1, matches: elapsed } }

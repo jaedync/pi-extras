@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -39,10 +39,28 @@ function put(dir, path, text) {
 /** @param {string} dir @param {...string} args */
 const slop = (dir, ...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env, encoding: "utf8", timeout: 60_000 });
 
-test("catalog: every rule passes its own valid and invalid cases", () => {
+test("catalog: every rule passes its own valid and invalid cases, and every rule and test file has its pair", () => {
 	const result = spawnSync(tool.command, [...tool.args, "test", "--config", CATALOG_CONFIG, "--skip-snapshot-tests"], { encoding: "utf8" });
 	assert.equal(result.status, 0, result.stdout + result.stderr);
-	assert.match(result.stdout, /test result: ok\. \d+ passed; 0 failed/);
+	// ast-grep passes a test file whose rule the config does not load, and says only "Configuration not found!".
+	assert.doesNotMatch(result.stdout + result.stderr, /Configuration not found/);
+	const catalog = dirname(CATALOG_CONFIG);
+	const ruleIds = readdirSync(catalog, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== "tests")
+		.flatMap((entry) => readdirSync(join(catalog, entry.name)).map((file) => file.replace(/\.yml$/, ""))).sort();
+	const testIds = readdirSync(join(catalog, "tests")).map((file) => file.replace(/-test\.yml$/, "")).sort();
+	assert.deepEqual(ruleIds, testIds);
+	assert.match(result.stdout, new RegExp(`test result: ok\\. ${ruleIds.length} passed; 0 failed`));
+});
+
+test("catalog: each rule folder holds the rules of one language", () => {
+	const catalog = dirname(CATALOG_CONFIG);
+	const dirs = readdirSync(catalog, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== "tests").map((entry) => entry.name).sort();
+	assert.deepEqual(dirs, ["bash", "python", "rust", "typescript"]);
+	for (const dir of dirs) {
+		for (const file of readdirSync(join(catalog, dir))) {
+			assert.match(readFileSync(join(catalog, dir, file), "utf8"), new RegExp(`^language: ${dir}$`, "m"), `${dir}/${file}`);
+		}
+	}
 });
 
 test("ratchet: a new site fails with its file and line, an update refuses it, --allow-increase records it", () => {
@@ -79,6 +97,46 @@ test("ratchet: fewer sites pass and say how to lock the gain", () => {
 	const result = slop(dir, "ratchet");
 	assert.equal(result.status, 0);
 	assert.match(result.stdout, /Fewer sites: ts-swallowed-catch 2 -> 1\. Run the ratchet with --update/);
+});
+
+test("ratchet: a rule test whose rule is gone fails, not a quiet pass", () => {
+	const dir = repo();
+	slop(dir, "adopt", "ts-swallowed-catch");
+	put(dir, "lint/slop/rule-tests/ts-renamed-test.yml", "id: ts-renamed\nvalid:\n  - 'f();'\ninvalid:\n  - 'try { f(); } catch {}'\n");
+	const result = slop(dir, "ratchet");
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(result.stderr, /ts-renamed/);
+	assert.match(result.stderr, /Rule tests failed/);
+});
+
+test("measure and adopt: Rust and shell files get the Rust and bash rules, and a fix commit in a .rs file counts", () => {
+	const dir = repo();
+	put(dir, "src/lib.rs", "fn t() {\n    assert!(t0.elapsed() < Duration::from_secs(5));\n    assert!(took < Duration::from_secs(1));\n}\n");
+	put(dir, "run.sh", "start_server &\nsleep 2\ncurl -sf \"$URL\"\n");
+	git(dir, "add", ".");
+	git(dir, "commit", "-qm", "feat: start");
+	put(dir, "src/lib.rs", "fn t() {\n    assert!(t0.elapsed() < Duration::from_secs(5));\n    assert!(aborted_at < deadline);\n}\n");
+	git(dir, "commit", "-qam", "fix: assert the order of events, not a time bound");
+	const json = join(dir, "measure.json");
+	const result = slop(dir, "measure", "--json", json);
+	assert.equal(result.status, 0, result.stderr);
+	const data = JSON.parse(readFileSync(json, "utf8"));
+	const rust = data.rules.find((/** @type {any} */ r) => r.id === "rs-elapsed-time-bound");
+	assert.equal(rust.sites, 1);
+	assert.equal(rust.fixes.fixesRemoving, 1);
+	assert.equal(data.rules.find((/** @type {any} */ r) => r.id === "sh-sleep-wait").sites, 1);
+
+	const adopted = slop(dir, "adopt", "rs-elapsed-time-bound", "sh-sleep-wait");
+	assert.equal(adopted.status, 0, adopted.stdout + adopted.stderr);
+	const recorded = slop(dir, "ratchet", "--update");
+	assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
+	const baseline = JSON.parse(readFileSync(join(dir, "lint/slop/baseline.json"), "utf8"));
+	assert.equal(baseline.rules["rs-elapsed-time-bound"].count, 1);
+	assert.equal(baseline.rules["sh-sleep-wait"].count, 1);
+	put(dir, "run.sh", "start_server &\nsleep 2\ncurl -sf \"$URL\"\nsleep 1\n");
+	const failed = slop(dir, "ratchet");
+	assert.equal(failed.status, 1, failed.stdout);
+	assert.match(failed.stdout, /FAIL sh-sleep-wait: 1 -> 2 sites/);
 });
 
 test("ratchet: a broken rule test fails before any count", () => {

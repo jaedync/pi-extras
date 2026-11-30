@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { scan } from "./ast-grep.mjs";
 
-export const SOURCE_EXTENSIONS = /\.(ts|mts|cts|tsx|js|mjs|cjs|jsx|py)$/;
+export const SOURCE_EXTENSIONS = /\.(ts|mts|cts|tsx|js|mjs|cjs|jsx|py|rs|sh|bash)$/;
 export const FIX_SUBJECT = "^(fix|bugfix|hotfix)(\\([^)]*\\))?!?:";
 const MAX_BLOB = 2 * 1024 * 1024;
 

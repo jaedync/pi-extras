@@ -172,5 +172,7 @@ export function scan(tool, { config, cwd, paths = [], metadata = false }) {
 export function testRules(tool, { config, cwd }) {
 	const result = run(tool, ["test", "--config", config, "--skip-snapshot-tests"], cwd);
 	const summary = /test result: (\w+)\. (\d+) passed; (\d+) failed/.exec(result.stdout);
-	return { ok: result.status === 0, passed: Number(summary?.[2] ?? 0), failed: Number(summary?.[3] ?? 0), output: `${result.stdout}${result.stderr}` };
+	// ast-grep passes a test file whose rule the config does not load (a renamed or removed rule) and only prints this line.
+	const orphan = /Configuration not found!/.test(`${result.stdout}${result.stderr}`);
+	return { ok: result.status === 0 && !orphan, passed: Number(summary?.[2] ?? 0), failed: Number(summary?.[3] ?? 0), output: `${result.stdout}${result.stderr}` };
 }

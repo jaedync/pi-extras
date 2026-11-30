@@ -21,6 +21,8 @@ import { CONFIG_KEY, ruleSetHashes } from "./lib/rule-set.mjs";
 const SKILL = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CATALOG = join(SKILL, "catalog");
 const DEFAULT_DIR = "lint/slop";
+/** The catalog's rule folders, one language each (typescript, python, rust, bash). The `tests` folder holds the rule tests. */
+const LANGUAGE_DIRS = readdirSync(CATALOG, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== "tests").map((entry) => entry.name).sort();
 export const TEST_GLOBS = ["tests/**", "test/**", "spec/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"];
 
 const HELP = {
@@ -86,7 +88,7 @@ async function measure(argv) {
 	const work = mkdtempSync(join(tmpdir(), "code-slop-measure-"));
 	try {
 		const hasTsx = trackedFiles(root, /\.(tsx|jsx)$/).length > 0;
-		const ruleDirs = [join(CATALOG, "typescript"), join(CATALOG, "python")];
+		const ruleDirs = LANGUAGE_DIRS.map((lang) => join(CATALOG, lang));
 		if (hasTsx) {
 			const tsx = join(work, "tsx");
 			mkdirSync(tsx);
@@ -123,7 +125,7 @@ function adopt(argv) {
 	mkdirSync(testsDir, { recursive: true });
 	const excluded = new Set(values["exclude-tests"].split(",").map((id) => id.trim()).filter(Boolean));
 	for (const id of positionals) {
-		const lang = ["typescript", "python"].find((l) => existsSync(join(CATALOG, l, `${id}.yml`)));
+		const lang = LANGUAGE_DIRS.find((l) => existsSync(join(CATALOG, l, `${id}.yml`)));
 		if (!lang) fail(`No catalog rule ${id}. The catalog is in ${relative(process.cwd(), CATALOG)}.`);
 		let text = readFileSync(join(CATALOG, /** @type {string} */ (lang), `${id}.yml`), "utf8");
 		if (excluded.has(id)) text = text.replace(/^(severity: .*)$/m, `$1\nignores:\n${TEST_GLOBS.map((glob) => `  - ${JSON.stringify(glob)}`).join("\n")}`);

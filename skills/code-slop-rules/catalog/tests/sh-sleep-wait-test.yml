@@ -1,0 +1,12 @@
+id: sh-sleep-wait
+valid:
+  - 'sleep "$DELAY"'
+  - 'while ! [ -S "$SOCK" ]; do sleep 0.05; done'
+  - 'for _ in $(seq 1 100); do [ -e "$F" ] && break; sleep 0.1; done'
+  - 'unshare -n sleep 900 &'
+  - 'until curl -sf "$URL"; do sleep 1; done'
+invalid:
+  - 'sleep 2'
+  - 'sleep 0.5'
+  - 'ctl player.stop >/dev/null; sleep 1'
+  - 'sleep 3m'

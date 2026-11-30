@@ -1,0 +1,19 @@
+id: ts-test-retry-timeout
+valid:
+  # node:test has no default timeout, so its timeout option is a cap, not a raise.
+  - 'test("a hung child is stopped", { timeout: 20_000 }, async () => { await run(); });'
+  - 'it("parses", () => { expect(parse("a")).toBe(1); });'
+  - 'export default defineConfig({ test: { include: ["tests/**"], retry: 0 } });'
+  - 'const options = { timeout: 5000, retry: 3 }; fetchWithRetry(url, options);'
+  - 'test.setTimeout = patched;'
+invalid:
+  - 'export default defineConfig({ test: { testTimeout: 10000, hookTimeout: 10000 } });'
+  - 'export default defineConfig({ test: { retry: 2 } });'
+  - 'it("parses a large page", async () => { await parse(big); }, 15000);'
+  - 'test("flaky", { retry: 3 }, async () => { await run(); });'
+  - 'jest.retryTimes(3);'
+  - 'vi.setConfig({ testTimeout: 30000 });'
+  - |
+    import { test } from "vitest";
+    test("slow", { timeout: 30000 }, async () => { await run(); });
+  - 'test.setTimeout(120000);'

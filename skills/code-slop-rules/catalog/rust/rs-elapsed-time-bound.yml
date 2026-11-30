@@ -1,0 +1,15 @@
+id: rs-elapsed-time-bound
+language: rust
+severity: hint
+message: An upper bound on elapsed wall-clock time measures how busy the host was, not the code.
+note: Assert the order of events (the abort came before the deadline), or inject a clock. A loaded CI runner breaks a time bound.
+metadata:
+  family: timing-guess
+  precision: high
+  overlap: { clippy: [] }
+  # Re-implemented from the idea of Landmines' no-elapsed-time-bound (MIT, Interfere, Inc.); no code copied.
+  source: landmines/no-elapsed-time-bound
+rule:
+  # The arguments of assert! are a token tree, not an expression, so the rule reads the macro text.
+  kind: macro_invocation
+  regex: '^(debug_)?assert!\s*\(\s*([\w.]+\.elapsed\(\)|elapsed|took|waited)\s*<'
