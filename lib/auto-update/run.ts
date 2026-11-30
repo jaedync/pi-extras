@@ -5,6 +5,7 @@
  * because raw output can hold credential URLs.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { redactSecrets } from "../secret-redact.ts";
 
 export interface RunOptions {
 	readonly cwd?: string;
@@ -110,20 +111,9 @@ export function inFolder(runner: Runner, folder: string): Runner {
 	return (command, args, options) => runner(command, args, { ...options, cwd: options.cwd ?? folder });
 }
 
-const SECRET_PATTERNS: readonly [RegExp, string][] = [
-	// user:password@ or token@ in a URL.
-	[/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@"],
-	[/(_auth(?:Token)?\s*=\s*)\S+/gi, "$1***"],
-	[/(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+/g, "$1***"],
-	// "token <value>" only for a long value, so "unexpected token in JSON" stays readable.
-	[/(\btoken\s+)[A-Za-z0-9._~+/=-]{16,}/gi, "$1***"],
-	// Well-known token shapes: GitHub, GitLab, npm, Slack, OpenAI-like keys.
-	[/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})\b/g, "***"],
-];
-
 /** Removes credentials from text that may reach a log or the state file. */
 export function sanitize(text: string): string {
-	return SECRET_PATTERNS.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), text);
+	return redactSecrets(text).text;
 }
 
 /** One sanitized line of a command's output: the first that names an error, else the last. */

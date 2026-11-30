@@ -19,7 +19,7 @@ pi install git:github.com/jaedync/pi-extras
 ```
 
 Restart Pi after installation. Use `pi config` to select extensions. Installing
-adds all twenty-three extensions (quota hibernation, computer use and auto-update stay off until you opt in); it makes `quiet` available but does not select it. It also adds the skills `be-ambitious`, `code-slop-rules`, `formal-verification`, `implicit-state-machines`, `speed-up-ci`, `ui-redline`, `untangle-codebase` and `walkthrough-video` and the prompt templates `/higher` and `/wider`.
+adds all twenty-four extensions (quota hibernation, computer use and auto-update stay off until you opt in); it makes `quiet` available but does not select it. It also adds the skills `be-ambitious`, `code-slop-rules`, `formal-verification`, `implicit-state-machines`, `speed-up-ci`, `ui-redline`, `untangle-codebase` and `walkthrough-video` and the prompt templates `/higher` and `/wider`.
 Choose the theme using `/settings`. Use only one custom footer at a time.
 Phase Spinner wraps an existing editor where possible; other editor extensions
 can still conflict.
@@ -34,6 +34,7 @@ can still conflict.
 | Tab Status | Pi's state in the terminal tab: an iTerm2 status dot and detail, and tab progress in iTerm2, Ghostty, WezTerm and Windows Terminal |
 | Shell Jobs | `shell_job_start`, `shell_job`, `/jobs`, bounded logs and completion notifications; jobs are named after their titles |
 | Subagents | `subagent`, `message` and `stop_subagent` tools, `/subagents`: background child agents on your scoped models that report back, talk to main and to each other, each with a live row above the editor |
+| Tool Feedback | `tool_feedback` tool: an agent reports a tool problem (gap, bug, misleading error, slow call, wrong refusal) once, at the moment it hits it, as one JSON line in a local file; no network, credentials replaced |
 | Bash Default Timeout | Adds a 120-second timeout only when a bash or powershell call omitted one |
 | Idle GC | Once the agent has been idle for 30 seconds, one full garbage collection gives the memory of the last run back to the system |
 | Loop Stall | Logs each time Pi stops answering for 500 ms or more, with what held it: main-thread CPU, GC, slow file writes and disk pressure |
@@ -408,6 +409,9 @@ child's bash without the sandbox that hides them). The model guide is
   `pi-extras.json`: optional HTTP CONNECT proxy for `gov_search`.
   `govSearch.enabled: false` in `pi-extras.json` leaves `gov_search` out. See
   [Gov Search](#gov-search).
+- `toolFeedback.enabled: false` in `pi-extras.json` leaves `tool_feedback` out.
+  `PI_EXTRAS_TOOL_FEEDBACK_FILE` sets another record file. See
+  [Tool Feedback](#tool-feedback).
 
 See [security and privacy](docs/security.md) before enabling provider-limit polling
 or supplying search credentials. Extensions execute with your user permissions.
@@ -3385,6 +3389,49 @@ These conditions stop the search with an error, and no request goes out:
 - the proxy URL is not correct or is not in an allowed range;
 - `pi-extras.json` does not parse, so the tool cannot know if a proxy is set;
 - the proxy does not answer, or refuses the tunnel.
+
+## Tool Feedback
+
+`tool_feedback` lets an agent report a tool problem at the moment it hits it.
+Each report is one JSON line in `~/.local/state/pi-extras/tool-feedback.jsonl`
+(`$XDG_STATE_HOME/pi-extras/` when that is set). A weekly review can then count
+tool problems without a search of session transcripts.
+
+The model gives these fields:
+
+- `tool`: the tool name as it called it, for example `artifact_publish`, or
+  `bash:systemctl` for a program that it ran through bash.
+- `kind`: `gap`, `bug`, `confusing`, `slow`, `refused-wrongly` or `other`.
+- `what_happened` and `expected`: one or two sentences each.
+- `workaround` (optional): what it did in place of the tool.
+- `severity`: `low`, `medium` or `high`.
+
+The tool adds the time, the session id, the working folder, the model, `child`
+for a subagent, and the newest error result of the named tool in the session
+(400 characters at most). The record also gives `redacted`, the number of parts
+that the tool replaced.
+
+Limits:
+
+- The tool sends nothing over the network.
+- Text that looks like a credential becomes `***` before the write: URL
+  passwords, auth headers, `name=value` secrets, private key blocks, well-known
+  token shapes, and the values of environment variables with secret-like names.
+  The result tells the model when it replaced text.
+- The file only gets new lines. The folder has mode `0700` and the file has
+  mode `0600`.
+- A session writes one record for each problem: the same tool, kind and text
+  give "already recorded". A session writes at most 10 records.
+- Subagents keep the tool, also with a tool allowlist or `readOnly`, because
+  it writes only its own file.
+
+The guidelines tell the model to call the tool once when a tool fails and its
+error does not explain why, refuses a correct call, misleads it, or makes it use
+a workaround. They tell it not to report its own mistakes or a failing command
+inside bash, and to continue the task after the call.
+
+To turn the tool off, put `"toolFeedback": { "enabled": false }` in
+`pi-extras.json`, then restart Pi or use `/reload`.
 
 ## Development
 

@@ -100,3 +100,12 @@ test("a read-only child's own subagents are read-only too, whatever its spawn as
 	assert.equal(h.team.get(free)?.readOnly, false);
 	await h.team.close();
 });
+
+test("tool_feedback stays with every child whose parent has it: with an allowlist and when read-only", () => {
+	const parent = [...ACTIVE, "tool_feedback"];
+	assert.deepEqual(allowedTools(childToolNames(parent, false), ["read", "grep"]), ["read", "grep", "tool_feedback"]);
+	assert.ok(childToolNames(parent, true).includes("tool_feedback"), "it writes only its own state file, so a read-only child keeps it");
+	assert.deepEqual(allowedTools(childToolNames(parent, true), ["read"]), ["read", "tool_feedback"]);
+	assert.deepEqual(checkAllowlist(["read", "tool_feedback"], childToolNames(parent, true), true), { ok: true, tools: ["read", "tool_feedback"] });
+	assert.deepEqual(allowedTools(childToolNames(ACTIVE, false), ["read"]), ["read"], "a parent without it gives none");
+});

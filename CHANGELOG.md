@@ -2,6 +2,24 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Added
+
+- Tool Feedback: a `tool_feedback` tool. An agent reports a tool problem (a
+  gap, a bug, a misleading error, a slow call, a wrong refusal, a workaround)
+  once, at the moment it hits it. Each report is one JSON line in
+  `~/.local/state/pi-extras/tool-feedback.jsonl` with the session id, folder,
+  model and the tool's last error. No network; credential-like text becomes
+  `***`; one record per problem and at most 10 for each session. Subagents
+  keep the tool with an allowlist and when read-only.
+
+### Changed
+
+- Auto-update: the log and state sanitizer now also removes private key
+  blocks, `name=value` secrets, AWS, Hugging Face, Google and JWT tokens. It
+  shares one redactor with Tool Feedback (`lib/secret-redact.ts`).
+
 ## 0.47.9 - 2026-11-29
 
 ### Changed

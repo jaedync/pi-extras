@@ -6,6 +6,8 @@
  * the tools in `READ_ONLY_TOOLS`.
  */
 
+/** Tool Feedback (lib/tool-feedback): a child that hits a tool problem reports it like main, so an allowlist keeps it. */
+export const FEEDBACK_TOOL = "tool_feedback";
 /** Pi's built-in tools that read files. A read-only child always has them, and the read guard checks their paths (hidden.ts). */
 export const PI_READ_TOOLS: readonly string[] = ["read", "grep", "find", "ls"];
 /**
@@ -17,6 +19,8 @@ export const PI_READ_TOOLS: readonly string[] = ["read", "grep", "find", "ls"];
 export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 	...PI_READ_TOOLS,
 	"pull_link", "kagi_search", "web_search", "fetch_content", "get_search_content", "web_fetch",
+	// It writes only its own record file in the state folder, never the user's files.
+	FEEDBACK_TOOL,
 ]);
 /** What a read-only child may have; with `shell`, bash too, which its sandbox keeps from writing (sandbox.ts). */
 export const readOnlyTools = (shell: boolean): ReadonlySet<string> => (shell ? new Set([...READ_ONLY_TOOLS, "bash"]) : READ_ONLY_TOOLS);
@@ -27,7 +31,7 @@ const TEAM_TOOLS: ReadonlySet<string> = new Set(["message", CLOCK_TOOL, "subagen
 
 /** Its tools: what it could have, cut to its allowlist when it has one. */
 export function allowedTools(available: readonly string[], allowlist: readonly string[] | undefined): string[] {
-	return allowlist ? available.filter((name) => allowlist.includes(name)) : [...available];
+	return allowlist ? available.filter((name) => allowlist.includes(name) || name === FEEDBACK_TOOL) : [...available];
 }
 
 /** The allowlist a spawn asked for, without team tools and repeats, or why it can't have it. */

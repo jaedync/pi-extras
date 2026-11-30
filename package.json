@@ -42,6 +42,7 @@
       "extensions/subagents.ts",
       "extensions/tool-loadout.ts",
       "extensions/bash-default-timeout.ts",
+      "extensions/tool-feedback.ts",
       "extensions/kagi-search.ts",
       "extensions/gov-search.ts",
       "extensions/voice.ts",
