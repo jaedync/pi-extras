@@ -2,15 +2,15 @@
 	"about": "Site counts per ast-grep rule. `slop.mjs ratchet` fails when a count goes up or a rule changes. Lower counts with --update.",
 	"worstFiles": [
 		"lib/shell-jobs-progress.ts: 27",
+		"tests/shell-jobs-extension.test.mts: 25",
 		"formal/subagents-lifecycle/repro-f5.mts: 24",
-		"tests/shell-jobs-extension.test.mts: 24",
 		"lib/fold/transcript.ts: 22",
 		"lib/band/glyph.ts: 20",
 		"lib/subagents/serve.ts: 20",
 		"tests/subagents-host.test.ts: 19",
 		"formal/subagents-mail/repro-f4-order.mts: 18",
 		"formal/subagents-mail/repro-f4-small.mts: 16",
-		"formal/shell-jobs-delivery/pi-probe.mts: 15"
+		"tests/walkthrough-signals.test.mjs: 16"
 	],
 	"ruleSet": {
 		"py-except-pass": "917d577d1d70686f",
@@ -22,13 +22,16 @@
 		"ts-catch-only-logs": "4e5b44ec26964847",
 		"ts-catch-returns-default": "773d82cdd64cc74e",
 		"ts-double-cast": "56bd0b82e1a91a0e",
+		"ts-elapsed-time-bound": "4f9ecb0a5d16e834",
 		"ts-empty-default": "6890da7691e3e097",
 		"ts-error-cast": "e734f09f541df8fb",
 		"ts-lint-disable": "0f35a5be5ddd1223",
 		"ts-non-null-assertion": "71349dce82e10b29",
+		"ts-playwright-timed-wait": "934924887354258c",
 		"ts-promise-catch-noop": "568712ae3dcff3f0",
 		"ts-sleep-wait": "224cc1ec0be034f3",
-		"ts-swallowed-catch": "2ef5a8874f6944f1"
+		"ts-swallowed-catch": "2ef5a8874f6944f1",
+		"ts-test-retry-timeout": "3b6d65e4a947eb8a"
 	},
 	"rules": {
 		"py-except-pass": {
@@ -262,6 +265,38 @@
 				"lib/usage-dollars/ledger-parse.ts": 1
 			}
 		},
+		"ts-elapsed-time-bound": {
+			"count": 34,
+			"files": {
+				"tests/auto-update-basics.test.ts": 1,
+				"tests/auto-update-launcher.test.ts": 1,
+				"tests/band-message.test.ts": 1,
+				"tests/gov-search-client.test.ts": 1,
+				"tests/kagi/pacing.test.ts": 1,
+				"tests/kagi/parser-deadline.test.ts": 1,
+				"tests/link-context-adapters.test.ts": 1,
+				"tests/link-context-browser.test.ts": 1,
+				"tests/link-context-host-guard.test.ts": 1,
+				"tests/process-tree.test.ts": 2,
+				"tests/rate-limit-first-event-http.test.mts": 1,
+				"tests/rate-limit-plan-limit.test.ts": 1,
+				"tests/rate-limit-transport.test.ts": 2,
+				"tests/shell-jobs-extension.test.mts": 1,
+				"tests/subagents-checks.test.ts": 1,
+				"tests/subagents-shutdown.test.ts": 2,
+				"tests/subagents-wrapup-sdk.test.mts": 1,
+				"tests/usage-dollars-collect.test.ts": 3,
+				"tests/usage-dollars-ledger-index.test.ts": 1,
+				"tests/usage-guard-extension.test.ts": 1,
+				"tests/voice-capture.test.ts": 1,
+				"tests/voice-runtime-stale.test.ts": 1,
+				"tests/walkthrough-capture.test.mjs": 1,
+				"tests/walkthrough-music-kit.test.mjs": 1,
+				"tests/walkthrough-proc.test.mjs": 2,
+				"tests/walkthrough-render.test.mjs": 1,
+				"tests/walkthrough-signals.test.mjs": 2
+			}
+		},
 		"ts-empty-default": {
 			"count": 1,
 			"files": {
@@ -468,6 +503,14 @@
 				"scripts/preview/comms.ts": 4,
 				"skills/walkthrough-video/templates/film/scenes/claim.ts": 2,
 				"skills/walkthrough-video/templates/film/scenes/end.ts": 4
+			}
+		},
+		"ts-playwright-timed-wait": {
+			"count": 6,
+			"files": {
+				"skills/ui-redline/scripts/lib/audit.mjs": 2,
+				"skills/walkthrough-video/scripts/film/lift.mjs": 3,
+				"skills/walkthrough-video/scripts/lib/flow.mjs": 1
 			}
 		},
 		"ts-promise-catch-noop": {
@@ -690,6 +733,13 @@
 				"tests/support/fullscreen.ts": 1,
 				"tests/walkthrough-signals.test.mjs": 2,
 				"tests/walkthrough-stop-order.test.mjs": 1
+			}
+		},
+		"ts-test-retry-timeout": {
+			"count": 3,
+			"files": {
+				"tests/kagi/parser-deadline.test.ts": 1,
+				"vitest.config.ts": 2
 			}
 		}
 	}

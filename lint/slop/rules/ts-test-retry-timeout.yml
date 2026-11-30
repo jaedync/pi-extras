@@ -1,0 +1,41 @@
+id: ts-test-retry-timeout
+language: typescript
+severity: hint
+message: A test retry or a raised Vitest, Jest or Playwright timeout hides a flaky or slow test.
+note: Find the cause of the flaky or slow test and fix it. Node's test runner has no default timeout, so its timeout option is a cap; this rule does not report it.
+metadata:
+  family: flake-masking
+  precision: high
+  overlap: { eslint: [] }
+  # Re-implemented from the idea of Landmines' no-flake-masking (MIT, Interfere, Inc.); no code copied.
+  source: landmines/no-flake-masking
+utils:
+  test-call:
+    kind: call_expression
+    has: { field: function, regex: '^(test|it|describe)(\.(only|skip|concurrent|serial))?$' }
+rule:
+  any:
+    # Vitest config: test: { testTimeout, hookTimeout, retry }
+    - kind: pair
+      all:
+        - has: { field: key, regex: '^(testTimeout|hookTimeout|retry|retries)$' }
+        - not: { has: { field: value, regex: '^0$' } }
+        - inside: { stopBy: end, kind: call_expression, has: { field: function, regex: '^(defineConfig|defineProject|defineWorkspace|mergeConfig)$' } }
+    # it(name, fn, 15000): a per-test timeout in Vitest and Jest
+    - all:
+        - matches: test-call
+        - has: { field: arguments, has: { nthChild: 3, kind: number } }
+    # test(name, { retry: 3 }, fn)
+    - kind: pair
+      all:
+        - has: { field: key, regex: '^(retry|retries|repeats)$' }
+        - inside: { kind: object, inside: { kind: arguments, inside: { matches: test-call } } }
+    # test(name, { timeout }, fn) only in a Vitest, Jest or Playwright file
+    - kind: pair
+      all:
+        - has: { field: key, regex: '^timeout$' }
+        - inside: { kind: object, inside: { kind: arguments, inside: { matches: test-call } } }
+        - inside: { stopBy: end, kind: program, has: { kind: import_statement, regex: 'from\s+[''"](vitest|@jest/globals|@playwright/test)[''"]' } }
+    - pattern: jest.retryTimes($$$)
+    - pattern: vi.setConfig($$$)
+    - pattern: test.setTimeout($$$)

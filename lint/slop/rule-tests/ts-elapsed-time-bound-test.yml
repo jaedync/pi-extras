@@ -1,0 +1,17 @@
+id: ts-elapsed-time-bound
+valid:
+  - 'assert.ok(abortedAt < deadline, "the abort came before the deadline");'
+  - 'assert.ok(Date.now() - started >= 100, "the pacer waited");'
+  - 'assert.ok(laggy.edit.duration < plain.edit.duration - 0.4);'
+  - 'const elapsed = Date.now() - started; log(elapsed < 100);'
+  - 'expect(elapsed).toBeGreaterThan(100);'
+  - 'expect(items.length).toBeLessThan(5);'
+invalid:
+  - 'assert.ok(Date.now() - started < 5000);'
+  - 'assert.ok(performance.now() - started < 200, "fast");'
+  - 'assert(Date.now() - t0 <= 2500);'
+  - 't.assert.ok(Date.now() - t0 < 2500);'
+  - 'assert.ok(elapsed < 10000, `exited after ${elapsed} ms`);'
+  - 'assert.ok(took < 2000);'
+  - 'expect(Date.now() - started).toBeLessThan(100);'
+  - 'expect(elapsed).toBeLessThanOrEqual(5000);'

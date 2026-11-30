@@ -1,0 +1,18 @@
+id: ts-playwright-timed-wait
+language: typescript
+severity: hint
+message: Playwright's waitForTimeout and "networkidle" wait for time, not for the page state.
+note: Wait for the state that the next step needs (a web-first assertion, a locator, a response). Playwright's documentation discourages both.
+metadata:
+  family: timing-guess
+  precision: high
+  overlap: { eslint: [playwright/no-wait-for-timeout, playwright/no-networkidle] }
+  # Re-implemented from the idea of Landmines' no-fixed-sleep (MIT, Interfere, Inc.); no code copied.
+  source: landmines/no-fixed-sleep
+rule:
+  any:
+    - kind: call_expression
+      has: { field: function, kind: member_expression, has: { field: property, regex: '^waitForTimeout$' } }
+    - kind: string
+      regex: '^["''`]networkidle["''`]$'
+      inside: { stopBy: end, kind: arguments }

@@ -1,0 +1,13 @@
+id: ts-playwright-timed-wait
+valid:
+  - 'await page.waitForLoadState("load");'
+  - 'await page.goto(url, { waitUntil: "domcontentloaded" });'
+  - 'await expect(page.getByRole("button", { name: "Send" })).toBeVisible();'
+  - 'await page.waitForResponse((r) => r.url().endsWith("/api/answers"));'
+  - 'const mode = "networkidle-ish";'
+invalid:
+  - 'await page.waitForTimeout(400);'
+  - 'await page.waitForTimeout(options.wait ?? 400);'
+  - 'await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });'
+  - 'await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});'
+  - "await page.reload({ waitUntil: 'networkidle' });"
