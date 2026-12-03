@@ -405,6 +405,12 @@ it is lower. The model guide is
 - `statusPlus.openLinksOn` in `pi-extras.json`: the SSH host of the Mac in
   front of you (for example `"mac"`). In a remote session, a click on a link
   then opens it in that Mac's browser. See [Status Plus](#status-plus).
+- `statusPlus.tokenfoldMeter` in `pi-extras.json`:
+  `{ "url": "http://127.0.0.1:18475", "keyFile": "~/.config/tokenfold-api-key" }`.
+  If no Meridian proxy reports the Claude monthly budget, the footer reads it
+  from Tokenfold's `GET /api/enterprise-meter` (at most once in 5 minutes).
+  A proxy stays the first source. The key file holds Tokenfold's ingest key.
+  The URL must use `https`, or `http` to this machine only.
 - `releaseNotes.seen` in `pi-extras.json`: the last pi-extras version whose
   notes were shown.
 - `KAGI_TOKEN_FILE`: path to your own subscription session credential. See below.

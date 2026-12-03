@@ -35,6 +35,7 @@ import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
 import { TWEEN_FRAME_MS, flashIntensity, incrementAt, isActive, retarget, valueAt, type Tween } from "../lib/status-plus-tween.ts";
 import { EMPTY_PROVIDER, cacheState, cacheTtl } from "../lib/status-plus-render.ts";
 import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
+import { TOKENFOLD_METER_INTERVAL_MS, TOKENFOLD_METER_RETRY_MS, fetchTokenfoldMeter, readTokenfoldMeterConfig } from "../lib/tokenfold-meter.ts";
 import {
 	BILLING_SOURCE_ENTRY,
 	collect,
@@ -599,7 +600,12 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const provider = limitFamily(member);
 		if (!provider) return;
 		// A forced refresh too: these limits come only from reply headers, never from a request of our own.
-		if (headerOnly(provider, ctx)) return adoptHeaderReading(provider);
+		if (headerOnly(provider, ctx)) {
+			adoptHeaderReading(provider);
+			// No proxy reports the anthropic monthly budget here: a Tokenfold server can.
+			if (provider === "anthropic") void refreshTokenfoldMeter(provider);
+			return;
+		}
 		if (isOffline() || process.env.STATUS_PLUS_POLL_LIMITS === "0") return;
 		const poller = LIMIT_POLLERS[provider]!;
 		const shared = readShared(SHARE_DIR, provider);
@@ -632,6 +638,37 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			pollFailed(provider, refusal?.retryAfterMs ? { ...claimed, retryAtMs: triedAtMs + refusal.retryAfterMs } : claimed);
 			// Best-effort: a failed poll must never fail Pi, but it should be findable.
 			operationalError(LOG_FILE, "status-plus", `${provider} limit poll failed: ${refusal?.message ?? (error as Error)?.name ?? "error"}`);
+		}
+	}
+
+	/**
+	 * The anthropic monthly budget from Tokenfold (lib/tokenfold-meter.ts),
+	 * joined to the header windows as a balance. Only with a
+	 * statusPlus.tokenfoldMeter setting; at most one read per interval in this
+	 * process, and a longer wait after a failure.
+	 */
+	let nextMeterMs = 0;
+	let meterInFlight = false;
+	async function refreshTokenfoldMeter(provider: string): Promise<void> {
+		if (meterInFlight || isOffline() || process.env.STATUS_PLUS_POLL_LIMITS === "0") return;
+		const now = Date.now();
+		if (now < nextMeterMs) return;
+		const config = readTokenfoldMeterConfig();
+		if (!config) return;
+		meterInFlight = true;
+		nextMeterMs = now + TOKENFOLD_METER_INTERVAL_MS;
+		try {
+			const entry = await fetchTokenfoldMeter(config);
+			if (!entry) return;
+			const existing = providerLimits.get(provider);
+			const atMs = Date.now();
+			providerLimits.set(provider, { atMs, source: "headers", ...existing, entries: withPolledBalances(existing?.entries ?? [], [entry], atMs) });
+			requestFooterRender?.();
+		} catch (error) {
+			nextMeterMs = now + TOKENFOLD_METER_RETRY_MS;
+			operationalError(LOG_FILE, "status-plus", `tokenfold meter read failed: ${errorText(error)}`);
+		} finally {
+			meterInFlight = false;
 		}
 	}
 

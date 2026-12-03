@@ -38,7 +38,7 @@ function expandHome(path: string): string {
 }
 
 /** Plain http only to this machine, so the read key never crosses a network in clear. */
-function tokenfoldUrl(value: unknown): string | undefined {
+export function tokenfoldUrl(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
 	try {
 		const url = new URL(value);

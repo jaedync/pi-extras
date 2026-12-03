@@ -2,6 +2,15 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Added
+
+- Status Plus: with `statusPlus.tokenfoldMeter` set, the footer shows the
+  Claude monthly budget from a Tokenfold server when no Meridian proxy reports
+  it. Since 0.48.0 a proxy was the only source, so a `claude-code` session
+  without a proxy showed no budget. A proxy stays the first source.
+
 ## 0.48.1 - 2026-11-30
 
 ### Fixed
