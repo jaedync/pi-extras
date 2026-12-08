@@ -127,7 +127,7 @@ export class PopupView implements SheetSource {
 	pick(line: number): boolean {
 		// A scrolled head draws an "earlier" line first, then steps from headStart.
 		const drawn = line - this.details().length;
-		if (this.headStart > 0 && drawn === 0) return false;
+		if (drawn < 0 || (this.headStart > 0 && drawn === 0)) return false;
 		const step = this.headStart > 0 ? drawn - 1 + this.headStart : drawn;
 		if (step < 0 || step >= this.source.stepCount()) return false;
 		this.select(step);
