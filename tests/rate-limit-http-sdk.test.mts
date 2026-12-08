@@ -141,7 +141,8 @@ async function nativeRuntime(baseUrl: string, fixture: NativeFixture = anthropic
 	// Pi drops retired Codex models from its catalog (1.4.0 removed gpt-5.5), so take any model on the native
 	// Codex API rather than a fixed ID that a later release can remove.
 	const model = fixture === codex ? runtime.getModels(fixture.provider).find((candidate) => candidate.api === codex.api)
-		: runtime.getModel(fixture.provider, "claude-sonnet-4-5");
+		// A model in both the locked Pi and the latest one (Pi 1.8 dropped claude-sonnet-4-5).
+		: runtime.getModel(fixture.provider, "claude-sonnet-5-5");
 	assert.ok(model, `Pi's catalog has a ${fixture.provider} model on ${fixture.api}`);
 	assert.equal(model.api, fixture.api);
 	assert.equal(model.baseUrl, baseUrl);
@@ -418,7 +419,7 @@ for (const recoveryEnabled of [false, true]) test(`endpoint/header overlays and 
 	const http = await endpoint({ retryAfter: "0.1" });
 	t.after(() => http.close());
 	const modelsPath = join(mkdtempSync(join(scratch, "models-")), "models.json");
-	const id = "claude-sonnet-4-5";
+	const id = "claude-sonnet-5-5";
 	const saveModels = (override: object) => writeFileSync(modelsPath, JSON.stringify({ providers: { anthropic: { modelOverrides: { [id]: override } } } }));
 	saveModels({ contextWindow: 32000, headers: { "x-model-file": "first" } });
 	const headers = { "x-overlay-origin": "preserved" };

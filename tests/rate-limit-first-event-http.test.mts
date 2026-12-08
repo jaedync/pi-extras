@@ -99,7 +99,8 @@ async function session(baseUrl: string, options: SessionOptions) {
 	await credentials.modify("anthropic", async () => ({ type: "api_key", key: options.key }));
 	const runtime = await sdk.ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
 	runtime.registerProvider("anthropic", { baseUrl, apiKey: options.key });
-	const model = runtime.getModel("anthropic", "claude-sonnet-4-5");
+	// A model in both the locked Pi and the latest one (Pi 1.8 dropped claude-sonnet-4-5).
+	const model = runtime.getModel("anthropic", "claude-sonnet-5-5");
 	assert.ok(model);
 	const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: "off", transport: "sse", retry: { enabled: true, maxRetries: options.maxRetries ?? 3, baseDelayMs: 1 } });
 	const loader = new sdk.DefaultResourceLoader({ cwd: scratch, agentDir, settingsManager,
