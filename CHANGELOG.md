@@ -32,6 +32,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   816.6") was cut inside a part, so a phone showed "avg TPS 816." as if it
   were the number. The row now drops whole parts, and cuts only its first
   part, with "…".
+- Popups: a step list taller than the popup now scrolls to the selected
+  step. Before, a codemode popup that opened on a late call at phone height
+  did not show that call in its list.
 - Shell Jobs and process-tree bash: Pi 1.8 can give a shell that reads its
   command from `PI_BASH_COMMAND` (Windows bash). Jobs and tree calls now
   pass the command there for that shell.
