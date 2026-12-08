@@ -35,8 +35,14 @@ test("a 12-call parallel script with one failure reads in 8 lines or fewer at ph
 	for (let i = 1; i <= 12; i++) h.calls.observe(start(`script/${i}`));
 	h.advance(2_500);
 	for (let i = 1; i <= 12; i++) h.calls.observe(end(`script/${i}`, i === 9));
-	h.script.update({ executionStarted: true, isPartial: false, isError: false, result: text("11 fulfilled, 1 rejected") });
+	// A script result as long as Promise.allSettled's usual dump.
+	h.script.update({ executionStarted: true, isPartial: false, isError: false, result: text(Array.from({ length: 12 }, (_, i) => `${i}: ${i === 8 ? "rejected" : "fulfilled"}`).join("\n")) });
 	for (const width of [44, 120, 190]) {
+		const at = h.script.lines(width);
+		const failed = at.findIndex((line) => /ƒ9 /.test(line));
+		assert.match(at[failed]!, /ƒ9 +bash sleep 1; echo/, `${width}: the command, not its JSON`);
+		assert.doesNotMatch(width < 100 ? at[failed]! : "", /overlap/, `${width}: no overlap word on a narrow screen`);
+		assert.match(at[failed + 1]!, /exit 3/, `${width}: the failure's first line, without ctrl+o`);
 		const lines = h.script.lines(width);
 		assert.ok(lines.length <= 8, `${width}: ${lines.length} lines\n${lines.join("\n")}`);
 		const all = lines.join("\n");

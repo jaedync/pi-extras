@@ -129,6 +129,30 @@ export function waterfallBars(calls: readonly NestedCall[], now: number, columns
 	});
 }
 
+/** Argument keys that say what a call acts on, in the order they are tried. */
+const GIST_KEYS = ["command", "path", "file_path", "pattern", "query", "url", "id", "code"] as const;
+
+/** A call's arguments as a person reads them: `ls -la` for `{"command":"ls -la"}`; other shapes stay as given. */
+export function argGist(args: string | undefined): string | undefined {
+	if (args === undefined || !args.startsWith("{")) return args;
+	let parsed: unknown;
+	try { parsed = JSON.parse(args); } catch { return args; }
+	if (!parsed || typeof parsed !== "object") return args;
+	const record = parsed as Record<string, unknown>;
+	const key = GIST_KEYS.find((name) => typeof record[name] === "string");
+	return key ? record[key] as string : args;
+}
+
+/** The first line of what a failed call said, for the line under it; undefined when it said nothing. */
+export function failureGist(call: NestedCall): string | undefined {
+	if (call.status !== "error") return undefined;
+	const line = (call.error ?? call.output ?? "").split("\n").map((part) => part.trim()).find((part) => part.length > 0);
+	return line;
+}
+
+/** Below this width the cells view leaves out `overlap`: the room goes to the command. */
+export const OVERLAP_MIN_WIDTH = 100;
+
 export const callTime = (call: NestedCall, now: number): string | undefined => {
 	const ms = call.status === "running" && call.startedAt !== undefined ? now - call.startedAt : call.durationMs;
 	return ms === undefined ? undefined : formatTime(ms);

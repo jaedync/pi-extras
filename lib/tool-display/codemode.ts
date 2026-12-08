@@ -4,13 +4,13 @@ import { stripVTControlCharacters } from "node:util";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { timeSeg, type Seg } from "../band/band.ts";
 import type { SheetCopy } from "../band/sheet.ts";
-import { foreignSpec, type ForeignTool } from "./foreign.ts";
-import { codeLines, more, plural, resultText, stringArg, wrapAll, type Kit } from "./kit.ts";
+import { FOREIGN_PREVIEW_LINES, foreignSpec, type ForeignTool } from "./foreign.ts";
+import { codeLines, head, more, plural, resultText, stringArg, wrapAll, type Kit } from "./kit.ts";
 import { NESTED_CALL_LIMIT, OMITTED_OUTPUT, readCalls, type CallSnapshot, type NestedCall } from "./nested.ts";
 import { BODY_INDENT } from "./row.ts";
 import { digitsOf, numberedLine, numberLabel, type ShownState } from "./steps.ts";
 import { toolRenderers, type ToolSpec, type View } from "./tool.ts";
-import { callsToShow, callsView, callTime, cellLines, ledgerLine, LIST_MAX, needsEye, waterfallBars } from "./codemode-view.ts";
+import { argGist, callsToShow, callsView, callTime, cellLines, failureGist, ledgerLine, LIST_MAX, needsEye, OVERLAP_MIN_WIDTH, waterfallBars } from "./codemode-view.ts";
 import { sanitize } from "./format.ts";
 
 export const CODEMODE_CALL_PREVIEW = 4;
@@ -75,16 +75,37 @@ function stepKeys(view: View): readonly string[] {
 	return ["codemode:source", "codemode:result", ...keys];
 }
 
-function callLine(view: View, call: NestedCall, index: number, width: number, indent: number, digits: number): string {
+/** The first line a failed call said, under its call line and set in to its name, so the failure reads without ctrl+o. */
+function failureLines(view: View, call: NestedCall, width: number, digits: number): string[] {
+	const gist = view.context.expanded ? undefined : failureGist(call);
+	if (!gist) return [];
+	const pad = " ".repeat(BODY_INDENT + digits + 3);
+	return [truncateToWidth(`${pad}${view.paint.fg("dim", "╰ ")}${view.paint.fg("error", flat(gist))}`, width, "…")];
+}
+
+/** Whether a collapsed row shows a failure's line, so the result preview gives up one line to keep the row short. */
+function showsFailure(view: View): boolean {
+	const kind = callsView();
+	return !view.context.expanded && (kind === "cells" || kind === "ledger") && (callsOf(view)?.calls.some((call) => failureGist(call) !== undefined) ?? false);
+}
+
+interface CallLineOptions {
+	/** The arguments as a person reads them, not as JSON. */
+	readonly gist?: boolean;
+	/** Whether to say `overlap` for a call whose lifetime overlapped another's. */
+	readonly overlap?: boolean;
+}
+
+function callLine(view: View, call: NestedCall, index: number, width: number, indent: number, digits: number, options: CallLineOptions = {}): string {
 	const ms = call.status === "running" && call.startedAt !== undefined ? view.now - call.startedAt : call.durationMs;
 	const color = call.status === "error" ? "error" : call.status === "ok" ? "muted" : "dim";
 	const rail: Seg[] = [
-		...(call.overlapping ? [{ text: "overlap  ", color: "dim" }] : []),
+		...(call.overlapping && options.overlap !== false ? [{ text: "overlap  ", color: "dim" }] : []),
 		{ text: WORDS[call.status], color }, ...(ms === undefined ? [] : [{ text: "  ", color: "dim" }, timeSeg(ms)]),
 	];
 	const label = numberLabel(index + 1, digits, "ƒ");
 	return numberedLine(view.theme, indent > 0 ? label.slice(1) : label, [
-		{ text: flat(call.name), color: "text", bold: true }, ...(call.args ? [{ text: ` ${flat(call.args)}`, color: "muted" }] : []),
+		{ text: flat(call.name), color: "text", bold: true }, ...(call.args ? [{ text: ` ${flat((options.gist ? argGist(call.args) : undefined) ?? call.args)}`, color: "muted" }] : []),
 	], rail, STATES[call.status], width, { indent, now: view.now, motion: view.kit.motion() });
 }
 
@@ -114,7 +135,9 @@ function cellTimeline(view: View, snapshot: CallSnapshot, width: number, ledger 
 	const failed = calls.filter(needsEye).length;
 	const more = view.context.expanded || calls.length <= LIST_MAX ? 0 : Math.max(0, failed - FAILED_SHOWN);
 	const hint = more > 0 ? [" ".repeat(BODY_INDENT) + moreHint(view, plural(more, "more failed or stopped call"))] : [];
-	const lines = shown.map((index) => callLine(view, calls[index]!, index, width, BODY_INDENT, digits));
+	// Under a strip of cells, the strip shows the calls ran together; narrow rows give that room to the command.
+	const options = { gist: true, overlap: calls.length <= LIST_MAX || view.context.expanded || width >= OVERLAP_MIN_WIDTH };
+	const lines = shown.flatMap((index) => [callLine(view, calls[index]!, index, width, BODY_INDENT, digits, options), ...failureLines(view, calls[index]!, width, digits)]);
 	if (calls.length <= LIST_MAX && !view.context.expanded) return [...lines, ...incompleteNote(view, snapshot)].map((line) => truncateToWidth(line, width, "…"));
 	const head = ledger ? [ledgerLine(calls, view.paint, width, BODY_INDENT)] : cellLines(calls, view.paint, width, BODY_INDENT);
 	return [...head, ...lines, ...hint, ...incompleteNote(view, snapshot)].map((line) => truncateToWidth(line, width, "…"));
@@ -229,7 +252,9 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			if (!callsOf(view)) return fallback.body(view, width);
 			const details = view.result?.details;
 			const result = { ...view.result, details: details && typeof details === "object" ? { ...details, calls: [] } : details };
-			return fallback.body({ ...view, result }, width);
+			if (!showsFailure(view)) return fallback.body({ ...view, result }, width);
+			const lines = fallback.body({ ...view, result, context: { ...view.context, expanded: true } }, width);
+			return head(lines, FOREIGN_PREVIEW_LINES - 1, (hidden) => truncateToWidth(more(view.paint, view.kit, plural(hidden, "more line")), width, "…"));
 		},
 		details: (view) => callsOf(view)?.complete === false ? `JavaScript${SEP}nested call record incomplete` : `JavaScript${SEP}call elapsed includes queue and permission waits`,
 		head: popupHead,
