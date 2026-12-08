@@ -141,7 +141,9 @@ export const isOwnerAskTool = (name: string): boolean => OWNER_ASK_TOOLS.has(nam
  * pi-postbox delivers as a user message. Other extension and RPC input is not the owner.
  */
 export function isOwnerInput(event: { source?: unknown; text?: unknown }): boolean {
-	return event.source === "interactive" || (event.source === "extension" && typeof event.text === "string" && event.text.startsWith("Postbox form answered by "));
+	if (event.source === "interactive") return true;
+	// pi-postbox's labels (formatReplySummary): a form answer, or the owner's own reply on a thread; a peer's reply names the peer.
+	return event.source === "extension" && typeof event.text === "string" && (event.text.startsWith("Postbox form answered by ") || event.text.startsWith("Reply from Owner (via: human) "));
 }
 export function isOwnerAnswer(message: unknown): boolean {
 	const m = message as { role?: unknown; customType?: unknown } | null;

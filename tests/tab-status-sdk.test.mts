@@ -153,6 +153,11 @@ test("real SDK in Rex: a Postbox form answer clears the ask; a Postbox thread re
 	n = f.writes.length;
 	await f.session.extensionRunner.emit({ type: "input", text: "Postbox form answered by owner [artifact: a1, thread: th-1, #12]\n- choice: yes", source: "extension" });
 	assert.ok(reports(n).some((r) => r.includes("state=clear:id=ask")));
+	// A question without a form: the owner answers on the thread.
+	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "p-2", toolName: "postbox_ask_human", result: {}, isError: false });
+	n = f.writes.length;
+	await f.session.extensionRunner.emit({ type: "input", text: "Reply from Owner (via: human) on thread th-2 [#13]:\nyes", source: "extension" });
+	assert.ok(reports(n).some((r) => r.includes("state=clear:id=ask")), "the owner's thread reply");
 });
 
 test("real SDK in Rex: with PI_PROGRAM_STATUS=1 the support flag never drops, so a new stdin buffer marks the restart", async (t) => {
@@ -165,13 +170,10 @@ test("real SDK in Rex: with PI_PROGRAM_STATUS=1 the support flag never drops, so
 	assert.match(await waitForWrite(f.writes, /state=working:id=jobs\/job-7/, n), /id=jobs\/job-7/);
 });
 
-test("real SDK in Rex: postbox_ask_human with wait: true has its answer at the end, so no ask record", async (t) => {
+test("real SDK in Rex: postbox_ask_human sets the ask also with wait: true, which Pi's tool ignores", async (t) => {
 	const f = await fixture({ env: { TERM_PROGRAM: "rex" } }); t.after(() => f.close());
 	await f.session.extensionRunner.emit({ type: "tool_execution_start", toolCallId: "p-1", toolName: "postbox_ask_human", args: { wait: true } });
 	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "p-1", toolName: "postbox_ask_human", result: {}, isError: false });
-	assert.doesNotMatch(f.writes.join(""), /state=blocked:id=ask/);
-	await f.session.extensionRunner.emit({ type: "tool_execution_start", toolCallId: "p-2", toolName: "postbox_ask_human", args: {} });
-	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "p-2", toolName: "postbox_ask_human", result: {}, isError: false });
 	assert.match(f.writes.join(""), /state=blocked:id=ask/);
 });
 

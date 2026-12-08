@@ -44,8 +44,6 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	// Pi's terminal.stop() (ctrl+z, the external editor) writes a clear with no id, which removes our records too.
 	let answeredBefore = false, bufferBefore: unknown, rewriteTimer: ReturnType<typeof setInterval> | undefined;
 	let tuiTerminal: object | undefined;
-	// postbox_ask_human with wait: true returns with the answer in it, so no form waits after it.
-	const answeredAsks = new Set<string>();
 
 	const outputs = (candidate: Settings) => {
 		const supported = terminalSupport(env);
@@ -166,7 +164,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	pi.on("session_start", (_event, context) => {
 		stopTimer(); cancelIdle(); stopped = true; terminal = undefined; ctx = undefined; last = "";
 		ownedStatus = false; ownedProgress = false;
-		programWritten = false; programShown = new Map(); answeredAsks.clear();
+		programWritten = false; programShown = new Map();
 		settings = loadSettings(options.settings ?? readSection("tabStatus"));
 		sessionKey = context.sessionManager; sessionId = context.sessionManager.getSessionId();
 		if (!shouldRun(context, options.isTTY?.() ?? !!process.stdout.isTTY)) return;
@@ -205,15 +203,11 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		if (event.message.role !== "assistant") return;
 		apply({ type: "message", text: settings.detail === "reply" ? event.message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n") : "", error: event.message.stopReason === "error" ? event.message.errorMessage ?? "Turn failed" : undefined });
 	});
-	pi.on("tool_execution_start", (event) => {
-		if (event.toolName === "postbox_ask_human" && (event.args as { wait?: unknown } | undefined)?.wait === true) answeredAsks.add(event.toolCallId);
-		apply({ type: "toolStart", id: event.toolCallId, name: event.toolName });
-	});
+	pi.on("tool_execution_start", (event) => apply({ type: "toolStart", id: event.toolCallId, name: event.toolName }));
 	pi.on("tool_execution_end", (event) => {
 		apply({ type: "toolEnd", id: event.toolCallId });
 		// A codemode script's nested calls arrive here too, with their own tool names.
-		const answered = answeredAsks.delete(event.toolCallId);
-		if (!event.isError && !answered && isOwnerAskTool(event.toolName)) apply({ type: "ownerAsk", text: ASK_TEXT });
+		if (!event.isError && isOwnerAskTool(event.toolName)) apply({ type: "ownerAsk", text: ASK_TEXT });
 	});
 	pi.on("ui_prompt_start", (event) => apply({ type: "dialogStart", title: event.title }));
 	pi.on("ui_prompt_end", () => apply({ type: "dialogEnd" }));

@@ -13,7 +13,9 @@ const MAX_LINKS = 10;
 // No `[` or `]`: in prose they end a link, as in a markdown link `[url](url)`; only an IPv6 host needs them.
 const LINK_IN_TEXT = /https?:\/\/[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]+/g;
 // Sentence punctuation after a link is not part of it; a closing bracket only when no opening one is inside.
-const TRAILING = /[.,;:!?'"*_]+$/;
+const TRAILING = /[.,;:!?'"]+$/;
+// Markdown emphasis around a link (**url**, _url_): its closing marks match the marks just before the link.
+const EMPHASIS = /[*_]+$/;
 
 export function inRexPane(env: NodeJS.ProcessEnv): boolean {
 	return env.TERM_PROGRAM === "rex" && !!env.REX_BLOCK;
@@ -45,8 +47,10 @@ export function rexLinkOpener(deps: LinkOpenDeps): LinkCopier {
 	return linkOpenerVia(deps, "your Rex device", rexOpenArgs);
 }
 
-function trimLink(link: string): string {
+function trimLink(link: string, before: string): string {
 	let out = link.replace(TRAILING, "");
+	const opening = EMPHASIS.exec(before)?.[0];
+	if (opening && out.endsWith(opening)) out = out.slice(0, -opening.length).replace(TRAILING, "");
 	while (out.endsWith(")") && (out.match(/\(/g)?.length ?? 0) < (out.match(/\)/g)?.length ?? 0)) out = out.slice(0, -1).replace(TRAILING, "");
 	return out;
 }
@@ -56,7 +60,7 @@ export function recentLinks(texts: readonly string[]): string[] {
 	const links: string[] = [];
 	for (const text of [...texts].reverse()) {
 		for (const match of [...text.matchAll(LINK_IN_TEXT)].reverse()) {
-			const link = trimLink(match[0]);
+			const link = trimLink(match[0], text.slice(0, match.index));
 			if (!links.includes(link) && rexOpenArgs(link)) links.push(link);
 			if (links.length === MAX_LINKS) return links;
 		}
