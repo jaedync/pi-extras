@@ -115,8 +115,8 @@ export class PopupView implements SheetSource {
 	private scrolledHead(details: readonly string[], head: readonly string[], rows: number): string[] | undefined {
 		const avail = rows - details.length - 1;
 		if (head.length !== this.source.stepCount() || avail < 2 || details.length + this.selected < rows - 1) return undefined;
-		// The selected step sits second to last of the steps shown, so the next one shows too.
-		const start = Math.max(1, Math.min(this.selected - (avail - 3), head.length - avail));
+		// The selected step sits second to last of the steps shown, so the next one shows too; with room for one step, it is that step.
+		const start = Math.max(1, Math.min(this.selected - Math.max(0, avail - 3), head.length - avail));
 		const fits = head.length - start <= avail;
 		const shown = head.slice(start, start + (fits ? avail : avail - 1));
 		this.headStart = start;

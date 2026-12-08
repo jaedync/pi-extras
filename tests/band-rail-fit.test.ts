@@ -12,6 +12,9 @@ test("on a narrow row the rail drops its first parts before the title loses its 
 	const line = stripTerminalSequences(paintLine(theme, undefined, { width: 40, indent: 2, left: title, rail: writing, leftKeep: 16 }));
 	assert.match(line, /\{\} codemode/, line);
 	assert.match(line, /5\.6s $/, `the time stays: ${line}`);
+	assert.match(line, /… {2}426 chars {3}5\.6s $/, `a dropped part takes its gap with it: ${line}`);
+	const room = stripTerminalSequences(paintLine(theme, undefined, { width: 36, indent: 2, left: title, rail: writing, leftKeep: 16 }));
+	assert.match(room, /\{\} codemode, JavaScript {2,}5\.6s $/, `the rail leaves the gap before the title too: ${room}`);
 });
 
 test("without leftKeep the rail stays whole and the title is cut, for rows whose rail is their data", () => {

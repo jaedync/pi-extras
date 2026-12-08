@@ -180,3 +180,18 @@ test("a head taller than its room scrolls to the selected step, and a click pick
 	const top = new PopupView(quiet(), { ...source({ steps: 20, details: "" }), firstStep: () => 1 });
 	assert.deepEqual(top.head(80, 8).map((line) => stripTerminalSequences(line)).slice(0, 2), ["  step 1", "> step 2"], "no scroll when the selected step is in view");
 });
+
+test("a scrolled head with room for only two steps still shows the selected one, and a click there keeps it in view", () => {
+	for (const details of ["", "in ~/proj"]) {
+		const rows = (details ? 1 : 0) + 3;
+		const view = new PopupView(quiet(), { ...source({ steps: 9, details }), firstStep: () => 2 });
+		const head = () => view.head(80, rows).map((line) => stripTerminalSequences(line));
+		assert.ok(head().includes("> step 3"), `${details || "no details"}: ${head().join(" | ")}`);
+		const at = head().findIndex((line) => /^ {2}step \d/.test(line));
+		if (at >= 0) {
+			const picked = head()[at]!.trim();
+			assert.ok(view.pick(at));
+			assert.ok(head().includes(`> ${picked}`), `the picked ${picked} stays in view: ${head().join(" | ")}`);
+		}
+	}
+});

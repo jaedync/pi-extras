@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { codemodeRenderers } from "../lib/tool-display/codemode.ts";
-import { CELL, cellLines, planCalls } from "../lib/tool-display/codemode-view.ts";
+import { argGist, CELL, cellLines, failureGist, planCalls } from "../lib/tool-display/codemode-view.ts";
+import { OMITTED_OUTPUT } from "../lib/tool-display/nested.ts";
 import { NestedCalls, type NestedCall } from "../lib/tool-display/nested.ts";
 import { harness, row, text, theme } from "./support/tool-rows.ts";
 
@@ -57,6 +58,7 @@ test("a 12-call parallel script with one failure reads in 8 lines or fewer at ph
 	assert.match(stripTerminalSequences(popup.output(theme, 80, popup.firstStep()).join("\n")), /exit 3/);
 	h.script.update({ executionStarted: true, isPartial: false, expanded: true, result: text("11 fulfilled, 1 rejected") });
 	assert.equal(h.script.lines(120).filter((line) => /ƒ\d+ +bash/.test(line)).length, 12, "ctrl+o lists every call");
+	assert.doesNotMatch(h.script.lines(120).join("\n"), /╰ exit 3/, "with ctrl+o the popup and the full result say it");
 });
 
 test("while a script runs, the cells count running calls and one line shows the newest running call", () => {
@@ -153,4 +155,18 @@ test("a tap on a script still running opens its source, even with a call already
 	assert.ok(h.script.click());
 	const popup = h.popups[0]!;
 	assert.match(popup.outputLabel(popup.firstStep()), /script source/);
+});
+
+test("a failure line says what failed, never the live cache's note", () => {
+	const call = (output: string) => ({ id: "1", name: "read", status: "error", output, overlapping: false }) as NestedCall;
+	assert.equal(failureGist(call("\n  ENOENT: no such file\nat read")), "ENOENT: no such file");
+	assert.equal(failureGist(call(OMITTED_OUTPUT)), undefined);
+	assert.equal(failureGist({ ...call("x"), status: "ok" }), undefined);
+});
+
+test("argument gists: the command or path of a call, and odd shapes as given", () => {
+	assert.equal(argGist(JSON.stringify({ command: "ls -la" })), "ls -la");
+	assert.equal(argGist(JSON.stringify({ path: "/etc/hostname" })), "/etc/hostname");
+	assert.equal(argGist(' {"command":"pwd"}'), "pwd");
+	for (const odd of ["[1,2]", '{"command":"cut', "null", "plain text"]) assert.equal(argGist(odd), odd);
 });

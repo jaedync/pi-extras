@@ -11,7 +11,8 @@
  * the strip then moves up one row at a time.
  */
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import type { NestedCall } from "./nested.ts";
+import { keyArg } from "./foreign.ts";
+import { OMITTED_OUTPUT, type NestedCall } from "./nested.ts";
 import type { Paint } from "./kit.ts";
 
 /**
@@ -93,22 +94,20 @@ export function planCalls(calls: readonly NestedCall[], expanded: boolean): Call
 	return { strip, shown: [...trouble.slice(0, FAILED_SHOWN), ...running.slice(-1)], hidden: Math.max(0, trouble.length - FAILED_SHOWN) };
 }
 
-/** Argument keys that say what a call acts on, in the order they are tried. */
-const GIST_KEYS = ["command", "path", "file_path", "pattern", "query", "url", "id", "code"] as const;
-
-/** A call's arguments as a person reads them: `ls -la` for `{"command":"ls -la"}`; other shapes stay as given. */
+/** A call's arguments as a person reads them, by the rule foreign rows use: `ls -la` for `{"command":"ls -la"}`; other shapes stay as given. */
 export function argGist(args: string | undefined): string | undefined {
-	if (args === undefined || !args.startsWith("{")) return args;
+	if (args === undefined || !args.trimStart().startsWith("{")) return args;
 	let parsed: unknown;
+	// Arguments cut to the live cache's size no longer parse; they show as given.
 	try { parsed = JSON.parse(args); } catch { return args; }
-	if (!parsed || typeof parsed !== "object") return args;
-	const record = parsed as Record<string, unknown>;
-	const key = GIST_KEYS.find((name) => typeof record[name] === "string");
-	return key ? record[key] as string : args;
+	return keyArg(parsed) ?? args;
 }
 
 /** The first line a failed call said, for the line under it; undefined when it said nothing. */
 export function failureGist(call: NestedCall): string | undefined {
 	if (call.status !== "error") return undefined;
-	return (call.error ?? call.output ?? "").split("\n").map((part) => part.trim()).find((part) => part.length > 0);
+	const text = call.error ?? call.output ?? "";
+	// The live cache's note says nothing about the failure; the popup's script result has it.
+	if (text === OMITTED_OUTPUT) return undefined;
+	return text.split("\n").map((part) => part.trim()).find((part) => part.length > 0);
 }
