@@ -162,6 +162,8 @@ export function renderEndLine(model: EndLine,width:number,theme:LineTheme): stri
  // The average goes last, so a narrow row drops it before the time it was done.
  const parts=[head,...(model.stopped?[]:[`done ${model.doneAt}`]),...(model.tps?[`avg TPS ${model.tps.toFixed(1)}`]:[])];
  const room=Math.max(0,width-visibleWidth(END_GLYPH)-1);
+ // Under two columns of room only the glyph shows: a lone "…" or space says nothing.
+ if(room<2) return truncateToWidth(theme.fg("accent",END_GLYPH),Math.max(0,width),"");
  // Whole parts only: a number cut short ("avg TPS 816.") reads as a wrong number.
  let shown=parts.length;
  while(shown>1 && visibleWidth(parts.slice(0,shown).join(SEP))>room) shown--;

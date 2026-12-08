@@ -5,7 +5,7 @@
  * line, and the width changes between 20 and 220 columns. After each event
  * the drawing must keep these invariants:
  *   - no line is wider than the screen;
- *   - the child layout Pi's container keeps matches the lines drawn, so clicks land;
+ *   - the child layout Pi's container keeps has a part for every line, and a click on a group's line opens or closes it;
  *   - Pi's prompt marks (OSC 133) open their line (see prefixRow);
  *   - thinking shown in full shows every word of it, and a cut tail opens with "…".
  */
@@ -60,8 +60,9 @@ const wordsOf = (text: string) => text.replace(/\*\*|`|·|…|│/g, " ").split(
 /** Text with nothing a wrap can add or take: a long word may break at any column. */
 const compact = (text: string) => wordsOf(text).join("");
 
-type Event = "stream" | "finish" | "ctrl+o" | "ctrl+t" | "click" | "resize";
-const EVENTS: readonly Event[] = ["stream", "stream", "stream", "finish", "ctrl+o", "ctrl+t", "click", "click", "resize"];
+type Event = "stream" | "finish" | "ctrl+o" | "ctrl+t" | "click" | "line" | "resize";
+const EVENTS: readonly Event[] = ["stream", "stream", "stream", "finish", "ctrl+o", "ctrl+t", "click", "click", "line", "resize"];
+const CALL_LINE = /Read 1 file/;
 
 function runSequence(seed: number, steps: number): string[] {
 	const random = rng(seed);
@@ -116,6 +117,23 @@ function runSequence(seed: number, steps: number): string[] {
 				const lines = chat.render(width);
 				const y = Math.floor(random() * Math.max(1, lines.length));
 				chat.handleMouse({ type: "click", button: "left", x: 4, y, width, height: lines.length } as never);
+			} else if (event === "line") {
+				// A click on the group's line, where it is drawn, opens or closes that group: the layout sends it there.
+				const lines = chat.render(width);
+				const y = lines.findIndex((line) => CALL_LINE.test(plain(line)));
+				const open = lines.some((line) => plain(line).includes("╰─ close"));
+				if (y >= 0) {
+					chat.handleMouse({ type: "click", button: "left", x: 6, y, width, height: lines.length } as never);
+					const after = chat.render(width).some((line) => plain(line).includes("╰─ close"));
+					if (after === open) failures.push(`seed ${seed} step ${step} (${trail.join(" ")}) at ${width}: a click on the line at ${y} did not ${open ? "close" : "open"} its group`);
+				}
+				// A click on a Thought label inside an open group reaches that reply, set in under the rule.
+				const drawn = chat.render(width);
+				const label = drawn.findIndex((line) => /^│ ∴ Thought/.test(plain(line)));
+				if (label >= 0) {
+					chat.handleMouse({ type: "click", button: "left", x: 4, y: label, width, height: drawn.length } as never);
+					if (/^│ ∴ Thought/.test(plain(chat.render(width)[label] ?? ""))) failures.push(`seed ${seed} step ${step} (${trail.join(" ")}) at ${width}: a click on the Thought label at ${label} did not open it`);
+				}
 			} else if (event === "resize") {
 				width = 20 + Math.floor(random() * 201);
 			}

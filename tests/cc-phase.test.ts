@@ -98,10 +98,11 @@ test("a narrow end row drops whole parts, and cuts only the first part, with an 
  const model={past:"Worked",elapsedMs:6000,doneAt:"8:09 PM",tps:816.6};
  const parts=["Worked for 6s","done 8:09 PM","avg TPS 816.6"];
  const whole=new Set([1,2,3].map((n)=>`${END_GLYPH} ${parts.slice(0,n).join(", ")}`));
- for (let width=4;width<=60;width++) {
+ for (let width=0;width<=60;width++) {
   const line=stripTerminalSequences(renderEndLine(model,width,theme));
   assert.ok(visibleWidth(line)<=width, `${width}: ${line}`);
-  assert.ok(whole.has(line) || line.endsWith("…"), `${width}: "${line}" ends inside a part with no mark`);
+  if (width<=3) { assert.equal(line, END_GLYPH.slice(0, width), `${width}: only the glyph`); continue; }
+  assert.ok(whole.has(line) || (line.endsWith("…") && line.length > END_GLYPH.length + 2), `${width}: "${line}" ends inside a part with no mark`);
  }
  assert.equal(stripTerminalSequences(renderEndLine(model,43,theme)), `${END_GLYPH} Worked for 6s, done 8:09 PM`, "the phone width drops the average whole");
 });
