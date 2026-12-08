@@ -58,10 +58,10 @@ async function fixture({ mode = "tui", hasUI = true, tty = true, native = false,
 	await loader.reload(); assert.deepEqual(loader.getExtensions().errors, []);
 	const { session } = await sdk.createAgentSession({ cwd: scratch, agentDir: join(scratch, "agent"), modelRuntime: runtime, model: runtime.getModel("tab-fixture", "model"), thinkingLevel: "off", settingsManager, resourceLoader: loader, sessionManager: sdk.SessionManager.inMemory(scratch) });
 	const theme = { colors: { accent: tui.rgbColor(1, 2, 3), warning: tui.rgbColor(4, 5, 6), dim: tui.rgbColor(7, 8, 9), error: tui.rgbColor(255, 0, 0) } };
-	const terminal = { write: (bytes: string) => writes.push(bytes) };
+	const terminal: { write(bytes: string): void; programStatusSupported?: boolean } = { write: (bytes: string) => { writes.push(bytes); } };
 	await session.bindExtensions({ mode, uiContext: hasUI ? { theme, notify() {}, setWidget: (_key: string, factory: any) => { widget = typeof factory === "function" ? factory(tuiReference({ terminal, requestRender() {} }), theme) : undefined; }, confirm: async () => true } : undefined, onError: (error: unknown) => errors.push(error) });
 	await flushIdle();
-	return { session, writes, errors, runtime, settingsManager, cacheCalls, flushIdle, registerProvider, get bus() { return eventBus; },
+	return { session, writes, errors, terminal, runtime, settingsManager, cacheCalls, flushIdle, registerProvider, get bus() { return eventBus; },
 		async prompt(text: string) { await session.prompt(text); await flushIdle(); },
 		async compact() { const result = await session.compact(); await flushIdle(); return result; },
 		fail: (value: boolean) => { failing = value; }, render: () => widget?.render(80),
@@ -129,6 +129,39 @@ test("real SDK in Rex: child records follow the turn, an owner ask waits for an 
 	await f.close();
 	assert.deepEqual(decoded().slice(-4), clears);
 	assert.deepEqual(f.errors, []);
+});
+
+test("real SDK in Rex: messages from extensions keep the ask; only typed input clears it", async (t) => {
+	const f = await fixture({ env: { TERM_PROGRAM: "rex" } }); t.after(() => f.close());
+	const reports = () => f.writes.join("").match(/\x1b\]7501;[^\x1b]*\x1b\\/g) ?? [];
+	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "ask-1", toolName: "artifact_ask", result: {}, isError: false });
+	const before = reports().length;
+	await f.session.sendUserMessage("[intercom] a peer session says hello"); await f.flushIdle();
+	assert.ok(!reports().slice(before).some((r) => r.includes("state=clear:id=ask")), "a message an extension sends is not the owner's answer");
+	await f.session.extensionRunner.emit({ type: "input", text: "my answer", source: "interactive" });
+	assert.match(reports().at(-1)!, /state=clear:id=ask/);
+});
+
+test("real SDK in Rex: postbox_ask_human with wait: true has its answer at the end, so no ask record", async (t) => {
+	const f = await fixture({ env: { TERM_PROGRAM: "rex" } }); t.after(() => f.close());
+	await f.session.extensionRunner.emit({ type: "tool_execution_start", toolCallId: "p-1", toolName: "postbox_ask_human", args: { wait: true } });
+	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "p-1", toolName: "postbox_ask_human", result: {}, isError: false });
+	assert.doesNotMatch(f.writes.join(""), /state=blocked:id=ask/);
+	await f.session.extensionRunner.emit({ type: "tool_execution_start", toolCallId: "p-2", toolName: "postbox_ask_human", args: {} });
+	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "p-2", toolName: "postbox_ask_human", result: {}, isError: false });
+	assert.match(f.writes.join(""), /state=blocked:id=ask/);
+});
+
+test("real SDK in Rex: after Pi's terminal stops and starts again (ctrl+z, external editor), the records come back", async (t) => {
+	const f = await fixture({ env: { TERM_PROGRAM: "rex" } }); t.after(() => f.close());
+	f.terminal.programStatusSupported = true; f.render();
+	f.bus.emit(BACKGROUND_EVENT, { sessionId: f.session.sessionManager.getSessionId(), source: "shell-jobs", count: 1, items: [{ key: "job-7", label: "tests", state: "running" }] });
+	assert.match(f.writes.join(""), /state=working:id=jobs\/job-7/);
+	// Pi's terminal.stop() writes a clear with no id, which removes every record, then start() asks the terminal again.
+	f.terminal.programStatusSupported = false; f.render();
+	const n = f.writes.length;
+	f.terminal.programStatusSupported = true;
+	assert.match(await waitForWrite(f.writes, /state=working:id=jobs\/job-7/, n), /id=jobs\/job-7/);
 });
 
 test("real SDK in Rex with programStatus off writes no records", async (t) => {

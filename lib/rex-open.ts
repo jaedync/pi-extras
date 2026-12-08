@@ -10,7 +10,8 @@ import { linkOpenerVia, plainHttpUrl, type LinkCopier, type LinkOpenDeps } from 
 
 const REX_TIMEOUT_MS = 10_000;
 const MAX_LINKS = 10;
-const LINK_IN_TEXT = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/g;
+// No `[` or `]`: in prose they end a link, as in a markdown link `[url](url)`; only an IPv6 host needs them.
+const LINK_IN_TEXT = /https?:\/\/[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]+/g;
 // Sentence punctuation after a link is not part of it; a closing bracket only when no opening one is inside.
 const TRAILING = /[.,;:!?'"]+$/;
 

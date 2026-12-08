@@ -608,7 +608,7 @@ never changes Pi's record:
 | Record | State | Message |
 | --- | --- | --- |
 | `turn` | working, while a turn runs and no dialog is open | the current phase, such as `Running bash` or `Editing core.ts` |
-| `ask` | blocked, kind question, after `artifact_ask` or `postbox_ask_human` | `A form waits for your answer`, until you type in Pi or an answer arrives (`artifact-feedback` message) |
+| `ask` | blocked, kind question, after `artifact_ask` or `postbox_ask_human` | `A form waits for your answer`, until you type in Pi, an answer arrives (`artifact-feedback` message), or Pi reloads. `postbox_ask_human` with `wait: true` sets none: its result holds the answer |
 | `subagents/<name>` | working, for each live subagent | its state; the title is its name, never its task |
 | `jobs/<id>` | working, for each live shell job | its state; the title is the job's title, never its command |
 
@@ -618,8 +618,12 @@ OSC 777 notifications, so an alert never comes twice. Records start in a
 terminal that names itself `rex` (`TERM_PROGRAM`), in a terminal whose
 `TERM` is Rex's `xterm-rex` (an SSH host set up with `rex terminfo host`),
 and in any terminal that answers Pi's OSC 7501 query while Tab Status runs
-there for progress. Inside tmux, set `programStatus: true`. Records clear
-when Pi quits; Rex also drops working and blocked records when Pi exits.
+there for progress. Inside tmux, set `programStatus: true`; Pi's own record
+does not get through tmux, so Rex shows only these records, each with
+`app=pi`. Records clear when Pi quits; outside tmux, Rex also drops working
+and blocked records when Pi exits. When Pi gives the terminal away (ctrl+z,
+the external editor), it clears every record; Tab Status writes its records
+again once Pi has the terminal back.
 `PI_PROGRAM_STATUS=0`, which turns off Pi's own record, turns these off too.
 
 Progress turns on by itself only in terminals known to support it, because

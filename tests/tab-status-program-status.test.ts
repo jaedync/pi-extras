@@ -26,13 +26,13 @@ function applyToTerminal(terminal: Map<string, Record<string, string>>, sequence
 	terminal.set(id, rest);
 }
 const expected = (next: ReadonlyMap<string, ProgramRecord>) => new Map([...next].map(([id, r]) => [id, Object.fromEntries(Object.entries({
-	state: r.state, kind: r.state === "blocked" ? r.kind : undefined, title: r.title === undefined ? undefined : b64(r.title), msg: r.msg === undefined ? undefined : b64(r.msg),
+	state: r.state, app: "pi", kind: r.state === "blocked" ? r.kind : undefined, title: r.title === undefined ? undefined : b64(r.title), msg: r.msg === undefined ? undefined : b64(r.msg),
 }).filter(([, v]) => v !== undefined)) as Record<string, string>]));
 
 test("a report follows the OSC 7501 grammar: base64 text, kind only when blocked, never the root", () => {
-	assert.equal(reportSequence("turn", { state: "working", msg: "Editing core.ts" }), `\x1b]7501;state=working:id=turn:msg=${b64("Editing core.ts")}\x1b\\`);
-	assert.equal(reportSequence("ask", { state: "blocked", kind: "question", msg: "A form waits" }), `\x1b]7501;state=blocked:id=ask:kind=question:msg=${b64("A form waits")}\x1b\\`);
-	assert.equal(reportSequence("jobs/j1", { state: "working", kind: "question", title: "Build" }), `\x1b]7501;state=working:id=jobs/j1:title=${b64("Build")}\x1b\\`);
+	assert.equal(reportSequence("turn", { state: "working", msg: "Editing core.ts" }), `\x1b]7501;state=working:id=turn:msg=${b64("Editing core.ts")}:app=pi\x1b\\`);
+	assert.equal(reportSequence("ask", { state: "blocked", kind: "question", msg: "A form waits" }), `\x1b]7501;state=blocked:id=ask:kind=question:msg=${b64("A form waits")}:app=pi\x1b\\`);
+	assert.equal(reportSequence("jobs/j1", { state: "working", kind: "question", title: "Build" }), `\x1b]7501;state=working:id=jobs/j1:title=${b64("Build")}:app=pi\x1b\\`, "app on every record: under tmux Pi's own root record never arrives");
 	assert.equal(clearSequence("subagents"), "\x1b]7501;state=clear:id=subagents\x1b\\");
 	for (const bad of ["", "a//b", "a b", "x".repeat(33), "/a", "a/", Array(9).fill("a").join("/")]) {
 		assert.equal(isChildId(bad), false, bad);
@@ -49,7 +49,7 @@ test("free text loses control characters, bidi controls, later lines and secrets
 	const long = reportSequence("turn", { state: "working", title: "é".repeat(500) });
 	const title = pairsOf(long.slice(7, -2)).title!;
 	assert.ok(Buffer.from(title, "base64").byteLength <= 192);
-	assert.equal(reportSequence("turn", { state: "working", msg: "\x07\n" }), "\x1b]7501;state=working:id=turn\x1b\\");
+	assert.equal(reportSequence("turn", { state: "working", msg: "\x07\n" }), "\x1b]7501;state=working:id=turn:app=pi\x1b\\");
 });
 
 test("id segments come from any name and stay inside the grammar", () => {

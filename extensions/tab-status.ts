@@ -17,6 +17,8 @@ export interface TabStatusOptions {
 }
 
 const KEEPALIVE_MS = 1000;
+const REWRITE_POLL_MS = 100;
+const REWRITE_TRIES = 50;
 const IDLE_DELAY_MS = 1500;
 const WIDGET = "tab-status-terminal";
 const CLEAR_STATUS = statusSequence();
@@ -39,6 +41,11 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	// OSC 7501 child records: whether settings allow them, what the terminal holds, and whether this runtime wrote any.
 	let programAllowed = false, programWritten = false;
 	let programShown: Records = new Map();
+	// Pi's terminal.stop() (ctrl+z, the external editor) writes a clear with no id, which removes our records too.
+	let answeredBefore = false, rewriteTimer: ReturnType<typeof setInterval> | undefined;
+	let tuiTerminal: object | undefined;
+	// postbox_ask_human with wait: true returns with the answer in it, so no form waits after it.
+	const answeredAsks = new Set<string>();
 
 	const outputs = (candidate: Settings) => {
 		const supported = terminalSupport(env);
@@ -54,6 +61,22 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		const bytes = [...(programWritten ? [] : OWN_ROOTS.map(clearSequence)), ...diffRecords(programShown, next)];
 		if (bytes.length) terminal.write(bytes.map((sequence) => passthrough(sequence, !!env.TMUX)).join(""));
 		programWritten = true; programShown = next;
+	};
+	const stopRewriteWait = () => { if (rewriteTimer) clearInterval(rewriteTimer); rewriteTimer = undefined; };
+	const watchTerminalRestart = () => {
+		const answered = (tuiTerminal as { programStatusSupported?: unknown } | undefined)?.programStatusSupported === true;
+		if (answeredBefore && !answered && programWritten) {
+			programWritten = false; programShown = new Map();
+			// Write again once the restarted terminal has answered Pi's query: Pi writes its root record then too.
+			let tries = 0;
+			stopRewriteWait();
+			rewriteTimer = setInterval(() => {
+				const now = (tuiTerminal as { programStatusSupported?: unknown } | undefined)?.programStatusSupported === true;
+				if (now || ++tries >= REWRITE_TRIES) { stopRewriteWait(); if (now) refresh(); }
+			}, REWRITE_POLL_MS);
+			rewriteTimer.unref();
+		}
+		answeredBefore = answered;
 	};
 	const clearProgram = () => {
 		if (!programWritten || !terminal) return;
@@ -130,11 +153,12 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		ctx = context;
 		// A zero-row widget gives us the public TUI terminal without opening a blocking dialog.
 		context.ui.setWidget(WIDGET, (tui) => {
-			terminal = tui.terminal;
-			return { render: () => [], invalidate() { queueMicrotask(() => refresh()); } };
+			terminal = tui.terminal; tuiTerminal = tui.terminal; answeredBefore = false;
+			// Each frame after a restart of the TUI comes here first.
+			return { render: () => { watchTerminalRestart(); return []; }, invalidate() { queueMicrotask(() => refresh()); } };
 		});
 	};
-	const detach = () => { ctx?.ui.setWidget(WIDGET, undefined); terminal = undefined; ctx = undefined; };
+	const detach = () => { stopRewriteWait(); ctx?.ui.setWidget(WIDGET, undefined); terminal = undefined; tuiTerminal = undefined; ctx = undefined; };
 	pi.on("session_start", (_event, context) => {
 		stopTimer(); cancelIdle(); stopped = true; terminal = undefined; ctx = undefined; last = "";
 		ownedStatus = false; ownedProgress = false;
@@ -171,17 +195,22 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		const block = "contentIndex" in update ? event.message.content[update.contentIndex] : undefined;
 		apply({ type: "phase", text: update.type.startsWith("toolcall") && block?.type === "toolCall" ? callPhrase(block.name, block.arguments) : update.type.startsWith("text") ? "writing" : "thinking" });
 	});
-	pi.on("input", () => apply({ type: "ownerSeen" }));
+	// Only typed input is the owner: extensions and RPC clients send input too.
+	pi.on("input", (event) => { if (event.source === "interactive") apply({ type: "ownerSeen" }); });
 	pi.on("message_end", (event) => {
 		if (isOwnerAnswer(event.message)) apply({ type: "ownerSeen" });
 		if (event.message.role !== "assistant") return;
 		apply({ type: "message", text: settings.detail === "reply" ? event.message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n") : "", error: event.message.stopReason === "error" ? event.message.errorMessage ?? "Turn failed" : undefined });
 	});
-	pi.on("tool_execution_start", (event) => apply({ type: "toolStart", id: event.toolCallId, name: event.toolName }));
+	pi.on("tool_execution_start", (event) => {
+		if (event.toolName === "postbox_ask_human" && (event.args as { wait?: unknown } | undefined)?.wait === true) answeredAsks.add(event.toolCallId);
+		apply({ type: "toolStart", id: event.toolCallId, name: event.toolName });
+	});
 	pi.on("tool_execution_end", (event) => {
 		apply({ type: "toolEnd", id: event.toolCallId });
 		// A codemode script's nested calls arrive here too, with their own tool names.
-		if (!event.isError && isOwnerAskTool(event.toolName)) apply({ type: "ownerAsk", text: ASK_TEXT });
+		const answered = answeredAsks.delete(event.toolCallId);
+		if (!event.isError && !answered && isOwnerAskTool(event.toolName)) apply({ type: "ownerAsk", text: ASK_TEXT });
 	});
 	pi.on("ui_prompt_start", (event) => apply({ type: "dialogStart", title: event.title }));
 	pi.on("ui_prompt_end", () => apply({ type: "dialogEnd" }));
@@ -195,7 +224,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	pi.on("session_shutdown", (event) => {
 		if (event.reason !== "reload" && sessionKey) forget(sessionKey, sessionId);
 		if (!ctx || !terminal) return;
-		stopped = true; stopTimer(); cancelIdle();
+		stopped = true; stopTimer(); cancelIdle(); stopRewriteWait();
 		// A reload clears too: the next runtime writes its records again at once, and an ask lives only in memory.
 		// Rex drops working and blocked records when Pi exits, so a failed clear leaves at most a stale record until then.
 		try { clearProgram(); }

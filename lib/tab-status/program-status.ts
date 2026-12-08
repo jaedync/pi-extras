@@ -8,7 +8,7 @@
  * - `turn`: what the current turn does, while Pi works and no dialog is open.
  * - `ask`: a form that waits for the owner, from the ask tool until an answer.
  * - `subagents/<name>` and `jobs/<id>`: one record for each live piece of background work.
- * A record takes `app=pi` from Pi's root record, so none of them repeats it.
+ * Each record also carries `app=pi`, because under tmux Pi's root record never arrives.
  */
 import { redactSecrets } from "../secret-redact.ts";
 import { sanitize, type Settings, type State } from "./core.ts";
@@ -26,6 +26,8 @@ export type Records = ReadonlyMap<string, ProgramRecord>;
 export const OWN_ROOTS = ["turn", "ask", "subagents", "jobs"] as const;
 const SOURCE_ROOT: Readonly<Record<string, string>> = { subagents: "subagents", "shell-jobs": "jobs" };
 export const ASK_TEXT = "A form waits for your answer";
+/** Pi's own app name in its root record (pi-coding-agent config.js APP_NAME). */
+const APP = "pi";
 
 const SEGMENT = /^[A-Za-z0-9_.+-]{1,32}$/;
 const MAX_ID_BYTES = 128, MAX_DEPTH = 8;
@@ -71,6 +73,8 @@ export function reportSequence(id: string, record: ProgramRecord): string {
 	const title = cleanText(record.title, TITLE_BYTES), msg = cleanText(record.msg, MSG_BYTES);
 	if (title) pairs.push(`title=${base64(title)}`);
 	if (msg) pairs.push(`msg=${base64(msg)}`);
+	// A record takes app from its parent, but under tmux Pi's own root record never reaches Rex.
+	pairs.push(`app=${APP}`);
 	return `\x1b]7501;${pairs.join(":")}\x1b\\`;
 }
 
