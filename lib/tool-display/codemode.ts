@@ -10,6 +10,7 @@ import { NESTED_CALL_LIMIT, OMITTED_OUTPUT, readCalls, type CallSnapshot, type N
 import { BODY_INDENT } from "./row.ts";
 import { digitsOf, numberedLine, numberLabel, type ShownState } from "./steps.ts";
 import { toolRenderers, type ToolSpec, type View } from "./tool.ts";
+import { callsToShow, callsView, callTime, cellLines, ledgerLine, LIST_MAX, needsEye, waterfallBars } from "./codemode-view.ts";
 import { sanitize } from "./format.ts";
 
 export const CODEMODE_CALL_PREVIEW = 4;
@@ -87,9 +88,64 @@ function callLine(view: View, call: NestedCall, index: number, width: number, in
 	], rail, STATES[call.status], width, { indent, now: view.now, motion: view.kit.motion() });
 }
 
+/** Failed calls a collapsed row lists, one line each; more are counted. */
+const FAILED_SHOWN = 3;
+const WATERFALL_NAME = 6;
+
 function timeline(view: View, width: number): string[] {
 	const snapshot = callsOf(view);
 	if (!snapshot) return [];
+	const kind = callsView();
+	if (kind === "cells" || kind === "ledger") return cellTimeline(view, snapshot, width, kind === "ledger");
+	if (kind === "waterfall") return waterfallTimeline(view, snapshot, width) ?? listTimeline(view, snapshot, width);
+	return listTimeline(view, snapshot, width);
+}
+
+function incompleteNote(view: View, snapshot: CallSnapshot): string[] {
+	return snapshot.complete ? [] : [" ".repeat(BODY_INDENT) + view.paint.fg("dim", "nested call record incomplete")];
+}
+
+/** The cells, then the failed calls and the newest running one; ctrl+o lists every call. */
+function cellTimeline(view: View, snapshot: CallSnapshot, width: number, ledger = false): string[] {
+	const calls = snapshot.calls;
+	if (calls.length === 0) return incompleteNote(view, snapshot);
+	const digits = digitsOf(calls.length);
+	const shown = callsToShow(calls, view.context.expanded, FAILED_SHOWN);
+	const failed = calls.filter(needsEye).length;
+	const more = view.context.expanded || calls.length <= LIST_MAX ? 0 : Math.max(0, failed - FAILED_SHOWN);
+	const hint = more > 0 ? [" ".repeat(BODY_INDENT) + moreHint(view, plural(more, "more failed or stopped call"))] : [];
+	const lines = shown.map((index) => callLine(view, calls[index]!, index, width, BODY_INDENT, digits));
+	if (calls.length <= LIST_MAX && !view.context.expanded) return [...lines, ...incompleteNote(view, snapshot)].map((line) => truncateToWidth(line, width, "…"));
+	const head = ledger ? [ledgerLine(calls, view.paint, width, BODY_INDENT)] : cellLines(calls, view.paint, width, BODY_INDENT);
+	return [...head, ...lines, ...hint, ...incompleteNote(view, snapshot)].map((line) => truncateToWidth(line, width, "…"));
+}
+
+/** Each call's span on one time axis; undefined when the start times are not known. */
+function waterfallTimeline(view: View, snapshot: CallSnapshot, width: number): string[] | undefined {
+	const calls = snapshot.calls;
+	const digits = digitsOf(calls.length);
+	const label = digits + 2;
+	const bars = waterfallBars(calls, view.now, Math.max(8, width - BODY_INDENT - label - WATERFALL_NAME - 9));
+	if (!bars) return undefined;
+	const hidden = view.context.expanded ? 0 : Math.max(0, calls.length - CODEMODE_CALL_PREVIEW);
+	const hint = hidden > 0 ? [" ".repeat(BODY_INDENT) + more(view.paint, view.kit, plural(hidden, "earlier call"))] : [];
+	const lines = calls.slice(hidden).map((call, offset) => {
+		const index = offset + hidden;
+		const time = callTime(call, view.now);
+		return numberedLine(view.theme, numberLabel(index + 1, digits, "ƒ").slice(1), [
+			{ text: flat(call.name).slice(0, WATERFALL_NAME).padEnd(WATERFALL_NAME), color: "text", bold: true },
+			{ text: " ", color: "dim" },
+			{ text: bars[index]!, color: call.status === "error" ? "error" : call.status === "running" ? "accent" : "muted" },
+		], time ? [{ text: time, color: call.status === "error" ? "error" : "dim" }] : [], STATES[call.status], width, { indent: BODY_INDENT, now: view.now, motion: view.kit.motion() });
+	});
+	return [...hint, ...lines, ...incompleteNote(view, snapshot)].map((line) => truncateToWidth(line, width, "…"));
+}
+
+function moreHint(view: View, text: string): string {
+	return more(view.paint, view.kit, text);
+}
+
+function listTimeline(view: View, snapshot: CallSnapshot, width: number): string[] {
 	const hidden = view.context.expanded ? 0 : Math.max(0, snapshot.calls.length - CODEMODE_CALL_PREVIEW);
 	const hint = hidden > 0 ? [" ".repeat(BODY_INDENT) + more(view.paint, view.kit, plural(hidden, "earlier call"))] : [];
 	// Width comes from every call, not just those shown, so expanding keeps each number's cell.
@@ -98,6 +154,7 @@ function timeline(view: View, width: number): string[] {
 	const incomplete = snapshot.complete ? [] : [" ".repeat(BODY_INDENT) + view.paint.fg("dim", "nested call record incomplete")];
 	return [...hint, ...lines, ...incomplete].map((line) => truncateToWidth(line, width, "…"));
 }
+
 
 function callOutput(view: View, call: NestedCall, selected: number, width: number): string[] {
 	const lines = [callLine(view, call, selected, width, 0, digitsOf(callsOf(view)?.calls.length ?? 1)), ...(call.args ? wrapAll([call.args], width) : [])];
@@ -177,7 +234,12 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 		details: (view) => callsOf(view)?.complete === false ? `JavaScript${SEP}nested call record incomplete` : `JavaScript${SEP}call elapsed includes queue and permission waits`,
 		head: popupHead,
 		steps: (view) => (callsOf(view)?.calls.length ?? 0) + CALL_VIEW_OFFSET,
-		firstStep: () => SOURCE_VIEW,
+		firstStep: (view) => {
+			// A finished script with a call that did not end well opens on that call: the tap is most likely about it.
+			const calls = view.context.isPartial ? [] : callsOf(view)?.calls ?? [];
+			const index = calls.findIndex(needsEye);
+			return index >= 0 ? index + CALL_VIEW_OFFSET : SOURCE_VIEW;
+		},
 		stepKeys,
 		outputLabel: (view, selected) => selected === SOURCE_VIEW ? "script source" : selected === RESULT_VIEW ? "script result"
 			: `ƒ${selected - CALL_VIEW_OFFSET + 1} ${flat(callsOf(view)?.calls[selected - CALL_VIEW_OFFSET]?.name ?? "(not available)")}`,
