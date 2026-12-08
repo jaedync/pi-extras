@@ -44,6 +44,8 @@ export const plainText = (lines: readonly string[]): string => lines.map((line) 
 /** The popup's parts for the sheet: the source's, plus which step is selected. */
 export class PopupView implements SheetSource {
 	private selectedIndex: number;
+	/** The first step a scrolled head draws; 0 when the head is not scrolled. */
+	private headStart = 0;
 	private selectedKey?: string;
 	private readonly theme: PopupTheme;
 	private readonly source: PopupSource;
@@ -94,14 +96,39 @@ export class PopupView implements SheetSource {
 		// draws the band two columns wider than the head. Wrapping only adds whitespace.
 		const squeeze = (text: string) => stripTerminalSequences(text).replace(/\s+/g, "");
 		if (this.source.stepCount() === 0 && squeeze(this.band(width + 2)).includes(squeeze(head.join(" ")))) head = [];
-		const lines = [...this.details(), ...head];
+		const details = this.details();
+		const lines = [...details, ...head];
+		this.headStart = 0;
 		if (lines.length <= rows) return lines;
+		const scrolled = this.scrolledHead(details, head, rows);
+		if (scrolled) return scrolled;
 		const kept = lines.slice(0, Math.max(0, rows - 1));
 		return rows > 0 ? [...kept, this.fg("muted", `… ${lines.length - kept.length} more lines`)] : [];
 	}
 
+	/**
+	 * A head of one line per step, too tall for its rows, with the selected
+	 * step past them: an "earlier" line, then the steps up to the selected one
+	 * and one after it where they fit. Undefined when no scroll is needed or
+	 * the head's lines are not one per step.
+	 */
+	private scrolledHead(details: readonly string[], head: readonly string[], rows: number): string[] | undefined {
+		const avail = rows - details.length - 1;
+		if (head.length !== this.source.stepCount() || avail < 2 || details.length + this.selected < rows - 1) return undefined;
+		// The selected step sits second to last of the steps shown, so the next one shows too.
+		const start = Math.max(1, Math.min(this.selected - (avail - 3), head.length - avail));
+		const fits = head.length - start <= avail;
+		const shown = head.slice(start, start + (fits ? avail : avail - 1));
+		this.headStart = start;
+		const after = head.length - start - shown.length;
+		return [...details, this.fg("muted", `… ${start} earlier`), ...shown, ...(after > 0 ? [this.fg("muted", `… ${after} more`)] : [])];
+	}
+
 	pick(line: number): boolean {
-		const step = line - this.details().length;
+		// A scrolled head draws an "earlier" line first, then steps from headStart.
+		const drawn = line - this.details().length;
+		if (this.headStart > 0 && drawn === 0) return false;
+		const step = this.headStart > 0 ? drawn - 1 + this.headStart : drawn;
 		if (step < 0 || step >= this.source.stepCount()) return false;
 		this.select(step);
 		return true;

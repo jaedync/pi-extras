@@ -163,3 +163,20 @@ test("no output says so, and whether more may come", () => {
 	assert.equal(empty(true), "(no output yet)");
 	assert.equal(empty(false), "(no output)");
 });
+
+test("a head taller than its room scrolls to the selected step, and a click picks the step drawn there", () => {
+	const src = { ...source({ steps: 20, details: "" }), firstStep: () => 14 };
+	const view = new PopupView(quiet(), src);
+	const head = view.head(80, 8).map((line) => stripTerminalSequences(line));
+	assert.equal(head.length, 8);
+	assert.ok(head.includes("> step 15"), `the selected step shows: ${head.join(" | ")}`);
+	assert.match(head[0]!, /… \d+ earlier/, "the cut above is said");
+	assert.equal(head[head.indexOf("> step 15") + 1], "  step 16", "the next step shows too");
+	const at = head.indexOf("  step 12");
+	assert.ok(at > 0, head.join(" | "));
+	assert.ok(view.pick(at));
+	assert.ok(view.head(80, 8).map((line) => stripTerminalSequences(line)).includes("> step 12"), "the click picked the step it hit");
+	assert.equal(view.pick(0), false, "the earlier line is no step");
+	const top = new PopupView(quiet(), { ...source({ steps: 20, details: "" }), firstStep: () => 1 });
+	assert.deepEqual(top.head(80, 8).map((line) => stripTerminalSequences(line)).slice(0, 2), ["  step 1", "> step 2"], "no scroll when the selected step is in view");
+});
