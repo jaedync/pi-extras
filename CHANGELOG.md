@@ -4,6 +4,22 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+### Changed
+
+- Tool Display, codemode rows: a script of 5 calls or more shows one strip
+  of status cells (▮ ok, ✕ failed, ▯ running, - stopped, ? unfinished) with
+  a count, then a line for each call that did not end well (3 at most) and
+  one for the newest running call. A failed call's line shows its command,
+  not the JSON of its arguments, and the first line of its error under it.
+  A 12-call script with one failure takes 8 lines on a phone (44 columns),
+  and the failure shows without ctrl+o. A cell keeps its place while the
+  script runs; past 2 rows, the oldest rows leave and the count says how
+  many. A tap on a finished script with a failure opens the popup on that
+  call. Scripts of 4 calls or fewer keep a line per call, and ctrl+o still
+  lists every call.
+- Tool Display: on a narrow row, a call being written keeps its name: the
+  rail gives up `writing` and the size before the title is cut.
+
 ### Fixed
 
 - Tool Display, folded mode: in an open group, the first line of a reply
@@ -16,6 +32,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   816.6") was cut inside a part, so a phone showed "avg TPS 816." as if it
   were the number. The row now drops whole parts, and cuts only its first
   part, with "…".
+- Shell Jobs and process-tree bash: Pi 1.8 can give a shell that reads its
+  command from `PI_BASH_COMMAND` (Windows bash). Jobs and tree calls now
+  pass the command there for that shell.
 
 ## 0.49.0 - 2026-12-07
 

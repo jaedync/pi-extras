@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { codemodeRenderers } from "../lib/tool-display/codemode.ts";
-import { CELL_ROWS, cellLines, callsToShow, LIST_MAX } from "../lib/tool-display/codemode-view.ts";
+import { CELL, cellLines, planCalls } from "../lib/tool-display/codemode-view.ts";
 import { NestedCalls, type NestedCall } from "../lib/tool-display/nested.ts";
 import { harness, row, text, theme } from "./support/tool-rows.ts";
 
@@ -47,7 +47,7 @@ test("a 12-call parallel script with one failure reads in 8 lines or fewer at ph
 		const lines = h.script.lines(width);
 		assert.ok(lines.length <= 8, `${width}: ${lines.length} lines\n${lines.join("\n")}`);
 		const all = lines.join("\n");
-		assert.match(all, /■■■■■ ■■■✕■ ■■ +11 ok, 1 failed/, `${width}: cells and count`);
+		assert.match(all, /▮▮▮▮▮ ▮▮▮✕▮ ▮▮ +11 ok, 1 failed/, `${width}: cells and count`);
 		assert.match(all, /ƒ9 +bash.*failed/, `${width}: the failed call has its own line`);
 		assert.ok(h.script.raw(width).every((line) => visibleWidth(line) <= width), `${width}: fits`);
 	}
@@ -65,18 +65,22 @@ test("while a script runs, the cells count running calls and one line shows the 
 	h.calls.observe(end("script/1"));
 	h.script.update({ executionStarted: true });
 	const all = h.script.lines(80).join("\n");
-	assert.match(all, /■▫▫▫▫ ▫▫▫ +7 running, 1 ok/);
+	assert.match(all, /▮▯▯▯▯ ▯▯▯ +7 running, 1 ok/);
 	assert.match(all, /ƒ8 +bash.*running/);
 	assert.equal(h.script.lines(80).filter((line) => /ƒ\d/.test(line)).length, 1);
 });
 
 test("a script of four calls or fewer keeps a line per call and no cells", () => {
 	const h = setup();
-	for (let i = 1; i <= LIST_MAX; i++) { h.calls.observe(start(`script/${i}`)); h.calls.observe(end(`script/${i}`)); }
+	for (let i = 1; i <= 4; i++) { h.calls.observe(start(`script/${i}`)); h.calls.observe(end(`script/${i}`)); }
 	h.script.update({ executionStarted: true, isPartial: false, result: text("ok") });
-	const lines = h.script.lines(80);
-	assert.equal(lines.filter((line) => /ƒ\d/.test(line)).length, LIST_MAX);
-	assert.doesNotMatch(lines.join("\n"), /■/);
+	assert.equal(h.script.lines(80).filter((line) => /ƒ\d/.test(line)).length, 4);
+	assert.doesNotMatch(h.script.lines(80).join("\n"), /▮/);
+	h.script.update({ executionStarted: true, isPartial: false, expanded: true, result: text("ok") });
+	assert.doesNotMatch(h.script.lines(80).join("\n"), /▮/, "nor with ctrl+o");
+	h.calls.observe(start("script/5")); h.calls.observe(end("script/5"));
+	h.script.update({ executionStarted: true, isPartial: false, expanded: false, result: text("ok") });
+	assert.match(h.script.lines(80).join("\n"), /▮▮▮▮▮ +5 ok/, "a fifth call starts the strip");
 });
 
 test("past three calls that did not end well, the rest are counted", () => {
@@ -88,14 +92,15 @@ test("past three calls that did not end well, the rest are counted", () => {
 	assert.match(all, /2 more failed or stopped calls/);
 });
 
-test("property: cells never move, never pass two rows plus the count, and fit every width", () => {
+test("property: every cell shows in call order, keeps its place until rows drop, and the strip fits", () => {
 	const states: NestedCall["status"][] = ["running", "ok", "error", "cancelled", "unfinished"];
+	const glyphs = new Set(Object.values(CELL));
 	for (let seed = 1; seed <= 200; seed++) {
 		const next = random(seed);
 		const width = 12 + Math.floor(next() * 190);
 		const total = 1 + Math.floor(next() * 300);
 		const calls: NestedCall[] = [];
-		let before: string[] = [];
+		let before: { first: number; cells: string[] } | undefined;
 		for (let step = 0; step < total * 2; step++) {
 			if (calls.length < total && (next() < 0.5 || calls.every((call) => call.status !== "running"))) {
 				calls.push({ id: String(calls.length), name: "bash", status: "running", overlapping: false } as NestedCall);
@@ -108,27 +113,44 @@ test("property: cells never move, never pass two rows plus the count, and fit ev
 			const lines = cellLines(calls, paint, width, 4);
 			const where = `seed ${seed} width ${width} calls ${calls.length}`;
 			assert.ok(lines.every((line) => visibleWidth(line) <= width), `${where}: fits`);
-			assert.ok(lines.length <= CELL_ROWS + 1, `${where}: ${lines.length} lines`);
-			const cells = lines.map((line) => line.replace(/ {2}\d.*$/, "")).filter((line) => /[■✕▫□?]/.test(line));
-			const dropped = /^ +\+\d+/.test(cells[0] ?? "");
-			// A cell keeps its column and row until whole rows of the oldest calls drop.
-			if (!dropped && before.length > 0 && width >= 20) {
-				before.forEach((line, row) => {
-					const now = cells[row] ?? "";
-					for (let x = 0; x < line.length; x++) {
-						if (/[■✕▫□?]/.test(line[x]!) && !/[■✕▫□?]/.test(now[x] ?? "")) assert.fail(`${where}: the cell at row ${row} column ${x} moved`);
-					}
-				});
+			// A cell row is what is left of a line once the count after it goes.
+			const cells = lines.map((line) => line.replace(/ {2}[+\d].*$/, "")).filter((line) => line.trim().length > 0);
+			assert.ok(cells.length <= 2, `${where}: ${cells.length} rows of cells`);
+			const read = cells.join("").replace(/ /g, "");
+			const first = calls.length - read.length;
+			assert.equal(read, calls.slice(first).map((call) => CELL[call.status]).join(""), `${where}: the cells are the newest calls, each one, in order`);
+			if (first > 0) assert.match(lines.join("\n"), new RegExp(`\\+${first}( |…|$)`, "m"), `${where}: the count says how many left`);
+			// While no row has dropped, each cell drawn before is at the same row and column.
+			if (before && before.first === first) {
+				before.cells.forEach((line, row) => [...line].forEach((ch, x) => {
+					if (glyphs.has(ch) && !glyphs.has([...(cells[row] ?? "")][x] ?? "")) assert.fail(`${where}: the cell at row ${row} column ${x} moved`);
+				}));
 			}
-			before = dropped ? [] : cells;
+			before = { first, cells };
 		}
 	}
 });
 
-test("calls to show: everything when expanded or short, else failures first then the newest running", () => {
+test("plan: every call when short or expanded; else the strip, the calls that did not end well first, then the newest running", () => {
 	const make = (statuses: NestedCall["status"][]) => statuses.map((status, i) => ({ id: String(i), name: "bash", status, overlapping: false }) as NestedCall);
-	assert.deepEqual(callsToShow(make(["ok", "error", "ok"]), false, 3), [0, 1, 2]);
-	assert.deepEqual(callsToShow(make(["running", "ok", "error", "running", "ok", "unfinished"]), false, 3), [2, 5, 3]);
-	assert.deepEqual(callsToShow(make(["ok", "ok", "ok", "ok", "ok"]), false, 3), []);
-	assert.deepEqual(callsToShow(make(["ok", "ok", "ok", "ok", "ok"]), true, 3), [0, 1, 2, 3, 4]);
+	assert.deepEqual(planCalls(make(["ok", "error", "ok", "ok"]), false), { strip: false, shown: [0, 1, 2, 3], hidden: 0 });
+	assert.deepEqual(planCalls(make(["running", "ok", "error", "running", "ok", "unfinished"]), false), { strip: true, shown: [2, 5, 3], hidden: 0 });
+	assert.deepEqual(planCalls(make(["ok", "ok", "ok", "ok", "ok"]), false), { strip: true, shown: [], hidden: 0 });
+	assert.deepEqual(planCalls(make(["ok", "ok", "ok", "ok", "ok"]), true), { strip: true, shown: [0, 1, 2, 3, 4], hidden: 0 });
+	assert.deepEqual(planCalls(make(["error", "cancelled", "unfinished", "error", "error"]), false), { strip: true, shown: [0, 1, 2], hidden: 2 });
+});
+
+test("unfinished calls are counted apart from stopped ones", () => {
+	const make = (statuses: NestedCall["status"][]) => statuses.map((status, i) => ({ id: String(i), name: "bash", status, overlapping: false }) as NestedCall);
+	assert.match(cellLines(make(["ok", "ok", "ok", "cancelled", "unfinished", "unfinished"]), paint, 80, 4).join("\n"), /▮▮▮-\? \? +3 ok, 1 stopped, 2 unfinished/);
+});
+
+test("a tap on a script still running opens its source, even with a call already failed", () => {
+	const h = setup();
+	for (let i = 1; i <= 6; i++) h.calls.observe(start(`script/${i}`));
+	h.calls.observe(end("script/2", true));
+	h.script.update({ executionStarted: true, isPartial: true });
+	assert.ok(h.script.click());
+	const popup = h.popups[0]!;
+	assert.match(popup.outputLabel(popup.firstStep()), /script source/);
 });
