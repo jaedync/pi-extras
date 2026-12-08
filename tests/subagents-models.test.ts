@@ -60,6 +60,18 @@ test("thinking: per call, then scoped pattern, then per-model setting, then defa
 	assert.equal(thinkingFor(opusChoice!, undefined, {}), undefined);
 });
 
+test("a call without a level on the caller's own model gets the caller's level, over every configured default", () => {
+	const [opusChoice, , lunaChoice] = allowedModels(scoped, opus);
+	const settings = { modelThinkingLevels: { "anthropic/claude-opus-5-5": "high" as const }, defaultThinkingLevel: "medium" as const };
+	const caller = { model: "anthropic/claude-opus-5-5", thinking: "xhigh" };
+	assert.equal(thinkingFor(opusChoice!, undefined, settings, caller), "xhigh", "over modelThinkingLevels");
+	assert.equal(thinkingFor(opusChoice!, "low", settings, caller), "low", "a level the call names still wins");
+	assert.equal(thinkingFor(lunaChoice!, undefined, settings, { model: "openai-codex/gpt-6-luna", thinking: "max" }), "max", "over a level in the enabledModels pattern");
+	assert.equal(thinkingFor(lunaChoice!, undefined, settings, caller), "low", "another model keeps its own default");
+	assert.equal(thinkingFor(opusChoice!, undefined, settings, { model: "anthropic/claude-opus-5-5", thinking: "turbo" }), "high", "an unknown caller level is ignored");
+	assert.equal(thinkingFor(opusChoice!, undefined, settings, { model: "anthropic/claude-opus-5-5" }), "high", "a caller without a level changes nothing");
+});
+
 test("model table lists each model ref with its effective thinking level; display names only repeat the ref", () => {
 	const allowed = allowedModels(scoped, opus);
 	const table = modelTable(allowed, { modelThinkingLevels: { "openai-codex/gpt-6.1-sol": "high" }, defaultThinkingLevel: "medium" });

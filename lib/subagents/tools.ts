@@ -12,7 +12,7 @@ import { allowedTools, checkAllowlist, CLOCK_TOOL } from "./allowlist.ts";
 import { MAX_RUN_MINUTES } from "./budget.ts";
 import { childMessageDescription, mainMessageDescription, stopDescription, subagentDescription } from "./describe.ts";
 import { capReport, clockText, reportText, rosterText } from "./format.ts";
-import { isThinking, type ModelChoice, resolveModel, THINKING_LEVELS, type Thinking, thinkingFor, type ThinkingSettings } from "./models.ts";
+import { type CallerThinking, isThinking, type ModelChoice, refOf, resolveModel, THINKING_LEVELS, type Thinking, thinkingFor, type ThinkingSettings } from "./models.ts";
 import { baseName, EVERYONE, MAIN } from "./names.ts";
 import { teamNow } from "./status.ts";
 import type { Delivered, HostTeam, SendResult } from "./contract.ts";
@@ -51,7 +51,7 @@ export interface ToolContext {
 type Result = { content: Array<{ type: "text"; text: string }>; details: Record<string, unknown> | undefined };
 const text = (value: string, details?: Record<string, unknown>): Result => ({ content: [{ type: "text", text: value }], details });
 
-const thinkingSchema = Type.Union(THINKING_LEVELS.map((level) => Type.Literal(level)), { description: "Reasoning level; omit for the model's usual level." });
+const thinkingSchema = Type.Union(THINKING_LEVELS.map((level) => Type.Literal(level)), { description: "Reasoning level; omit for the model's usual level (on your own model: your current level)." });
 
 /** A check's fields, on `subagent` and on `message`; `check` itself says what it does there. */
 const checkFields = (check: string) => ({
@@ -151,15 +151,16 @@ export function subagentTool(tc: ToolContext, parent: string): ToolDefinition {
 		description: subagentDescription({ models: tc.modelTable, defaultModel: tc.fallbackModel, guide: tc.guide, forChild: parent !== MAIN }),
 		promptSnippet: SPAWN_SNIPPET,
 		parameters: subagentParams,
-		async execute(_id, raw, signal, onUpdate) {
+		async execute(_id, raw, signal, onUpdate, ctx) {
 			const params = raw as SubagentInput;
-			if (params.models !== undefined) return spawnPanel(tc, parent, params);
+			const caller = callerThinking(ctx);
+			if (params.models !== undefined) return spawnPanel(tc, parent, params, caller);
 			if (params.mode !== undefined) throw new Error("mode goes with models: it says how a panel's members start.");
 			const wanted = params.model ?? tc.fallbackModel;
 			if (!wanted) throw new Error("No model to run on: name one, or set subagents.defaultModel.");
 			const choice = await allowedChoice(tc, wanted);
 			const windowNote = windowCheck(tc, [choice.ref], params.maxWindowPct);
-			const spawned = tc.team.spawn(spawnRequest(tc, parent, params, choice, {}));
+			const spawned = tc.team.spawn(spawnRequest(tc, parent, params, choice, {}, caller));
 			if (!spawned.ok) throw new Error(spawned.error);
 			const record = spawned.record;
 			const details = { ...childDetails(record), wait: params.wait === true };
@@ -167,6 +168,12 @@ export function subagentTool(tc: ToolContext, parent: string): ToolDefinition {
 			return await waitFor(tc, { name: record.name, parent }, details, signal, onUpdate as ((update: Result) => void) | undefined);
 		},
 	} as ToolDefinition;
+}
+
+/** The calling session's model and live thinking level (main's, or a child's own session). */
+function callerThinking(ctx: { model?: { provider: string; id: string }; thinkingLevel?: string } | undefined): CallerThinking | undefined {
+	if (!ctx?.model) return undefined;
+	return { model: refOf(ctx.model), ...(ctx.thinkingLevel ? { thinking: ctx.thinkingLevel } : {}) };
 }
 
 /** The allowed model `query` names; a refusal of a model Pi knows says why it is out of scope and how to add it. */
@@ -204,9 +211,9 @@ function childDetails(record: AgentRecord): Record<string, unknown> {
 }
 
 /** What one spawn asks the team for; a panel member sets its own name, order and panel. */
-function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, choice: ModelChoice, member: Partial<Pick<SpawnRequest, "name" | "after" | "afterReports" | "panel">>): SpawnRequest {
+function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, choice: ModelChoice, member: Partial<Pick<SpawnRequest, "name" | "after" | "afterReports" | "panel">>, caller?: CallerThinking): SpawnRequest {
 	if (params.thinking !== undefined && !isThinking(params.thinking)) throw new Error(`Unknown thinking level ${params.thinking}.`);
-	const thinking = thinkingFor(choice, params.thinking as Thinking | undefined, tc.thinking);
+	const thinking = thinkingFor(choice, params.thinking as Thinking | undefined, tc.thinking, caller);
 	const fork = params.context === "fork";
 	if (fork && parent !== MAIN) throw new Error("Only the main session can fork its context.");
 	const shell = params.readOnlyShell === true;
@@ -241,7 +248,7 @@ function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, ch
  * and a member that the team refuses stops the ones started before it, so a
  * panel starts whole or not at all.
  */
-async function spawnPanel(tc: ToolContext, parent: string, params: SubagentInput): Promise<Result> {
+async function spawnPanel(tc: ToolContext, parent: string, params: SubagentInput, caller?: CallerThinking): Promise<Result> {
 	const models = params.models ?? [];
 	if (params.model !== undefined) throw new Error("Give model or models, not both.");
 	if (params.wait === true) throw new Error("A panel can't use wait: its members' reports arrive together as one message.");
@@ -260,7 +267,7 @@ async function spawnPanel(tc: ToolContext, parent: string, params: SubagentInput
 		// Each sequential member waits for the one before it, without that one's report; the first keeps the call's own order.
 		const order: Partial<Pick<SpawnRequest, "after" | "afterReports">> = mode === "sequential" && index > 0 ? { after: [started[index - 1]!.name], afterReports: false } : {};
 		let spawned: ReturnType<HostTeam["spawn"]>;
-		try { spawned = tc.team.spawn(spawnRequest(tc, parent, params, choice, { name, panel, ...order })); }
+		try { spawned = tc.team.spawn(spawnRequest(tc, parent, params, choice, { name, panel, ...order }, caller)); }
 		catch (error) { spawned = { ok: false, error: (error as Error).message }; }
 		if (!spawned.ok) {
 			// Marked first, so the stops below send no panel message after this refusal.

@@ -2,6 +2,16 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Changed
+
+- Subagents: a `subagent` call that names no thinking level, on the
+  caller's own model, now gets the level the caller runs at now, before the
+  `enabledModels` pattern, `modelThinkingLevels` and the default. Before, a
+  main session switched to `xhigh` still started same-model children at the
+  configured level. Panels and a child's own subagents follow the same rule.
+
 ## 0.48.1 - 2026-11-30
 
 ### Fixed

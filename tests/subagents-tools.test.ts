@@ -41,6 +41,23 @@ test("the subagent tool forwards isolation and states the writer rule", async (t
 	await team.close();
 });
 
+test("a subagent on the caller's own model gets the caller's thinking level when the call names none", async (t) => {
+	const { team, tool } = setup();
+	const seen: Array<string | undefined> = [];
+	t.mock.method(team, "spawn", (request: SpawnRequest) => {
+		seen.push(request.thinking);
+		return { ok: false, error: "spawn fixture" };
+	});
+	const sameModel = { model: { provider: "openai-codex", id: "gpt-6-luna" }, thinkingLevel: "xhigh" };
+	const otherModel = { model: { provider: "anthropic", id: "claude-opus-5-5" }, thinkingLevel: "xhigh" };
+	await assert.rejects((tool.execute as any)("id", { task: "Check it" }, undefined, undefined, sameModel), /spawn fixture/);
+	await assert.rejects((tool.execute as any)("id", { task: "Check it", thinking: "low" }, undefined, undefined, sameModel), /spawn fixture/);
+	await assert.rejects((tool.execute as any)("id", { task: "Check it" }, undefined, undefined, otherModel), /spawn fixture/);
+	await assert.rejects((tool.execute as any)("id", { task: "Check it" }, undefined, undefined), /spawn fixture/);
+	assert.deepEqual(seen, ["xhigh", "low", undefined, undefined]);
+	await team.close();
+});
+
 test("the subagent tool passes cwd on, and its schema and description explain cwd and isolation", async (t) => {
 	const { team, tool } = setup();
 	const properties = (tool.parameters as { properties: Record<string, { description?: string }> }).properties;

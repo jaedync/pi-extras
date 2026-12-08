@@ -2471,8 +2471,11 @@ Pi itself keeps its old list after a reload, so subagents resolve the changed
 patterns. When a call names a model that Pi knows but the scope does not
 include, the error says why and how to add it. An empty scope (all models
 selected in `/scoped-models`) gives subagents only main's model. A child's
-thinking level is the call's, else the one Pi's `modelThinkingLevels` sets for
-that model, else your default. These settings come from the project's
+thinking level is the call's. A call that names none, on the caller's own
+model, gets the level the caller runs at now (so `/thinking` in main also sets
+its same-model subagents). Else the level comes from the `enabledModels`
+pattern, then from Pi's `modelThinkingLevels` for that model, then from your
+default. These settings come from the project's
 `.pi/settings.json` only when main trusts the project. Which model suits what is yours to say in a Markdown guide,
 `~/.pi/agent/subagent-models.md`:
 

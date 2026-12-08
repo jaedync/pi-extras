@@ -79,9 +79,20 @@ export function resolveModel(query: string, allowed: readonly ModelChoice[]): Re
 	return { ok: false, error: `"${query}" is not one of the allowed models: ${listed(allowed)}.`, missing: true };
 }
 
-/** Undefined leaves the choice to Pi, which clamps to what the model supports. */
-export function thinkingFor(choice: ModelChoice, perCall: Thinking | undefined, settings: ThinkingSettings): Thinking | undefined {
+/** The session that calls `subagent`: its model and the thinking level it runs at now. */
+export interface CallerThinking {
+	readonly model?: string;
+	readonly thinking?: string;
+}
+
+/**
+ * Undefined leaves the choice to Pi, which clamps to what the model supports. A call that
+ * names no level, on the caller's own model, gets the caller's current level before any
+ * configured default: the user set that level for this model in this session.
+ */
+export function thinkingFor(choice: ModelChoice, perCall: Thinking | undefined, settings: ThinkingSettings, caller?: CallerThinking): Thinking | undefined {
 	if (perCall) return perCall;
+	if (caller?.model === choice.ref && isThinking(caller.thinking)) return caller.thinking;
 	if (choice.patternThinking) return choice.patternThinking;
 	const perModel = settings.modelThinkingLevels?.[choice.ref];
 	if (isThinking(perModel)) return perModel;
