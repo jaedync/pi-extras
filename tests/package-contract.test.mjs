@@ -12,7 +12,7 @@ test('package explicitly exports twenty-four extensions and one theme', () => {
     'extensions/shell-jobs.ts', 'extensions/subagents.ts', 'extensions/tool-loadout.ts', 'extensions/bash-default-timeout.ts', 'extensions/tool-feedback.ts',
     'extensions/kagi-search.ts', 'extensions/gov-search.ts', 'extensions/voice.ts', 'extensions/computer-use.ts',
     'extensions/tool-display.ts', 'extensions/copy-blocks.ts', 'extensions/release-notes.ts', 'extensions/cache-compaction.ts',
-    'extensions/link-context.ts', 'extensions/idle-gc.ts', 'extensions/loop-stall.ts', 'extensions/herdr-tab-name.ts', 'extensions/auto-update.ts',
+    'extensions/link-context.ts', 'extensions/idle-gc.ts', 'extensions/loop-stall.ts', 'extensions/herdr-tab-name.ts', 'extensions/rex-open.ts', 'extensions/auto-update.ts',
   ]);
   // The release notes read the changelog from the installed package.
   assert.ok(pkg.files.includes('CHANGELOG.md'));

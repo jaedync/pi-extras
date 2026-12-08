@@ -40,6 +40,7 @@ can still conflict.
 | Loop Stall | Logs each time Pi stops answering for 500 ms or more, with what held it: main-thread CPU, GC, slow file writes and disk pressure |
 | Defer Tools | Opt-in: requests to a local [Meridian](https://github.com/rynfar/meridian) mark the tools you name `defer_loading`, so their declarations leave the prompt until the model searches for them |
 | Herdr Tab Name | In a [Herdr](https://herdr.dev) tab, keeps the session name and the tab label the same: `/name` renames the tab, and a session with no name takes the tab's label |
+| Rex Open | In a [Rex](https://www.superlogical.com/rex) pane, `/open` opens a link from the session on the device that shows the pane, such as your phone |
 | Kagi Search | Adds `kagi_search` without replacing existing search/fetch tools |
 | Gov Search | `gov_search` tool: free search of the Firecrawl Government & Legal Index (US statutes, regulations, city codes, court opinions, agency guidance), with filters for jurisdiction, court and citation; no key needed |
 | Voice | Hold or tap ctrl+space to dictate into the editor, transcribed on this machine |
@@ -379,6 +380,12 @@ it is lower. The model guide is
   turned off, or its broker is down), the label comes after those 10 s, and
   later renames do not wait until pi-intercom connects. A failed `herdr` call changes nothing
   and goes to `herdr-tab-name.log` in the agent directory.
+- Rex Open has no setting: `/open` exists only in a Rex pane (`TERM_PROGRAM=rex`
+  and `REX_BLOCK` set). `/open` lists the newest 10 links of the session,
+  `/open 2` opens the second, and `/open <link>` opens that link. It runs
+  `rex open <link>` with no shell, so the device that shows the pane opens it,
+  and only for `http` and `https` links of plain URL characters. Nothing opens
+  without the command. Rex needs Remote Control on in that app.
 - `PI_CACHE_RETENTION=long`: use the hour-long cache-warmth window when the
   transcript doesn't say. Anthropic replies report hour-long cache writes and
   Status Plus follows them, so a proxy that always writes them, such as
@@ -405,6 +412,8 @@ it is lower. The model guide is
 - `statusPlus.openLinksOn` in `pi-extras.json`: the SSH host of the Mac in
   front of you (for example `"mac"`). In a remote session, a click on a link
   then opens it in that Mac's browser. See [Status Plus](#status-plus).
+- `statusPlus.openLinksInRex` in `pi-extras.json`: `false` keeps Pi's own
+  click handling in a Rex pane (default `true`). See [Status Plus](#status-plus).
 - `releaseNotes.seen` in `pi-extras.json`: the last pi-extras version whose
   notes were shown.
 - `KAGI_TOKEN_FILE`: path to your own subscription session credential. See below.
@@ -556,6 +565,14 @@ session, Status Plus copies the link and shows `Copied link: <url>`.
 - A local session opens links as Pi does.
 - To turn this off, set `statusPlus.copyLinks` to `false` in `pi-extras.json`,
   then use `/reload`.
+- In a [Rex](https://www.superlogical.com/rex) pane, a click opens the link
+  on the device that shows the pane (your Mac or your phone) with
+  `rex open <link>`. Pi's own opener runs `xdg-open` on the machine that runs
+  Pi, so on a headless host a click did nothing. Only `http` and `https`
+  links of plain URL characters open; any other link, or an open that Rex
+  refuses (the app's Remote Control is off, for example), is copied, and the
+  notice says why. Set `statusPlus.openLinksInRex` to `false` to keep Pi's
+  behavior.
 - To open links in your Mac's browser instead, set `statusPlus.openLinksOn` to
   the SSH host name of the Mac (for example `"mac"`), then start a new session.
   A click then runs `ssh <host> open -u <link>` with no local shell. The machine
@@ -582,6 +599,28 @@ Tab Status shows Pi's state in the terminal tab.
 
 Background Subagents and Shell Jobs count as working by default, even after
 main finishes.
+
+**Rex** ([Program Status](https://www.superlogical.com/rex/docs/build/program-status),
+OSC 7501). Pi itself reports its overall state to Rex: working, blocked for a
+dialog, done or error. Tab Status adds child records beside Pi's record and
+never changes Pi's record:
+
+| Record | State | Message |
+| --- | --- | --- |
+| `turn` | working, while a turn runs and no dialog is open | the current phase, such as `Running bash` or `Editing core.ts` |
+| `ask` | blocked, kind question, after `artifact_ask` or `postbox_ask_human` | `A form waits for your answer`, until you type in Pi or an answer arrives (`artifact-feedback` message) |
+| `subagents/<name>` | working, for each live subagent | its state; the title is its name, never its task |
+| `jobs/<id>` | working, for each live shell job | its state; the title is the job's title, never its command |
+
+The Rex apps show these records for each tab and session, and Rex's own
+notification settings decide what alerts you. Tab Status sends no OSC 9 or
+OSC 777 notifications, so an alert never comes twice. Records start in a
+terminal that names itself `rex` (`TERM_PROGRAM`), in a terminal whose
+`TERM` is Rex's `xterm-rex` (an SSH host set up with `rex terminfo host`),
+and in any terminal that answers Pi's OSC 7501 query while Tab Status runs
+there for progress. Inside tmux, set `programStatus: true`. Records clear
+when Pi quits; Rex also drops working and blocked records when Pi exits.
+`PI_PROGRAM_STATUS=0`, which turns off Pi's own record, turns these off too.
 
 Progress turns on by itself only in terminals known to support it, because
 older terminals can show every progress update as a notification:
@@ -618,13 +657,14 @@ Settings in `pi-extras.json`, applied on `/reload`:
     "enabled": true,
     "sessionStatus": "auto",
     "progress": "auto",
+    "programStatus": "auto",
     "busyWhileBackground": true,
     "detail": "done"
   }
 }
 ```
 
-`sessionStatus` and `progress` take `"auto"`, `true` to skip the version check,
+`sessionStatus`, `progress` and `programStatus` take `"auto"`, `true` to skip the version check,
 or `false` to turn them off. Session Status still needs iTerm2. Force progress
 only in a terminal you know supports it.
 

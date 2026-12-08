@@ -7,6 +7,7 @@ import { initialState, loadSettings, passthrough, progressSequence, shouldRun, s
 import { terminalFamily } from "../lib/tab-status/terminal.ts";
 import { remember, take, forget } from "../lib/tab-status/handoff.ts";
 import { BACKGROUND_EVENT, BACKGROUND_REQUEST_EVENT, RATE_WAIT_EVENT, backgroundWork, rateWait } from "../lib/tab-status/events.ts";
+import { ASK_TEXT, OWN_ROOTS, childRecords, clearSequence, diffRecords, isOwnerAnswer, isOwnerAskTool, programStatusActive, programStatusAllowed, programStatusWanted, type Records } from "../lib/tab-status/program-status.ts";
 
 export interface TabStatusOptions {
 	readonly env?: NodeJS.ProcessEnv;
@@ -35,6 +36,9 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	let ownedStatus = false, ownedProgress = false;
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
 	let idleRepeat: ReturnType<typeof setTimeout> | undefined;
+	// OSC 7501 child records: whether settings allow them, what the terminal holds, and whether this runtime wrote any.
+	let programAllowed = false, programWritten = false;
+	let programShown: Records = new Map();
 
 	const outputs = (candidate: Settings) => {
 		const supported = terminalSupport(env);
@@ -42,6 +46,19 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 			sessionStatus: candidate.enabled && terminalFamily(env) === "iterm2" && (candidate.sessionStatus === "auto" ? supported.sessionStatus : candidate.sessionStatus),
 			progress: candidate.enabled && (candidate.progress === "auto" ? supported.progress : candidate.progress),
 		};
+	};
+	const publishProgram = (detail: string) => {
+		if (!programAllowed || !terminal || !programStatusActive(settings, env, terminal)) return;
+		const next = childRecords(state, detail);
+		// The first write also removes records that a crashed or reloaded runtime left behind.
+		const bytes = [...(programWritten ? [] : OWN_ROOTS.map(clearSequence)), ...diffRecords(programShown, next)];
+		if (bytes.length) terminal.write(bytes.map((sequence) => passthrough(sequence, !!env.TMUX)).join(""));
+		programWritten = true; programShown = next;
+	};
+	const clearProgram = () => {
+		if (!programWritten || !terminal) return;
+		terminal.write(OWN_ROOTS.map((id) => passthrough(clearSequence(id), !!env.TMUX)).join(""));
+		programWritten = false; programShown = new Map();
 	};
 	const stopTimer = () => { if (timer) clearInterval(timer); timer = undefined; };
 	const cancelIdle = () => {
@@ -65,6 +82,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		const c = ctx.ui.theme.colors;
 		const colors = { accent: colorToHex(c.accent), warning: colorToHex(c.warning), dim: colorToHex(c.dim), error: colorToHex(c.error) };
 		const shown = view(state, colors, settings.busyWhileBackground, settings.detail);
+		publishProgram(shown.detail);
 		const status = statusSequence(shown);
 		const bar = progressBytes(shown.progress === 4 && terminalFamily(env) === "wezterm" ? 3 : shown.progress);
 		const signature = status + bar;
@@ -101,7 +119,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 
 	pi.events.on(BACKGROUND_EVENT, (payload) => {
 		const value = backgroundWork(payload);
-		if (value && value.sessionId === ctx?.sessionManager.getSessionId()) apply({ type: "background", source: value.source, count: value.count });
+		if (value && value.sessionId === ctx?.sessionManager.getSessionId()) apply({ type: "background", source: value.source, count: value.count, items: value.items });
 	});
 	pi.events.on(RATE_WAIT_EVENT, (payload) => {
 		const value = rateWait(payload);
@@ -120,19 +138,22 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	pi.on("session_start", (_event, context) => {
 		stopTimer(); cancelIdle(); stopped = true; terminal = undefined; ctx = undefined; last = "";
 		ownedStatus = false; ownedProgress = false;
+		programWritten = false; programShown = new Map();
 		settings = loadSettings(options.settings ?? readSection("tabStatus"));
 		sessionKey = context.sessionManager; sessionId = context.sessionManager.getSessionId();
 		if (!shouldRun(context, options.isTTY?.() ?? !!process.stdout.isTTY)) return;
 		const previous = take(sessionKey, sessionId);
 		({ sessionStatus, progress } = outputs(settings));
-		if (!sessionStatus && !progress && !previous) return;
+		// Outside Rex the widget exists only for the other outputs; a terminal that answers the query then gets records too.
+		programAllowed = programStatusWanted(settings, env) || ((sessionStatus || progress) && programStatusAllowed(settings, env));
+		if (!sessionStatus && !progress && !programAllowed && !previous) return;
 		ownedStatus = previous?.sessionStatus ?? false; ownedProgress = previous?.progress ?? false;
 		attach(context);
 		try { write(CLEAR_STATUS, progressBytes(0), { sessionStatus: !!previous?.sessionStatus && !sessionStatus, progress: !!previous?.progress && !progress }); }
 		catch { disableUpdates(); return; }
 		if (!sessionStatus) ownedStatus = false;
 		if (!progress) ownedProgress = false;
-		if (!sessionStatus && !progress) { detach(); return; }
+		if (!sessionStatus && !progress && !programAllowed) { detach(); return; }
 		state = initialState();
 		const assistant = settings.detail === "reply" ? context.sessionManager.getBranch().filter((e) => e.type === "message" && e.message.role === "assistant").at(-1) : undefined;
 		if (assistant?.type === "message" && assistant.message.role === "assistant") {
@@ -150,12 +171,18 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		const block = "contentIndex" in update ? event.message.content[update.contentIndex] : undefined;
 		apply({ type: "phase", text: update.type.startsWith("toolcall") && block?.type === "toolCall" ? callPhrase(block.name, block.arguments) : update.type.startsWith("text") ? "writing" : "thinking" });
 	});
+	pi.on("input", () => apply({ type: "ownerSeen" }));
 	pi.on("message_end", (event) => {
+		if (isOwnerAnswer(event.message)) apply({ type: "ownerSeen" });
 		if (event.message.role !== "assistant") return;
 		apply({ type: "message", text: settings.detail === "reply" ? event.message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n") : "", error: event.message.stopReason === "error" ? event.message.errorMessage ?? "Turn failed" : undefined });
 	});
 	pi.on("tool_execution_start", (event) => apply({ type: "toolStart", id: event.toolCallId, name: event.toolName }));
-	pi.on("tool_execution_end", (event) => apply({ type: "toolEnd", id: event.toolCallId }));
+	pi.on("tool_execution_end", (event) => {
+		apply({ type: "toolEnd", id: event.toolCallId });
+		// A codemode script's nested calls arrive here too, with their own tool names.
+		if (!event.isError && isOwnerAskTool(event.toolName)) apply({ type: "ownerAsk", text: ASK_TEXT });
+	});
 	pi.on("ui_prompt_start", (event) => apply({ type: "dialogStart", title: event.title }));
 	pi.on("ui_prompt_end", () => apply({ type: "dialogEnd" }));
 	pi.on("session_before_compact", () => apply({ type: "compactStart" }));
@@ -169,6 +196,10 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		if (event.reason !== "reload" && sessionKey) forget(sessionKey, sessionId);
 		if (!ctx || !terminal) return;
 		stopped = true; stopTimer(); cancelIdle();
+		// A reload clears too: the next runtime writes its records again at once, and an ask lives only in memory.
+		// Rex drops working and blocked records when Pi exits, so a failed clear leaves at most a stale record until then.
+		try { clearProgram(); }
+		catch { ctx.ui.notify("Tab Status could not clear its Rex records. They end when Pi exits.", "warning"); }
 		if (event.reason === "reload" && sessionKey) {
 			const handoff = { sessionId, sessionStatus: ownedStatus, progress: ownedProgress && !pi.getSettings().terminal?.showTerminalProgress };
 			if (handoff.sessionStatus || handoff.progress) remember(sessionKey, handoff);

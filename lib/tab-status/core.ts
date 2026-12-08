@@ -1,8 +1,11 @@
 export { terminalSupport } from "./terminal.ts";
+import type { BackgroundItem } from "./events.ts";
 export interface Settings {
 	enabled: boolean;
 	sessionStatus: "auto" | boolean;
 	progress: "auto" | boolean;
+	/** OSC 7501 child records (program-status.ts): "auto" means Rex or a terminal that answers the query. */
+	programStatus: "auto" | boolean;
 	busyWhileBackground: boolean;
 	detail: "done" | "reply";
 }
@@ -12,6 +15,7 @@ export function loadSettings(raw: Record<string, unknown>): Settings {
 		enabled: typeof raw.enabled === "boolean" ? raw.enabled : true,
 		sessionStatus: typeof raw.sessionStatus === "boolean" ? raw.sessionStatus : "auto",
 		progress: typeof raw.progress === "boolean" ? raw.progress : "auto",
+		programStatus: typeof raw.programStatus === "boolean" ? raw.programStatus : "auto",
 		busyWhileBackground: typeof raw.busyWhileBackground === "boolean" ? raw.busyWhileBackground : true,
 		detail: raw.detail === "reply" ? "reply" : "done",
 	};
@@ -55,6 +59,10 @@ export interface State {
 	phase: string;
 	tools: Readonly<Record<string, string>>;
 	background: Readonly<Record<string, number>>;
+	/** The live background work of each source, for terminals that show one record per item. */
+	items: Readonly<Record<string, readonly BackgroundItem[]>>;
+	/** A form or question that waits for the owner; it outlives turns until the owner answers. */
+	ask?: string;
 	rateWait: boolean;
 }
 export type Action =
@@ -65,10 +73,12 @@ export type Action =
 	| { type: "toolStart"; id: string; name: string }
 	| { type: "toolEnd"; id: string }
 	| { type: "dialogStart"; title?: string }
-	| { type: "background"; source: string; count: number }
-	| { type: "rateWait"; active: boolean };
+	| { type: "background"; source: string; count: number; items?: readonly BackgroundItem[] }
+	| { type: "rateWait"; active: boolean }
+	| { type: "ownerAsk"; text: string }
+	| { type: "ownerSeen" };
 
-export const initialState = (): State => ({ running: false, compacting: false, lastText: "", phase: "thinking", tools: {}, background: {}, rateWait: false });
+export const initialState = (): State => ({ running: false, compacting: false, lastText: "", phase: "thinking", tools: {}, background: {}, items: {}, rateWait: false });
 
 export function transition(state: State, action: Action): State {
 	switch (action.type) {
@@ -82,8 +92,10 @@ export function transition(state: State, action: Action): State {
 		case "toolEnd": return { ...state, tools: Object.fromEntries(Object.entries(state.tools).filter(([id]) => id !== action.id)), phase: "thinking" };
 		case "dialogStart": return { ...state, dialog: action.title || "needs input" };
 		case "dialogEnd": return { ...state, dialog: undefined };
-		case "background": return { ...state, background: { ...state.background, [action.source]: action.count } };
+		case "background": return { ...state, background: { ...state.background, [action.source]: action.count }, items: { ...state.items, [action.source]: action.items ?? [] } };
 		case "rateWait": return { ...state, rateWait: action.active, phase: action.active ? "retrying" : "thinking" };
+		case "ownerAsk": return { ...state, ask: action.text };
+		case "ownerSeen": return { ...state, ask: undefined };
 	}
 }
 

@@ -76,7 +76,10 @@ export default function subagents(pi: ExtensionAPI) {
 	// Resumed children keep `restored` provenance; only their current live state means work.
 	const publishBackground = () => {
 		const current = host();
-		if (current && backgroundCtx) announceBackground(pi, backgroundCtx, "subagents", current.team.list().filter((r) => LIVE_STATES.has(r.state)).length);
+		if (!current || !backgroundCtx) return;
+		const live = current.team.list().filter((r) => LIVE_STATES.has(r.state));
+		// Name and state only: a task can hold text the owner did not mean for a terminal.
+		announceBackground(pi, backgroundCtx, "subagents", live.length, live.map((r) => ({ key: r.name, label: r.name, state: r.state })));
 	};
 	pi.events?.on(BACKGROUND_REQUEST_EVENT, publishBackground);
 	const motion = watchMotion(pi.events);

@@ -100,6 +100,43 @@ test("real SDK: prompt, real bash tool, settlement, failure and next prompt emit
 	assert.match(f.writes.at(-1)!, /\x1b\]9;4;0\x07/);
 });
 
+test("real SDK in Rex: child records follow the turn, an owner ask waits for an answer, and quit clears them", async (t) => {
+	const f = await fixture({ env: { TERM_PROGRAM: "rex", TERM_PROGRAM_VERSION: "1.0.1" } }); t.after(() => f.close());
+	const reports = () => f.writes.join("").match(/\x1b\]7501;[^\x1b]*\x1b\\/g) ?? [];
+	const decoded = () => reports().map((r) => r.replace(/(msg|title)=([A-Za-z0-9+/=]+)/g, (_m, key, value) => `${key}=${Buffer.from(value, "base64").toString()}`));
+	const clears = ["turn", "ask", "subagents", "jobs"].map((id) => `\x1b]7501;state=clear:id=${id}\x1b\\`);
+	assert.deepEqual(reports(), clears, "the start clears records a previous runtime left, and writes nothing else");
+	await f.prompt("Run one bash command.");
+	const seen = decoded();
+	assert.ok(seen.some((r) => r.includes("state=working:id=turn:msg=Running bash")), seen.join("\n"));
+	assert.ok(seen.every((r) => r.includes(":id=")), "Pi owns the root record; Tab Status never writes it");
+	assert.match(seen.at(-1)!, /state=clear:id=turn/);
+	assert.doesNotMatch(f.writes.join(""), /\]21337;|\]9;4;/, "no iTerm2 or progress bytes in Rex");
+	const before = reports().length;
+	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "ask-1", toolName: "artifact_ask", result: {}, isError: false, parentToolCallId: "codemode-1" });
+	assert.match(decoded().slice(before).join(""), /state=blocked:id=ask:kind=question:msg=A form waits for your answer/);
+	// A shell job's result starts a turn with a custom message, not with input.
+	await f.session.extensionRunner.emit({ type: "agent_start" });
+	await f.session.extensionRunner.emit({ type: "agent_settled" });
+	assert.doesNotMatch(decoded().slice(before).join(""), /state=clear:id=ask/, "a turn without the owner keeps the ask");
+	await f.session.extensionRunner.emit({ type: "message_end", message: { role: "custom", customType: "artifact-feedback", content: "answer", display: true, timestamp: Date.now() } });
+	assert.match(decoded().at(-1)!, /state=clear:id=ask/);
+	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "ask-2", toolName: "postbox_ask_human", result: {}, isError: false });
+	await f.prompt("The owner typed an answer.");
+	assert.ok(decoded().slice(-12).some((r) => r.includes("state=clear:id=ask")), "typed input clears the ask");
+	f.bus.emit(BACKGROUND_EVENT, { sessionId: f.session.sessionManager.getSessionId(), source: "shell-jobs", count: 1, items: [{ key: "job-7", label: "tests", state: "running" }] });
+	assert.match(decoded().at(-1)!, /state=working:id=jobs\/job-7:title=tests:msg=Running/);
+	await f.close();
+	assert.deepEqual(decoded().slice(-4), clears);
+	assert.deepEqual(f.errors, []);
+});
+
+test("real SDK in Rex with programStatus off writes no records", async (t) => {
+	const f = await fixture({ env: { TERM_PROGRAM: "rex" }, settings: { programStatus: false } }); t.after(() => f.close());
+	await f.prompt("Run one bash command.");
+	assert.doesNotMatch(f.writes.join(""), /\]7501;/);
+});
+
 test("real SDK Cache Compaction observes working before its in-hook model request", async (t) => {
 	const f = await fixture({ cacheCompaction: true }); t.after(() => f.close());
 	await f.prompt("Warm the cache."); await f.prompt("Recent work.");

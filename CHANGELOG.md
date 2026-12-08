@@ -4,6 +4,19 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- Tab Status: in [Rex](https://www.superlogical.com/rex), child records of the
+  Program Status Protocol (OSC 7501) beside the record Pi writes itself:
+  `turn` with the current phase, `ask` (blocked, question) while a form from
+  `artifact_ask` or `postbox_ask_human` waits for your answer, and one record
+  for each live subagent and shell job. Titles are names and job titles, never
+  tasks or commands. `tabStatus.programStatus` (`"auto"`, `true`, `false`)
+  controls them. No OSC 9 or 777 notifications: Rex's apps alert from the
+  records.
+- Rex Open: `/open` in a Rex pane opens a link from the session on the
+  device that shows the pane, with `rex open`.
+
 ### Changed
 
 - Subagents: a `subagent` call that names no thinking level, on the
@@ -11,6 +24,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   `enabledModels` pattern, `modelThinkingLevels` and the default. Before, a
   main session switched to `xhigh` still started same-model children at the
   configured level. Panels and a child's own subagents follow the same rule.
+- Status Plus: in a Rex pane a click on a link opens it on the device that
+  shows the pane (`rex open`). Before, Pi ran `xdg-open` on the host, which a
+  headless host does not have, and the click did nothing.
+  `statusPlus.openLinksInRex: false` keeps Pi's behavior.
 
 ## 0.48.1 - 2026-11-30
 

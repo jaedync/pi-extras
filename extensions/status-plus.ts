@@ -22,6 +22,7 @@ import { errorText, operationalError, operationalLine } from "../lib/operational
 import { truncateToWidth, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { CHAIN_EVENT } from "../lib/chain/run.ts";
 import { footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterModel, type FooterRow, type Span, type StatusRow } from "../lib/status-plus-footer.ts";
+import { inRexPane, readOpenLinksInRex, rexLinkOpener, runRex } from "../lib/rex-open.ts";
 import { isRemoteSession, keepLinkCopy, linkCopier, linkOpener, readCopyLinks, readOpenLinksOn, runSsh, type LinkCopier } from "../lib/status-plus-links.ts";
 import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../lib/tool-count.ts";
 import { agedReading, disagreementText, mergeReadings, disagreements, markUnsampled, mergePolled, windowName } from "../lib/limit-merge.ts";
@@ -808,7 +809,9 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			report: (error: unknown) => operationalError(LOG_FILE, "status-plus", `link notice failed: ${errorText(error)}`),
 		};
 		const openOn = isRemoteSession(process.env) ? readOpenLinksOn() : undefined;
-		linkCopy = openOn ? linkOpener({ ...linkDeps, run: (args) => runSsh(args) }, openOn)
+		// In a Rex pane the device that shows the pane opens the link; Pi's xdg-open would run on this host.
+		linkCopy = inRexPane(process.env) && readOpenLinksInRex() ? rexLinkOpener({ ...linkDeps, run: (args) => runRex(args) })
+			: openOn ? linkOpener({ ...linkDeps, run: (args) => runSsh(args) }, openOn)
 			: isRemoteSession(process.env) && readCopyLinks() ? linkCopier(linkDeps) : undefined;
 		providerLimits.setRefresher(async (provider, force) => {
 			if (latestCtx) await refreshProviderLimits(provider, latestCtx, force);

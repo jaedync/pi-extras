@@ -15,9 +15,11 @@ test("real Shell Jobs emits live counts, answers snapshot requests and clears on
 	const ctx = { ...app.ctx, sessionManager: { ...app.ctx.sessionManager, getSessionId: () => "parent" } };
 	shellJobs(pi as never);
 	await fire(app.handlers, "session_start", ctx);
-	assert.deepEqual(snapshots.at(-1), { sessionId: "parent", source: "shell-jobs", count: 0 });
-	await app.tools.get("shell_job_start").execute("job", { command: "sleep 0.1; printf done" }, undefined, undefined, ctx);
+	assert.deepEqual(snapshots.at(-1), { sessionId: "parent", source: "shell-jobs", count: 0, items: [] });
+	await app.tools.get("shell_job_start").execute("job", { command: "sleep 0.1; printf done", title: "short wait" }, undefined, undefined, ctx);
 	assert.equal(snapshots.at(-1).count, 1);
+	assert.deepEqual(snapshots.at(-1).items.map((i: any) => [i.label, i.state]), [["short wait", "running"]]);
+	assert.doesNotMatch(JSON.stringify(snapshots), /printf done/, "the command never goes to the terminal");
 	events.emit(BACKGROUND_REQUEST_EVENT, { sessionId: "parent" });
 	assert.equal(snapshots.at(-1).count, 1);
 	await sleep(500);
@@ -62,6 +64,11 @@ test("Rate-limit Recovery UI broadcasts wait boundaries once, including cleanup 
 test("event payload validation rejects untrusted counts and flags", () => {
 	for (const value of [null, "x", {}, { sessionId: "x", source: "other", count: 1 }, { sessionId: "x", source: "subagents", count: Infinity }, { sessionId: "x", source: "subagents", count: 1.5 }]) assert.equal(backgroundWork(value), undefined);
 	assert.deepEqual(backgroundWork({ sessionId: "x", source: "subagents", count: 0 }), { sessionId: "x", source: "subagents", count: 0 });
+	const item = { key: "a", label: "a", state: "running" };
+	assert.deepEqual(backgroundWork({ sessionId: "x", source: "subagents", count: 1, items: [item] }), { sessionId: "x", source: "subagents", count: 1, items: [item] });
+	for (const items of ["x", [null], [{ key: 1, label: "a", state: "b" }], [{ ...item, label: "x".repeat(201) }], Array(65).fill(item)]) {
+		assert.deepEqual(backgroundWork({ sessionId: "x", source: "subagents", count: 1, items }), { sessionId: "x", source: "subagents", count: 1 }, "a bad list keeps the count");
+	}
 	for (const value of [null, "x", {}, { sessionId: "x", active: "true" }]) assert.equal(rateWait(value), undefined);
 	assert.deepEqual(rateWait({ sessionId: "x", active: false }), { sessionId: "x", active: false });
 });

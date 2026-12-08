@@ -89,7 +89,7 @@ test("known terminals, forced progress, setting validation, and interactive guar
 	for (const env of [{ TERM_PROGRAM: "iTerm.app", TERM_PROGRAM_VERSION: "3.7.0" }, { LC_TERMINAL: "iTerm2", LC_TERMINAL_VERSION: "3.7.0" }]) assert.deepEqual(terminalSupport(env), { sessionStatus: true, progress: true });
 	for (const env of [{ TERM_PROGRAM: "WezTerm", TERM_PROGRAM_VERSION: "20250209-182623-44866cc1" }, { TERM_PROGRAM: "ghostty", TERM_PROGRAM_VERSION: "1.2.0" }, { WT_SESSION: "id", LC_TERMINAL_VERSION: "1.6.0" }]) assert.deepEqual(terminalSupport(env), { sessionStatus: false, progress: true });
 	assert.deepEqual(terminalSupport({ TERM: "xterm-256color" }), { sessionStatus: false, progress: false });
-	assert.deepEqual(loadSettings({}), { enabled: true, sessionStatus: "auto", progress: "auto", busyWhileBackground: true, detail: "done" });
+	assert.deepEqual(loadSettings({}), { enabled: true, sessionStatus: "auto", progress: "auto", programStatus: "auto", busyWhileBackground: true, detail: "done" });
 	assert.equal(loadSettings({ progress: "yes", enabled: 0 }).progress, "auto");
 	assert.equal(loadSettings({ progress: false }).progress, false);
 	assert.equal(shouldRun({ hasUI: true, mode: "tui" }, true), true);

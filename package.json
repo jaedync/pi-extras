@@ -55,6 +55,7 @@
       "extensions/idle-gc.ts",
       "extensions/loop-stall.ts",
       "extensions/herdr-tab-name.ts",
+    "extensions/rex-open.ts",
       "extensions/auto-update.ts"
     ],
     "themes": [

@@ -58,18 +58,24 @@ export function readOpenLinksOn(file?: string): string | undefined {
  */
 export function macOpenArgs(host: string, url: string): string[] | undefined {
 	if (!HOST.test(host)) return undefined;
+	const href = plainHttpUrl(url);
+	if (href === undefined) return undefined;
+	const quoted = `'${href.replaceAll("'", "'\\''")}'`;
+	// -n -T: no stdin, no terminal; no forwardings from the user's ssh config on each click.
+	// `open -u` takes the link as the value of -u, so it is never read as an option or a file.
+	return ["-n", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ClearAllForwardings=yes", "--", host, "open", "-u", quoted];
+}
+
+/** The parsed form of a plain http(s) link, or undefined for anything else. */
+export function plainHttpUrl(url: string): string | undefined {
 	// The link as shown must be plain URL text already: the parser drops tabs and newlines
 	// and reads `\` as `/`, so a link with them would open somewhere other than it reads.
 	if (url.length > MAX_URL || !URL_CHARS.test(url) || !URL.canParse(url)) return undefined;
 	const parsed = new URL(url);
 	if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
 	// The parsed form is ASCII (a host in punycode, the rest percent-encoded); anything else
-	// in it is refused, so no space, control character or newline reaches ssh or the shell.
-	if (!URL_CHARS.test(parsed.href)) return undefined;
-	const quoted = `'${parsed.href.replaceAll("'", "'\\''")}'`;
-	// -n -T: no stdin, no terminal; no forwardings from the user's ssh config on each click.
-	// `open -u` takes the link as the value of -u, so it is never read as an option or a file.
-	return ["-n", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ClearAllForwardings=yes", "--", host, "open", "-u", quoted];
+	// in it is refused, so no space, control character or newline reaches ssh, rex or a shell.
+	return URL_CHARS.test(parsed.href) ? parsed.href : undefined;
 }
 
 /** ssh with no local shell; at most 10 s, and its last error line as the reason. */
@@ -93,6 +99,14 @@ export interface LinkOpenDeps extends LinkCopyDeps {
  * or an open that fails, is copied as before, and the notice says why.
  */
 export function linkOpener(deps: LinkOpenDeps, host: string): LinkCopier {
+	return linkOpenerVia(deps, host, (url) => macOpenArgs(host, url));
+}
+
+/**
+ * A click opens the link with `deps.run(argsOf(url))`; `place` names where in the
+ * notices. A link that `argsOf` refuses, or an open that fails, is copied.
+ */
+export function linkOpenerVia(deps: LinkOpenDeps, place: string, argsOf: (url: string) => string[] | undefined): LinkCopier {
 	const copier = linkCopier(deps);
 	const notify = (message: string, type: "info" | "warning" = "info") => {
 		try {
@@ -105,18 +119,18 @@ export function linkOpener(deps: LinkOpenDeps, host: string): LinkCopier {
 		const reason = error instanceof Error ? error.message : String(error);
 		return Promise.resolve()
 			.then(() => deps.copy(url))
-			.then(() => notify(`Could not open it on ${host} (${reason}). ${copiedNotice(url)}`),
+			.then(() => notify(`Could not open it on ${place} (${reason}). ${copiedNotice(url)}`),
 				(copyError: unknown) => notify(copyFailedNotice(url, copyError), "warning"));
 	};
 	return {
 		openUrl: (url) => {
-			const args = macOpenArgs(host, url);
+			const args = argsOf(url);
 			if (!args) return copier.openUrl(url);
 			// The notice names what opened: the parsed link, which is plain ASCII.
 			const opened = new URL(url).href;
 			return Promise.resolve()
 				.then(() => deps.run(args))
-				.then(() => notify(`Opened on ${host}: ${opened}`), (error: unknown) => copyAfter(url, error));
+				.then(() => notify(`Opened on ${place}: ${opened}`), (error: unknown) => copyAfter(url, error));
 		},
 	};
 }

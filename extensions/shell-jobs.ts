@@ -653,7 +653,12 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			return PI_DEFAULT_SHELL;
 		}
 	};
-	const publishBackground = () => { if (active && backgroundCtx) announceBackground(pi, backgroundCtx, "shell-jobs", [...runtime.jobs.values()].filter((job) => job.state !== "done").length); };
+	const publishBackground = () => {
+		if (!active || !backgroundCtx) return;
+		const live = [...runtime.jobs.values()].filter((job) => job.state !== "done");
+		// The model's title, never the command: a command can hold a credential.
+		announceBackground(pi, backgroundCtx, "shell-jobs", live.length, live.map((job) => ({ key: job.id, label: job.title ?? "shell job", state: job.state })));
+	};
 	pi.events?.on(BACKGROUND_REQUEST_EVENT, publishBackground);
 	// The TUI's UI handle, kept so a click on a transcript row can open the
 	// inspector; null outside the TUI, where no mouse events arrive anyway.

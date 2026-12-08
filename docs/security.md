@@ -81,6 +81,23 @@ details in its tabs, Session Status tool, Cockpit and status-change alerts.
 This adds no network request or transcript log. Disable it with
 `tabStatus.enabled: false` if that terminal-facing metadata is unsuitable.
 
+In Rex, Tab Status also writes OSC 7501 records: the phase of the turn, a line
+that a form waits for your answer, and the names and states of live subagents
+and the titles and states of live shell jobs. It never sends a subagent's
+task, a job's command, a prompt or a reply. Text goes through the same
+character stripping and through the credential redaction of the logs
+(`lib/secret-redact.ts`). The Rex server keeps the records and shows them in
+every Rex app that can see the session, on other devices too. Turn them off
+with `tabStatus.programStatus: false`.
+
+## Rex Open
+
+In a Rex pane, `/open` and a click on a link run `rex open <link>` with an
+argument array and no shell, in `/`. Only an `http` or `https` link of plain
+URL characters goes, in its parsed ASCII form, so a file path, an option or a
+`javascript:` link never reaches rex. The link opens on the device that shows
+the pane. Nothing opens without the command or a click.
+
 ## Usage Guard
 
 Usage Guard reads the snapshots Status Plus polls. Two `usage` tool options
