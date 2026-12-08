@@ -11,7 +11,7 @@ import { treeKillOn, treeShellOperations } from "./process-tree.ts";
 /** What these operations take from Pi's SDK: the one Pi runs with, so the shell is found as Pi finds it. */
 export interface BashSdk {
 	createLocalBashOperations(options?: { shellPath?: string }): BashOperations;
-	getShellConfig(customShellPath?: string): { shell: string; args: string[]; commandTransport?: "argv" | "stdin" };
+	getShellConfig(customShellPath?: string): { shell: string; args: string[]; commandTransport?: "argv" | "stdin" | "env" };
 }
 
 const treeKills = () => treeKillOn();

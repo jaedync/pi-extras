@@ -68,7 +68,7 @@ import {
 	takeReload,
 } from "../lib/shell-jobs-process.ts";
 import { acknowledgeCompletion, attachDelivery, COMPLETION_CUSTOM_TYPE, noteRunStart, reconcileDeliveries, settleDeliveries } from "../lib/shell-jobs-delivery.ts";
-import { jobEnv, type Launch, launchArgs, type SessionFacts, withExitFile } from "../lib/shell-jobs-launch.ts";
+import { commandEnv, jobEnv, type Launch, launchArgs, type SessionFacts, withExitFile } from "../lib/shell-jobs-launch.ts";
 import { forgetScopeProbe, newScope, scopeStarted, treeKillOn } from "../lib/process-tree.ts";
 import { buildHandover, claimForSession, type Ending, firstLook, jobsFromHandover, mayStop, startIdentity, stopAdoptPoll, sweepHandovers, watchAdopted } from "../lib/shell-jobs-adopt.ts";
 import { type Handover, writeHandover } from "../lib/shell-jobs-handover.ts";
@@ -141,7 +141,7 @@ function launchFor(ctx: ExtensionContext, shell: ShellSettings, command: string)
 	return {
 		shell: config.shell,
 		args: launchArgs(config, command, shell.prefix),
-		env: jobEnv(process.env, join(getAgentDir(), "bin"), sessionFacts(ctx)),
+		env: { ...jobEnv(process.env, join(getAgentDir(), "bin"), sessionFacts(ctx)), ...commandEnv(config, command, shell.prefix) },
 	};
 }
 

@@ -27,7 +27,7 @@ import type { ShellOperations } from "./chain/exec.ts";
 export interface ShellConfig {
 	readonly shell: string;
 	readonly args: readonly string[];
-	readonly commandTransport?: "argv" | "stdin";
+	readonly commandTransport?: "argv" | "stdin" | "env";
 }
 
 export type TreeMode = "auto" | "scope" | "group";
@@ -514,7 +514,7 @@ export function treeShellOperations(resolveShell: () => ShellConfig, options: Tr
 }
 
 function shellArgv(shell: ShellConfig, command: string): string[] {
-	return [shell.shell, ...shell.args, ...(shell.commandTransport === "stdin" ? [] : [command])];
+	return [shell.shell, ...shell.args, ...(shell.commandTransport === "stdin" || shell.commandTransport === "env" ? [] : [command])];
 }
 
 /** One run of a call: in a scope, or in the shell's own group with a scan. */
@@ -526,7 +526,8 @@ async function runCall(call: Call, scope: Scope | undefined): Promise<{ exitCode
 	const child = spawn(file, args, {
 		cwd: call.cwd,
 		detached: true,
-		env: call.env ?? process.env,
+		// Pi's name for the variable (SHELL_COMMAND_ENV in shell-jobs-launch.ts).
+		env: shell.commandTransport === "env" ? { ...(call.env ?? process.env), PI_BASH_COMMAND: call.command } : call.env ?? process.env,
 		stdio: scope ? [fromStdin ? "pipe" : "ignore", "pipe", "pipe", "pipe"] : [fromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 	});
 	if (fromStdin) {

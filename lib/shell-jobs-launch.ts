@@ -22,8 +22,12 @@ export interface SessionFacts {
 export interface ShellConfig {
 	readonly shell: string;
 	readonly args: readonly string[];
-	readonly commandTransport?: "argv" | "stdin";
+	/** "env": Pi's Windows bash reads the command from SHELL_COMMAND_ENV (Pi 1.8). */
+	readonly commandTransport?: "argv" | "stdin" | "env";
 }
+
+/** The variable that carries the command when the transport is "env", as Pi names it. */
+export const SHELL_COMMAND_ENV = "PI_BASH_COMMAND";
 
 export interface Launch {
 	readonly shell: string;
@@ -35,7 +39,13 @@ export interface Launch {
 export function launchArgs(config: ShellConfig, command: string, prefix: string | undefined): string[] {
 	// Jobs have no stdin, so a shell that reads its script from stdin cannot run one.
 	if (config.commandTransport === "stdin") throw new Error(`${config.shell} reads commands from stdin, which background jobs do not have`);
-	return [...config.args, prefix ? `${prefix}\n${command}` : command];
+	const script = prefix ? `${prefix}\n${command}` : command;
+	return config.commandTransport === "env" ? [...config.args] : [...config.args, script];
+}
+
+/** The variables a launch adds for its command: the command itself when the shell reads it from the environment. */
+export function commandEnv(config: ShellConfig, command: string, prefix: string | undefined): NodeJS.ProcessEnv {
+	return config.commandTransport === "env" ? { [SHELL_COMMAND_ENV]: prefix ? `${prefix}\n${command}` : command } : {};
 }
 
 /** PATH with Pi's bin directory first, and the session variables of this session only. */
