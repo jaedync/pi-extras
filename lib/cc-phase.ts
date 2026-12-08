@@ -1,4 +1,4 @@
-import { mixColors, truncateToWidth, type Color } from "@earendil-works/pi-tui";
+import { mixColors, truncateToWidth, visibleWidth, type Color } from "@earendil-works/pi-tui";
 import { formatElapsed } from "./phase-status.ts";
 import { callPhrase, toolLabel } from "./tool-phrase.ts";
 import { minutesAndUp } from "./duration.ts";
@@ -161,5 +161,10 @@ export function renderEndLine(model: EndLine,width:number,theme:LineTheme): stri
  const head=model.stopped ? `Stopped after ${runTime(model.elapsedMs)}` : `${model.past ?? "Worked"} for ${runTime(model.elapsedMs)}`;
  // The average goes last, so a narrow row drops it before the time it was done.
  const parts=[head,...(model.stopped?[]:[`done ${model.doneAt}`]),...(model.tps?[`avg TPS ${model.tps.toFixed(1)}`]:[])];
- return truncateToWidth(theme.fg("accent",END_GLYPH)+" "+theme.fg("dim",parts.join(SEP)),Math.max(0,width),"");
+ const room=Math.max(0,width-visibleWidth(END_GLYPH)-1);
+ // Whole parts only: a number cut short ("avg TPS 816.") reads as a wrong number.
+ let shown=parts.length;
+ while(shown>1 && visibleWidth(parts.slice(0,shown).join(SEP))>room) shown--;
+ const text=truncateToWidth(parts.slice(0,shown).join(SEP),room,"…");
+ return truncateToWidth(theme.fg("accent",END_GLYPH)+" "+theme.fg("dim",text),Math.max(0,width),"");
 }

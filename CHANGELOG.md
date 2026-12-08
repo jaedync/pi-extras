@@ -12,6 +12,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   prompt mark (OSC 133), and the group's rule came before it, so the terminal
   moved the rest of the row to a new line, where the next row drew over it.
   The rule now comes after the mark.
+- Phase Spinner: a narrow end row ("Worked for 6s, done 8:09 PM, avg TPS
+  816.6") was cut inside a part, so a phone showed "avg TPS 816." as if it
+  were the number. The row now drops whole parts, and cuts only its first
+  part, with "…".
 
 ## 0.49.0 - 2026-12-07
 

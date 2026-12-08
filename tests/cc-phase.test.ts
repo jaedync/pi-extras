@@ -94,6 +94,17 @@ test("new spinner and end rows fit every width, including Unicode verbs", () => 
  }
  assert.equal(stripTerminalSequences(renderEndLine({past:"Proofed",elapsedMs:18000,doneAt:"7:43 PM"},80,theme)), `${END_GLYPH} Proofed for 18s, done 7:43 PM`);
 });
+test("a narrow end row drops whole parts, and cuts only the first part, with an ellipsis", () => {
+ const model={past:"Worked",elapsedMs:6000,doneAt:"8:09 PM",tps:816.6};
+ const parts=["Worked for 6s","done 8:09 PM","avg TPS 816.6"];
+ const whole=new Set([1,2,3].map((n)=>`${END_GLYPH} ${parts.slice(0,n).join(", ")}`));
+ for (let width=4;width<=60;width++) {
+  const line=stripTerminalSequences(renderEndLine(model,width,theme));
+  assert.ok(visibleWidth(line)<=width, `${width}: ${line}`);
+  assert.ok(whole.has(line) || line.endsWith("…"), `${width}: "${line}" ends inside a part with no mark`);
+ }
+ assert.equal(stripTerminalSequences(renderEndLine(model,43,theme)), `${END_GLYPH} Worked for 6s, done 8:09 PM`, "the phone width drops the average whole");
+});
 test("the end line says only how long the run took and when it finished", () => {
  const saved={past:"Proofed",elapsedMs:18000,doneAt:"7:43 PM",tools:5,tokens:1620,sent:2_000_000,cost:0.3};
  assert.deepEqual(parseEndLine(saved),{past:"Proofed",elapsedMs:18000,doneAt:"7:43 PM"}, "totals that 0.22 saved are dropped");
