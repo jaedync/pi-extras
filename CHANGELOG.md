@@ -2,6 +2,17 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- Tool Display, folded mode: in an open group, the first line of a reply
+  without calls (a live thinking tail, a Thought line, its text) went missing
+  in terminals built on Ghostty, such as Rex. Pi starts such a reply with a
+  prompt mark (OSC 133), and the group's rule came before it, so the terminal
+  moved the rest of the row to a new line, where the next row drew over it.
+  The rule now comes after the mark.
+
 ## 0.49.0 - 2026-12-07
 
 ### Added

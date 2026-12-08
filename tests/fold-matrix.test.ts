@@ -33,6 +33,11 @@ const LIVE_TEXT = Array.from({ length: 9 }, (_, index) => `LIVE idea ${index + 1
 
 const plain = (line: string) => stripTerminalSequences(line).replace(/\u00a0/g, " ").trimEnd();
 const blank = (line: string) => plain(line).replace(/^\s*│/, "").trim() === "";
+/** Whether an OSC 133 mark comes after something the terminal draws. */
+const markAfterText = (line: string) => {
+	const at = line.indexOf("\x1b]133;");
+	return at > 0 && visibleWidth(line.slice(0, at)) > 0;
+};
 
 /** What the harness shares with the thinking patch and the fold view; set before each case. */
 const state = {
@@ -409,6 +414,9 @@ function checkOne(c: Case, d: Drawing, fail: (invariant: string, detail: string)
 		y += entry.height;
 	}
 	if (d.lines.some((line) => visibleWidth(line) > WIDTH)) fail("I7", "a line is wider than the screen");
+	// I9: Pi's prompt marks (OSC 133) open a line. Ghostty-based terminals (Rex) start a fresh line at a mark
+	// with text before it, so the rest of that line draws on the next row and is drawn over.
+	d.lines.forEach((line, index) => { if (markAfterText(line)) fail("I9", `a prompt mark after text at ${index}: "${plain(line)}"`); });
 	if (open(c) && text.some((line) => line.includes("╰─ close")) && !text.some((line) => /\S/.test(line.replace(/[│╰─]|close/g, "")))) fail("I2", "only a rule");
 }
 

@@ -247,6 +247,23 @@ function withoutLead(lines: readonly string[]): { lines: string[]; dropped: numb
 	return { lines: [head + lines[1]!, ...lines.slice(2)], dropped: 1 };
 }
 
+/** Zero-width codes before a row's first drawn cell: color codes and Pi's prompt marks (OSC 133). */
+const LEADING_CODES = /^(?:\x1b\[[0-9;:]*m|\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\))+/;
+const PROMPT_MARK = /\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/**
+ * `prefix` in front of `line`, with the prompt marks Pi puts at the start of
+ * a reply's first and last lines kept in column 0. A terminal built on
+ * Ghostty (Rex) starts a fresh line at a mark with text before it, so the
+ * rest of the row would draw on the next row and be drawn over.
+ */
+export function prefixRow(prefix: string, line: string): string {
+	const lead = LEADING_CODES.exec(line)?.[0];
+	if (!lead || !lead.includes("\x1b]133;")) return prefix + line;
+	const marks = lead.match(PROMPT_MARK)?.join("") ?? "";
+	return marks + prefix + lead.replace(PROMPT_MARK, "") + line.slice(lead.length);
+}
+
 /** A group's rows keep the width they have when it opens, so opening it draws nothing again. */
 function ruleWidths(plan: FoldPlan, groups: readonly { row: FoldRow }[], width: number): Map<number, number> {
 	const widths = new Map<number, number>();
@@ -439,7 +456,8 @@ export class FoldView {
 		const dx = row.ruleWidth();
 		const ruled = (line: string) => {
 			if (isImage(line)) return line;
-			return width > dx ? rule + line : truncateToWidth(rule + line, width, "");
+			const drawn = prefixRow(rule, line);
+			return width > dx ? drawn : truncateToWidth(drawn, width, "");
 		};
 		let first = true;
 		for (const index of members) {

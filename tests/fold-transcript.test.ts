@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Container, Spacer, stripTerminalSequences, Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { glyphAt, MODE_SPINNERS, type SpinnerMode } from "../lib/band/glyph.ts";
-import { commandsIn, cut, factsOfCall, findTranscript, FoldRow, FoldView, installFold, speaks, tokensOf, type Box, type FoldHost, type ReplyMessage } from "../lib/fold/transcript.ts";
+import { commandsIn, cut, factsOfCall, findTranscript, FoldRow, FoldView, installFold, prefixRow, speaks, tokensOf, type Box, type FoldHost, type ReplyMessage } from "../lib/fold/transcript.ts";
 
 /** A stand-in row: fixed lines, counting renders. */
 class Row implements Component {
@@ -557,4 +557,15 @@ test("an open group with nothing to draw says so, so its rule is never empty", (
 	const open = text(view.render(chat, 80));
 	assert.deepEqual(open, ["", " prompt", "", "∴ Thought", "│ no thinking text", "╰─ close"]);
 	assert.equal(chat.childLines!.parts.reduce((sum, part) => sum + part.length, 0), open.length);
+});
+
+
+test("a rule goes after Pi's prompt marks, so the marks stay in column 0", () => {
+	const A = "\x1b]133;A\x07";
+	const BC = "\x1b]133;B\x07\x1b]133;C\x07";
+	assert.equal(prefixRow("│ ", `${A}  thinking`), `${A}│   thinking`);
+	assert.equal(prefixRow("│ ", `${BC}\x1b[3mlast line\x1b[23m`), `${BC}│ \x1b[3mlast line\x1b[23m`, "color codes stay with the text");
+	assert.equal(prefixRow("│ ", `\x1b[2m${A}x`), `${A}│ \x1b[2mx`, "a mark after a color code moves too");
+	assert.equal(prefixRow("│ ", "plain"), "│ plain");
+	assert.equal(prefixRow("│ ", `text ${A}`), `│ text ${A}`, "a mark after text is Pi's own placement, left alone");
 });
