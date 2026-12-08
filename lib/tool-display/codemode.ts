@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { timeSeg, type Seg } from "../band/band.ts";
 import type { SheetCopy } from "../band/sheet.ts";
-import { FOREIGN_PREVIEW_LINES, foreignSpec, type ForeignTool } from "./foreign.ts";
+import { FOREIGN_PREVIEW_LINES, foreignSpec, resultLines, type ForeignTool } from "./foreign.ts";
 import { codeLines, head, more, plural, resultText, stringArg, wrapAll, type Kit } from "./kit.ts";
 import { NESTED_CALL_LIMIT, OMITTED_OUTPUT, readCalls, type CallSnapshot, type NestedCall } from "./nested.ts";
 import { BODY_INDENT } from "./row.ts";
@@ -137,7 +137,10 @@ function cellTimeline(view: View, snapshot: CallSnapshot, width: number, ledger 
 	const hint = more > 0 ? [" ".repeat(BODY_INDENT) + moreHint(view, plural(more, "more failed or stopped call"))] : [];
 	// Under a strip of cells, the strip shows the calls ran together; narrow rows give that room to the command.
 	const options = { gist: true, overlap: calls.length <= LIST_MAX || view.context.expanded || width >= OVERLAP_MIN_WIDTH };
-	const lines = shown.flatMap((index) => [callLine(view, calls[index]!, index, width, BODY_INDENT, digits, options), ...failureLines(view, calls[index]!, width, digits)]);
+	const lines = shown.flatMap((index) => {
+		const call = calls[index];
+		return call ? [callLine(view, call, index, width, BODY_INDENT, digits, options), ...failureLines(view, call, width, digits)] : [];
+	});
 	if (calls.length <= LIST_MAX && !view.context.expanded) return [...lines, ...incompleteNote(view, snapshot)].map((line) => truncateToWidth(line, width, "…"));
 	const head = ledger ? [ledgerLine(calls, view.paint, width, BODY_INDENT)] : cellLines(calls, view.paint, width, BODY_INDENT);
 	return [...head, ...lines, ...hint, ...incompleteNote(view, snapshot)].map((line) => truncateToWidth(line, width, "…"));
@@ -158,7 +161,7 @@ function waterfallTimeline(view: View, snapshot: CallSnapshot, width: number): s
 		return numberedLine(view.theme, numberLabel(index + 1, digits, "ƒ").slice(1), [
 			{ text: flat(call.name).slice(0, WATERFALL_NAME).padEnd(WATERFALL_NAME), color: "text", bold: true },
 			{ text: " ", color: "dim" },
-			{ text: bars[index]!, color: call.status === "error" ? "error" : call.status === "running" ? "accent" : "muted" },
+			{ text: bars[index] ?? "", color: call.status === "error" ? "error" : call.status === "running" ? "accent" : "muted" },
 		], time ? [{ text: time, color: call.status === "error" ? "error" : "dim" }] : [], STATES[call.status], width, { indent: BODY_INDENT, now: view.now, motion: view.kit.motion() });
 	});
 	return [...hint, ...lines, ...incompleteNote(view, snapshot)].map((line) => truncateToWidth(line, width, "…"));
@@ -253,7 +256,7 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			const details = view.result?.details;
 			const result = { ...view.result, details: details && typeof details === "object" ? { ...details, calls: [] } : details };
 			if (!showsFailure(view)) return fallback.body({ ...view, result }, width);
-			const lines = fallback.body({ ...view, result, context: { ...view.context, expanded: true } }, width);
+			const lines = resultLines(tool, { ...view, result }, width, false);
 			return head(lines, FOREIGN_PREVIEW_LINES - 1, (hidden) => truncateToWidth(more(view.paint, view.kit, plural(hidden, "more line")), width, "…"));
 		},
 		details: (view) => callsOf(view)?.complete === false ? `JavaScript${SEP}nested call record incomplete` : `JavaScript${SEP}call elapsed includes queue and permission waits`,

@@ -149,7 +149,7 @@ function restatesCall(tool: ForeignTool, lines: readonly string[]): boolean {
 	return first.startsWith(`${tool.name.toLowerCase()} `);
 }
 
-function resultLines(tool: ForeignTool, view: View, width: number, expanded: boolean): string[] {
+export function resultLines(tool: ForeignTool, view: View, width: number, expanded: boolean): string[] {
 	const own = borrowed(view);
 	const { isPartial, isError } = view.context;
 	const key = [view.result?.content, view.result?.details, isPartial, isError, width];

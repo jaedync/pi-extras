@@ -76,23 +76,22 @@ export function cellLines(all: readonly NestedCall[], paint: Paint, width: numbe
 	const dropped = Math.max(0, Math.ceil((all.length - perLine * CELL_ROWS) / perLine) * perLine);
 	const calls = all.slice(dropped);
 	const rows: string[][] = [];
-	if (dropped > 0) rows.push([paint.fg("dim", `+${dropped} `)]);
-	calls.forEach((call, index) => {
-		if (index % perLine === 0 && !(index === 0 && dropped > 0)) rows.push([]);
-		const row = rows.at(-1)!;
-		if (index % perLine !== 0 && index % CELL_GROUP === 0) row.push(" ");
-		row.push(paint.fg(CELL_COLOR[call.status], CELL[call.status]));
-	});
+	for (let first = 0; first < calls.length; first += perLine) {
+		const row = calls.slice(first, first + perLine).flatMap((call, offset) => [
+			...(offset > 0 && offset % CELL_GROUP === 0 ? [" "] : []),
+			paint.fg(CELL_COLOR[call.status], CELL[call.status]),
+		]);
+		rows.push(first === 0 && dropped > 0 ? [paint.fg("dim", `+${dropped} `), ...row] : row);
+	}
 	const words = tallyWords(tally(all));
 	const tail = words.map((word) => paint.fg(word.color, word.text)).join(paint.fg("dim", ", "));
 	const tailWidth = words.reduce((sum, word) => sum + word.text.length, 0) + 2 * Math.max(0, words.length - 1);
 	const pad = " ".repeat(indent);
 	const lines = rows.map((row) => pad + row.join(""));
-	const last = lines.length - 1;
-	const lastWidth = last >= 0 ? visibleWidth(lines[last]!) : indent;
-	if (last >= 0 && lastWidth + 2 + tailWidth <= width) lines[last] += `  ${tail}`;
-	else lines.push(pad + tail);
-	return lines.map((line) => truncateToWidth(line, width, "…"));
+	const last = lines.at(-1);
+	const joined = last !== undefined && visibleWidth(last) + 2 + tailWidth <= width
+		? [...lines.slice(0, -1), `${last}  ${tail}`] : [...lines, pad + tail];
+	return joined.map((line) => truncateToWidth(line, width, "…"));
 }
 
 /** The ledger's count line: `12 calls  11 ok, 1 failed`. */
@@ -116,14 +115,14 @@ export function callsToShow(calls: readonly NestedCall[], expanded: boolean, fai
 
 /** Bars on one time axis from the first start to the last end; undefined when start times are not known (a saved session). */
 export function waterfallBars(calls: readonly NestedCall[], now: number, columns: number): string[] | undefined {
-	if (calls.length === 0 || calls.some((call) => call.startedAt === undefined)) return undefined;
-	const start = Math.min(...calls.map((call) => call.startedAt!));
-	const ends = calls.map((call) => (call.durationMs !== undefined ? call.startedAt! + call.durationMs : now));
-	const span = Math.max(1, Math.max(...ends) - start);
+	const spans = calls.flatMap((call) => call.startedAt === undefined ? [] : [{ call, from: call.startedAt, to: call.startedAt + (call.durationMs ?? now - call.startedAt) }]);
+	if (calls.length === 0 || spans.length < calls.length) return undefined;
+	const start = Math.min(...spans.map((span) => span.from));
+	const span = Math.max(1, Math.max(...spans.map((item) => item.to)) - start);
 	const cols = Math.max(4, columns);
-	return calls.map((call, index) => {
-		const from = Math.floor(((call.startedAt! - start) / span) * cols);
-		const to = Math.max(from + 1, Math.ceil(((ends[index]! - start) / span) * cols));
+	return spans.map(({ call, from: begin, to: end }) => {
+		const from = Math.floor(((begin - start) / span) * cols);
+		const to = Math.max(from + 1, Math.ceil(((end - start) / span) * cols));
 		const bar = call.status === "error" ? "✕" : call.status === "running" ? "▒" : "█";
 		return " ".repeat(Math.min(from, cols - 1)) + bar.repeat(Math.max(1, Math.min(to, cols) - Math.min(from, cols - 1))) + " ".repeat(Math.max(0, cols - Math.min(to, cols)));
 	});

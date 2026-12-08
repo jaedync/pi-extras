@@ -43,6 +43,7 @@ test("a 12-call parallel script with one failure reads in 8 lines or fewer at ph
 		assert.match(at[failed]!, /ƒ9 +bash sleep 1; echo/, `${width}: the command, not its JSON`);
 		assert.doesNotMatch(width < 100 ? at[failed]! : "", /overlap/, `${width}: no overlap word on a narrow screen`);
 		assert.match(at[failed + 1]!, /exit 3/, `${width}: the failure's first line, without ctrl+o`);
+		assert.match(at.join("\n"), /0: fulfilled\n.*1: fulfilled\n.*2: fulfilled\n.*… 9 more lines/, `${width}: the result preview gives up one line, and counts the rest`);
 		const lines = h.script.lines(width);
 		assert.ok(lines.length <= 8, `${width}: ${lines.length} lines\n${lines.join("\n")}`);
 		const all = lines.join("\n");

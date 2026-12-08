@@ -167,6 +167,12 @@ export interface LineSpec {
 	readonly indent?: number;
 	/** Drawn in full at the right edge, one column in. */
 	readonly rail?: readonly Seg[];
+	/**
+	 * Columns of the left segments the rail must leave; past that the rail
+	 * drops its first parts. 0 (the default) keeps the whole rail, for rows
+	 * whose rail is their data (a compaction's token counts).
+	 */
+	readonly leftKeep?: number;
 	/** Background per column; undefined leaves the terminal's own. */
 	readonly bgAt?: (x: number) => Rgb | undefined;
 	/** The theme background for the whole line when there is no palette. */
@@ -189,11 +195,32 @@ const HEX = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i;
 
 const OSC8 = (url: string) => `\x1b]8;;${url}\x1b\\`;
 
+/** Columns of a writing band's title its rail leaves: the call's name matters more than its size so far. */
+export const WRITING_TITLE_KEEP = 16;
+
+const segsWidth = (segs: readonly Seg[]) => segs.reduce((sum, seg) => sum + visibleWidth(seg.text), 0);
+
+/**
+ * The rail's last parts that fit `room`. Rails end with what matters most
+ * (the time, the outcome), so parts go from the front, with the gap after
+ * them; the last part stays and is cut when nothing else fits.
+ */
+function railThatFits(rail: readonly Seg[], room: number): readonly Seg[] {
+	let segs = rail;
+	while (segs.length > 1 && segsWidth(segs) > room) {
+		segs = segs.slice(1);
+		while (segs.length > 1 && segs[0]?.text.trim() === "") segs = segs.slice(1);
+	}
+	return segs;
+}
+
 /** Lays out one line: the left segments cut to fit, then the rail at the right edge. */
 export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: LineSpec): string {
 	const width = Math.max(1, spec.width);
 	const indent = spec.indent ?? 1;
-	const rail = fit(glyphs(spec.rail ?? []), Math.max(0, width - indent - 1));
+	const keep = Math.min(segsWidth(spec.left), spec.leftKeep ?? 0);
+	const fitted = spec.leftKeep ? railThatFits(spec.rail ?? [], Math.max(0, width - indent - 1 - keep - 2)) : spec.rail ?? [];
+	const rail = fit(glyphs(fitted), Math.max(0, width - indent - 1));
 	const railWidth = rail.reduce((sum, glyph) => sum + glyph.width, 0);
 	const room = Math.max(0, width - 1 - (railWidth ? railWidth + 2 : 0) - indent);
 	const cols: Array<Glyph | null | undefined> = Array.from({ length: width }, () => undefined);
@@ -312,6 +339,8 @@ export function renderBand(theme: BandTheme, palette: Palette | undefined, spec:
 		width: spec.width,
 		left: spec.margin ? [spec.margin === "blank" ? BLANK_MARGIN : marginSeg(theme, spec.marginPhase ?? spec.phase, motion, spec.toolName ?? ""), ...spec.segs] : spec.segs,
 		rail: spec.rail,
+		// A writing rail says `writing` (the pen says it too) and a size: both matter less than the call's name.
+		...(spec.phase.kind === "writing" ? { leftKeep: WRITING_TITLE_KEEP } : {}),
 		...(spec.indent !== undefined ? { indent: spec.indent } : spec.margin ? { indent: 0 } : {}),
 		...(bgAt ? { bgAt } : {}),
 		fallbackBg: fallbackKey(spec.phase),

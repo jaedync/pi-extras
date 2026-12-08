@@ -20,7 +20,9 @@ test("a call written now shows a pen, its size and time, and its newest lines un
 	edit.update({ argsComplete: false, args });
 	h.advance(200);
 	lines = edit.lines(40);
-	assert.match(lines[0]!, new RegExp(`writing   ${JSON.stringify(args).length} chars   4\\.3s$`));
+	// At 40 columns the rail gives up `writing` (the pen says it) so the path shows whole.
+	assert.match(lines[0]!, new RegExp(`edit lib/a\\.ts +${JSON.stringify(args).length} chars   4\\.3s$`));
+	assert.match(edit.lines(80)[0]!, new RegExp(`writing   ${JSON.stringify(args).length} chars   4\\.3s$`), "a wide row keeps it");
 	assert.deepEqual(lines.slice(1), ["    one two three four five six seven", "    eight nine ten▍"]);
 	edit.update({ argsComplete: true, args });
 	lines = edit.lines(40);
