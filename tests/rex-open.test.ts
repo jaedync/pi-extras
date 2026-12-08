@@ -20,6 +20,7 @@ test("recent links: newest first, once each, without trailing punctuation", () =
 		["https://c.example/3", "https://a.example/1", "https://b.example/2"], "a link seen again counts at its newest place");
 	assert.deepEqual(recentLinks(["no links", "ftp://x"]), []);
 	assert.deepEqual(recentLinks(["See [https://artifact.example/a1](https://artifact.example/a1) now."]), ["https://artifact.example/a1"], "a markdown link whose text is the URL");
+	assert.deepEqual(recentLinks(["see **https://a.example/bold** now"]), ["https://a.example/bold"], "markdown bold");
 	assert.deepEqual(recentLinks(["(see https://e.example/wiki/Foo_(bar))", "<https://x.example/p?q=1>."]), ["https://x.example/p?q=1", "https://e.example/wiki/Foo_(bar)"]);
 	assert.equal(recentLinks(Array.from({ length: 30 }, (_, i) => `https://x.example/${i}`)).length, 10);
 });

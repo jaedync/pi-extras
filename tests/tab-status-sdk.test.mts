@@ -58,7 +58,7 @@ async function fixture({ mode = "tui", hasUI = true, tty = true, native = false,
 	await loader.reload(); assert.deepEqual(loader.getExtensions().errors, []);
 	const { session } = await sdk.createAgentSession({ cwd: scratch, agentDir: join(scratch, "agent"), modelRuntime: runtime, model: runtime.getModel("tab-fixture", "model"), thinkingLevel: "off", settingsManager, resourceLoader: loader, sessionManager: sdk.SessionManager.inMemory(scratch) });
 	const theme = { colors: { accent: tui.rgbColor(1, 2, 3), warning: tui.rgbColor(4, 5, 6), dim: tui.rgbColor(7, 8, 9), error: tui.rgbColor(255, 0, 0) } };
-	const terminal: { write(bytes: string): void; programStatusSupported?: boolean } = { write: (bytes: string) => { writes.push(bytes); } };
+	const terminal: { write(bytes: string): void; programStatusSupported?: boolean; stdinBuffer?: object } = { write: (bytes: string) => { writes.push(bytes); } };
 	await session.bindExtensions({ mode, uiContext: hasUI ? { theme, notify() {}, setWidget: (_key: string, factory: any) => { widget = typeof factory === "function" ? factory(tuiReference({ terminal, requestRender() {} }), theme) : undefined; }, confirm: async () => true } : undefined, onError: (error: unknown) => errors.push(error) });
 	await flushIdle();
 	return { session, writes, errors, terminal, runtime, settingsManager, cacheCalls, flushIdle, registerProvider, get bus() { return eventBus; },
@@ -140,6 +140,29 @@ test("real SDK in Rex: messages from extensions keep the ask; only typed input c
 	assert.ok(!reports().slice(before).some((r) => r.includes("state=clear:id=ask")), "a message an extension sends is not the owner's answer");
 	await f.session.extensionRunner.emit({ type: "input", text: "my answer", source: "interactive" });
 	assert.match(reports().at(-1)!, /state=clear:id=ask/);
+});
+
+test("real SDK in Rex: a Postbox form answer clears the ask; a Postbox thread reply from a peer does not", async (t) => {
+	const f = await fixture({ env: { TERM_PROGRAM: "rex" } }); t.after(() => f.close());
+	const reports = (from = 0) => f.writes.slice(from).join("").match(/\x1b\]7501;[^\x1b]*\x1b\\/g) ?? [];
+	await f.session.extensionRunner.emit({ type: "tool_execution_end", toolCallId: "p-1", toolName: "postbox_ask_human", result: {}, isError: false });
+	let n = f.writes.length;
+	// pi-postbox delivers with pi.sendUserMessage(summary, { deliverAs: "followUp" }): input with source "extension".
+	await f.session.extensionRunner.emit({ type: "input", text: "Reply from peer-session on thread th-1 [#3]\nhello", source: "extension" });
+	assert.ok(!reports(n).some((r) => r.includes("state=clear:id=ask")));
+	n = f.writes.length;
+	await f.session.extensionRunner.emit({ type: "input", text: "Postbox form answered by owner [artifact: a1, thread: th-1, #12]\n- choice: yes", source: "extension" });
+	assert.ok(reports(n).some((r) => r.includes("state=clear:id=ask")));
+});
+
+test("real SDK in Rex: with PI_PROGRAM_STATUS=1 the support flag never drops, so a new stdin buffer marks the restart", async (t) => {
+	const f = await fixture({ env: { TERM_PROGRAM: "rex", PI_PROGRAM_STATUS: "1" } }); t.after(() => f.close());
+	f.terminal.programStatusSupported = true; f.terminal.stdinBuffer = {}; f.render();
+	f.bus.emit(BACKGROUND_EVENT, { sessionId: f.session.sessionManager.getSessionId(), source: "shell-jobs", count: 1, items: [{ key: "job-7", label: "tests", state: "running" }] });
+	const n = f.writes.length;
+	// stop() then start() in one tick: Pi's clear went out, and start() made a new stdin buffer.
+	f.terminal.stdinBuffer = {}; f.render();
+	assert.match(await waitForWrite(f.writes, /state=working:id=jobs\/job-7/, n), /id=jobs\/job-7/);
 });
 
 test("real SDK in Rex: postbox_ask_human with wait: true has its answer at the end, so no ask record", async (t) => {

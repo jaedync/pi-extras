@@ -608,7 +608,7 @@ never changes Pi's record:
 | Record | State | Message |
 | --- | --- | --- |
 | `turn` | working, while a turn runs and no dialog is open | the current phase, such as `Running bash` or `Editing core.ts` |
-| `ask` | blocked, kind question, after `artifact_ask` or `postbox_ask_human` | `A form waits for your answer`, until you type in Pi, an answer arrives (`artifact-feedback` message), or Pi reloads. `postbox_ask_human` with `wait: true` sets none: its result holds the answer |
+| `ask` | blocked, kind question, after `artifact_ask` or `postbox_ask_human` | `A form waits for your answer`, until you type in Pi, an answer arrives (an `artifact-feedback` message or a "Postbox form answered by" message), or Pi reloads. Other messages from extensions, such as intercom, keep it. `postbox_ask_human` with `wait: true` sets none: its result holds the answer |
 | `subagents/<name>` | working, for each live subagent | its state; the title is its name, never its task |
 | `jobs/<id>` | working, for each live shell job | its state; the title is the job's title, never its command |
 

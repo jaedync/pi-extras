@@ -7,7 +7,7 @@ import { initialState, loadSettings, passthrough, progressSequence, shouldRun, s
 import { terminalFamily } from "../lib/tab-status/terminal.ts";
 import { remember, take, forget } from "../lib/tab-status/handoff.ts";
 import { BACKGROUND_EVENT, BACKGROUND_REQUEST_EVENT, RATE_WAIT_EVENT, backgroundWork, rateWait } from "../lib/tab-status/events.ts";
-import { ASK_TEXT, OWN_ROOTS, childRecords, clearSequence, diffRecords, isOwnerAnswer, isOwnerAskTool, programStatusActive, programStatusAllowed, programStatusWanted, type Records } from "../lib/tab-status/program-status.ts";
+import { ASK_TEXT, OWN_ROOTS, childRecords, clearSequence, diffRecords, isOwnerAnswer, isOwnerAskTool, isOwnerInput, programStatusActive, programStatusAllowed, programStatusWanted, type Records } from "../lib/tab-status/program-status.ts";
 
 export interface TabStatusOptions {
 	readonly env?: NodeJS.ProcessEnv;
@@ -42,7 +42,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	let programAllowed = false, programWritten = false;
 	let programShown: Records = new Map();
 	// Pi's terminal.stop() (ctrl+z, the external editor) writes a clear with no id, which removes our records too.
-	let answeredBefore = false, rewriteTimer: ReturnType<typeof setInterval> | undefined;
+	let answeredBefore = false, bufferBefore: unknown, rewriteTimer: ReturnType<typeof setInterval> | undefined;
 	let tuiTerminal: object | undefined;
 	// postbox_ask_human with wait: true returns with the answer in it, so no form waits after it.
 	const answeredAsks = new Set<string>();
@@ -65,7 +65,11 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	const stopRewriteWait = () => { if (rewriteTimer) clearInterval(rewriteTimer); rewriteTimer = undefined; };
 	const watchTerminalRestart = () => {
 		const answered = (tuiTerminal as { programStatusSupported?: unknown } | undefined)?.programStatusSupported === true;
-		if (answeredBefore && !answered && programWritten) {
+		// start() makes a new stdin buffer each time; with PI_PROGRAM_STATUS=1 the support flag never shows the stop.
+		const buffer = (tuiTerminal as { stdinBuffer?: unknown } | undefined)?.stdinBuffer;
+		const restarted = (answeredBefore && !answered) || (bufferBefore !== undefined && buffer !== undefined && buffer !== bufferBefore);
+		bufferBefore = buffer ?? bufferBefore;
+		if (restarted && programWritten) {
 			programWritten = false; programShown = new Map();
 			// Write again once the restarted terminal has answered Pi's query: Pi writes its root record then too.
 			let tries = 0;
@@ -153,7 +157,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		ctx = context;
 		// A zero-row widget gives us the public TUI terminal without opening a blocking dialog.
 		context.ui.setWidget(WIDGET, (tui) => {
-			terminal = tui.terminal; tuiTerminal = tui.terminal; answeredBefore = false;
+			terminal = tui.terminal; tuiTerminal = tui.terminal; answeredBefore = false; bufferBefore = undefined;
 			// Each frame after a restart of the TUI comes here first.
 			return { render: () => { watchTerminalRestart(); return []; }, invalidate() { queueMicrotask(() => refresh()); } };
 		});
@@ -162,7 +166,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	pi.on("session_start", (_event, context) => {
 		stopTimer(); cancelIdle(); stopped = true; terminal = undefined; ctx = undefined; last = "";
 		ownedStatus = false; ownedProgress = false;
-		programWritten = false; programShown = new Map();
+		programWritten = false; programShown = new Map(); answeredAsks.clear();
 		settings = loadSettings(options.settings ?? readSection("tabStatus"));
 		sessionKey = context.sessionManager; sessionId = context.sessionManager.getSessionId();
 		if (!shouldRun(context, options.isTTY?.() ?? !!process.stdout.isTTY)) return;
@@ -195,8 +199,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		const block = "contentIndex" in update ? event.message.content[update.contentIndex] : undefined;
 		apply({ type: "phase", text: update.type.startsWith("toolcall") && block?.type === "toolCall" ? callPhrase(block.name, block.arguments) : update.type.startsWith("text") ? "writing" : "thinking" });
 	});
-	// Only typed input is the owner: extensions and RPC clients send input too.
-	pi.on("input", (event) => { if (event.source === "interactive") apply({ type: "ownerSeen" }); });
+	pi.on("input", (event) => { if (isOwnerInput(event)) apply({ type: "ownerSeen" }); });
 	pi.on("message_end", (event) => {
 		if (isOwnerAnswer(event.message)) apply({ type: "ownerSeen" });
 		if (event.message.role !== "assistant") return;

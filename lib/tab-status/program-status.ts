@@ -136,6 +136,13 @@ const OWNER_ASK_TOOLS: ReadonlySet<string> = new Set(["artifact_ask", "postbox_a
 /** Messages that bring the owner's answer to a form. */
 const OWNER_ANSWER_TYPES: ReadonlySet<string> = new Set(["artifact-feedback"]);
 export const isOwnerAskTool = (name: string): boolean => OWNER_ASK_TOOLS.has(name);
+/**
+ * Input that brings the owner's answer: text the owner typed, or a form answer that
+ * pi-postbox delivers as a user message. Other extension and RPC input is not the owner.
+ */
+export function isOwnerInput(event: { source?: unknown; text?: unknown }): boolean {
+	return event.source === "interactive" || (event.source === "extension" && typeof event.text === "string" && event.text.startsWith("Postbox form answered by "));
+}
 export function isOwnerAnswer(message: unknown): boolean {
 	const m = message as { role?: unknown; customType?: unknown } | null;
 	return !!m && m.role === "custom" && typeof m.customType === "string" && OWNER_ANSWER_TYPES.has(m.customType);
