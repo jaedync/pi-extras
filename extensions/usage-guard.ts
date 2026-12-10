@@ -20,6 +20,13 @@ import { parseRateLimit } from "../lib/rate-limit-recovery/core.ts";
 import { routedModel } from "../lib/routed-model.ts";
 import { createDollarsCollector, type DollarsCollector } from "../lib/usage-dollars/collect.ts";
 import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
+import {
+	GOOGLE_AI_ULTRA_INDEX_FILE,
+	GOOGLE_AI_ULTRA_PROVIDER,
+	createGoogleAiUltraTracker,
+	type GoogleAiUltraTracker,
+	type GoogleAiUltraUsageSummary,
+} from "../lib/google-ai-ultra.ts";
 import { headerOnly } from "../lib/status-plus-limits.ts";
 import { providerFamily } from "../lib/provider-family.ts";
 import {
@@ -190,6 +197,8 @@ export interface UsageGuardOptions {
 	now?: () => number;
 	/** Defaults to one that reads the agent directory holding configFile. */
 	dollars?: DollarsCollector;
+	/** Defaults to an incremental 30-day session tracker for google-ai-ultra. */
+	googleAiUltraTracker?: GoogleAiUltraTracker;
 	/** Where operational errors go; defaults to usage-guard.log in the agent directory. */
 	logFile?: string;
 	/** How long the usage tool waits for limit polls before it reports the last readings. */
@@ -240,7 +249,22 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 	const pollBudgetMs = options.pollBudgetMs ?? POLL_BUDGET_MS;
 	let config = loadGuardConfig(configFile);
 	// pi-extras.json sits in the agent directory, next to the sessions the ledger reads.
-	const dollars = options.dollars ?? createDollarsCollector({ agentDir: dirname(configFile), configFile });
+	const agentDir = dirname(configFile);
+	const dollars = options.dollars ?? createDollarsCollector({ agentDir, configFile });
+	const ultraTracker = options.googleAiUltraTracker ?? createGoogleAiUltraTracker({
+		sessionsDir: join(agentDir, "sessions"),
+		indexFile: join(agentDir, "usage-dollars", GOOGLE_AI_ULTRA_INDEX_FILE),
+	});
+
+	async function readUltraUsage(model: ActiveModel, includeAll: boolean): Promise<GoogleAiUltraUsageSummary | undefined> {
+		if (model.provider !== GOOGLE_AI_ULTRA_PROVIDER && !includeAll) return undefined;
+		try {
+			return await ultraTracker.summary(now());
+		} catch (error) {
+			operationalError(logFile, "usage-guard", `google-ai-ultra usage scan failed: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		}
+	}
 	let fired = new Set<string>();
 	/** By fired key: the percent of the reading that fired it, when known. */
 	let firedPct = new Map<string, number | undefined>();
@@ -589,10 +613,13 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			// One budget for both waits: first reads get what the forced polls left.
 			const left = Math.max(0, pollBudgetMs - (Date.now() - started));
 			const slow = [...slowForced, ...await withinBudget(readUnknown([model.provider, ...agyFirstRead(), ...inScope.filter((entry) => !unmeteredModel(entry, priced)).map((entry) => entry.provider)]), left)];
-			const collected = await collectDollars(ctx, params.refresh === true, model);
+			const [collected, ultraUsage] = await Promise.all([
+				collectDollars(ctx, params.refresh === true, model),
+				readUltraUsage(model, params.all === true),
+			]);
 			const snapshots = store.entries();
 			const full = usageReport(snapshots, model, config, budget, now(), params.all === true, undefined, collected,
-				unmeteredScoped(inScope, priced), unavailableLimits(inScope.map((entry) => ({ provider: entry.provider, ...(unmeteredModel(entry, priced) ? { unmetered: true } : {}) })), snapshots));
+				unmeteredScoped(inScope, priced), unavailableLimits(inScope.map((entry) => ({ provider: entry.provider, ...(unmeteredModel(entry, priced) ? { unmetered: true } : {}) })), snapshots), ultraUsage);
 			const fromHeaders = params.refresh ? headerOnlyFamilies(forced.map(([key]) => key), ctx) : [];
 			const notes = [...full.notes, ...(fromHeaders.length ? [headerRefreshNote(fromHeaders)] : []), ...(slow.length ? [slowPollNote(slow, pollBudgetMs)] : [])];
 			const report = notes.length === full.notes.length ? full : { ...full, notes };
@@ -636,8 +663,11 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			if (words.length) return ctx.ui.notify(USAGE_HELP, "warning");
 			const model = activeModel(ctx);
 			const slow = await withinBudget(readUnknown([model.provider, ...agyFirstRead()]));
-			const collected = await collectDollars(ctx, false, model);
-			const full = usageReport(store.entries(), model, config, budget, now(), false, undefined, collected);
+			const [collected, ultraUsage] = await Promise.all([
+				collectDollars(ctx, false, model),
+				readUltraUsage(model, false),
+			]);
+			const full = usageReport(store.entries(), model, config, budget, now(), false, undefined, collected, [], {}, ultraUsage);
 			const report = slow.length ? { ...full, notes: [...full.notes, slowPollNote(slow, pollBudgetMs)] } : full;
 			// The user asked, so the pace figures go with it (without the verdict word).
 			deliver(`Current usage limits:\n${JSON.stringify(modelView(report, true), null, 1)}`, idle(ctx) ? "nextTurn" : "steer", report);

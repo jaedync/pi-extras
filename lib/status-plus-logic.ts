@@ -2,7 +2,7 @@
 
 import { aheadOfClock } from "./clock-skew.ts";
 import { dateFormat, dateMs, resetTimeMs } from "./date-format.ts";
-import { providerFamily } from "./provider-family.ts";
+import { isZeroPricedPlan, providerFamily } from "./provider-family.ts";
 
 /**
  * "window": a percentage against a rolling quota with a hard reset.
@@ -261,7 +261,7 @@ export function freeProviders(models: Iterable<PricedModel>): Set<string> {
 	const metered = new Set<string>();
 	for (const model of models) {
 		listed.add(model.provider);
-		if (priced(model.cost)) metered.add(providerFamily(model.provider));
+		if (priced(model.cost) || isZeroPricedPlan(model.provider)) metered.add(providerFamily(model.provider));
 	}
 	return new Set([...listed].filter((provider) => !metered.has(providerFamily(provider))));
 }

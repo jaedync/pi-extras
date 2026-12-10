@@ -69,6 +69,7 @@ export const PROVIDERS: Record<string, { label: string; color: Rgb }> = {
 	openrouter: { label: "Ort", color: mutedRgb(305) }, // purple
 	"opencode-go": { label: "Go", color: mutedRgb(195) }, // teal
 	opencode: { label: "Zen", color: mutedRgb(150) }, // green
+	"google-ai-ultra": { label: "Ultra", color: mutedRgb(355) }, // rose: Google AI Ultra plan
 	antigravity: { label: "Agy", color: mutedRgb(95) }, // olive: agy jobs, not a Pi provider
 };
 

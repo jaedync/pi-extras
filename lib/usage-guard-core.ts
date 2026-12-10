@@ -7,12 +7,13 @@ import type { LimitSnapshot } from "./limit-store.ts";
 import { formatDuration, formatMoney, formatMoneyLike, quotaKeyParts, quotaLabel, type LimitEntry, type LimitKind } from "./status-plus-logic.ts";
 import { localTime } from "./usage-time.ts";
 import { HEADER_FAMILIES, LIMIT_POLLERS } from "./status-plus-limits.ts";
-import { familyMembers, providerFamily } from "./provider-family.ts";
+import { familyMembers, isZeroPricedPlan, providerFamily } from "./provider-family.ts";
 import { limitKey, planBilled, storeKey } from "./plan-billing.ts";
 import { usagePace, type UsagePace } from "./usage-pace.ts";
 import { usageDecision, type UsageAction, type UsageWall } from "./usage-decision.ts";
 import { dollarsSummary, entryDollars, type DollarInputs, type DollarsSummary, type EntryDollars } from "./usage-dollars/core.ts";
 import { ANTIGRAVITY_PROVIDER } from "./antigravity-quota.ts";
+import { GOOGLE_AI_ULTRA_PROVIDER, type GoogleAiUltraUsageSummary } from "./google-ai-ultra.ts";
 export { localTime } from "./usage-time.ts";
 
 export interface GuardConfig {
@@ -88,7 +89,7 @@ export function pricedProviders(models: Iterable<Priced>): Set<string> {
  * to priced ones of its own provider (OpenRouter `:free`) stays free.
  */
 export const unmeteredModel = (model: Priced, priced: ReadonlySet<string>): boolean =>
-	isUnmetered(model.cost) && !familyMembers(providerFamily(model.provider)).some((member) => member !== model.provider && priced.has(member));
+	isUnmetered(model.cost) && !isZeroPricedPlan(model.provider) && !familyMembers(providerFamily(model.provider)).some((member) => member !== model.provider && priced.has(member));
 
 export type WarningReason = "band" | "budget" | "exhausted";
 
@@ -658,6 +659,8 @@ export interface UsageReport {
 	notes: string[];
 	/** Antigravity windows in short form, with or without includeAll: they bind agy jobs, never a Pi model. */
 	antigravity?: AntigravityBlock;
+	/** Local 30-day token and Gemini API list-price totals for the Google AI Ultra pilot (Google exposes no meter yet). */
+	googleAiUltra?: GoogleAiUltraUsageSummary & { note: string };
 	dollars?: DollarsSummary;
 }
 
@@ -734,8 +737,14 @@ export const HEADER_READING_REASON = "Its plan limits come only from the rate-li
 /** Sign in with ChatGPT reports no usage itself; openai-codex replies carry the same plan's windows (status-plus-limits.ts). */
 export const OPENAI_METER_REASON = "Sign in with ChatGPT reports no usage. Its ChatGPT plan windows show only after an openai-codex reply carried them, in this or another Pi session on this machine, and only for an OAuth openai login, not an API key.";
 
+/** Google AI Ultra pilot: monthly third-party allowance, separate from Antigravity, with no usage meter exposed yet. */
+export const GOOGLE_AI_ULTRA_REASON = "Google AI Ultra uses a shared monthly allowance across eligible third-party apps (separate from Google Antigravity's 5h/weekly limits). Google does not expose remaining quota or rate-limit headers yet; track local 30-day token and Gemini API list-price usage in the googleAiUltra field.";
+
 /** Why a provider that can be polled may still have no reading, when that is not just a pending poll. A Pi login decision, so by provider id. */
-const PROVIDER_REASONS: Readonly<Record<string, string>> = { openai: OPENAI_METER_REASON };
+const PROVIDER_REASONS: Readonly<Record<string, string>> = {
+	openai: OPENAI_METER_REASON,
+	[GOOGLE_AI_ULTRA_PROVIDER]: GOOGLE_AI_ULTRA_REASON,
+};
 
 /** Whether the provider's family has a usage poller (status-plus-limits.ts). */
 const polled = (provider: string): boolean => Object.hasOwn(LIMIT_POLLERS, providerFamily(provider));
@@ -834,6 +843,8 @@ export function usageReport(
 	unmeteredModels: readonly string[] = [],
 	/** From unavailableLimits(); listed only with includeAll. */
 	unavailable: Readonly<Record<string, string>> = {},
+	/** Local 30-day tracked usage for the Google AI Ultra plan (lib/google-ai-ultra.ts). */
+	googleAiUltraSummary?: GoogleAiUltraUsageSummary,
 ): UsageReport {
 	const limits: UsageReportLimit[] = [];
 	const snapshotAgeSeconds: Record<string, number> = {};
@@ -854,6 +865,8 @@ export function usageReport(
 	const missing = includeAll ? { ...unavailable } : {};
 	const agySnapshot = [...snapshotList].find(([provider]) => provider === ANTIGRAVITY_PROVIDER)?.[1];
 	const antigravity = agySnapshot ? antigravityBlock(agySnapshot, now) : undefined;
+	const showUltra = googleAiUltraSummary && (model.provider === GOOGLE_AI_ULTRA_PROVIDER || (includeAll && googleAiUltraSummary.requests > 0));
+	const googleAiUltra = showUltra ? { ...googleAiUltraSummary, note: GOOGLE_AI_ULTRA_REASON } : undefined;
 	const notes = [
 		...reportNotes(limits, model, budget, sawActiveProvider, listed, missing),
 		...antigravity?.windows.filter((window) => window.status === "exhausted").map((window) =>
@@ -869,6 +882,7 @@ export function usageReport(
 		model,
 		notes,
 		...(antigravity ? { antigravity } : {}),
+		...(googleAiUltra ? { googleAiUltra } : {}),
 		...(listed.length ? { unmeteredModels: listed } : {}),
 		...(Object.keys(missing).length ? { limitsUnavailable: missing } : {}),
 		warnings: config.enabled ? "on" : "off",

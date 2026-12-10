@@ -33,3 +33,12 @@ export const sameFamily = (left: string | undefined, right: string | undefined):
 
 /** True for the id that names a family of several providers (`anthropic`, `openai-codex`). */
 export const isFamilyId = (id: string): boolean => FAMILIES.some((members) => members[0] === id);
+
+/**
+ * Subscription plans whose catalog prices every token kind at zero. They are
+ * still metered by a plan allowance, so they must not be treated as free or
+ * unmetered local servers.
+ */
+export const ZERO_PRICED_PLANS: ReadonlySet<string> = new Set(["google-ai-ultra"]);
+
+export const isZeroPricedPlan = (provider: string): boolean => ZERO_PRICED_PLANS.has(providerFamily(provider));

@@ -10,6 +10,9 @@ import type { Seg } from "../band/band.ts";
 import type { UsageReport, UsageReportLimit } from "../usage-guard-core.ts";
 import { paceText } from "../usage-pace.ts";
 import { limitKey } from "../plan-billing.ts";
+import { GOOGLE_AI_ULTRA_PROVIDER } from "../google-ai-ultra.ts";
+import { formatMoney } from "../status-plus-logic.ts";
+import { formatTokens } from "../status-plus-render.ts";
 import { sanitize } from "./format.ts";
 import { limitDollarLines, summaryLines, wholeDollars } from "./usage-dollars.ts";
 import { errorLines, mutedSeg, resultText, titleSeg, wrapAll, type PaintKey } from "./kit.ts";
@@ -47,6 +50,25 @@ function dollarsLeftSegs(report: UsageReport | undefined): Seg[] {
 	return left !== undefined ? [mutedSeg(`${SEP}${wholeDollars(left)} left`)] : [];
 }
 
+function ultraSegs(report: UsageReport | undefined): Seg[] {
+	if (report?.model.provider !== GOOGLE_AI_ULTRA_PROVIDER || !report.googleAiUltra) return [];
+	const ultra = report.googleAiUltra;
+	if (ultra.requests === 0) return [mutedSeg(`${SEP}no meter`)];
+	const usd = ultra.estimatedListUsd > 0 ? ` · ~$${formatMoney(ultra.estimatedListUsd)}` : "";
+	return [mutedSeg(`${SEP}${ultra.windowDays}d ${formatTokens(ultra.tokens.total)} tok${usd}`)];
+}
+
+function ultraLines(report: UsageReport): string[] {
+	const ultra = report.googleAiUltra;
+	if (!ultra) return [];
+	const heading = `Google AI Ultra (${ultra.windowDays}d local)`;
+	const totals = `${ultra.requests} req · ${formatTokens(ultra.tokens.total)} tok (${formatTokens(ultra.tokens.input)} in · ${formatTokens(ultra.tokens.cacheRead)} cache · ${formatTokens(ultra.tokens.output)} out) · ~$${formatMoney(ultra.estimatedListUsd)} list`;
+	const models = Object.entries(ultra.byModel).map(
+		([model, m]) => `${model}: ${m.requests} req · ${formatTokens(m.totalTokens)} tok · ~$${formatMoney(m.estimatedListUsd)}`,
+	);
+	return [heading, totals, ...models];
+}
+
 /** With several providers in one report, "5h" alone could be any of them. */
 function rowLabel(limit: UsageReportLimit, named: boolean): string {
 	return flat(named ? `${limit.provider} ${limit.window}` : limit.window).trim();
@@ -71,6 +93,7 @@ export const usageSpec: ToolSpec = {
 			titleSeg("usage"),
 			...windows.map((limit): Seg => ({ text: ` ${flat(limit.window)} ${pct(limit.usedPct!)}${limit.pace ? ` (${flat(limit.pace.state)})` : ""}`, color: tone(limit) })),
 			...dollarsLeftSegs(report),
+			...ultraSegs(report),
 			...budgetSegs(view, report),
 		];
 	},
@@ -97,10 +120,14 @@ export const usageSpec: ToolSpec = {
 			const head = `${view.paint.fg("toolOutput", rowLabel(limit, named).padEnd(labelWidth))}  ${view.paint.fg(tone(limit), used)}  ${view.paint.fg("muted", note)}`;
 			return [head, ...limitDollarLines(limit.dollars).map((line) => `${indent}${view.paint.fg("dim", flat(line))}`)];
 		});
+		const ultra = ultraLines(report);
+		const ultraBlock = ultra.length > 0
+			? ["", view.paint.fg("toolOutput", flat(ultra[0] ?? "")), ...ultra.slice(1).map((line) => view.paint.fg("muted", flat(line)))]
+			: [];
 		const summary = report.dollars ? summaryLines(report.dollars) : undefined;
 		const summaryBlock = summary ? ["", view.paint.fg("toolOutput", flat(summary.heading)), ...summary.lines.map((line) => view.paint.fg("muted", flat(line)))] : [];
 		const notes = [...report.notes, ...(report.dollars?.notes ?? [])].map((note) => view.paint.fg("muted", flat(note)));
-		return wrapAll([...rows, ...summaryBlock, ...(notes.length > 0 ? ["", ...notes] : [])], width);
+		return wrapAll([...rows, ...ultraBlock, ...summaryBlock, ...(notes.length > 0 ? ["", ...notes] : [])], width);
 	},
 	copies(view) {
 		return [

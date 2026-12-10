@@ -446,8 +446,8 @@ export function renderFooter(model: FooterModel, width: number, paint: Painter):
 function shown(row: FooterRow): boolean {
 	if (row.external !== undefined) return row.entries.some((entry) => entry.usedPct !== undefined);
 	if (row.cost > 0) return true;
-	if (row.selected && !row.free && row.entries.length > 0) return true;
-	return Boolean(row.free) && (row.tokens.input > 0 || row.tokens.output > 0);
+	if (row.selected && !row.free && (row.entries.length > 0 || Boolean(row.note))) return true;
+	return row.tokens.input > 0 || row.tokens.output > 0;
 }
 
 /** The footer's lines, where its tool figure landed and which rows show which status, so a click on them can be recognized. */

@@ -37,6 +37,14 @@ import { TWEEN_FRAME_MS, flashIntensity, incrementAt, isActive, retarget, valueA
 import { EMPTY_PROVIDER, cacheState, cacheTtl } from "../lib/status-plus-render.ts";
 import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
 import {
+	GOOGLE_AI_ULTRA_INDEX_FILE,
+	GOOGLE_AI_ULTRA_PROVIDER,
+	createGoogleAiUltraTracker,
+	estimateGoogleAiUltraCost,
+	formatGoogleAiUltraFooterNote,
+	type GoogleAiUltraUsageSummary,
+} from "../lib/google-ai-ultra.ts";
+import {
 	BILLING_SOURCE_ENTRY,
 	collect,
 	type AssistantLike,
@@ -80,7 +88,12 @@ function assistantMessageCost(ctx: ExtensionContext, message: AssistantLike): nu
 	const recorded = message.usage.cost.total;
 	if (recorded > 0) return recorded;
 	const model = ctx.modelRegistry.find(message.provider, message.model);
-	return model ? estimateUsageCost(message.usage, model.cost) : recorded;
+	const estimated = model ? estimateUsageCost(message.usage, model.cost) : 0;
+	if (estimated > 0) return estimated;
+	if (message.provider === GOOGLE_AI_ULTRA_PROVIDER) {
+		return estimateGoogleAiUltraCost(message.model, message.usage, ctx.modelRegistry);
+	}
+	return recorded;
 }
 
 function transcriptSource(ctx: ExtensionContext): TranscriptSource {
@@ -131,6 +144,29 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	let shareFailed = false;
 	/** Context of the latest event, so forced refreshes from other extensions can poll. */
 	let latestCtx: ExtensionContext | undefined;
+	/** Cached 30-day local usage summary for Google AI Ultra (only refreshed when Ultra is active or used). */
+	const ultraTracker = createGoogleAiUltraTracker({
+		sessionsDir: join(AGENT_DIR, "sessions"),
+		indexFile: join(AGENT_DIR, "usage-dollars", GOOGLE_AI_ULTRA_INDEX_FILE),
+		minRefreshMs: REFRESH_INTERVAL_MS,
+	});
+	let ultraSummary: GoogleAiUltraUsageSummary | undefined;
+	let ultraRefreshing = false;
+
+	function refreshUltraSummary(ctx: ExtensionContext): void {
+		const routed = routedModel(ctx)?.provider;
+		if (routed !== GOOGLE_AI_ULTRA_PROVIDER && !seenProviders.has(GOOGLE_AI_ULTRA_PROVIDER)) return;
+		if (ultraRefreshing) return;
+		ultraRefreshing = true;
+		void ultraTracker.summary().then((next) => {
+			ultraSummary = next;
+			requestFooterRender?.();
+		}, (error) => {
+			operationalError(LOG_FILE, "status-plus", `google-ai-ultra usage scan failed: ${errorText(error)}`);
+		}).finally(() => {
+			ultraRefreshing = false;
+		});
+	}
 
 	/**
 	 * Transcript totals, refreshed when the branch gains an entry and on the 30s
@@ -248,6 +284,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			entries: providerLimits.get(id)?.entries ?? [],
 			...(id === "opencode-go" && openCodeGoUsesZenBalance() ? { billingNote: GO_BILLING_NOTE } : {}),
 			...(id === "opencode" ? { note: ZEN_NOTE } : {}),
+			...(id === GOOGLE_AI_ULTRA_PROVIDER ? { note: formatGoogleAiUltraFooterNote(ultraSummary) } : {}),
 			...(members.every((member) => free.has(member)) ? { free: true } : {}),
 			...(id === selectedFamily ? { selected: true } : {}),
 		})), ...antigravityRow()];
@@ -692,6 +729,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		// No Pi model uses Antigravity, so no session would ask for its poll; agy-quota's file is the sign it is set up.
 		if (!members.has(ANTIGRAVITY_PROVIDER) && antigravityConfigured()) members.set(ANTIGRAVITY_PROVIDER, ANTIGRAVITY_PROVIDER);
 		for (const member of members.values()) void refreshProviderLimits(member, ctx);
+		refreshUltraSummary(ctx);
 	}
 
 	/**
@@ -773,6 +811,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		requestFooterRender?.();
 		// Not awaited: a slow usage endpoint must not hold up the switch. The poll repaints when it lands.
 		if (provider) void refreshProviderLimits(provider, ctx);
+		refreshUltraSummary(ctx);
 	});
 
 	// A compaction is billed but ends no turn; show its charge now rather than on the next timer tick.

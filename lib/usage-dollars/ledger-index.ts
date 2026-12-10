@@ -12,7 +12,7 @@ import { open } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { SessionModel, SpendRecord } from "./ledger-parse.ts";
 
-const VERSION = 2;
+const VERSION = 3;
 /** The version is in the name, so the processes of two releases never overwrite each other's index. */
 export const INDEX_FILE_NAME = `spend-index-v${VERSION}.json`;
 

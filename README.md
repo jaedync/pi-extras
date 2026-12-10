@@ -481,7 +481,10 @@ shows as approximate (`~`) until its reset, then goes. A reply-header reading
 has no monthly extra-usage budget. When the `anthropic` provider's base URL is a
 proxy such as Meridian, Status Plus polls the proxy's quota route instead.
 OpenCode Go and OpenRouter limits come from their documented usage endpoints,
-with your own key.
+with your own key. Google AI Ultra uses a separate monthly allowance that
+Google does not expose as a meter or rate-limit headers yet: Status Plus gives
+it an `Ultra` row, estimates its spend at Gemini API list rates, and shows a
+local 30-day token and list-price total from an incremental session index.
 
 **Provider families.** pi-extras counts provider ids that use one plan as one
 provider: `anthropic`, `claude-code` and `meridian` are the Anthropic family,
@@ -1308,6 +1311,13 @@ a top-level `dollars` summary.
   - The footer shows an `Agy` line: each group's windows, `full` for an
     exhausted one, the reset of the tightest window, and the reading age
     when it is over 10 minutes.
+- **Google AI Ultra:** Google's third-party pilot uses a shared monthly
+  allowance (separate from Antigravity's 5h/weekly limits) and exposes no
+  usage meter yet. `google-ai-ultra` models are never marked unmetered. The
+  `usage` report includes a `googleAiUltra` block (when active, or with
+  `all: true` once used) with 30-day local request count, token breakdown,
+  estimated Gemini API list-price USD, and per-model totals, stored in an
+  incremental shared index (`usage-dollars/google-ai-ultra-v1.json`).
 - **OpenRouter:** the credit balance, the key's spend for the current UTC day,
   the key limit that remains, and the budget that blocks first.
 - **Tool row:** the band adds the dollars left for the active provider. The
