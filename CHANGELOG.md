@@ -2,6 +2,22 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.49.2 - 2026-12-10
+
+### Added
+
+- Status Plus and Usage Guard: added `google-ai-ultra` support. The footer
+  shows an `Ultra` row with a rose tag, estimates session and ledger spend at
+  Gemini API list rates (since Pi's `google-ai-ultra` catalog prices every
+  token at zero), and displays a 30-day local token and list-price total
+  (`30d <tokens> tok (~$<usd>) · no meter`) from an incremental shared
+  session index (`usage-dollars/google-ai-ultra-v1.json`).
+- Usage Guard and Tool Display: `google-ai-ultra` models are no longer
+  treated as free or unmetered. The `usage` tool reports a `googleAiUltra`
+  30-day local usage block (total tokens, estimated list-price USD, and
+  per-model breakdown) and notes that Google does not expose a remaining
+  monthly quota meter yet.
+
 ## 0.49.1 - 2026-12-07
 
 ### Changed
