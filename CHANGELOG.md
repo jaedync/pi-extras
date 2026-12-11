@@ -2,6 +2,20 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.49.3 - 2026-12-11
+
+### Fixed
+
+- Cache Compaction warmer: resolved cache lifetime from observed assistant
+  cache writes (`cacheWrite1h`, `ephemeral_1h_input_tokens`,
+  `ephemeral_5m_input_tokens`, and `cache_creation`) with request payload
+  `cache_control.ttl` and Meridian checks as fallback. Idle `claude-code`
+  sessions now warm every 54 minutes instead of every 4 minutes 30 seconds.
+  The warmer walks backward across pure cache-hit turns up to compaction or
+  model changes, reschedules Turn 1 when `message_end` delivers 1-hour
+  retention (including turns longer than 270 seconds), and preserves
+  `cacheWrite1h` in `pi-extras.cache-warm` entries.
+
 ## 0.49.2 - 2026-12-10
 
 ### Added
