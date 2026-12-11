@@ -25,7 +25,7 @@ import { footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterModel, type F
 import { inRexPane, readOpenLinksInRex, rexLinkOpener, runRex } from "../lib/rex-open.ts";
 import { isRemoteSession, keepLinkCopy, linkCopier, linkOpener, readCopyLinks, readOpenLinksOn, runSsh, type LinkCopier } from "../lib/status-plus-links.ts";
 import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../lib/tool-count.ts";
-import { agedReading, disagreementText, mergeReadings, disagreements, markUnsampled, mergePolled, windowName } from "../lib/limit-merge.ts";
+import { agedReading, disagreementText, mergeReadings, disagreements, markUnsampled, mergePolled, onlyWindowsOf, windowName } from "../lib/limit-merge.ts";
 import { isVirtualModel, routedModel } from "../lib/routed-model.ts";
 import { sharedLimitStore, type LimitSnapshot } from "../lib/limit-store.ts";
 import { nextPollMs, readShared, writeShared, type SharedPoll } from "../lib/limit-share.ts";
@@ -753,10 +753,12 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const headers = codexRateLimitEventHeaders(event.data);
 		if (!headers) return;
 		latestCtx = ctx;
-		applyHeaders(event.provider, headers, ctx);
+		// The event lists every window of the plan, so a window that it leaves out no longer exists (a Pro plan has no 5h window).
+		applyHeaders(event.provider, headers, ctx, true);
 	});
 
-	function applyHeaders(member: string | undefined, headers: Record<string, string>, ctx: PollerContext): void {
+	/** `complete`: the reading names every window of the plan, so windows from earlier readings that it leaves out go. */
+	function applyHeaders(member: string | undefined, headers: Record<string, string>, ctx: PollerContext, complete = false): void {
 		if (!member) return;
 		const parsed = parseLimitHeaders(member, headers);
 		// The plan's reading for a plan login, the key's own for an API key (lib/plan-billing.ts).
@@ -770,9 +772,10 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		// Headers carry windows but never money: keep the balance the last poll found. A header-only family's
 		// reply can carry fewer windows than the last one: the others keep their last reading, this
 		// process's or another's, with its sample time, so the next process can tell its age.
-		const entries = shared
+		const merged = shared
 			? mergeReadings([sharedHeaderReading(provider), existing, { entries: parsed, atMs }], atMs)
 			: withPolledBalances(parsed, existing?.entries, atMs);
+		const entries = complete ? onlyWindowsOf(parsed, merged) : merged;
 		const snapshot: LimitSnapshot = { entries, atMs, source: "headers" };
 		providerLimits.set(provider, snapshot);
 		if (shared) shareHeaderReading(provider, snapshot);

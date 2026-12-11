@@ -125,6 +125,15 @@ export function mergeReadings(readings: ReadonlyArray<Stored | undefined>, now: 
 }
 
 /**
+ * Drops the windows of `entries` that a complete reading does not name. Entries that are not windows
+ * (balances, budgets) stay: a window reading says nothing about them.
+ */
+export function onlyWindowsOf(reading: ReadonlyArray<LimitEntry>, entries: LimitEntry[]): LimitEntry[] {
+	const named = new Set(reading.map(identity));
+	return entries.filter((entry) => (entry.kind !== undefined && entry.kind !== "window") || named.has(identity(entry)));
+}
+
+/**
  * A reply-header reading as it ages with no newer reply: other clients of the
  * plan may have used it since. A window older than OAUTH_READING_KEEP_MS shows
  * as approximate until its reset, then goes; a recent one stays as it is.

@@ -179,6 +179,29 @@ test("a codex.rate_limits event on the WebSocket transport sets the footer and t
 	assert.deepEqual(calls, []);
 });
 
+test("a codex.rate_limits event is the whole plan: a window it leaves out goes, as after a move from Plus to Pro", async (t) => {
+	const footer = app({ model: CODEX, branch: [reply("r1", "openai-codex")] });
+	t.after(() => footer.emit("session_shutdown"));
+	await footer.emit("session_start");
+	const event = (planType, rateLimits) => ({ type: "provider_stream_event", provider: "openai-codex", api: "openai-codex-responses", model: CODEX.id,
+		data: { type: "codex.rate_limits", plan_type: planType, rate_limits: { allowed: true, limit_reached: false, ...rateLimits } } });
+	await footer.emit("provider_stream_event", event("plus", {
+		primary: { used_percent: 100, window_minutes: 300, reset_after_seconds: 3600 },
+		secondary: { used_percent: 40, window_minutes: 10080, reset_after_seconds: 86_400 },
+	}));
+	assert.match(row(footer, "Cdx"), /5h 100%/);
+	// Pro plans have no 5h window: the backend sends the weekly window in the primary slot and no secondary.
+	await footer.emit("provider_stream_event", event("prolite", {
+		primary: { used_percent: 0, window_minutes: 10080, reset_after_seconds: 604_000 },
+		secondary: null,
+	}));
+	const cdx = row(footer, "Cdx");
+	assert.doesNotMatch(cdx, /5h/, cdx);
+	assert.match(cdx, /7d 0%/);
+	const shared = JSON.parse(readFileSync(join(SHARE, "openai-codex.json"), "utf8"));
+	assert.deepEqual(shared.entries.map((entry) => [entry.key, entry.usedPct]), [["seven_day", 0]]);
+});
+
 test("a Codex reply with no window length updates the same window, not a second one", async (t) => {
 	const footer = app({ model: CODEX, branch: [reply("r1", "openai-codex")] });
 	t.after(() => footer.emit("session_shutdown"));
