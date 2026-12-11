@@ -1,4 +1,5 @@
 import { isMeridian, type ModelIdentity } from "./core.ts";
+import { CACHE_WARM_ENTRY, cacheWarmUsage } from "../cache-warm-entry.ts";
 
 export { payloadThinkingBudget } from "./core.ts";
 
@@ -10,7 +11,7 @@ export { payloadThinkingBudget } from "./core.ts";
 /** Another extension (or project) says that something will wake this session later. */
 export const WAKE_PENDING_EVENT = "pi-extras:wake-pending";
 export interface WakePending { readonly sessionId: string; readonly key: string; readonly pending: boolean }
-export { CACHE_WARM_ENTRY } from "../cache-warm-entry.ts";
+export { CACHE_WARM_ENTRY };
 /**
  * Meridian ignores max_tokens, so only the instruction keeps the reply short.
  * The probe through Meridian measured 4 output tokens with this text.
@@ -38,6 +39,7 @@ export const DEFAULT_WARM: WarmConfig = { enabled: true, maxHours: 8, minTokens:
 
 type RecordValue = Record<string, unknown>;
 const object = (v: unknown): v is RecordValue => !!v && typeof v === "object" && !Array.isArray(v);
+const positiveNumber = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v) && v > 0;
 const strings = (v: unknown, fallback: readonly string[]): readonly string[] => Array.isArray(v) ? v.filter((s): s is string => typeof s === "string" && s.length > 0) : fallback;
 
 export function loadWarmConfig(section: unknown): WarmConfig {
@@ -62,9 +64,54 @@ function hasLongTtl(value: unknown, depth = 0): boolean {
 	return Object.entries(value).some(([name, item]) => name !== "cache_control" && typeof item === "object" && hasLongTtl(item, depth + 1));
 }
 
-/** The request says what it asked for; Meridian's SDK writes one-hour entries whatever the payload says. */
-export function cacheLifetimeMs(payload: unknown, model: Pick<ModelIdentity, "api" | "baseUrl">): number {
-	return hasLongTtl(payload) || isMeridian(model) ? LONG_TTL_MS : SHORT_TTL_MS;
+/** Observed cache-write retention from one usage record: 1h, 5m, or undefined when no split was written. */
+export function usageCacheTtlMs(usage: unknown): number | undefined {
+	if (!object(usage)) return undefined;
+	const creation = object(usage.cache_creation) ? usage.cache_creation : undefined;
+	if (positiveNumber(usage.cacheWrite1h) || positiveNumber(usage.ephemeral_1h_input_tokens) || positiveNumber(creation?.ephemeral_1h_input_tokens)) {
+		return LONG_TTL_MS;
+	}
+	if (positiveNumber(usage.ephemeral_5m_input_tokens) || positiveNumber(creation?.ephemeral_5m_input_tokens)) {
+		return SHORT_TTL_MS;
+	}
+	if (typeof usage.cacheWrite1h === "number" && Number.isFinite(usage.cacheWrite1h) && usage.cacheWrite1h === 0 && (positiveNumber(usage.cacheWrite) || positiveNumber(usage.cache_creation_input_tokens))) {
+		return SHORT_TTL_MS;
+	}
+	return undefined;
+}
+
+/**
+ * The newest usage record on the branch that reported cache-write retention for
+ * `model`, skipping cache-hit turns and failed replies, and stopping at a
+ * compaction, branch summary, or another model/provider.
+ */
+export function branchCacheUsage(entries: readonly unknown[], model: Pick<ModelIdentity, "provider" | "id">): unknown {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const raw = entries[i];
+		const entry = cacheWarmUsage(raw) ?? raw;
+		if (!object(entry)) continue;
+		if (entry.type === "compaction" || entry.type === "branch_summary") break;
+		if (entry.type === "model_change") {
+			if (entry.provider !== model.provider || entry.modelId !== model.id) break;
+			continue;
+		}
+		if (entry.type === "usage" && entry.kind === "cache_warm") {
+			if (entry.provider !== model.provider || entry.model !== model.id) break;
+			if (usageCacheTtlMs(entry.usage) !== undefined) return entry.usage;
+			continue;
+		}
+		if (entry.type !== "message" || !object(entry.message) || entry.message.role !== "assistant") continue;
+		const message = entry.message;
+		if (message.stopReason === "error" || message.stopReason === "aborted") continue;
+		if (message.provider !== model.provider || message.model !== model.id) break;
+		if (usageCacheTtlMs(message.usage) !== undefined) return message.usage;
+	}
+	return undefined;
+}
+
+/** Observed provider retention when available, else the payload's ttl, else Meridian's one hour, else five minutes. */
+export function cacheLifetimeMs(payload: unknown, model: Pick<ModelIdentity, "api" | "baseUrl">, usage?: unknown): number {
+	return usageCacheTtlMs(usage) ?? (hasLongTtl(payload) || isMeridian(model) ? LONG_TTL_MS : SHORT_TTL_MS);
 }
 
 /** Pi's getCacheWarmingDelayMs: 90% of the lifetime, at least ten seconds before it ends. */

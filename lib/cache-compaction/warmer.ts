@@ -1,7 +1,7 @@
 import { convertToLlm, type ExtensionAPI, type ExtensionContext, type SessionProjection } from "@earendil-works/pi-coding-agent";
 import { fallbackReason, fingerprint, isMeridian, mergePayload, reconcile, type Config, type RequestEffort, type RequestIdentity, type Snapshot } from "./core.ts";
 import { backgroundHeaders } from "./background.ts";
-import { ARTIFACT_FEEDBACK, CACHE_WARM_ENTRY, WAKE_PENDING_EVENT, WARM_INSTRUCTION, WARM_MAX_TOKENS, WakeSet, artifactWakes, cacheLifetimeMs, feedbackIds, formWakeKey, openFormWakes, payloadThinkingBudget, readWakePending, retryAt, warmCostEstimate, warmDelayMs, warmStop } from "./warm.ts";
+import { ARTIFACT_FEEDBACK, CACHE_WARM_ENTRY, WAKE_PENDING_EVENT, WARM_INSTRUCTION, WARM_MAX_TOKENS, WakeSet, artifactWakes, branchCacheUsage, cacheLifetimeMs, feedbackIds, formWakeKey, openFormWakes, payloadThinkingBudget, readWakePending, retryAt, usageCacheTtlMs, warmCostEstimate, warmDelayMs, warmStop } from "./warm.ts";
 import { BACKGROUND_EVENT, BACKGROUND_REQUEST_EVENT, backgroundWork } from "../tab-status/events.ts";
 import { operationalLine } from "../operational-log.ts";
 import { routedModel } from "../routed-model.ts";
@@ -39,7 +39,7 @@ export interface Warmer {
 	cancel(): void;
 }
 
-type Usage = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens?: number; cost?: { total?: number } };
+type Usage = { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number; totalTokens?: number; cost?: { total?: number } };
 
 export function createWarmer(d: WarmerDeps): Warmer {
 	const { pi } = d;
@@ -56,6 +56,12 @@ export function createWarmer(d: WarmerDeps): Warmer {
 	/** Dollars spent on warms since the last real request: the break-even guard's running total. */
 	let spent = 0;
 	let lastWarmCost: number | undefined;
+	/** The captured request and TTL currently armed on the initial pre-warm timer. */
+	let armedFor: WarmSource | undefined;
+	let armedTtlMs: number | undefined;
+	/** Newest retention-bearing usage from the current turn or its warms, before or alongside branch entries. */
+	let turnUsage: unknown;
+	let lastWarmUsage: unknown;
 
 	const log = (fields: Record<string, unknown>) => {
 		// An allowlist of numbers and fixed reasons; never provider text or request fields.
@@ -63,6 +69,7 @@ export function createWarmer(d: WarmerDeps): Warmer {
 		catch { /* Diagnostics are best effort. */ }
 	};
 	const clearTimer = () => { if (timer !== undefined) d.timers.clear(timer); timer = undefined; };
+	const clearArmed = () => { armedFor = undefined; armedTtlMs = undefined; };
 	const abort = () => { inFlight?.abort(); inFlight = undefined; };
 	/** A retry keeps the planned due time, so the deadline does not move with it. */
 	const schedule = (at: number, due = at) => {
@@ -74,15 +81,17 @@ export function createWarmer(d: WarmerDeps): Warmer {
 			fire().catch(() => { clearTimer(); log({ event: "stop", reason: "internal" }); });
 		}, Math.max(0, at - d.now()));
 	};
-	const stop = (reason: string, extra: Record<string, unknown> = {}) => { clearTimer(); log({ event: "stop", reason, ...extra }); };
+	const stop = (reason: string, extra: Record<string, unknown> = {}) => { clearTimer(); clearArmed(); log({ event: "stop", reason, ...extra }); };
 	const retry = (reason: string, ttlMs: number) => {
 		const at = retryAt(d.now(), dueAt, ttlMs);
 		if (at === undefined) return stop("deadline-missed");
 		log({ event: "defer", reason });
 		schedule(at, dueAt);
 	};
-	const resetSession = () => { clearTimer(); abort(); wakes.clear(); tools.clear(); toolArgs.clear(); spent = 0; lastWarmCost = undefined; ctx = undefined; sessionId = undefined; running = false; };
+	const resetSession = () => { clearTimer(); clearArmed(); abort(); wakes.clear(); tools.clear(); toolArgs.clear(); spent = 0; lastWarmCost = undefined; turnUsage = undefined; lastWarmUsage = undefined; ctx = undefined; sessionId = undefined; running = false; };
 	const mine = (id: string) => id === sessionId;
+	const lifetimeFor = (context: ExtensionContext, captured: WarmSource): number =>
+		cacheLifetimeMs(captured.payload, captured, lastWarmUsage ?? turnUsage ?? branchCacheUsage(context.sessionManager.getBranch(), captured));
 
 	function promptTokens(context: ExtensionContext): number {
 		const branch = context.sessionManager.getBranch();
@@ -104,9 +113,12 @@ export function createWarmer(d: WarmerDeps): Warmer {
 		if (!context || !captured?.payload) return stop("no-request");
 		if (!policy.enabled || !policy.warm.enabled) return stop("disabled");
 		if (!wakes.size && !tools.size) return stop("no-wake");
+		let ttlMs: number;
+		try { ttlMs = lifetimeFor(context, captured); }
+		catch { return stop("context-unavailable"); }
 		// A summary request or a streaming reply may end soon; a full period later the entry may be gone.
-		if (d.busy()) return retry("summary-running", cacheLifetimeMs(captured.payload, captured));
-		if (running && !tools.size) return retry("agent-running", cacheLifetimeMs(captured.payload, captured));
+		if (d.busy()) return retry("summary-running", ttlMs);
+		if (running && !tools.size) return retry("agent-running", ttlMs);
 		let model: Model | undefined;
 		let tokens = 0;
 		try {
@@ -121,7 +133,6 @@ export function createWarmer(d: WarmerDeps): Warmer {
 			if (reconcile(captured, context.sessionManager.getBranch().map((entry) => entry.id), projection.messages, projection.messages.map(fingerprint)) === undefined) return stop("branch-changed");
 			tokens = promptTokens(context);
 		} catch { return stop("context-unavailable"); }
-		const ttlMs = cacheLifetimeMs(captured.payload, captured);
 		const now = d.now();
 		const reason = warmStop({ promptTokens: tokens, cost: model.cost, spent, ttlMs, maxHours: policy.warm.maxHours, minTokens: policy.warm.minTokens, realAt: captured.at, dueAt, now, lastWarmCost });
 		if (reason) return stop(reason, { promptTokens: tokens, spent });
@@ -129,6 +140,7 @@ export function createWarmer(d: WarmerDeps): Warmer {
 	}
 
 	async function send(context: ExtensionContext, captured: WarmSource, model: Model, tokens: number, ttlMs: number, sentAt: number): Promise<void> {
+		clearArmed();
 		const controller = new AbortController();
 		abort();
 		inFlight = controller;
@@ -166,12 +178,15 @@ export function createWarmer(d: WarmerDeps): Warmer {
 		const cost = Number(usage.cost?.total) || 0;
 		spent += cost;
 		lastWarmCost = cost;
-		const recorded = { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, totalTokens: usage.totalTokens ?? 0, cost: usage.cost };
-		try { pi.appendEntry(CACHE_WARM_ENTRY, { provider: model.provider, model: model.id, usage: recorded, promptTokens: tokens, ttlSeconds: ttlMs / 1000, stopReason }); }
+		const observedWarmTtl = usageCacheTtlMs(usage);
+		const nextTtlMs = observedWarmTtl ?? ttlMs;
+		if (!aborted && observedWarmTtl !== undefined && d.latest() === captured) lastWarmUsage = usage;
+		const recorded = { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, ...(typeof usage.cacheWrite1h === "number" ? { cacheWrite1h: usage.cacheWrite1h } : {}), totalTokens: usage.totalTokens ?? 0, cost: usage.cost };
+		try { pi.appendEntry(CACHE_WARM_ENTRY, { provider: model.provider, model: model.id, usage: recorded, promptTokens: tokens, ttlSeconds: nextTtlMs / 1000, stopReason }); }
 		catch { /* The warm already happened; a lost record must not stop the next one. */ }
 		log({ event: "warm", provider: model.provider, model: model.id, promptTokens: tokens, usage: { input: usage.input, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, output: usage.output }, cost, spent, stopReason });
 		// The warm read the prefix at send time, which restarted the entry's lifetime then.
-		const delay = warmDelayMs(ttlMs);
+		const delay = warmDelayMs(nextTtlMs);
 		if (!aborted && delay !== undefined && ctx === context) schedule(sentAt + delay);
 	}
 
@@ -218,25 +233,45 @@ export function createWarmer(d: WarmerDeps): Warmer {
 	});
 	pi.on("agent_end", () => { running = false; tools.clear(); toolArgs.clear(); });
 	pi.on("message_end", (event) => {
-		const message = event.message as { role?: string; customType?: string; details?: unknown };
-		if (message.role === "custom" && message.customType === ARTIFACT_FEEDBACK) wakes.answer(feedbackIds(message.details));
+		const message = event.message as { role?: string; customType?: string; details?: unknown; provider?: unknown; model?: unknown; stopReason?: unknown; usage?: unknown };
+		if (message.role === "custom" && message.customType === ARTIFACT_FEEDBACK) { wakes.answer(feedbackIds(message.details)); return; }
+		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") return;
+		const captured = d.latest();
+		if (!captured?.payload || message.provider !== captured.provider || message.model !== captured.id) return;
+		const observedTtl = usageCacheTtlMs(message.usage);
+		if (observedTtl === undefined) return;
+		turnUsage = message.usage;
+		// Turn 1 arms before assistant usage exists; reschedule only an active pre-warm timer for this request.
+		if (timer === undefined || inFlight !== undefined || armedFor !== captured) return;
+		const nextTtlMs = cacheLifetimeMs(captured.payload, captured, message.usage);
+		if (nextTtlMs === armedTtlMs) return;
+		const delay = warmDelayMs(nextTtlMs);
+		if (delay === undefined) { clearTimer(); clearArmed(); return; }
+		armedTtlMs = nextTtlMs;
+		schedule(captured.at + delay);
 	});
 
 	return {
 		rearm(context) {
 			abort();
+			clearArmed();
 			ctx = context;
 			spent = 0;
 			lastWarmCost = undefined;
+			turnUsage = undefined;
+			lastWarmUsage = undefined;
 			const captured = d.latest();
 			const policy = d.policy();
 			if (!captured?.payload || !policy.enabled || !policy.warm.enabled || !policy.warm.apis.includes(captured.api)) { clearTimer(); return; }
 			// A capped replay changes a fixed thinking budget, which the provider keys the message cache on.
 			if (payloadThinkingBudget(captured.payload) !== undefined) return stop("thinking-budget");
-			const delay = warmDelayMs(cacheLifetimeMs(captured.payload, captured));
+			const ttlMs = lifetimeFor(context, captured);
+			const delay = warmDelayMs(ttlMs);
 			if (delay === undefined) { clearTimer(); return; }
+			armedFor = captured;
+			armedTtlMs = ttlMs;
 			schedule(captured.at + delay);
 		},
-		cancel() { clearTimer(); abort(); },
+		cancel() { clearTimer(); clearArmed(); abort(); turnUsage = undefined; lastWarmUsage = undefined; },
 	};
 }

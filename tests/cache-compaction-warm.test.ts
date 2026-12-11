@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadConfig } from "../lib/cache-compaction/core.ts";
-import { CACHE_WARM_ENTRY, WAKE_PENDING_EVENT, WARM_INSTRUCTION, WakeSet, artifactWakes, feedbackIds, formWakeKey, openFormWakes, retryAt, payloadThinkingBudget, cacheLifetimeMs, loadWarmConfig, readWakePending, warmCostEstimate, warmDelayMs, warmStop } from "../lib/cache-compaction/warm.ts";
+import { CACHE_WARM_ENTRY, WAKE_PENDING_EVENT, WARM_INSTRUCTION, WakeSet, artifactWakes, branchCacheUsage, feedbackIds, formWakeKey, openFormWakes, retryAt, payloadThinkingBudget, cacheLifetimeMs, loadWarmConfig, readWakePending, usageCacheTtlMs, warmCostEstimate, warmDelayMs, warmStop } from "../lib/cache-compaction/warm.ts";
 
 test("warm config defaults on, with an 8-hour cap, a 20k floor and the Anthropic API", () => {
 	assert.deepEqual(loadWarmConfig(undefined), { enabled: true, maxHours: 8, minTokens: 20000, apis: ["anthropic-messages"], formTools: ["artifact_ask"], meridian: false });
@@ -169,4 +169,81 @@ test("a reload rebuilds the form wakes its entries still wait for", () => {
 	assert.deepEqual(openFormWakes([userEntry, formResult("c1", undefined)], tools), ["artifact:c1"], "a result with no id keeps its call id");
 	assert.deepEqual(openFormWakes([userEntry, formResult("c1", "f1", false)], tools), [], "a form made with watch false is no wake");
 	assert.deepEqual(openFormWakes([userEntry, { type: "message", message: { role: "toolResult", toolCallId: "c3", toolName: "bash", content: [], isError: false, timestamp: 1 } }], tools), [], "another tool is no wake");
+});
+
+test("observed usage reports 1h or 5m cache retention across normalized and raw Anthropic shapes", () => {
+	assert.equal(usageCacheTtlMs({ cacheWrite: 5000, cacheWrite1h: 5000 }), 3_600_000);
+	assert.equal(usageCacheTtlMs({ cacheWrite1h: 1200 }), 3_600_000);
+	assert.equal(usageCacheTtlMs({ ephemeral_1h_input_tokens: 4000, ephemeral_5m_input_tokens: 0 }), 3_600_000);
+	assert.equal(usageCacheTtlMs({ cache_creation: { ephemeral_1h_input_tokens: 4000, ephemeral_5m_input_tokens: 0 } }), 3_600_000);
+	assert.equal(usageCacheTtlMs({ cacheWrite: 5000, cacheWrite1h: 0 }), 300_000);
+	assert.equal(usageCacheTtlMs({ ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 2000 }), 300_000);
+	assert.equal(usageCacheTtlMs({ cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 2000 } }), 300_000);
+	// Pure cache-hit turn (no write) or missing split reports no retention evidence.
+	assert.equal(usageCacheTtlMs({ cacheRead: 46000, cacheWrite: 0, cacheWrite1h: 0 }), undefined);
+	assert.equal(usageCacheTtlMs({ cacheRead: 46000, cacheWrite: 0 }), undefined);
+	assert.equal(usageCacheTtlMs({ cacheWrite: 5000 }), undefined);
+	assert.equal(usageCacheTtlMs({ ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 }), undefined);
+	assert.equal(usageCacheTtlMs({ cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 } }), undefined);
+	assert.equal(usageCacheTtlMs({ cacheWrite1h: -10 }), undefined);
+	assert.equal(usageCacheTtlMs({ cacheWrite1h: Number.NaN }), undefined);
+	assert.equal(usageCacheTtlMs(undefined), undefined);
+	assert.equal(usageCacheTtlMs(null), undefined);
+});
+
+test("cacheLifetimeMs prefers observed usage retention and falls back to payload and Meridian", () => {
+	const longPayload = { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }], messages: [] };
+	const shortPayload = { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }], messages: [] };
+	const claudeCode = { api: "anthropic-messages", baseUrl: "https://api.anthropic.com" };
+	const meridian = { api: "anthropic-messages", baseUrl: "http://127.0.0.1:3456" };
+	// Observed 1h wins even when the payload has no cache_control.ttl (claude-code).
+	assert.equal(cacheLifetimeMs(shortPayload, claudeCode, { cacheWrite: 46000, cacheWrite1h: 46000 }), 3_600_000);
+	assert.equal(cacheLifetimeMs(shortPayload, claudeCode, { ephemeral_1h_input_tokens: 46000, ephemeral_5m_input_tokens: 0 }), 3_600_000);
+	assert.equal(cacheLifetimeMs(shortPayload, claudeCode, { cache_creation: { ephemeral_1h_input_tokens: 46000, ephemeral_5m_input_tokens: 0 } }), 3_600_000);
+	// Observed explicit 5m overrides payload ttl.
+	assert.equal(cacheLifetimeMs(longPayload, claudeCode, { cacheWrite: 5000, cacheWrite1h: 0 }), 300_000);
+	assert.equal(cacheLifetimeMs(longPayload, claudeCode, { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 5000 }), 300_000);
+	// Pure cache hit or no split falls back to payload ttl or Meridian.
+	assert.equal(cacheLifetimeMs(longPayload, claudeCode, { cacheRead: 46000, cacheWrite: 0, cacheWrite1h: 0 }), 3_600_000);
+	assert.equal(cacheLifetimeMs(shortPayload, meridian, { cacheRead: 46000, cacheWrite: 0, cacheWrite1h: 0 }), 3_600_000);
+	assert.equal(cacheLifetimeMs(shortPayload, claudeCode, { cacheRead: 46000, cacheWrite: 0, cacheWrite1h: 0 }), 300_000);
+	assert.equal(cacheLifetimeMs(shortPayload, meridian, { cacheWrite: 5000 }), 3_600_000);
+});
+
+test("branchCacheUsage walks back past pure cache hits and errors, and stops at model or compaction boundaries", () => {
+	const model = { provider: "claude-code", id: "claude-opus-4-6" };
+	const assistant = (provider: string, id: string, usage: Record<string, unknown>, stopReason = "stop") => ({
+		type: "message",
+		message: { role: "assistant", provider, model: id, stopReason, usage },
+	});
+	const write1h = { cacheRead: 0, cacheWrite: 46000, cacheWrite1h: 46000 };
+	const hitOnly = { cacheRead: 46000, cacheWrite: 0, cacheWrite1h: 0 };
+	const write5m = { cacheRead: 0, cacheWrite: 1000, cacheWrite1h: 0 };
+	// Pure cache-hit turn and failed reply do not hide the earlier 1h write on the same model.
+	assert.deepEqual(
+		branchCacheUsage([
+			assistant("claude-code", "claude-opus-4-6", write1h),
+			assistant("claude-code", "claude-opus-4-6", hitOnly),
+			assistant("claude-code", "claude-opus-4-6", write5m, "error"),
+			assistant("claude-code", "claude-opus-4-6", write5m, "aborted"),
+		], model),
+		write1h,
+	);
+	// Newer explicit 5m write on the same model overrides an older 1h write.
+	assert.deepEqual(
+		branchCacheUsage([
+			assistant("claude-code", "claude-opus-4-6", write1h),
+			assistant("claude-code", "claude-opus-4-6", write5m),
+		], model),
+		write5m,
+	);
+	// A warm entry written by this warmer counts as retention evidence for the same model.
+	const warmEntry = { type: "custom", customType: CACHE_WARM_ENTRY, data: { provider: "claude-code", model: "claude-opus-4-6", usage: write1h } };
+	assert.deepEqual(branchCacheUsage([warmEntry, assistant("claude-code", "claude-opus-4-6", hitOnly)], model), write1h);
+	// Never inherit 1h retention across a provider/model change or compaction boundary.
+	assert.equal(branchCacheUsage([assistant("claude-code", "claude-opus-4-6", write1h), { type: "model_change", provider: "anthropic", modelId: "claude-sonnet-4-6" }], { provider: "anthropic", id: "claude-sonnet-4-6" }), undefined);
+	assert.equal(branchCacheUsage([assistant("claude-code", "claude-opus-4-6", write1h), { type: "model_change", provider: "anthropic", modelId: "claude-sonnet-4-6" }, { type: "model_change", provider: "claude-code", modelId: "claude-opus-4-6" }], model), undefined);
+	assert.equal(branchCacheUsage([assistant("claude-code", "claude-opus-4-6", write1h)], { provider: "claude-code", id: "claude-sonnet-4-6" }), undefined);
+	assert.equal(branchCacheUsage([assistant("claude-code", "claude-opus-4-6", write1h), { type: "compaction", summary: "s" }], model), undefined);
+	assert.equal(branchCacheUsage([assistant("claude-code", "claude-opus-4-6", write1h), { type: "branch_summary", summary: "s" }], model), undefined);
 });

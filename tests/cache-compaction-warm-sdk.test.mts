@@ -22,15 +22,29 @@ const HOUR = 3_600_000;
 const PERIOD = 3_240_000;
 const PROMPT = 46000;
 
-interface Options { readonly warm?: Record<string, unknown>; readonly longTtl?: boolean; readonly tokens?: number; readonly piWarmer?: boolean; readonly budget?: boolean; readonly slowTool?: boolean; readonly baseUrl?: string }
+interface Options {
+	readonly warm?: Record<string, unknown>;
+	readonly longTtl?: boolean;
+	readonly tokens?: number;
+	readonly piWarmer?: boolean;
+	readonly budget?: boolean;
+	readonly slowTool?: boolean;
+	readonly baseUrl?: string;
+	readonly provider?: string;
+	readonly mainUsage?: (callIndex: number, tokens: number) => Record<string, unknown>;
+	readonly warmUsage?: (callIndex: number, tokens: number) => Record<string, unknown>;
+	readonly mainDurationMs?: number;
+}
 async function fixture(options: Options = {}) {
-	const { warm, longTtl = true, tokens = PROMPT, piWarmer = false, budget = false, slowTool = false, baseUrl = "http://127.0.0.1:1" } = options;
+	const { warm, longTtl = true, tokens = PROMPT, piWarmer = false, budget = false, slowTool = false, baseUrl = "http://127.0.0.1:1", provider = "fixture", mainUsage, warmUsage, mainDurationMs = 0 } = options;
 	let failTimers = false;
 	const agentDir = mkdtempSync(join(scratch, "agent-"));
 	const configFile = join(agentDir, "pi-extras.json");
 	writeFileSync(configFile, JSON.stringify({ cacheCompaction: { enabled: true, ...(warm ? { warm } : {}) } }));
 	let clock = 1_800_000_000_000;
 	let warmMode = "ok";
+	let mainCount = 0;
+	let warmCount = 0;
 	let hold: Promise<void> | undefined;
 	const timers: Array<{ fn: () => void; ms: number; at: number; cleared: boolean }> = [];
 	const calls: Array<{ context: any; payload: any; headers: any; warm: boolean; maxTokens: number | undefined }> = [];
@@ -38,30 +52,35 @@ async function fixture(options: Options = {}) {
 	const errors: unknown[] = [];
 	const events: Array<{ name: string; data: any }> = [];
 	const runtime = await sdk.ModelRuntime.create({ credentials: new ai.InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
-	runtime.registerProvider("fixture", { api: "anthropic-messages", apiKey: "synthetic-not-a-credential", baseUrl, models: [{ id: "model", name: "model", reasoning: false, input: ["text"], contextWindow: 200000, maxTokens: 32000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 10 }, ...(piWarmer ? { promptCache: { short: 11 } } : {}) }],
-		streamSimple(model: any, context: any, opts: any) {
-			const stream = new ai.AssistantMessageEventStream();
-			void (async () => {
-				const warmCall = isWarm(context);
-				const usage = warmCall ? { input: 3, output: 4, cacheRead: tokens, cacheWrite: 900, totalTokens: tokens + 907, cost: { input: 0, output: 0.0001, cacheRead: 0.023, cacheWrite: 0.009, total: 0.0321 } }
-					: { input: 10, output: 2, cacheRead: tokens - 10, cacheWrite: 0, totalTokens: tokens + 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.03 } };
-				const cache = longTtl ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
-				const body = { messages: structuredClone(context.messages).map((m: any, i: number, all: any[]) => i === all.length - 1 ? { ...m, content: [{ type: "text", text: textOf(m), cache_control: cache }] } : m), system: [{ type: "text", text: "system", cache_control: cache }], model: model.id, max_tokens: opts.maxTokens ?? 2000, ...(budget ? { thinking: { type: "enabled", budget_tokens: 1024 } } : {}) };
-				const payload = await opts.onPayload?.(body, model) ?? body;
-				calls.push({ context: structuredClone(context), payload: structuredClone(payload), headers: { ...opts.headers }, warm: warmCall, maxTokens: opts.maxTokens });
-				const callTool = slowTool && !warmCall && !context.messages.some((m: any) => m.role === "toolResult");
-				const content = callTool ? [{ type: "toolCall", id: "slow-1", name: "slow", arguments: {} }] : [{ type: "text", text: warmCall ? "ok" : "Fixture reply." }];
-				const message = { role: "assistant", api: model.api, provider: model.provider, model: model.id, content, stopReason: callTool ? "toolUse" : "stop", timestamp: clock, usage };
-				if (warmCall && hold) await hold;
-				const empty = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-				if (opts.signal?.aborted) { stream.push({ type: "error", reason: "aborted", error: { ...message, content: [], stopReason: "aborted", ...(warmMode === "abort-empty" ? { usage: empty } : {}) } }); stream.end(); return; }
-				if (warmCall && warmMode === "error") { stream.push({ type: "error", reason: "error", error: { ...message, content: [], stopReason: "error", errorMessage: "429 rate limit private text" } }); stream.end(); return; }
-				stream.push({ type: "done", reason: callTool ? "toolUse" : "stop", message }); stream.end();
-			})();
-			return stream;
-		},
-	});
-	const model = runtime.getModel("fixture", "model")!;
+	const register = (providerName: string, modelId = "model", modelLongTtl = longTtl) => {
+		runtime.registerProvider(providerName, { api: "anthropic-messages", apiKey: "synthetic-not-a-credential", baseUrl, models: [{ id: modelId, name: modelId, reasoning: false, input: ["text"], contextWindow: 200000, maxTokens: 32000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 10 }, ...(piWarmer ? { promptCache: { short: 11 } } : {}) }],
+			streamSimple(model: any, context: any, opts: any) {
+				const stream = new ai.AssistantMessageEventStream();
+				void (async () => {
+					const warmCall = isWarm(context);
+					const baseUsage = warmCall ? { input: 3, output: 4, cacheRead: tokens, cacheWrite: 900, totalTokens: tokens + 907, cost: { input: 0, output: 0.0001, cacheRead: 0.023, cacheWrite: 0.009, total: 0.0321 } }
+						: { input: 10, output: 2, cacheRead: tokens - 10, cacheWrite: 0, totalTokens: tokens + 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.03 } };
+					const usage = warmCall ? { ...baseUsage, ...(warmUsage?.(warmCount++, tokens) ?? {}) } : { ...baseUsage, ...(mainUsage?.(mainCount++, tokens) ?? {}) };
+					const cache = modelLongTtl ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
+					const body = { messages: structuredClone(context.messages).map((m: any, i: number, all: any[]) => i === all.length - 1 ? { ...m, content: [{ type: "text", text: textOf(m), cache_control: cache }] } : m), system: [{ type: "text", text: "system", cache_control: cache }], model: model.id, max_tokens: opts.maxTokens ?? 2000, ...(budget ? { thinking: { type: "enabled", budget_tokens: 1024 } } : {}) };
+					const payload = await opts.onPayload?.(body, model) ?? body;
+					if (!warmCall && mainDurationMs > 0) clock += mainDurationMs;
+					calls.push({ context: structuredClone(context), payload: structuredClone(payload), headers: { ...opts.headers }, warm: warmCall, maxTokens: opts.maxTokens });
+					const callTool = slowTool && !warmCall && !context.messages.some((m: any) => m.role === "toolResult");
+					const content = callTool ? [{ type: "toolCall", id: "slow-1", name: "slow", arguments: {} }] : [{ type: "text", text: warmCall ? "ok" : "Fixture reply." }];
+					const message = { role: "assistant", api: model.api, provider: model.provider, model: model.id, content, stopReason: callTool ? "toolUse" : "stop", timestamp: clock, usage };
+					if (warmCall && hold) await hold;
+					const empty = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+					if (opts.signal?.aborted) { stream.push({ type: "error", reason: "aborted", error: { ...message, content: [], stopReason: "aborted", ...(warmMode === "abort-empty" ? { usage: empty } : {}) } }); stream.end(); return; }
+					if (warmCall && warmMode === "error") { stream.push({ type: "error", reason: "error", error: { ...message, content: [], stopReason: "error", errorMessage: "429 rate limit private text" } }); stream.end(); return; }
+					stream.push({ type: "done", reason: callTool ? "toolUse" : "stop", message }); stream.end();
+				})();
+				return stream;
+			},
+		});
+	};
+	register(provider);
+	const model = runtime.getModel(provider, "model")!;
 	const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: piWarmer ? "streaming" : "off", retry: { enabled: false } });
 	const timerApi = {
 		set: (fn: () => void, ms: number) => { if (failTimers) throw new Error("timer failure"); const timer = { fn, ms, at: clock + ms, cleared: false }; timers.push(timer); return timer; },
@@ -82,7 +101,7 @@ async function fixture(options: Options = {}) {
 	await session.bindExtensions({ mode: "print", onError: (error: unknown) => errors.push(error) });
 	const logFile = join(agentDir, "cache-warm.log");
 	return {
-		session, calls, hooks, errors, events, timers,
+		session, runtime, register, calls, hooks, errors, events, timers,
 		warms: () => calls.filter((call) => call.warm),
 		mains: () => calls.filter((call) => !call.warm),
 		entries: () => session.sessionManager.getEntries().filter((e: any) => e.type === "custom" && e.customType === CACHE_WARM_ENTRY),
@@ -438,6 +457,125 @@ test("an internal failure in a timer is logged with a fixed reason", { timeout: 
 	assert.equal(f.warms().length, 1);
 	assert.equal(f.log().at(-1).event, "stop");
 	assert.equal(f.log().at(-1).reason, "internal");
+});
+
+test("claude-code without payload ttl reschedules Turn 1 to 54 minutes from message_end usage and keeps 1h across cache hits", { timeout: 15000 }, async (t) => {
+	const f = await fixture({
+		provider: "claude-code",
+		longTtl: false,
+		mainUsage: (i, tokens) => i === 0
+			? { input: 10, output: 2, cacheRead: 0, cacheWrite: tokens - 10, cacheWrite1h: tokens - 10 }
+			: { input: 10, output: 2, cacheRead: tokens - 10, cacheWrite: 0, cacheWrite1h: 0 },
+		warmUsage: () => ({ cacheWrite: 900, cacheWrite1h: 900 }),
+	});
+	t.after(() => f.close());
+	// Turn 1: before_provider_request has no prior usage (arms 270s), then message_end reports cacheWrite1h > 0 and reschedules to 54 min.
+	await f.session.prompt("Turn 1.");
+	assert.equal(f.live().length, 1);
+	assert.equal(f.live()[0].ms, PERIOD, "Turn 1 reschedules from 4.5 min to 54 min after message_end reports 1h cache write");
+	assert.equal(f.timers.some((timer) => timer.ms === 270_000 && timer.cleared), true, "the initial 5m fallback timer was replaced");
+	f.wake(true);
+	await f.fire();
+	assert.equal(f.warms().length, 1);
+	assert.equal(f.entries()[0].data.ttlSeconds, 3600);
+	assert.equal(f.entries()[0].data.usage.cacheWrite1h, 900);
+	assert.equal(f.live().length, 1);
+	assert.equal(f.live()[0].ms, PERIOD, "next warm after 1h warm is scheduled at 54 min");
+	// Turn 2: pure cache-hit turn (cacheWrite: 0, cacheWrite1h: 0) still inherits 1h from Turn 1 / warm on the same model.
+	await f.session.prompt("Turn 2.");
+	assert.equal(f.live().length, 1);
+	assert.equal(f.live()[0].ms, PERIOD, "Turn 2 arms directly at 54 min and keeps 54 min after a pure cache-hit reply");
+	// Defer while running uses the 1h retry margin (3 min, not 15 s).
+	const runner = f.session.extensionRunner;
+	await runner.emit({ type: "agent_start" });
+	await f.fire();
+	assert.equal(f.log().at(-1).event, "defer");
+	await f.fire(60_000);
+	assert.equal(f.log().at(-1).event, "defer", "1h margin still allows a retry 60s past due (a 5m margin would have stopped at 15s)");
+	await runner.emit({ type: "agent_end", messages: [] });
+	await f.fire();
+	assert.equal(f.warms().length, 2);
+	assert.deepEqual(f.errors, []);
+});
+
+test("message_end does not arm a timer when the warmer is disabled or cancelled", { timeout: 15000 }, async (t) => {
+	const disabled = await fixture({
+		provider: "claude-code",
+		longTtl: false,
+		warm: { enabled: false },
+		mainUsage: (_i, tokens) => ({ cacheRead: 0, cacheWrite: tokens - 10, cacheWrite1h: tokens - 10 }),
+	});
+	t.after(() => disabled.close());
+	await disabled.session.prompt("Task.");
+	assert.equal(disabled.live().length, 0, "disabled warmer stays unarmed after message_end");
+
+	const cancelled = await fixture({
+		provider: "claude-code",
+		longTtl: false,
+		budget: true,
+		mainUsage: (_i, tokens) => ({ cacheRead: 0, cacheWrite: tokens - 10, cacheWrite1h: tokens - 10 }),
+	});
+	t.after(() => cancelled.close());
+	await cancelled.session.prompt("Task.");
+	assert.equal(cancelled.live().length, 0, "thinking-budget stopped warmer stays unarmed after message_end");
+	assert.deepEqual(disabled.errors, []);
+	assert.deepEqual(cancelled.errors, []);
+});
+
+test("switching away from a 1h claude-code model to a 5m model does not inherit the 1h TTL", { timeout: 15000 }, async (t) => {
+	const f = await fixture({
+		provider: "claude-code",
+		longTtl: false,
+		mainUsage: (i, tokens) => i === 0
+			? { cacheRead: 0, cacheWrite: tokens - 10, cacheWrite1h: tokens - 10 }
+			: { cacheRead: 0, cacheWrite: tokens - 10 },
+	});
+	t.after(() => f.close());
+	await f.session.prompt("Turn 1 on claude-code.");
+	assert.equal(f.live()[0].ms, PERIOD);
+	f.register("anthropic", "sonnet", false);
+	const sonnet = f.runtime.getModel("anthropic", "sonnet")!;
+	await f.session.setModel(sonnet);
+	await f.session.prompt("Turn 2 on anthropic 5m.");
+	assert.equal(f.live().length, 1);
+	assert.equal(f.live()[0].ms, 270_000, "new model with no 1h evidence warms at 4.5 min");
+	assert.deepEqual(f.errors, []);
+});
+
+test("a warm response reporting cacheWrite1h updates the next warm delay to 54 minutes", { timeout: 15000 }, async (t) => {
+	const f = await fixture({
+		provider: "claude-code",
+		longTtl: false,
+		mainUsage: (_i, tokens) => ({ cacheRead: tokens - 10, cacheWrite: 0 }),
+		warmUsage: () => ({ cacheWrite: 900, cacheWrite1h: 900 }),
+	});
+	t.after(() => f.close());
+	await f.session.prompt("Task.");
+	assert.equal(f.live()[0].ms, 270_000, "no 1h evidence yet before warm");
+	f.wake(true);
+	await f.fire();
+	assert.equal(f.warms().length, 1);
+	assert.equal(f.entries()[0].data.ttlSeconds, 3600);
+	assert.equal(f.entries()[0].data.usage.cacheWrite1h, 900);
+	assert.equal(f.live().length, 1);
+	assert.equal(f.live()[0].ms, PERIOD, "next warm uses the 1h TTL reported by the warm response");
+	assert.deepEqual(f.errors, []);
+});
+
+test("Turn 1 reschedule keeps captured.at as the anchor when the reply finishes after elapsed time", { timeout: 15000 }, async (t) => {
+	const f = await fixture({
+		provider: "claude-code",
+		longTtl: false,
+		mainDurationMs: 10_000,
+		mainUsage: (_i, tokens) => ({ cacheRead: 0, cacheWrite: tokens - 10, cacheWrite1h: tokens - 10 }),
+	});
+	t.after(() => f.close());
+	const startedAt = 1_800_000_000_000;
+	await f.session.prompt("Turn 1.");
+	assert.equal(f.live().length, 1);
+	assert.equal(f.live()[0].at, startedAt + PERIOD, "rescheduled due time stays anchored to captured.at + 54 min");
+	assert.equal(f.live()[0].ms, PERIOD - 10_000, "remaining timer delay accounts for the 10s reply duration");
+	assert.deepEqual(f.errors, []);
 });
 
 after(() => { globalThis.fetch = originalFetch; rmSync(scratch, { recursive: true, force: true }); });
