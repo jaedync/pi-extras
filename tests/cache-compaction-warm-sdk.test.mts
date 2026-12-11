@@ -46,6 +46,7 @@ async function fixture(options: Options = {}) {
 	let mainCount = 0;
 	let warmCount = 0;
 	let hold: Promise<void> | undefined;
+	let holdMain: Promise<void> | undefined;
 	const timers: Array<{ fn: () => void; ms: number; at: number; cleared: boolean }> = [];
 	const calls: Array<{ context: any; payload: any; headers: any; warm: boolean; maxTokens: number | undefined }> = [];
 	const hooks = { context: 0, request: 0, headers: 0 };
@@ -70,6 +71,7 @@ async function fixture(options: Options = {}) {
 					const content = callTool ? [{ type: "toolCall", id: "slow-1", name: "slow", arguments: {} }] : [{ type: "text", text: warmCall ? "ok" : "Fixture reply." }];
 					const message = { role: "assistant", api: model.api, provider: model.provider, model: model.id, content, stopReason: callTool ? "toolUse" : "stop", timestamp: clock, usage };
 					if (warmCall && hold) await hold;
+					if (!warmCall && holdMain) await holdMain;
 					const empty = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 					if (opts.signal?.aborted) { stream.push({ type: "error", reason: "aborted", error: { ...message, content: [], stopReason: "aborted", ...(warmMode === "abort-empty" ? { usage: empty } : {}) } }); stream.end(); return; }
 					if (warmCall && warmMode === "error") { stream.push({ type: "error", reason: "error", error: { ...message, content: [], stopReason: "error", errorMessage: "429 rate limit private text" } }); stream.end(); return; }
@@ -111,6 +113,7 @@ async function fixture(options: Options = {}) {
 		failTimers: () => { failTimers = true; },
 		send: (message: unknown, opts: unknown) => piRef.sendMessage(message, opts),
 		hold: () => { let release!: () => void; hold = new Promise<void>((resolve) => { release = resolve; }); return () => { hold = undefined; release(); }; },
+		holdMain: () => { let release!: () => void; holdMain = new Promise<void>((resolve) => { release = resolve; }); return () => { holdMain = undefined; release(); }; },
 		emit: (name: string, data: unknown) => piRef.events.emit(name, data),
 		wake: (pending: boolean, key = "test:1", sessionId = session.sessionId) => piRef.events.emit(WAKE_PENDING_EVENT, { sessionId, key, pending }),
 		/** Run the newest live timer at its planned time, or `late` ms after it. */
@@ -576,6 +579,72 @@ test("Turn 1 reschedule keeps captured.at as the anchor when the reply finishes 
 	assert.equal(f.live()[0].at, startedAt + PERIOD, "rescheduled due time stays anchored to captured.at + 54 min");
 	assert.equal(f.live()[0].ms, PERIOD - 10_000, "remaining timer delay accounts for the 10s reply duration");
 	assert.deepEqual(f.errors, []);
+});
+
+for (const withWake of [false, true]) {
+	test(`Turn 1 streaming past 270s (${withWake ? "withWake" : "noWake"}) still schedules the 1h warm when message_end arrives`, { timeout: 15000 }, async (t) => {
+		const f = await fixture({
+			provider: "claude-code",
+			longTtl: false,
+			mainUsage: (_i, tokens) => ({ cacheRead: 0, cacheWrite: tokens - 10, cacheWrite1h: tokens - 10 }),
+			warmUsage: () => ({ cacheWrite: 900, cacheWrite1h: 900 }),
+		});
+		t.after(() => f.close());
+		const startedAt = 1_800_000_000_000;
+		const release = f.holdMain();
+		const turn = f.session.prompt("Long Turn 1.");
+		for (let i = 0; i < 20 && f.live().length === 0; i++) await tick();
+		assert.equal(f.live().length, 1);
+		assert.equal(f.live()[0].ms, 270_000, "provisional 5m timer armed before Turn 1 finishes");
+		if (withWake) f.wake(true);
+		// Provisional 5m timer fires at T0 + 270s while Turn 1 is still streaming.
+		await f.fire();
+		assert.equal(f.live().length, 0);
+		assert.equal(f.log().at(-1).reason, withWake ? "deadline-missed" : "no-wake");
+		// 10s later (T0 + 280s), Turn 1 finishes with cacheWrite1h > 0 -> 1h warm is still ~49m away.
+		f.advance(10_000);
+		release();
+		await turn;
+		assert.equal(f.live().length, 1, "1h timer is recovered after premature provisional 5m stop");
+		assert.equal(f.live()[0].at, startedAt + PERIOD);
+		assert.equal(f.live()[0].ms, PERIOD - 280_000);
+		// Once a wake exists, the recovered 1h timer actually warms at 54 min.
+		if (!withWake) f.wake(true);
+		await f.fire();
+		assert.equal(f.warms().length, 1);
+		assert.deepEqual(f.errors, []);
+	});
+}
+
+test("permanent stops (api excluded, cancelled mid-turn) stay unarmed when message_end arrives", { timeout: 15000 }, async (t) => {
+	const excludedApi = await fixture({
+		provider: "claude-code",
+		longTtl: false,
+		warm: { apis: ["openai-responses"] },
+		mainUsage: (_i, tokens) => ({ cacheRead: 0, cacheWrite: tokens - 10, cacheWrite1h: tokens - 10 }),
+	});
+	t.after(() => excludedApi.close());
+	await excludedApi.session.prompt("Task.");
+	assert.equal(excludedApi.live().length, 0, "excluded API stays unarmed after message_end");
+
+	const cancelled = await fixture({
+		provider: "claude-code",
+		longTtl: false,
+		mainUsage: (_i, tokens) => ({ cacheRead: 0, cacheWrite: tokens - 10, cacheWrite1h: tokens - 10 }),
+	});
+	t.after(() => cancelled.close());
+	const release = cancelled.holdMain();
+	const turn = cancelled.session.prompt("Task.");
+	for (let i = 0; i < 20 && cancelled.live().length === 0; i++) await tick();
+	assert.equal(cancelled.live().length, 1);
+	// A thinking-level change cancels the warmer before message_end arrives.
+	await cancelled.session.extensionRunner.emit({ type: "thinking_level_select", thinkingLevel: "low" });
+	assert.equal(cancelled.live().length, 0);
+	release();
+	await turn;
+	assert.equal(cancelled.live().length, 0, "cancelled warmer stays unarmed after message_end");
+	assert.deepEqual(excludedApi.errors, []);
+	assert.deepEqual(cancelled.errors, []);
 });
 
 after(() => { globalThis.fetch = originalFetch; rmSync(scratch, { recursive: true, force: true }); });

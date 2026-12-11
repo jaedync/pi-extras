@@ -71,6 +71,8 @@ export function createWarmer(d: WarmerDeps): Warmer {
 	const clearTimer = () => { if (timer !== undefined) d.timers.clear(timer); timer = undefined; };
 	const clearArmed = () => { armedFor = undefined; armedTtlMs = undefined; };
 	const abort = () => { inFlight?.abort(); inFlight = undefined; };
+	/** Stop reasons that only reflect a provisional shorter TTL firing before message_end confirms a longer one. */
+	const RECOVERABLE_PROVISIONAL_STOPS = new Set(["no-wake", "deadline-missed"]);
 	/** A retry keeps the planned due time, so the deadline does not move with it. */
 	const schedule = (at: number, due = at) => {
 		clearTimer();
@@ -78,10 +80,14 @@ export function createWarmer(d: WarmerDeps): Warmer {
 		// A timer callback has no caller to catch for it, and a warm is only an optimization.
 		timer = d.timers.set(() => {
 			timer = undefined;
-			fire().catch(() => { clearTimer(); log({ event: "stop", reason: "internal" }); });
+			fire().catch(() => { clearTimer(); clearArmed(); log({ event: "stop", reason: "internal" }); });
 		}, Math.max(0, at - d.now()));
 	};
-	const stop = (reason: string, extra: Record<string, unknown> = {}) => { clearTimer(); clearArmed(); log({ event: "stop", reason, ...extra }); };
+	const stop = (reason: string, extra: Record<string, unknown> = {}) => {
+		clearTimer();
+		if (!RECOVERABLE_PROVISIONAL_STOPS.has(reason)) clearArmed();
+		log({ event: "stop", reason, ...extra });
+	};
 	const retry = (reason: string, ttlMs: number) => {
 		const at = retryAt(d.now(), dueAt, ttlMs);
 		if (at === undefined) return stop("deadline-missed");
@@ -181,7 +187,7 @@ export function createWarmer(d: WarmerDeps): Warmer {
 		const observedWarmTtl = usageCacheTtlMs(usage);
 		const nextTtlMs = observedWarmTtl ?? ttlMs;
 		if (!aborted && observedWarmTtl !== undefined && d.latest() === captured) lastWarmUsage = usage;
-		const recorded = { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, ...(typeof usage.cacheWrite1h === "number" ? { cacheWrite1h: usage.cacheWrite1h } : {}), totalTokens: usage.totalTokens ?? 0, cost: usage.cost };
+		const recorded = { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, ...(typeof usage.cacheWrite1h === "number" && Number.isFinite(usage.cacheWrite1h) ? { cacheWrite1h: usage.cacheWrite1h } : {}), totalTokens: usage.totalTokens ?? 0, cost: usage.cost };
 		try { pi.appendEntry(CACHE_WARM_ENTRY, { provider: model.provider, model: model.id, usage: recorded, promptTokens: tokens, ttlSeconds: nextTtlMs / 1000, stopReason }); }
 		catch { /* The warm already happened; a lost record must not stop the next one. */ }
 		log({ event: "warm", provider: model.provider, model: model.id, promptTokens: tokens, usage: { input: usage.input, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, output: usage.output }, cost, spent, stopReason });
@@ -241,14 +247,17 @@ export function createWarmer(d: WarmerDeps): Warmer {
 		const observedTtl = usageCacheTtlMs(message.usage);
 		if (observedTtl === undefined) return;
 		turnUsage = message.usage;
-		// Turn 1 arms before assistant usage exists; reschedule only an active pre-warm timer for this request.
-		if (timer === undefined || inFlight !== undefined || armedFor !== captured) return;
-		const nextTtlMs = cacheLifetimeMs(captured.payload, captured, message.usage);
-		if (nextTtlMs === armedTtlMs) return;
-		const delay = warmDelayMs(nextTtlMs);
+		// Turn 1 arms before assistant usage exists; reschedule an active timer or recover from a premature shorter-TTL stop.
+		if (inFlight !== undefined || armedFor !== captured || observedTtl === armedTtlMs) return;
+		const delay = warmDelayMs(observedTtl);
 		if (delay === undefined) { clearTimer(); clearArmed(); return; }
-		armedTtlMs = nextTtlMs;
-		schedule(captured.at + delay);
+		const due = captured.at + delay;
+		const deadline = due + Math.floor((observedTtl - delay) / 2);
+		if (timer === undefined && !(observedTtl > (armedTtlMs ?? 0) && d.now() <= deadline)) return;
+		const policy = d.policy();
+		if (!policy.enabled || !policy.warm.enabled || !policy.warm.apis.includes(captured.api)) { clearTimer(); clearArmed(); return; }
+		armedTtlMs = observedTtl;
+		schedule(due);
 	});
 
 	return {
