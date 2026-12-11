@@ -2,6 +2,15 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.49.4 - 2026-12-11
+
+### Fixed
+
+- Status Plus: the footer shows Codex 5h and weekly limits again. Pi's default
+  `auto` transport sends Codex requests over a WebSocket, which has no HTTP
+  reply headers; the limits now come from the `codex.rate_limits` stream
+  event that the Codex backend sends on that transport.
+
 ## 0.49.3 - 2026-12-11
 
 ### Fixed
