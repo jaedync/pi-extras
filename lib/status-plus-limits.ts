@@ -170,6 +170,36 @@ export function parseCodexLimits(headers: Record<string, string>, now = Date.now
 	return entries;
 }
 
+/** Codex slot fields as they map to the reply headers that parseCodexLimits reads. */
+const CODEX_EVENT_FIELDS = [
+	["used_percent", "used-percent"],
+	["window_minutes", "window-minutes"],
+	["reset_after_seconds", "reset-after-seconds"],
+] as const;
+
+/**
+ * The Codex WebSocket transport has no HTTP reply, so no rate-limit headers: the
+ * backend sends the same windows as a `codex.rate_limits` stream event instead.
+ * Returns them as the headers the SSE transport would carry, or undefined for any other event.
+ */
+export function codexRateLimitEventHeaders(data: unknown): Record<string, string> | undefined {
+	if (!isRecord(data) || data.type !== "codex.rate_limits" || !isRecord(data.rate_limits)) return undefined;
+	const headers: Record<string, string> = {};
+	for (const slot of ["primary", "secondary"] as const) {
+		const window = data.rate_limits[slot];
+		if (!isRecord(window) || typeof window.used_percent !== "number" || !Number.isFinite(window.used_percent)) continue;
+		for (const [field, suffix] of CODEX_EVENT_FIELDS) {
+			const value = window[field];
+			if (typeof value === "number" && Number.isFinite(value)) headers[`x-codex-${slot}-${suffix}`] = String(value);
+		}
+	}
+	return Object.keys(headers).length > 0 ? headers : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
 /**
  * Anthropic: subscription plans send unified utilization headers; API-key
  * orgs send limit/remaining/reset triplets. The overage bucket is dollar

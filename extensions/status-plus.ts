@@ -29,7 +29,7 @@ import { agedReading, disagreementText, mergeReadings, disagreements, markUnsamp
 import { isVirtualModel, routedModel } from "../lib/routed-model.ts";
 import { sharedLimitStore, type LimitSnapshot } from "../lib/limit-store.ts";
 import { nextPollMs, readShared, writeShared, type SharedPoll } from "../lib/limit-share.ts";
-import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, headerOnly, limitFamily, noteAnthropicCredential, parseLimitHeaders, pollGapMs, type PollerContext } from "../lib/status-plus-limits.ts";
+import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, codexRateLimitEventHeaders, headerOnly, limitFamily, noteAnthropicCredential, parseLimitHeaders, pollGapMs, type PollerContext } from "../lib/status-plus-limits.ts";
 import { limitKey } from "../lib/plan-billing.ts";
 import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, withPolledBalances, type LimitEntry, type PricedModel } from "../lib/status-plus-logic.ts";
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
@@ -745,6 +745,15 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			return;
 		}
 		applyHeaders(ctx.model?.provider, event.headers, ctx);
+	});
+
+	// Codex over WebSocket (Pi's default "auto" transport) has no reply headers; its windows arrive as a stream event.
+	// The event names the provider that served the request, so a virtual selection needs no wait for the reply.
+	pi.on("provider_stream_event", async (event, ctx) => {
+		const headers = codexRateLimitEventHeaders(event.data);
+		if (!headers) return;
+		latestCtx = ctx;
+		applyHeaders(event.provider, headers, ctx);
 	});
 
 	function applyHeaders(member: string | undefined, headers: Record<string, string>, ctx: PollerContext): void {

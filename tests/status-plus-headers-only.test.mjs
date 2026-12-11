@@ -160,6 +160,25 @@ test("codex reply headers reach an openai (Sign in with ChatGPT) session in anot
 	assert.deepEqual(calls, []);
 });
 
+test("a codex.rate_limits event on the WebSocket transport sets the footer and the shared reading", async (t) => {
+	const footer = app({ model: CODEX, branch: [reply("r1", "openai-codex")] });
+	t.after(() => footer.emit("session_shutdown"));
+	await footer.emit("session_start");
+	// The WebSocket transport sends no HTTP reply headers: other stream events must change nothing.
+	await footer.emit("provider_stream_event", { type: "provider_stream_event", provider: "openai-codex", api: "openai-codex-responses", model: CODEX.id,
+		data: { type: "response.output_text.delta", delta: "OK" } });
+	await footer.emit("provider_stream_event", { type: "provider_stream_event", provider: "openai-codex", api: "openai-codex-responses", model: CODEX.id,
+		data: { type: "codex.rate_limits", rate_limits: {
+			allowed: true, limit_reached: false,
+			primary: { used_percent: 37, window_minutes: 300, reset_after_seconds: 600 },
+			secondary: { used_percent: 12, window_minutes: 10080, reset_after_seconds: 86_400 },
+		} } });
+	assert.match(row(footer, "Cdx"), /5h 37%/);
+	const shared = JSON.parse(readFileSync(join(SHARE, "openai-codex.json"), "utf8"));
+	assert.deepEqual(shared.entries.map((entry) => [entry.key, entry.usedPct]), [["five_hour", 37], ["seven_day", 12]]);
+	assert.deepEqual(calls, []);
+});
+
 test("a Codex reply with no window length updates the same window, not a second one", async (t) => {
 	const footer = app({ model: CODEX, branch: [reply("r1", "openai-codex")] });
 	t.after(() => footer.emit("session_shutdown"));

@@ -9,6 +9,7 @@ import {
 	limitFamily,
 	openCodeGoEntries,
 	parseAnthropicLimits,
+	codexRateLimitEventHeaders,
 	parseCodexLimits,
 	parseLimitHeaders,
 	pollGapMs,
@@ -29,6 +30,40 @@ test("codex headers map to window labels and absolute resets", () => {
 		{ label: "5h", key: "five_hour", windowSeconds: 18000, usedPct: 35, resetMs: NOW + 600_000 },
 		{ label: "7d", key: "seven_day", usedPct: 80, resetMs: NOW + 86_400_000 },
 	]);
+});
+
+// As the Codex WebSocket sent it on 2026-12-11 (Pi 1.9.1, transport "auto").
+const CODEX_RATE_LIMITS_EVENT = {
+	type: "codex.rate_limits",
+	plan_type: "plus",
+	rate_limits: {
+		allowed: true,
+		limit_reached: false,
+		primary: { used_percent: 7, window_minutes: 300, reset_after_seconds: 17470, reset_at: 1797039332 },
+		secondary: { used_percent: 1, window_minutes: 10080, reset_after_seconds: 604270, reset_at: 1797626132 },
+	},
+	code_review_rate_limits: null,
+	additional_rate_limits: null,
+	credits: { has_credits: false, unlimited: false, balance: "0" },
+	promo: null,
+};
+
+test("a codex.rate_limits stream event reads as the Codex reply headers", () => {
+	const headers = codexRateLimitEventHeaders(CODEX_RATE_LIMITS_EVENT);
+	assert.ok(headers);
+	assert.deepEqual(parseCodexLimits(headers, NOW), [
+		{ label: "5h", key: "five_hour", windowSeconds: 18000, usedPct: 7, resetMs: NOW + 17_470_000 },
+		{ label: "7d", key: "seven_day", windowSeconds: 604800, usedPct: 1, resetMs: NOW + 604_270_000 },
+	]);
+});
+
+test("other stream events and malformed rate-limit events give no headers", () => {
+	assert.equal(codexRateLimitEventHeaders({ type: "response.output_text.delta", delta: "OK" }), undefined);
+	assert.equal(codexRateLimitEventHeaders(undefined), undefined);
+	assert.equal(codexRateLimitEventHeaders({ type: "codex.rate_limits", rate_limits: null }), undefined);
+	assert.equal(codexRateLimitEventHeaders({ type: "codex.rate_limits", rate_limits: { primary: { used_percent: "x" } } }), undefined);
+	const onlySecondary = codexRateLimitEventHeaders({ type: "codex.rate_limits", rate_limits: { primary: null, secondary: { used_percent: 3 } } });
+	assert.deepEqual(onlySecondary, { "x-codex-secondary-used-percent": "3" });
 });
 
 test("anthropic unified headers win over api-key triplets and drop overage", () => {
