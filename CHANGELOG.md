@@ -2,6 +2,15 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.49.5 - 2026-12-11
+
+### Fixed
+
+- Status Plus: a `codex.rate_limits` event now replaces the whole Codex reading.
+  After a move from Plus to Pro, the footer and the `usage` tool kept the old
+  5h window (for example `5h ~100%`) until its reset, but Pro plans have no 5h
+  window. Windows that the event leaves out now go.
+
 ## 0.49.4 - 2026-12-11
 
 ### Fixed
