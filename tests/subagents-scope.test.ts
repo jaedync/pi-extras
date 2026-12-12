@@ -15,13 +15,35 @@ const refs = (scope: { allowed: readonly { ref: string }[] }) => scope.allowed.m
 
 test("the scope is read again at each call, so /scoped-models changes it at once", () => {
 	let live = scoped("gpt-6-luna");
-	const models = liveModelScope({ read: () => ({ scoped: live, parent: model("gpt-6-luna") }), defaultModel: null });
+	let parentModel: ReturnType<typeof model> | undefined = model("gpt-6-luna");
+	const models = liveModelScope({ read: () => ({ scoped: live, parent: parentModel }), defaultModel: null });
 	assert.deepEqual(refs(models()), ["openai-codex/gpt-6-luna"]);
 	live = scoped("gpt-6-luna", "gpt-6.1-terra");
 	assert.deepEqual(refs(models()), ["openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-terra"]);
+	live = scoped("gpt-6-luna");
+	assert.deepEqual(refs(models()), ["openai-codex/gpt-6-luna"], "a non-parent model taken out of scope is refused");
 	live = scoped("gpt-6.1-terra");
-	assert.deepEqual(refs(models()), ["openai-codex/gpt-6.1-terra"], "a model taken out of scope is refused");
-	assert.equal(models().fallbackModel, "openai-codex/gpt-6.1-terra", "the parent's model left the scope, so the first one is the default");
+	assert.deepEqual(refs(models()), ["openai-codex/gpt-6.1-terra", "openai-codex/gpt-6-luna"], "the parent's active model stays allowed even when removed from scoped");
+	assert.equal(models().fallbackModel, "openai-codex/gpt-6-luna", "the parent's model remains the default");
+	parentModel = undefined;
+	assert.deepEqual(refs(models()), ["openai-codex/gpt-6.1-terra"]);
+	assert.equal(models().fallbackModel, "openai-codex/gpt-6.1-terra", "without a parent model, the first scoped model is the default");
+});
+
+test("switching main's model mid-session allows the new model at once without keeping the old unscoped one", () => {
+	const live = scoped("gpt-6-luna");
+	let parentModel = model("gpt-6-luna");
+	const models = liveModelScope({ read: () => ({ scoped: live, parent: parentModel }), defaultModel: null });
+	assert.deepEqual(refs(models()), ["openai-codex/gpt-6-luna"]);
+	parentModel = model("gpt-6.3-astra");
+	assert.deepEqual(refs(models()), ["openai-codex/gpt-6-luna", "openai-codex/gpt-6.3-astra"]);
+	assert.equal(models().fallbackModel, "openai-codex/gpt-6.3-astra");
+	parentModel = model("gpt-6.3-nova");
+	assert.deepEqual(refs(models()), ["openai-codex/gpt-6-luna", "openai-codex/gpt-6.3-nova"]);
+	assert.equal(models().fallbackModel, "openai-codex/gpt-6.3-nova");
+	const withDefault = liveModelScope({ read: () => ({ scoped: live, parent: parentModel }), defaultModel: "luna" });
+	assert.deepEqual(refs(withDefault()), ["openai-codex/gpt-6-luna", "openai-codex/gpt-6.3-nova"]);
+	assert.equal(withDefault().fallbackModel, "openai-codex/gpt-6-luna", "configured defaultModel still wins when in scope");
 });
 
 test("the same scope gives the same list, and a context Pi replaced gives the last list read", () => {

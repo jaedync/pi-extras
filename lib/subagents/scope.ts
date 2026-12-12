@@ -67,8 +67,7 @@ function scopeOf(scoped: readonly ScopedLike[], parent: ModelLike | undefined, d
 	const allowed = allowedModels(scoped, parent);
 	const configured = defaultModel ? resolveModel(defaultModel, allowed) : null;
 	const parentRef = parent ? refOf(parent) : null;
-	const fallbackModel = configured?.ok ? configured.choice.ref
-		: parentRef && allowed.some((choice) => choice.ref === parentRef) ? parentRef : allowed[0]?.ref ?? null;
+	const fallbackModel = configured?.ok ? configured.choice.ref : parentRef ?? allowed[0]?.ref ?? null;
 	return { allowed, fallbackModel };
 }
 

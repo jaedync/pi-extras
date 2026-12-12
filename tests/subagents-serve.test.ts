@@ -52,6 +52,25 @@ test("a model scoped after the session start is allowed at once, and one taken o
 	assert.equal(served.tools.fallbackModel, "openai-codex/gpt-6.1-terra");
 });
 
+test("starting on or switching main's model to an unscoped model allows it at once across tools and host ports", async () => {
+	const pi = fakePi();
+	pi.ctx.scopedModels = [{ model: model("gpt-6-luna") }];
+	pi.ctx.model = model("gpt-6.3-astra");
+	const served = await pi.serve();
+	cleanups.push(() => served.close());
+	assert.deepEqual(allowedRefs(served.tools), ["openai-codex/gpt-6-luna", "openai-codex/gpt-6.3-astra"]);
+	assert.equal(served.tools.fallbackModel, "openai-codex/gpt-6.3-astra");
+	const startupDescription = subagentTool(served.tools, "main").description;
+	assert.match(startupDescription, /- openai-codex\/gpt-6\.3-astra/);
+	assert.match(startupDescription, /Default when you name none: openai-codex\/gpt-6\.3-astra\./);
+	// Mid-session /model switch to a different unscoped model.
+	pi.ctx.model = model("gpt-6.3-nova");
+	assert.deepEqual(allowedRefs(served.tools), ["openai-codex/gpt-6-luna", "openai-codex/gpt-6.3-nova"]);
+	assert.deepEqual(allowedRefs(served.host().ports.models()), ["openai-codex/gpt-6-luna", "openai-codex/gpt-6.3-nova"]);
+	assert.equal(served.tools.fallbackModel, "openai-codex/gpt-6.3-nova");
+	assert.match(served.tools.modelTable, /gpt-6\.3-nova/);
+});
+
 test("a /reload after an enabledModels edit allows the new model, though Pi keeps its old scope", async () => {
 	let patterns = ["openai-codex/gpt-6-luna"];
 	const asked: string[][] = [];

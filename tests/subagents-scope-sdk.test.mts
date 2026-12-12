@@ -70,3 +70,25 @@ test("a /reload after an enabledModels edit allows the new model, while Pi keeps
 		assert.deepEqual(p.notices.filter((notice) => /enabledModels/.test(notice)), []);
 	} finally { await p.close(); }
 });
+
+test("switching main to an unscoped model allows subagents on it at once and keeps the tool description stable on subsequent turns", { timeout: 30_000 }, async () => {
+	settings(["faux/cheap"]);
+	const p = await parent();
+	try {
+		await assert.rejects(p.spawn("faux/other"), /not one of the allowed models/);
+		const beforeSwitch = p.tool("subagent").description;
+		await p.session.setModel(p.faux.getModel("other"));
+		assert.deepEqual(p.session.scopedModels.map((entry: { model: { id: string } }) => entry.model.id), ["cheap"], "setModel without persist does not change scopedModels");
+		assert.equal(p.tool("subagent").description, beforeSwitch, "setModel alone does not mutate the registered tool description mid-turn");
+		const explicit = await p.spawn("faux/other");
+		assert.match(explicit.content[0].text, /Started .* on faux\/other/);
+		const implicit = await p.tool("subagent").execute("spawn-default", { task: "Say done." }, undefined);
+		assert.match(implicit.content[0].text, /Started .* on faux\/other/);
+		await p.session.prompt("Hello");
+		const afterFirstPrompt = p.tool("subagent").description;
+		assert.match(afterFirstPrompt, /- faux\/other/, "next prompt on the new model lists it");
+		assert.match(afterFirstPrompt, /Default when you name none: faux\/other\./);
+		await p.session.prompt("Again");
+		assert.equal(p.tool("subagent").description, afterFirstPrompt, "subsequent turns on the same model keep the description unchanged");
+	} finally { await p.close(); }
+});

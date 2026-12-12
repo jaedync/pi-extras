@@ -1,8 +1,9 @@
 /**
  * Which models a subagent may run on, how a short name like "luna" finds one,
  * and which thinking level it gets when the call names none. The allowed set is
- * the session's scoped models (`enabledModels`), so the user curates it in one
- * place Pi already has.
+ * the session's scoped models (`enabledModels`) plus the parent's active model,
+ * so the user curates the list in one place Pi already has and main can always
+ * spawn on its own model.
  */
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -37,14 +38,15 @@ export function isThinking(value: unknown): value is Thinking {
 }
 
 /**
- * Scoped models in their configured order. Pi treats an empty scope as "every
- * model", which is too many to offer, so then only the parent's model is.
+ * Scoped models in their configured order, plus the parent's active model when
+ * not already in the list. Pi treats an empty scope as "every model", which is
+ * too many to offer, so then only the parent's model is allowed.
  */
 export function allowedModels(
 	scoped: readonly { model: ModelLike; thinkingLevel?: string }[],
 	parent: ModelLike | undefined,
 ): ModelChoice[] {
-	const source = scoped.length > 0 ? scoped : parent ? [{ model: parent }] : [];
+	const source = parent ? [...scoped, { model: parent }] : scoped;
 	const seen = new Set<string>();
 	const choices: ModelChoice[] = [];
 	for (const entry of source) {
@@ -64,12 +66,17 @@ function listed(allowed: readonly ModelChoice[]): string {
 	return allowed.map((choice) => choice.ref).join(", ") || "(none)";
 }
 
-/** Exact reference, then bare id, then a unique partial match on id or display name. */
+/** Exact reference, then a unique bare id, then a unique partial match on id or display name. */
 export function resolveModel(query: string, allowed: readonly ModelChoice[]): Resolution {
 	const wanted = normalize(query);
 	if (allowed.length === 0) return { ok: false, error: `No models are allowed for subagents. Scope some with enabledModels.`, missing: true };
-	const exact = allowed.find((choice) => normalize(choice.ref) === wanted || normalize(choice.model.id) === wanted);
-	if (exact) return { ok: true, choice: exact };
+	const exactRef = allowed.find((choice) => normalize(choice.ref) === wanted);
+	if (exactRef) return { ok: true, choice: exactRef };
+	const byId = allowed.filter((choice) => normalize(choice.model.id) === wanted);
+	if (byId.length === 1 && byId[0]) return { ok: true, choice: byId[0] };
+	if (byId.length > 1) {
+		return { ok: false, error: `"${query}" matches ${byId.length} models: ${listed(byId)}. Name one exactly.` };
+	}
 	const partial = allowed.filter((choice) =>
 		normalize(choice.model.id).includes(wanted) || normalize(choice.model.name ?? "").includes(wanted));
 	if (partial.length === 1) return { ok: true, choice: partial[0]! };

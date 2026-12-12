@@ -2517,10 +2517,11 @@ path are resolved. The child's own subagents start there too unless they name
 a `cwd` of their own. A resume or a restore keeps it.
 
 **Models.** A child may run on any of the session's scoped models
-(`enabledModels`, the list `/scoped-models` shows); short names such as `luna`
-or `opus` work when they match one. The list is read at each call, so a change
-in `/scoped-models` applies at once, and the tool's model list follows at the
-next prompt. After you edit `enabledModels` in `settings.json`, run `/reload`.
+(`enabledModels`, the list `/scoped-models` shows) or on main's active model;
+short names such as `luna` or `opus` work when they match one. The list is
+read at each call, so a change in `/scoped-models` or `/model` applies at once,
+and the tool's model list follows at the next prompt. After you edit
+`enabledModels` in `settings.json`, run `/reload`.
 Pi itself keeps its old list after a reload, so subagents resolve the changed
 patterns. When a call names a model that Pi knows but the scope does not
 include, the error says why and how to add it. An empty scope (all models

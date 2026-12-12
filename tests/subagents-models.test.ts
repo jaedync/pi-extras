@@ -17,6 +17,22 @@ test("allowed models are the scoped models, deduplicated by reference", () => {
 	assert.equal(allowed[2]!.patternThinking, "low");
 });
 
+test("allowed models always include the parent's active model alongside scoped models", () => {
+	const astra = model("openai-codex", "gpt-6.3-astra", "GPT-6.3 Astra");
+	const withUnscopedParent = allowedModels(scoped, astra);
+	assert.deepEqual(withUnscopedParent.map((choice) => choice.ref), [
+		"anthropic/claude-opus-5-5", "anthropic/claude-fable-5-1", "openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-sol", "openai-codex/gpt-6.3-astra",
+	]);
+	assert.equal(withUnscopedParent[2]?.patternThinking, "low");
+	assert.equal(withUnscopedParent[4]?.patternThinking, undefined);
+	// When parent is already in scoped, keep its configured position and patternThinking.
+	const withScopedParent = allowedModels(scoped, luna);
+	assert.deepEqual(withScopedParent.map((choice) => choice.ref), [
+		"anthropic/claude-opus-5-5", "anthropic/claude-fable-5-1", "openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-sol",
+	]);
+	assert.equal(withScopedParent[2]?.patternThinking, "low");
+});
+
 test("without scoping, only the parent's model is listed", () => {
 	assert.deepEqual(allowedModels([], opus).map((choice) => choice.ref), ["anthropic/claude-opus-5-5"]);
 	assert.deepEqual(allowedModels([], undefined), []);
@@ -42,6 +58,31 @@ test("ambiguous and unknown names fail with the allowed list", () => {
 	const unknown = resolveModel("gemini", allowed);
 	assert.equal(unknown.ok, false);
 	assert.match(!unknown.ok ? unknown.error : "", /not one of the allowed models.*gpt-6-luna/s);
+});
+
+test("resolves unscoped parent by exact ref, bare id, and partial name, and flags duplicate bare ids across providers", () => {
+	const astraCodex = model("openai-codex", "gpt-6.3-astra", "GPT-6.3 Astra");
+	const astraOpenAi = model("openai", "gpt-6.3-astra", "GPT-6.3 Astra");
+	const uniqueAllowed = allowedModels(scoped, astraCodex);
+	const ref = (query: string, list = uniqueAllowed) => { const r = resolveModel(query, list); return r.ok ? r.choice.ref : r.error; };
+	assert.equal(ref("openai-codex/gpt-6.3-astra"), "openai-codex/gpt-6.3-astra");
+	assert.equal(ref("gpt-6.3-astra"), "openai-codex/gpt-6.3-astra");
+	assert.equal(ref("astra"), "openai-codex/gpt-6.3-astra");
+	// Same model id under a scoped provider and a different parent provider.
+	const duplicateAllowed = allowedModels([...scoped, { model: astraOpenAi }], astraCodex);
+	assert.equal(ref("openai-codex/gpt-6.3-astra", duplicateAllowed), "openai-codex/gpt-6.3-astra");
+	assert.equal(ref("openai/gpt-6.3-astra", duplicateAllowed), "openai/gpt-6.3-astra");
+	const bareAmbiguous = resolveModel("gpt-6.3-astra", duplicateAllowed);
+	assert.equal(bareAmbiguous.ok, false);
+	assert.match(!bareAmbiguous.ok ? bareAmbiguous.error : "", /matches 2 models: openai\/gpt-6\.3-astra, openai-codex\/gpt-6\.3-astra\. Name one exactly\./);
+	const partialAmbiguous = resolveModel("astra", duplicateAllowed);
+	assert.equal(partialAmbiguous.ok, false);
+	assert.match(!partialAmbiguous.ok ? partialAmbiguous.error : "", /matches 2 models: openai\/gpt-6\.3-astra, openai-codex\/gpt-6\.3-astra\. Name one exactly\./);
+	// Exact provider/id ref wins over another provider whose model id contains a slash.
+	const proxyModel = model("openrouter", "openai/gpt-6.3-astra", "OpenRouter Astra");
+	const proxyFirst = allowedModels([{ model: proxyModel }], astraOpenAi);
+	assert.equal(ref("openai/gpt-6.3-astra", proxyFirst), "openai/gpt-6.3-astra");
+	assert.equal(ref("openrouter/openai/gpt-6.3-astra", proxyFirst), "openrouter/openai/gpt-6.3-astra");
 });
 
 test("an empty allowed list refuses every model", () => {
@@ -70,6 +111,12 @@ test("a call without a level on the caller's own model gets the caller's level, 
 	assert.equal(thinkingFor(lunaChoice!, undefined, settings, caller), "low", "another model keeps its own default");
 	assert.equal(thinkingFor(opusChoice!, undefined, settings, { model: "anthropic/claude-opus-5-5", thinking: "turbo" }), "high", "an unknown caller level is ignored");
 	assert.equal(thinkingFor(opusChoice!, undefined, settings, { model: "anthropic/claude-opus-5-5" }), "high", "a caller without a level changes nothing");
+	// An unscoped parent model gets the caller's live thinking level when no per-call level is passed.
+	const astra = model("openai-codex", "gpt-6.3-astra", "GPT-6.3 Astra");
+	const astraChoice = allowedModels(scoped, astra).find((choice) => choice.ref === "openai-codex/gpt-6.3-astra");
+	assert.ok(astraChoice);
+	assert.equal(thinkingFor(astraChoice, undefined, settings, { model: "openai-codex/gpt-6.3-astra", thinking: "high" }), "high");
+	assert.equal(thinkingFor(astraChoice, "low", settings, { model: "openai-codex/gpt-6.3-astra", thinking: "high" }), "low");
 });
 
 test("model table lists each model ref with its effective thinking level; display names only repeat the ref", () => {
