@@ -2,6 +2,17 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.49.6 - 2026-12-11
+
+### Fixed
+
+- Subagents: the main session's active model is now always available to
+  subagents alongside `/scoped-models`, including when `/scoped-models` is
+  narrowed or empty and after `/model` switches mid-session.
+- Subagents: out-of-scope hints for bare model IDs shared across multiple
+  providers (such as `gpt-6.3-astra`) now list matching provider refs and keep
+  the `/reload` hint when one of those providers is configured in settings.
+
 ## 0.49.5 - 2026-12-11
 
 ### Fixed
