@@ -180,6 +180,22 @@ test("an empty scope (all models in /scoped-models) gets its own hint", () => {
 		/The session's model scope is empty \(all models\), so subagents may use only main's model\. Pick the models in \/scoped-models, or set enabledModels in settings\.json and run \/reload\./);
 });
 
+test("a bare id shared by multiple known providers still gets the right scope hint", () => {
+	const known = [model("gpt-6.3-astra", "openai"), model("gpt-6.3-astra", "openai-codex")];
+	assert.match(scopeHint("gpt-6.3-astra", { known, settingsRefs: new Set(), cliModels: false }) ?? "",
+		/openai\/gpt-6\.3-astra, openai-codex\/gpt-6\.3-astra are not in this session's model scope\. Enable one with \/scoped-models, or add one to enabledModels in settings\.json and run \/reload\./);
+	assert.match(scopeHint("gpt-6.3-astra", { known, settingsRefs: new Set(["openai-codex/gpt-6.3-astra"]), cliModels: false }) ?? "",
+		/openai-codex\/gpt-6\.3-astra is in enabledModels but not in this session's model scope\. Run \/reload, or enable it with \/scoped-models\./);
+	assert.match(scopeHint("gpt-6.3-astra", { known, settingsRefs: new Set(["openai-codex/gpt-6.3-astra"]), cliModels: true }) ?? "",
+		/openai\/gpt-6\.3-astra, openai-codex\/gpt-6\.3-astra are not in this session's model scope\. Enable one with \/scoped-models\. This Pi started with --models, so enabledModels does not apply\./);
+	assert.match(scopeHint("gpt-6.3-astra", { known, settingsRefs: new Set(), cliModels: false, scopeEmpty: true }) ?? "",
+		/The session's model scope is empty \(all models\), so subagents may use only main's model\. Pick the models in \/scoped-models, or set enabledModels in settings\.json and run \/reload\./);
+	// Many matching providers stay concise instead of dumping the whole catalog.
+	const many = ["p1", "p2", "p3", "p4", "p5"].map((provider) => model("gpt-6.3-astra", provider));
+	assert.match(scopeHint("gpt-6.3-astra", { known: many, settingsRefs: new Set(), cliModels: false }) ?? "",
+		/p1\/gpt-6\.3-astra, p2\/gpt-6\.3-astra, p3\/gpt-6\.3-astra \(and 2 more\) are not in this session's model scope\./);
+});
+
 test("--models counts only with a value after it, as Pi reads it", () => {
 	assert.equal(startedWithModels(["node", "pi", "--models", "luna"]), true);
 	assert.equal(startedWithModels(["node", "pi", "--models"]), false);

@@ -7,7 +7,7 @@
  * session in this process, and uses that list until the session's list changes.
  */
 import type { ModelScope } from "./contract.ts";
-import { allowedModels, type ModelLike, refOf, resolveModel } from "./models.ts";
+import { allowedModels, matchingModels, type ModelLike, refOf, resolveModel } from "./models.ts";
 
 export interface ScopedLike {
 	readonly model: ModelLike;
@@ -158,15 +158,32 @@ export interface HintInputs {
 	readonly scopeEmpty?: boolean;
 }
 
+const MAX_HINT_REFS = 3;
+
+function hintSubject(refs: readonly string[]): { subject: string; pronoun: "it" | "one" } {
+	const [first] = refs;
+	if (refs.length === 1 && first) return { subject: `${first} is`, pronoun: "it" };
+	const head = refs.length <= MAX_HINT_REFS ? refs.join(", ") : `${refs.slice(0, MAX_HINT_REFS).join(", ")} (and ${refs.length - MAX_HINT_REFS} more)`;
+	return { subject: `${head} are`, pronoun: "one" };
+}
+
 /** Why a model Pi knows is out of scope, and the fix; undefined for a name Pi does not know. */
 export function scopeHint(query: string, inputs: HintInputs): string | undefined {
-	const found = resolveModel(query, allowedModels(inputs.known.map((model) => ({ model })), undefined));
-	if (!found.ok) return undefined;
-	const ref = found.choice.ref;
+	const matches = matchingModels(query, allowedModels(inputs.known.map((model) => ({ model })), undefined));
+	if (matches.length === 0) return undefined;
 	if (inputs.scopeEmpty) return "The session's model scope is empty (all models), so subagents may use only main's model. Pick the models in /scoped-models, or set enabledModels in settings.json and run /reload.";
-	if (inputs.cliModels) return `${ref} is not in this session's model scope. Enable it with /scoped-models. This Pi started with --models, so enabledModels does not apply.`;
-	if (inputs.settingsRefs.has(ref)) return `${ref} is in enabledModels but not in this session's model scope. Run /reload, or enable it with /scoped-models.`;
-	return `${ref} is not in this session's model scope. Enable it with /scoped-models, or add it to enabledModels in settings.json and run /reload.`;
+	const refs = matches.map((choice) => choice.ref);
+	if (inputs.cliModels) {
+		const { subject, pronoun } = hintSubject(refs);
+		return `${subject} not in this session's model scope. Enable ${pronoun} with /scoped-models. This Pi started with --models, so enabledModels does not apply.`;
+	}
+	const inSettings = refs.filter((ref) => inputs.settingsRefs.has(ref));
+	if (inSettings.length > 0) {
+		const { subject, pronoun } = hintSubject(inSettings);
+		return `${subject} in enabledModels but not in this session's model scope. Run /reload, or enable ${pronoun} with /scoped-models.`;
+	}
+	const { subject, pronoun } = hintSubject(refs);
+	return `${subject} not in this session's model scope. Enable ${pronoun} with /scoped-models, or add ${pronoun} to enabledModels in settings.json and run /reload.`;
 }
 
 /** Whether this Pi started with `--models` and a value, the only form Pi's args.js reads. */

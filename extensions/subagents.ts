@@ -3,9 +3,10 @@
  * to main and to each other, with a live row per agent above the editor.
  *
  * Children are Pi sessions in this process. Which models they may use comes
- * from the session's scoped models; which model suits what comes from the
- * user's guide file. Both are read at session start and on /reload only, so
- * the tool description never changes mid-session. Children keep running
+ * from the session's scoped models and main's active model (read at each call,
+ * so /scoped-models and /model apply at once); which model suits what comes
+ * from the user's guide file (read at session start and on /reload only).
+ * Children keep running
  * through a /reload (serve.ts, host.ts); their transcripts and roster survive
  * restarts, with interrupted work verified on resume.
  */
@@ -249,8 +250,9 @@ export default function subagents(pi: ExtensionAPI) {
 
 	/**
 	 * The subagent tool's description lists the models in scope. /scoped-models
-	 * changes them during the session, so before each prompt a changed list
-	 * registers the tool again; Pi applies the tool loadout after this event.
+	 * and /model can change them during the session, so before each prompt a
+	 * changed list registers the tool again; Pi applies the tool loadout after
+	 * this event.
 	 */
 	let mainDescription = "";
 	pi.on("before_agent_start", (_event, ctx) => {
