@@ -4,6 +4,7 @@ import { KagiClient } from './client.js';
 import { safeError } from './errors.js';
 import { painter, renderCall, renderResult } from './render.js';
 import { markRow } from '../tool-row.js';
+import { INTENT_SCHEMA } from '../tool-feedback/intent.js';
 
 /** The live keybinding table exists only inside the interactive TUI. */
 function expandHint(theme: Theme): string {
@@ -34,6 +35,7 @@ export function registerKagi(pi: ExtensionAPI, options: { name: 'kagi_search' | 
       query: Type.String({ minLength: 1, maxLength: 512 }),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: 'Maximum results to return; defaults to 5' })),
       domain: Type.Optional(Type.String({ maxLength: 253, description: 'Single DNS domain; translated to site:domain' })),
+      intent: INTENT_SCHEMA,
     }, { additionalProperties: false }),
     prepareArguments(args) {
       if (!args || typeof args !== 'object' || Array.isArray(args)) return args as never;

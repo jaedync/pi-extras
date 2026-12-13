@@ -15,6 +15,7 @@ import { registerHostGuard } from "./host-guard.ts";
 import { clean, page, PAGE_CHARS, safe, savedNote, TOOL_NAME, untrusted } from "./format.ts";
 import { platformName, shortUrl, summaryOf } from "./names.ts";
 import { markRow } from "../tool-row.ts";
+import { INTENT_SCHEMA } from "../tool-feedback/intent.ts";
 import { SEP } from "../cc-phase.ts";
 import type { Pulled } from "./types.ts";
 
@@ -39,6 +40,7 @@ const parameters = Type.Object({
 	quotes: Type.Optional(Type.Integer({ minimum: 0, maximum: ALL_QUOTES, description: "X and Bluesky: posts that quote the post to include, most liked first. Default all; 0 for none" })),
 	images: Type.Optional(Type.Boolean({ description: "Attach photos, image links and the video thumbnail as images (default true, up to 6)" })),
 	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Character offset for the next page of a long result" })),
+	intent: INTENT_SCHEMA,
 }, { additionalProperties: false });
 
 export interface LinkToolOptions extends ReaderOptions {
@@ -73,11 +75,12 @@ export function registerLinkTool(pi: ExtensionAPI, options: LinkToolOptions = {}
 		async execute(_id, params: Params, signal, onUpdate) {
 			const started = performance.now();
 			const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text: `${text}…` }], details: { progress: text } });
-			const { pulled, cached } = await reader.read(params, signal, progress);
-			const { content, next, previewed } = compose(pulled, params);
+			const { intent: _intent, ...cleanParams } = params;
+			const { pulled, cached } = await reader.read(cleanParams, signal, progress);
+			const { content, next, previewed } = compose(pulled, cleanParams);
 			return {
 				content,
-				details: { platform: pulled.platform, title: pulled.title, url: pulled.url, chars: pulled.markdown.length, images: offset0(params) ? (pulled.images?.length ?? 0) : 0, next, cached, files: pulled.files, ...(pulled.saved ? { saved: pulled.saved } : {}), ...(previewed ? { previewed } : {}), durationMs: Math.round(performance.now() - started), preview: summaryOf(pulled) },
+				details: { platform: pulled.platform, title: pulled.title, url: pulled.url, chars: pulled.markdown.length, images: offset0(cleanParams) ? (pulled.images?.length ?? 0) : 0, next, cached, files: pulled.files, ...(pulled.saved ? { saved: pulled.saved } : {}), ...(previewed ? { previewed } : {}), durationMs: Math.round(performance.now() - started), preview: summaryOf(pulled) },
 			};
 		},
 		renderCall: (args: Params, theme: Theme) => renderCall(args, theme),

@@ -11,11 +11,11 @@ const response = (body: string, status = 200) => new Response(body, { status, he
 const card = (n: number, snippet = `Excerpt ${n}`) => `<div class="search-result"><a class="__sri_title_link" href="https://example.test/${n}">Title ${n}</a><div class="__sri-desc">${snippet}</div></div>`;
 
 describe('public tool contract', () => {
-  it('exposes only query, optional limit up to 20, and optional domain', () => {
+  it('exposes only query, optional limit up to 20, optional domain, and optional local intent', () => {
     const pi = { registerTool: vi.fn() };
     registerKagi(pi as never, { name: 'web_search', client: { search: vi.fn() } as never });
     const tool = pi.registerTool.mock.calls[0][0];
-    expect(Object.keys(tool.parameters.properties)).toEqual(['query', 'limit', 'domain']);
+    expect(Object.keys(tool.parameters.properties)).toEqual(['query', 'limit', 'domain', 'intent']);
     expect(tool.parameters.properties.limit.maximum).toBe(20);
     expect(tool.description).toContain('Max 20 results');
     expect(tool.description).not.toMatch(/snippetChars|maxOutputBytes|24KB|1000 characters/);
@@ -39,6 +39,8 @@ describe('public tool contract', () => {
     expect(validateInput({ query: 'x' }).limit).toBe(5);
     expect(validateInput({ query: 'x', domain: ' ПРИМЕР.РФ. ' }).query).toBe('x site:xn--e1afmkfd.xn--p1ai');
     expect(validateInput({ query: 'x', limit: 20 }).limit).toBe(20);
+    expect(validateInput({ query: 'x', intent: 'check release notes' })).toEqual({ query: 'x', limit: 5 });
+    expect(() => validateInput({ query: 'x', intent: 'y'.repeat(121) })).toThrow('input');
     expect(() => validateInput({ query: 'x', limit: 21 })).toThrow('input');
     expect(() => validateInput({ query: 'x', snippetChars: 1 })).toThrow('input');
     expect(() => validateInput({ query: 'x', maxOutputBytes: 2000 })).toThrow('input');

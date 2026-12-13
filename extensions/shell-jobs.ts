@@ -79,6 +79,7 @@ import { type ClickTarget, clickToInspect, type InspectorHost, openInspector } f
 import { CWD_PREVIEW_BYTES, errResult, jobTitle, manageJob, okResult, type ToolResult } from "../lib/shell-jobs-manage.ts";
 import { offerRows } from "../lib/late-rows.ts";
 import { markRow } from "../lib/tool-row.ts";
+import { INTENT_SCHEMA } from "../lib/tool-feedback/intent.ts";
 import { announceBackground, BACKGROUND_REQUEST_EVENT } from "../lib/tab-status/events.ts";
 
 import {
@@ -738,6 +739,7 @@ export default function shellJobs(pi: ExtensionAPI): void {
 						description: "Short human-readable label for this job, shown in the UI ahead of the command, for example \"Run unit tests\" or \"Build docs site\". Three to six words.",
 					}),
 				),
+				intent: INTENT_SCHEMA,
 			},
 			{ additionalProperties: false },
 		),
@@ -787,6 +789,7 @@ export default function shellJobs(pi: ExtensionAPI): void {
 				tail: Type.Optional(Type.Boolean({ description: "Read the last 'bytes' bytes instead of from 'offset'." })),
 				bytes: Type.Optional(Type.Integer({ minimum: 1, maximum: LOG_READ_BYTES, description: "Maximum bytes to return." })),
 				limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Maximum jobs to list." })),
+				intent: INTENT_SCHEMA,
 			},
 			{ additionalProperties: false },
 		),

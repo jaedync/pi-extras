@@ -39,6 +39,7 @@ export interface Params {
 	quotes?: number;
 	images?: boolean;
 	offset?: number;
+	intent?: string;
 }
 
 export function parseTimes(at: readonly string[] | undefined): number[] | undefined {
@@ -73,7 +74,7 @@ export function resolveOptions(params: Params, isVideo: boolean, whole = false):
 }
 
 export function cacheKey(params: Params): string {
-	const { offset: _offset, ...rest } = params;
+	const { offset: _offset, intent: _intent, ...rest } = params;
 	return JSON.stringify(Object.entries(rest).sort(([a], [b]) => a.localeCompare(b)));
 }
 

@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { CONFIG_FILE, readSection } from "../extras-config.ts";
 import { painter, renderResult } from "../kagi/render.ts";
 import { markRow } from "../tool-row.ts";
+import { INTENT_SCHEMA } from "../tool-feedback/intent.ts";
 import { GovSearchClient } from "./client.ts";
 import { SECTION } from "./config.ts";
 import { COURT_TYPES, DEFAULT_K, MAX_K, MAX_QUERY_CHARS } from "./input.ts";
@@ -28,6 +29,7 @@ export const PARAMETERS = Type.Object({
 	courtType: Type.Optional(Type.Union(COURT_TYPES.map((type) => Type.Literal(type)), { description: "Only one type of court" })),
 	cites: Type.Optional(Type.String({ maxLength: 200, description: "Only pages that cite one law or case: a printed citation (42 U.S.C. § 1983, 5 U.S. 137) or a citation id (us:usc:42:1983)" })),
 	domain: Type.Optional(Type.String({ maxLength: 253, description: "Only pages from one site, for example irs.gov" })),
+	intent: INTENT_SCHEMA,
 }, { additionalProperties: false });
 
 /** The live keybinding table exists only inside the interactive TUI. */

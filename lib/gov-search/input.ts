@@ -6,6 +6,7 @@
  */
 import { domainToASCII } from "node:url";
 import { errors } from "./errors.ts";
+import { validateIntent } from "../tool-feedback/intent.ts";
 
 export const COURT_TYPES = [
 	"federal-supreme",
@@ -27,7 +28,7 @@ export const MAX_K = 100;
 export const MAX_QUERY_CHARS = 1000;
 const MAX_CITES_CHARS = 200;
 const MAX_DOMAIN_CHARS = 253;
-const KEYS = ["query", "k", "jurisdiction", "court", "courtType", "cites", "domain"] as const;
+const KEYS = ["query", "k", "jurisdiction", "court", "courtType", "cites", "domain", "intent"] as const;
 const CONTROL = /[\x00-\x1f\x7f]/;
 
 export interface GovFilters {
@@ -94,6 +95,13 @@ export function validateInput(input: unknown): GovInput {
 	const value = input as Record<string, unknown>;
 	const unknown = Object.keys(value).filter((key) => !(KEYS as readonly string[]).includes(key));
 	if (unknown.length) throw errors.input(`unknown field ${unknown.slice(0, 3).map((key) => JSON.stringify(key.slice(0, 40))).join(", ")}`);
+	if (value.intent !== undefined && value.intent !== null) {
+		try {
+			validateIntent(value.intent);
+		} catch (error) {
+			throw errors.input(error instanceof Error ? error.message : "intent is invalid");
+		}
+	}
 	const result: GovInput = { query: text(value.query, "query", MAX_QUERY_CHARS), k: count(value.k) };
 	const present = (key: keyof GovFilters) => value[key] !== undefined && value[key] !== null;
 	return {

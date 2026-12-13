@@ -7,7 +7,13 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "../child-session.ts";
 import { CONFIG_FILE, readSection } from "../extras-config.ts";
-import { createFeedbackLog, feedbackPath, LAST_ERROR_CHARS, MAX_PER_SESSION, PARAMETERS, type FeedbackLog, type FeedbackInput, type RecordResult } from "./core.ts";
+import { createFeedbackLog, feedbackPath, LAST_ERROR_CHARS, MAX_PER_SESSION, PARAMETERS, type FeedbackLog, type FeedbackInput, type FeedbackMeta, type RecordResult } from "./core.ts";
+import { createTraceLog, tracePath, type TraceContext, type TraceLog, type TraceToolCallEvent, type TraceToolResultEvent } from "./trace.ts";
+
+export { PARAMETERS, feedbackPath, type FeedbackInput, type FeedbackMeta, type FeedbackRecord, type RecordResult } from "./core.ts";
+export { INTENT_SCHEMA, MAX_INTENT, extractIntent, extractRawIntent, stripIntent, validateIntent } from "./intent.ts";
+export { tracePath, createTraceLog, summarizeArgs, callSignature, type TraceRecord, type TraceReason } from "./trace.ts";
+export { analyzePatterns, escapeMarkdownText, formatPatternsMarkdown, inlineCode, normalizeErrorSignature, type PatternCluster, type PatternsOptions, type PatternsReport } from "./patterns.ts";
 
 export const TOOL_NAME = "tool_feedback";
 export const SECTION = "toolFeedback";
@@ -62,14 +68,50 @@ export function resultText(result: RecordResult): string {
 
 type ToolContext = { cwd?: string; model?: { provider?: string; id?: string }; sessionManager?: { getSessionId?(): string; getBranch?(): unknown[] } };
 
-export function registerToolFeedback(pi: ExtensionAPI): void {
-	// The file is read from the environment at each call, so a test or an eval can point it elsewhere.
+/** Reusable feedback handler for Pi tools and external MCP bridges. */
+export function createFeedbackHandler(resolveFile: () => string = () => feedbackPath()): (input: FeedbackInput, meta: FeedbackMeta) => { text: string; result: RecordResult } {
 	const logs = new Map<string, FeedbackLog>();
 	const logFor = (file: string): FeedbackLog => {
 		let log = logs.get(file);
 		if (!log) logs.set(file, (log = createFeedbackLog(file)));
 		return log;
 	};
+	return (input, meta) => {
+		const result = logFor(resolveFile()).record(input, meta);
+		return { text: resultText(result), result };
+	};
+}
+
+/** Hook tool_call and tool_result events to record failing, slow, and retried calls locally. */
+export function registerToolTracer(pi: ExtensionAPI, resolveFile: () => string = () => tracePath()): void {
+	if (typeof pi.on !== "function") return;
+	const tracers = new Map<string, TraceLog>();
+	const tracerFor = (file: string): TraceLog => {
+		let tracer = tracers.get(file);
+		if (!tracer) tracers.set(file, (tracer = createTraceLog(file)));
+		return tracer;
+	};
+	pi.on("tool_call", (event, ctx) => {
+		const callEvent: TraceToolCallEvent = { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input };
+		const traceCtx: TraceContext = ctx;
+		tracerFor(resolveFile()).onToolCall(callEvent, traceCtx);
+	});
+	pi.on("tool_result", (event, ctx) => {
+		const resultEvent: TraceToolResultEvent = {
+			toolCallId: event.toolCallId,
+			toolName: event.toolName,
+			input: event.input,
+			isError: event.isError,
+			content: event.content,
+		};
+		const traceCtx: TraceContext = ctx;
+		tracerFor(resolveFile()).onToolResult(resultEvent, traceCtx);
+	});
+}
+
+export function registerToolFeedback(pi: ExtensionAPI): void {
+	// The file is read from the environment at each call, so a test or an eval can point it elsewhere.
+	const handle = createFeedbackHandler(() => feedbackPath());
 	pi.registerTool(defineTool({
 		name: TOOL_NAME,
 		label: "Tool feedback",
@@ -82,7 +124,7 @@ export function registerToolFeedback(pi: ExtensionAPI): void {
 			const sessionManager = context.sessionManager;
 			const input: FeedbackInput = params;
 			const model = context.model?.provider && context.model.id ? `${context.model.provider}/${context.model.id}` : undefined;
-			const result = logFor(feedbackPath()).record(input, {
+			const { text, result } = handle(input, {
 				session: sessionManager?.getSessionId?.() ?? "unknown",
 				cwd: context.cwd ?? process.cwd(),
 				model,
@@ -90,11 +132,12 @@ export function registerToolFeedback(pi: ExtensionAPI): void {
 				last_error: lastToolError(sessionManager?.getBranch?.() ?? [], input.tool.trim()),
 			});
 			return {
-				content: [{ type: "text", text: resultText(result) }],
+				content: [{ type: "text", text }],
 				details: { status: result.status, tool: result.record?.tool, kind: result.record?.kind, severity: result.record?.severity },
 			};
 		},
 	}));
+	registerToolTracer(pi);
 }
 
 /** `toolFeedback.enabled: false` in pi-extras.json leaves the tool out. Read at load; a change applies at the next /reload. */

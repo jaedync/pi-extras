@@ -17,6 +17,7 @@ import { baseName, EVERYONE, MAIN } from "./names.ts";
 import { teamNow } from "./status.ts";
 import type { Delivered, HostTeam, SendResult } from "./contract.ts";
 import { type AgentRecord, type CheckUpdate, LIVE_STATES, neverStarted, type SpawnRequest } from "./types.ts";
+import { INTENT_SCHEMA } from "../tool-feedback/intent.ts";
 
 export const MAX_TASK_CHARS = 60_000;
 export const MAX_MESSAGE_CHARS = 20_000;
@@ -81,6 +82,7 @@ export const subagentParams = Type.Object({
 	after: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 40 }), { minItems: 1, maxItems: MAX_AFTER, description: "Agents that must end first. It waits queued, then starts with the paths of their reports." })),
 	afterReports: Type.Optional(Type.Boolean({ description: "With after: false gives it only the order and how each agent ended, with no report paths, for an independent opinion. Default true." })),
 	...checkFields("Shell command the harness runs in its directory when a run ends normally, before the report goes up. The report shows the command, exit code and last output lines. Later runs keep it."),
+	intent: INTENT_SCHEMA,
 }, { additionalProperties: false });
 
 const messageParams = Type.Object({
@@ -96,7 +98,7 @@ const stopParams = Type.Object({
 
 interface SubagentInput extends CheckInput {
 	task: string; name?: string; model?: string; thinking?: string; readOnly?: boolean; readOnlyShell?: boolean; fullInstructions?: boolean; isolation?: "shared" | "worktree"; cwd?: string; context?: string; wait?: boolean;
-	maxMinutes?: number; maxCost?: number; maxWindowPct?: number; tools?: string[]; after?: string[]; afterReports?: boolean; models?: string[]; mode?: PanelMode;
+	maxMinutes?: number; maxCost?: number; maxWindowPct?: number; tools?: string[]; after?: string[]; afterReports?: boolean; models?: string[]; mode?: PanelMode; intent?: string;
 }
 interface CheckInput { check?: string; fixUntilPass?: number; checkTimeoutMinutes?: number }
 interface MessageInput extends CheckInput { to: string; text: string; expectReply?: boolean }

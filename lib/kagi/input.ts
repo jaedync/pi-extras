@@ -1,7 +1,8 @@
 import { domainToASCII } from 'node:url';
 import { KagiError } from './errors.js';
+import { validateIntent } from '../tool-feedback/intent.js';
 
-export interface SearchInput { query: string; limit?: number; domain?: string }
+export interface SearchInput { query: string; limit?: number; domain?: string; intent?: string }
 export interface ValidInput { query: string; limit: number }
 
 const MAX_QUERY_CHARS = 512;
@@ -27,7 +28,10 @@ function normalizeDomain(value: unknown): string {
 export function validateInput(input: unknown): ValidInput {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new KagiError('input');
   const value = input as Record<string, unknown>;
-  if (Object.keys(value).some(key => !['query', 'limit', 'domain'].includes(key))) throw new KagiError('input');
+  if (Object.keys(value).some(key => !['query', 'limit', 'domain', 'intent'].includes(key))) throw new KagiError('input');
+  if (value.intent !== undefined) {
+    try { validateIntent(value.intent); } catch { throw new KagiError('input'); }
+  }
   if (typeof value.query !== 'string' || !value.query.trim() || value.query.length > MAX_QUERY_CHARS || /[\x00-\x1f\x7f]/.test(value.query)) throw new KagiError('input');
   let query = value.query.trim();
   if (value.domain !== undefined) query += ` site:${normalizeDomain(value.domain)}`;

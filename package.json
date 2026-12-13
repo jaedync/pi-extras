@@ -79,6 +79,7 @@
     "test:real-tools": "PI_EXTRAS_REAL_TOOLS=1 node --test tests/auto-update-real-tools.test.ts",
     "test:live-links": "PI_EXTRAS_LIVE_LINKS=1 node --test tests/link-context-live.test.ts",
     "audit:package": "node scripts/audit-package.mjs",
+    "tool-patterns": "node scripts/tool-patterns.mjs",
     "preview:render": "node scripts/preview/render.mjs",
     "preview:check": "node scripts/preview/check.mjs",
     "preview:upload": "node scripts/preview/upload.mjs"
