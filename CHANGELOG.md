@@ -2,6 +2,23 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.49.7 - 2026-12-13
+
+### Added
+
+- Tool feedback: added automatic local failure, slow-call, and retry tracing
+  (`~/.local/state/pi-extras/tool-traces.jsonl`, `0600` with `O_NOFOLLOW`),
+  optional local-only `intent` metadata on `pull_link`, `kagi_search`,
+  `gov_search`, `subagent`, `shell_job_start`, and `shell_job` (stripped before
+  cache keys and upstream HTTP), and the `npm run tool-patterns` clusterer.
+
+### Fixed
+
+- Subagents: messaging `main` or `all` with `check` now returns a clear refusal
+  instead of `"No agent named main. Agents: main, ..."`, and `childMessageTool`
+  omits `check`, `fixUntilPass`, and `checkTimeoutMinutes` from the tool schema
+  for leaf, read-only, `readOnlyShell`, and non-bash children.
+
 ## 0.49.6 - 2026-12-11
 
 ### Fixed
