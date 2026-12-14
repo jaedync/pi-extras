@@ -85,10 +85,16 @@ export const subagentParams = Type.Object({
 	intent: INTENT_SCHEMA,
 }, { additionalProperties: false });
 
-const messageParams = Type.Object({
+const plainMessageFields = {
 	to: Type.String({ minLength: 1, description: "An agent's name, or \"all\"." }),
 	text: Type.String({ minLength: 1, maxLength: MAX_MESSAGE_CHARS }),
 	expectReply: Type.Optional(Type.Boolean({ description: "Ask for an answer." })),
+};
+
+const plainMessageParams = Type.Object(plainMessageFields, { additionalProperties: false });
+
+const messageParams = Type.Object({
+	...plainMessageFields,
 	...checkFields("A new check for one of your subagents: a shell command the harness runs when its run ends normally. Replaces the one it has."),
 }, { additionalProperties: false });
 
@@ -458,12 +464,13 @@ export function childClockTool(tc: Pick<ToolContext, "team" | "now">, self: stri
 	} as ToolDefinition;
 }
 
-export function childMessageTool(tc: ToolContext, self: string): ToolDefinition {
+export function childMessageTool(tc: ToolContext, self: string, options?: { canSetCheck?: boolean }): ToolDefinition {
+	const canSetCheck = options?.canSetCheck ?? runsBash(tc, self);
 	return {
 		name: "message",
 		label: "Message",
 		description: childMessageDescription(tc.replyTimeoutMs),
-		parameters: messageParams,
+		parameters: canSetCheck ? messageParams : plainMessageParams,
 		async execute(_id, raw, signal) {
 			const params = raw as MessageInput;
 			const check = messageCheck(tc, self, params);

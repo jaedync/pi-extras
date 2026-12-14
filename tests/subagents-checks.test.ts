@@ -487,6 +487,27 @@ test("only an agent that can run bash itself may set a check, and a message's ch
 	await assert.rejects(run(mainMessageTool(tc), { to: "all", text: "x", check: "make" }), /A check is for one agent/);
 	await run(mainMessageTool(tc), { to: "reader", text: "Verify the build.", check: "npm run build" });
 	assert.equal(h.team.get("reader")?.check?.command, "npm run build", "main may check a read-only agent's work");
+	// Messaging main or all with a check gives a clear refusal instead of "No agent named main. Agents: main, ...".
+	await assert.rejects(run(childMessageTool(tc, "impl"), { to: "main", text: "Done.", check: "npm test" }), /can't set a check on main/i);
+	const toMain = await h.team.send("impl", "main", "Done.", { check: { command: "npm test" } });
+	assert.equal(toMain.ok, false);
+	if (!toMain.ok) {
+		assert.doesNotMatch(toMain.error, /No agent named main/i);
+		assert.match(toMain.error, /can't set a check on main/i);
+	}
+	const toAll = await h.team.send("main", "all", "Hi.", { check: { command: "npm test" } });
+	assert.equal(toAll.ok, false);
+	if (!toAll.ok) {
+		assert.doesNotMatch(toAll.error, /No agent named all/i);
+		assert.match(toAll.error, /A check is for one agent/);
+	}
+	// Leaf or non-bash children do not expose check fields in the message tool schema.
+	const schemaKeys = (tool: { parameters: unknown }) => Object.keys((tool.parameters as { properties: Record<string, unknown> }).properties);
+	assert.deepEqual(schemaKeys(childMessageTool(tc, "impl", { canSetCheck: false })), ["to", "text", "expectReply"]);
+	assert.deepEqual(schemaKeys(childMessageTool(tc, "reader")), ["to", "text", "expectReply"]);
+	assert.deepEqual(schemaKeys(childMessageTool(tc, "no-shell")), ["to", "text", "expectReply"]);
+	assert.ok(schemaKeys(childMessageTool(tc, "impl", { canSetCheck: true })).includes("check"));
+	assert.ok(schemaKeys(mainMessageTool(tc)).includes("check"));
 	await h.team.close();
 });
 

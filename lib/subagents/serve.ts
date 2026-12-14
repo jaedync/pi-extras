@@ -277,13 +277,14 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		...(scope.config.hideSessions ? { hidden: hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) } : {}),
 		toolsFor: (record) => {
 			const names = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
+			const canSpawn = record.depth < scope.config.maxDepth;
 			return {
 				tools: names,
 				extensionPaths: childExtensionPaths(live.allTools(), names),
 				customTools: [
-					childMessageTool(tools, record.name),
+					childMessageTool(tools, record.name, { canSetCheck: canSpawn && !record.readOnly && names.includes("bash") }),
 					childClockTool(tools, record.name),
-					...(record.depth < scope.config.maxDepth ? [subagentTool(tools, record.name), stopTool(tools, record.name)] : []),
+					...(canSpawn ? [subagentTool(tools, record.name), stopTool(tools, record.name)] : []),
 				],
 			};
 		},

@@ -12,7 +12,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { formatElapsed } from "../shell-jobs-widget.ts";
 import { CLOCK_TOOL, PI_READ_TOOLS } from "./allowlist.ts";
-import { MAIN } from "./names.ts";
+import { EVERYONE, MAIN } from "./names.ts";
 import { type AgentRecord, type AgentState, type CheckResult, type CheckRun, type CheckSpec, type CheckUpdate, type ChildHandle, WAITING_FOR_MODEL } from "./types.ts";
 
 export const MAX_FIX_ROUNDS = 5;
@@ -256,6 +256,8 @@ export class RunChecks {
 
 	/** Why `from` may not set this check on `to`; undefined when it may. A message checks this first and sets the check only once it is delivered. */
 	refusal(from: string, to: string, update: CheckUpdate): string | undefined {
+		if (to === MAIN) return `You can't set a check on ${MAIN}; checks run only on subagents. Omit check to message ${MAIN}.`;
+		if (to === EVERYONE) return "A check is for one agent; name it in to.";
 		const target = this.host.get(to);
 		if (!target) return `No agent named ${to}. ${this.host.known()}`;
 		if (from !== MAIN && !this.host.under(to, from)) return `Only main or an agent ${to} works for can set its check.`;
