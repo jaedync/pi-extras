@@ -821,7 +821,7 @@ export class Team implements HostTeam {
 			const causes = staleCauses(handle.stamp, !this.sessions.stale(name), this.sessions.newCode(name));
 			if (!swapDue({ enabled: this.options.swapAtTurn !== false, state: record.state, asking: this.questions.of(name).length > 0,
 				blocked: this.list().some((entry) => entry.parent === name && entry.blocking && LIVE_STATES.has(entry.state)),
-				ending: this.closed || this.ending.has(name), launchable: this.options.modelAllowed?.(record.model) ?? true,
+				ending: this.closed || this.ending.has(name), launchable: record.swarm !== undefined || (this.options.modelAllowed?.(record.model) ?? true),
 				causes, handled: this.swaps.done(name) })) return false;
 			this.swaps.request(name, causes);
 			this.patch(name, { activity: swapActivity(causes), work: "model" });

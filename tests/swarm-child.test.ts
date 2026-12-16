@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { allowanceIn, allowanceMeter } from "../lib/subagents/allowance-meter.ts";
-import { childToolNames, CHILD_TOOL_EXCLUDE } from "../lib/subagents/child.ts";
+import { childToolNames, CHILD_TOOL_EXCLUDE, scopeError, swarmToolNames } from "../lib/subagents/child.ts";
 import { teamToolsFor } from "../lib/subagents/serve.ts";
 import type { ToolContext } from "../lib/subagents/tools.ts";
 import type { AgentRecord } from "../lib/subagents/types.ts";
@@ -49,4 +49,16 @@ test("the worker preamble is short and says reply-only, read-only and the turn l
 	assert.match(text, /read-only files/);
 	assert.ok(text.length < 1_000, `${text.length} characters`);
 	assert.match(swarmWorkerInstructions({ readOnly: false, worktree: { path: "/w/t" } }), /only inside your worktree, \/w\/t/);
+});
+
+test("a swarm worker's model is checked against swarm.models, not main's scoped models", () => {
+	const inScope = (model: string) => model === "openai-codex/gpt-6-luna";
+	assert.equal(scopeError({ model: "opencode-go/deepseek-v4.1-flash", swarm: "audit-1a2b" }, inScope), undefined);
+	assert.match(scopeError({ model: "opencode-go/deepseek-v4.1-flash" }, inScope) ?? "", /is out of scope/);
+	assert.equal(scopeError({ model: "openai-codex/gpt-6-luna" }, inScope), undefined);
+	assert.equal(scopeError({ model: "x/y" }, undefined), undefined);
+});
+
+test("a swarm worker never publishes or reaches other sessions, even as a writer", () => {
+	assert.deepEqual(swarmToolNames(["read", "artifact_publish", "artifact_ask", "postbox_send", "postbox_publish", "intercom", "bash", "edit", "web_search"]), ["read", "bash", "edit", "web_search"]);
 });

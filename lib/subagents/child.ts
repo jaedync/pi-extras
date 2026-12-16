@@ -82,6 +82,14 @@ export function childExtensionPaths(all: readonly { name: string; sourceInfo?: {
 }
 
 
+/** What a swarm never does: publish (artifacts, Postbox) or reach other sessions (intercom, peers). */
+const SWARM_REFUSED = /^(artifact_|postbox_|intercom$|contact_supervisor$|agent_send$|agent_request$|list_peers$)/;
+
+/** A swarm worker's tools: a writer in its worktree keeps the rest of a child's tools, never these. */
+export function swarmToolNames(names: readonly string[]): string[] {
+	return names.filter((name) => !SWARM_REFUSED.test(name));
+}
+
 /** The tool names a child gets, before its own `message` (and maybe `subagent`). */
 export function childToolNames(parentActive: readonly string[], readOnly: boolean, extraExclude: readonly string[] = [], shell = false): string[] {
 	const exclude = new Set([...CHILD_TOOL_EXCLUDE, ...extraExclude]);
@@ -370,6 +378,15 @@ function editTracker(activity: HostActivity | undefined, agent: string, cwd: str
 	};
 }
 
+/**
+ * Why a launch refuses the child's model: it is out of main's scoped models.
+ * A swarm worker's model was checked against swarm.models instead (swarm/models.ts).
+ */
+export function scopeError(record: Pick<AgentRecord, "model" | "swarm">, modelAllowed?: (model: string) => boolean): string | undefined {
+	if (!modelAllowed || record.swarm !== undefined || modelAllowed(record.model)) return undefined;
+	return `The child's model ${record.model} is out of scope. Resume explicitly on the current default model.`;
+}
+
 export function createLauncher(deps: LauncherDeps): Launcher {
 	const generation = deps.generation ?? 0;
 	return {
@@ -379,7 +396,8 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const missing = workspaceError(cwd);
 			if (missing) throw new Error(missing);
 			if (record.restored && record.runs > 0 && record.sessionFile && !existsSync(record.sessionFile)) throw new Error(`The saved child session is missing: ${record.sessionFile}. Locate its transcript before resuming.`);
-			if (deps.modelAllowed && !deps.modelAllowed(record.model)) throw new Error(`The child's model ${record.model} is out of scope. Resume explicitly on the current default model.`);
+			const outOfScope = scopeError(record, deps.modelAllowed);
+			if (outOfScope) throw new Error(outOfScope);
 			const { tools, customTools: listed, extensionPaths = [] } = deps.toolsFor(record);
 			// CHILD_TOOL_EXCLUDE keeps main's codemode from a child; this setting gives the child its own.
 			const asked = deps.codemode?.(record) ?? "off";

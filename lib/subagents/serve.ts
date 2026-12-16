@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { operationalError } from "../operational-log.ts";
 import { allowedTools } from "./allowlist.ts";
-import { childExtensionPaths, childToolNames, createLauncher, describeTool } from "./child.ts";
+import { childExtensionPaths, childToolNames, createLauncher, describeTool, swarmToolNames } from "./child.ts";
 import { codemodeFor, codemodeWorkersNeeded, loadConfig, readGuide, type SubagentsConfig } from "./config.ts";
 import { HOST_VERSION, type HostActivity, type HostPorts, type HostState, type HostTeam, type ModelScope, type ParkedHost } from "./contract.ts";
 import type { Route } from "./contract.ts";
@@ -277,7 +277,8 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		codemode: (record) => codemodeFor(scope.config, record.model),
 		...(scope.config.hideSessions ? { hidden: hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) } : {}),
 		toolsFor: (record) => {
-			const names = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
+			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
+			const names = record.swarm !== undefined ? swarmToolNames(offered) : offered;
 			return { tools: names, extensionPaths: childExtensionPaths(live.allTools(), names), customTools: teamToolsFor(record, tools, scope.config.maxDepth, names) };
 		},
 		instructions: (record) => record.swarm !== undefined ? swarmWorkerInstructions(record) : childInstructions({
