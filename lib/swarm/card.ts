@@ -80,7 +80,7 @@ function modelLine(model: WorkerModel, input: CardInput): string {
 export function buildCard(input: CardInput): Card {
 	const { script, config } = input;
 	const { models, problems } = modelsOf(input);
-	const warnings = [...problems.map((problem) => `${problem} That call fails.`)];
+	const warnings = [...config.warnings.map((warning) => `pi-extras.json swarm: ${warning}`), ...problems.map((problem) => `${problem} That call fails.`)];
 	if (models.some((model) => model.kind === "go") && input.goWindow.multiplier > 1) warnings.push(`OpenCode peak hours now: Go counts each token ${input.goWindow.multiplier} times.`);
 	return {
 		title: `Run swarm ${script.name}?`,

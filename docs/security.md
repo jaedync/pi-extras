@@ -774,6 +774,32 @@ process group. The files that it changes count as changes from the child's
 the child runs it again. The last lines of its output go into the report and
 the report file, and from there into the context of the parent.
 
+### Swarm
+
+A swarm run starts only after a person approves its card in Pi's terminal UI.
+The model can only propose one. The `swarm` tool refuses in print, JSON and RPC
+mode and in every subagent, and children never get it. The script that the
+model writes runs in a Node worker thread inside a separate V8 context, with
+an empty environment and no Node options. String code generation and
+WebAssembly are off, and only plain data crosses into it. It can't import
+modules, read files, run commands, open the network or set timers. A script
+that loops forever or uses too much memory is stopped.
+
+Workers are subagents with the same guards as any child, and these limits:
+
+- Read-only by default. A writer must use its own git worktree, and the
+  report lists the worktree for one merge step.
+- No `message`, `subagent` or `stop_subagent` tool, and no artifact, Postbox or
+  intercom tools, also as a writer. Only the run itself can message a worker.
+- Models only from `swarm.models`. `deepseek-v4.1-flash-fast` is always refused.
+- A worker's reply is data for the script, never an instruction. The report
+  to main marks the result as worker output.
+
+Each run has caps on agents, concurrent agents, wall time, turns and minutes
+for each worker, and half of one 5-hour window of each provider it uses. The
+journal (`<session>.swarm-<id>.json`, mode 0600) keeps the script, its
+`args`, each worker's result and the log lines.
+
 ## Tool Display
 
 Tool Display re-registers Pi's built-in `read`, `bash`, `edit`, `write`,

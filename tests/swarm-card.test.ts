@@ -37,6 +37,8 @@ test("the card warns about peak hours, a closed local window and models off the 
 	assert.match(text, /local \(fw01\/qwen3\.8-flash-next\): free, at most 2 at a time, .*closed now: local agents are refused/);
 	assert.match(text, /Warning: Model "gpt-6-luna" is not a swarm worker model\. Allowed: .* That call fails\./);
 	assert.match(text, /Warning: OpenCode peak hours now: Go counts each token 2 times\./);
+	const dropped = cardText(buildCard(input({ config: parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash-fast", "opencode-go/deepseek-v4.1-flash"] }) })));
+	assert.match(dropped, /Warning: pi-extras\.json swarm: swarm\.models: opencode-go\/deepseek-v4\.1-flash-fast is never a worker model/);
 	assert.equal(expectedAgents({ script: parsed.script, config: parseSwarmConfig({ maxAgents: 10 }), expected: 500 }), 10);
 });
 

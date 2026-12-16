@@ -33,7 +33,7 @@ can still conflict.
 | Phase Spinner | Descriptive status with a per-mode spinner in the editor's top divider, with a per-step stopwatch, alongside tokens/sec, time to first token and total elapsed time; live thinking above queued messages and a π end line when a prompt finishes |
 | Tab Status | Pi's state in the terminal tab: an iTerm2 status dot and detail, and tab progress in iTerm2, Ghostty, WezTerm and Windows Terminal |
 | Shell Jobs | `shell_job_start`, `shell_job`, `/jobs`, bounded logs and completion notifications; jobs are named after their titles |
-| Subagents | `subagent`, `message` and `stop_subagent` tools, `/subagents`: background child agents on your scoped models that report back, talk to main and to each other, each with a live row above the editor |
+| Subagents | `subagent`, `message` and `stop_subagent` tools, `/subagents`: background child agents on your scoped models that report back, talk to main and to each other, each with a live row above the editor; `swarm` tool and `/swarm`: a script fans one job out to many small workers after you approve its card |
 | Tool Feedback | `tool_feedback` tool: an agent reports a tool problem (gap, bug, misleading error, slow call, wrong refusal) once, at the moment it hits it, as one JSON line in a local file; no network, credentials replaced |
 | Bash Default Timeout | Adds a 120-second timeout only when a bash or powershell call omitted one |
 | Idle GC | Once the agent has been idle for 30 seconds, one full garbage collection gives the memory of the last run back to the system |
@@ -3233,6 +3233,84 @@ If another extension already has a `subagent` tool, such as pi-subagents,
 Subagents stays off for the session and says so; remove one of the two. A
 `message` tool from another extension is left alone and only that tool is
 skipped.
+
+### Swarm
+
+The `swarm` tool runs one job as many small workers in the background, from a
+short JavaScript script. The model proposes a run. The run starts only after
+you approve its card in the terminal. A session with no terminal UI (print,
+JSON or RPC mode) and every subagent get a refusal instead. A child never gets
+the tool. The tool is registered once at load and its description does not
+change, so the prompt cache holds. It works from `codemode` scripts.
+
+The card shows the phases, the agent estimate, each model with its allowance
+estimate and cap, and the run caps. Its options are Run, View script and
+Cancel. The cursor starts on Cancel, so a stray Enter starts nothing. After
+Run, the call returns the run id at once. The run's one report reaches main as
+a message when it ends. The workers' own reports never reach main.
+
+A script is the body of an async function, with top-level `await` and
+`return`. It may start with `export const meta = { name, description, phases }`.
+It has these globals and nothing else:
+
+- `agent(prompt, { model, schema, label, readOnly, shell, isolation, maxTurns })`
+  resolves to the worker's reply, or with a JSON schema to the checked value.
+  A reply that misses its schema gets one correction. It resolves to `null`
+  when the worker failed or did not run.
+- `vote(n, prompt, options)` asks 1 to 9 voters and resolves to
+  `{ verdict, votes, unverified }`. A failed voter counts as unverified, never
+  as a refute. A tie gives `verdict: null`.
+- `parallel(thunks)` and `pipeline(items, fn)` give the results in order,
+  with `null` for each failure.
+- `phase(title)`, `log(text)` and `args`.
+
+The script runs in a worker thread, in a separate V8 context. It has no
+imports, files, shell, network or timers. `Date.now()`, `Math.random()` and
+`new Date()` with no argument throw, so a run can be replayed from its
+journal. Only plain data crosses into the script.
+
+**Workers.** Each worker is a subagent of main that gets one narrow task, a
+short preamble, the `clock` tool and at most `maxTurns` replies (default 12).
+It has no `message` or `subagent` tool, and nothing but its run can message
+it. Workers are read-only by default. `shell: true` adds the read-only bash
+sandbox. A writer needs `readOnly: false` and `isolation: "worktree"`, and the
+report lists its worktree with the line that applies it. A worker never gets
+artifact, Postbox or intercom tools. Workers take no subagent slot; the run's
+own caps limit them. Their rows stay off the agents widget; the run has one
+band line above the editor:
+
+```
+swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s
+```
+
+**Models.** `swarm.models` lists the worker models. The default is
+`opencode-go/deepseek-v4.1-flash` (`flash`, the default), `fw01/qwen3.8-flash-next`
+(`local`) and `anthropic/claude-haiku-5-5` (`haiku`). `synth` is main's model,
+for a final synthesis. Every other model is refused with the allowed list;
+`deepseek-v4.1-flash-fast` is always refused. The local model runs only from
+09:00 to 17:00 US Central, two at a time.
+
+**Caps.** For each run: 64 agents, 12 at once, 60 minutes, 12 turns and
+10 minutes for each worker, and half of one 5-hour window of each provider the
+run uses. Go counts allowance units from `usage.opencode.allowance` in each
+DeepSeek response, else from the list cost times 0.6. The window size comes
+from the Go model list (monthly allowance x 0.6 x 0.2), or
+`swarm.goWindowUnits`. Another provider stops starting agents when its 5-hour
+window rose 50 points during the run or reached 90%. At the first cap crossed
+no agent starts, live workers wrap up (their tools stop, then one final
+reply), and the rest resolve `null` as not run. The report says which cap.
+
+**Commands.** `/swarm` lists the session's runs. `/swarm stop <id>` or
+`stop all` stops runs, and `/swarm log <id>` shows a run's log lines. The tool
+takes `action: "status"` and `action: "stop"` too. Each run's journal sits beside
+the session as `<session>.swarm-<id>.json`. In this version a `/reload` or the
+end of the session stops running swarms, and each still reports to main.
+
+**Settings.** `swarm` in `pi-extras.json`: `models`, `aliases`,
+`defaultModel`, `maxAgents` (hard limit 256), `maxConcurrent` (32),
+`maxWallMinutes` (240), `allowanceShare`, `maxTurns` (100),
+`workerMaxMinutes` (60), `windowRisePct`, `windowMaxPct`,
+`local: { maxConcurrent, startHour, endHour, timeZone }` and `goWindowUnits`. A refused model in `models` is dropped, and the card says so. Any other value that is not valid falls back to its default.
 
 ## Computer use
 
