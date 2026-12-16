@@ -7,7 +7,7 @@
  * its older team and mail until nothing is live and all mail has reached
  * main; then a host from this module's code takes over, quietly.
  */
-import type { ExtensionAPI, ExtensionContext, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,7 +17,8 @@ import { childExtensionPaths, childToolNames, createLauncher, describeTool } fro
 import { codemodeFor, codemodeWorkersNeeded, loadConfig, readGuide, type SubagentsConfig } from "./config.ts";
 import { HOST_VERSION, type HostActivity, type HostPorts, type HostState, type HostTeam, type ModelScope, type ParkedHost } from "./contract.ts";
 import type { Route } from "./contract.ts";
-import type { Launcher } from "./types.ts";
+import type { AgentRecord, Launcher } from "./types.ts";
+import { swarmWorkerInstructions } from "../swarm/preamble.ts";
 import { childInstructions, conversationDigest, entriesUntil, rosterText } from "./format.ts";
 import { hiddenFrom } from "./hidden.ts";
 import { readOnlyShellProblem } from "./sandbox.ts";
@@ -277,18 +278,9 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		...(scope.config.hideSessions ? { hidden: hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) } : {}),
 		toolsFor: (record) => {
 			const names = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
-			const canSpawn = record.depth < scope.config.maxDepth;
-			return {
-				tools: names,
-				extensionPaths: childExtensionPaths(live.allTools(), names),
-				customTools: [
-					childMessageTool(tools, record.name, { canSetCheck: canSpawn && !record.readOnly && names.includes("bash") }),
-					childClockTool(tools, record.name),
-					...(canSpawn ? [subagentTool(tools, record.name), stopTool(tools, record.name)] : []),
-				],
-			};
+			return { tools: names, extensionPaths: childExtensionPaths(live.allTools(), names), customTools: teamToolsFor(record, tools, scope.config.maxDepth, names) };
 		},
-		instructions: (record) => childInstructions({
+		instructions: (record) => record.swarm !== undefined ? swarmWorkerInstructions(record) : childInstructions({
 			name: record.name, parent: record.parent, readOnly: record.readOnly, ...(record.readOnlyShell ? { readOnlyShell: true } : {}), canSpawn: record.depth < scope.config.maxDepth,
 			...(record.worktree ? { worktree: record.worktree } : {}),
 			budget: { ...(record.maxMinutes !== undefined ? { minutes: record.maxMinutes } : {}), ...(record.maxCost !== undefined ? { cost: record.maxCost } : {}) },
@@ -297,6 +289,21 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 			...(record.fork ? { conversation: conversationDigest(entriesUntil(live.branch(), record.createdAt), describeTool) } : {}),
 		}),
 	});
+}
+
+/**
+ * A child's team tools: a swarm worker gets only the clock, since its reply
+ * is its whole output (lib/swarm); any other child messages, and starts
+ * subagents of its own above the depth limit.
+ */
+export function teamToolsFor(record: AgentRecord, tools: ToolContext, maxDepth: number, names: readonly string[]): ToolDefinition[] {
+	if (record.swarm !== undefined) return [childClockTool(tools, record.name)];
+	const canSpawn = record.depth < maxDepth;
+	return [
+		childMessageTool(tools, record.name, { canSetCheck: canSpawn && !record.readOnly && names.includes("bash") }),
+		childClockTool(tools, record.name),
+		...(canSpawn ? [subagentTool(tools, record.name), stopTool(tools, record.name)] : []),
+	];
 }
 
 /**

@@ -1,0 +1,52 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { allowanceIn, allowanceMeter } from "../lib/subagents/allowance-meter.ts";
+import { childToolNames, CHILD_TOOL_EXCLUDE } from "../lib/subagents/child.ts";
+import { teamToolsFor } from "../lib/subagents/serve.ts";
+import type { ToolContext } from "../lib/subagents/tools.ts";
+import type { AgentRecord } from "../lib/subagents/types.ts";
+import { swarmWorkerInstructions } from "../lib/swarm/preamble.ts";
+
+test("no child ever gets the swarm tool", () => {
+	assert.ok(CHILD_TOOL_EXCLUDE.includes("swarm"));
+	assert.deepEqual(childToolNames(["read", "bash", "swarm", "subagent"], false), ["read", "bash"]);
+});
+
+test("the Go allowance comes from the usage OpenCode adds to a stream's last chunk", () => {
+	assert.equal(allowanceIn({ id: "r1", usage: { prompt_tokens: 10, opencode: { allowance: 0.0031, list_cost: 0.005 } } }), 0.0031);
+	assert.equal(allowanceIn({ type: "response.completed", response: { usage: { opencode: { allowance: 0.2 } } } }), 0.2);
+	assert.equal(allowanceIn({ type: "message_delta", usage: { opencode: { allowance: 0.1 } } }), 0.1);
+	for (const data of [undefined, null, "x", { usage: {} }, { usage: { opencode: { allowance: "1" } } }, { usage: { opencode: { allowance: -1 } } }]) assert.equal(allowanceIn(data), undefined);
+});
+
+test("the meter sums each response once, from the units its record had", () => {
+	const handlers = new Map<string, (event: unknown) => void>();
+	const seen: number[] = [];
+	const extension = allowanceMeter((units) => seen.push(units), 0.5);
+	(extension as unknown as { factory(pi: unknown): void }).factory({ on: (name: string, handler: (event: unknown) => void) => { handlers.set(name, handler); } });
+	const emit = (data: unknown) => handlers.get("provider_stream_event")?.({ type: "provider_stream_event", provider: "opencode-go", data });
+	emit({ id: "a", choices: [] });
+	emit({ id: "a", usage: { opencode: { allowance: 0.25 } } });
+	emit({ id: "a", usage: { opencode: { allowance: 0.25 } } });
+	emit({ id: "b", usage: { opencode: { allowance: 0.125 } } });
+	assert.deepEqual(seen, [0.75, 0.875]);
+});
+
+const tc = { replyTimeoutMs: 60_000, now: Date.now, modelTable: "", guide: "", fallbackModel: null, allowed: [], thinking: {}, team: { get: () => undefined, list: () => [] } } as unknown as ToolContext;
+const child = (extra: Partial<AgentRecord>) => ({ name: "w", parent: "main", depth: 1, readOnly: true, ...extra }) as AgentRecord;
+
+test("a swarm worker gets only the clock; another child messages and may spawn", () => {
+	assert.deepEqual(teamToolsFor(child({ swarm: "swarm-1" }), tc, 2, ["read"]).map((tool) => tool.name), ["clock"]);
+	assert.deepEqual(teamToolsFor(child({}), tc, 2, ["read"]).map((tool) => tool.name), ["message", "clock", "subagent", "stop_subagent"]);
+	assert.deepEqual(teamToolsFor(child({}), tc, 1, ["read"]).map((tool) => tool.name), ["message", "clock"]);
+});
+
+test("the worker preamble is short and says reply-only, read-only and the turn limit", () => {
+	const text = swarmWorkerInstructions({ readOnly: true, readOnlyShell: true, maxTurns: 12 });
+	assert.match(text, /one narrow task/);
+	assert.match(text, /can't message anyone/);
+	assert.match(text, /at most 12 replies/);
+	assert.match(text, /read-only files/);
+	assert.ok(text.length < 1_000, `${text.length} characters`);
+	assert.match(swarmWorkerInstructions({ readOnly: false, worktree: { path: "/w/t" } }), /only inside your worktree, \/w\/t/);
+});

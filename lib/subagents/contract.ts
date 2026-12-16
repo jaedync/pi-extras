@@ -19,9 +19,9 @@
  * code of either side reads a record the other made.
  */
 import type { ModelChoice } from "./models.ts";
-import type { AgentRecord, CheckUpdate, Launcher, SpawnRequest } from "./types.ts";
+import type { AgentRecord, CheckUpdate, Launcher, MainDelivery, SpawnRequest } from "./types.ts";
 
-export const HOST_VERSION = 14;
+export const HOST_VERSION = 15;
 
 export const MESSAGE_TYPE = "subagent-message";
 export const REPORT_TYPE = "subagent-report";
@@ -109,7 +109,8 @@ export interface HostTeam {
 	live(): AgentRecord[];
 	onChange(listener: (record: AgentRecord | null) => void): () => void;
 	spawn(request: SpawnRequest): { ok: true; record: AgentRecord } | { ok: false; error: string };
-	send(from: string, to: string, text: string, options?: { expectReply?: boolean; signal?: AbortSignal; automatic?: boolean; check?: CheckUpdate }): Promise<SendResult>;
+	/** `swarmRuntime`: the swarm run's own message to its worker (lib/swarm); no one else may message a swarm worker. */
+	send(from: string, to: string, text: string, options?: { expectReply?: boolean; signal?: AbortSignal; automatic?: boolean; check?: CheckUpdate; swarmRuntime?: boolean }): Promise<SendResult>;
 	stop(name: string, options?: { by?: string; reason?: string }): Promise<AgentRecord | undefined>;
 	/** Members of a panel that did not start: they report on their own, not in a panel message. */
 	abandonPanel(names: readonly string[]): void;
@@ -126,10 +127,14 @@ export interface HostTeam {
 	bashChanged(name: string, paths: readonly string[], root: string): string | undefined;
 	/** The run's time budget and the work time it used, for the clock tool; undefined without a time budget. */
 	budgetClock?(name: string): { usedMs: number; minutes: number } | undefined;
+	/** Asks a running agent to end with its result as at its budget (wrap-up.ts): its swarm reached a cap. One not running stops. */
+	wrapUp(name: string, reason: string): void;
 }
 
 /** Main's mail, as main's own events and the widget use it. */
 export interface HostMail {
+	/** Hands main a delivery as the team does: a swarm run's report comes this way (lib/swarm). */
+	deliver(delivery: MainDelivery): void;
 	pending(): PendingItem[];
 	acknowledge(id: string): void;
 	reconcile(entries: readonly unknown[]): void;

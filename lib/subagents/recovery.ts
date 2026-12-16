@@ -34,6 +34,8 @@ export function recoveryDecision(record: AgentRecord, context: RecoveryContext):
 
 function decide(record: AgentRecord, context: RecoveryContext): { resume: boolean; why: string } {
 	if (record.restoreError) return { resume: false, why: record.restoreError };
+	// Its swarm run ended with the session; a relaunch of that run starts its agents again (lib/swarm).
+	if (record.swarm !== undefined) return { resume: false, why: `Not resumed: a worker of the swarm run ${record.swarm}, which ended with the session.` };
 	if (record.parent !== "main") return { resume: false, why: `Paused. A message from its parent ${record.parent} or from main, or /subagents resume ${record.name}, resumes it.` };
 	if (context.moved) return { resume: false, why: "Paused. The workspace moved; inspect and resume explicitly in the current workspace." };
 	if (!context.allowed.has(record.model)) return { resume: false, why: "Paused. Its model is out of scope; explicit resume uses the current default model." };

@@ -58,6 +58,7 @@ export function handUpFailure(host: HandUpHost, failure: AgentRecord, owedMain: 
 	const { unanswered } = payOwed(host, failure);
 	const asked = parentQuestion(host, failure);
 	if (asked) asked.resolve(text);
+	else if (failure.swarm !== undefined) return;
 	else if (failure.parent === MAIN) host.deliverToMain({ kind: "report", record: failure });
 	else host.routing.deliver(failure.name, failure.parent, text, true);
 	if (owedMain && failure.parent !== MAIN) host.deliverToMain({ kind: "report", record: failure });
@@ -99,6 +100,8 @@ function payOwed(host: HandUpHost, record: AgentRecord): { parentAsked: boolean;
  * the nearest live ancestor, or main: no report is lost.
  */
 function reportUp(host: HandUpHost, record: AgentRecord, quiet: boolean): void {
+	// A swarm worker's result is its run's to read (team.ts `whenDone`); main gets the run's one report.
+	if (record.swarm !== undefined) return;
 	const to = reportTarget(host, record);
 	const orphan = to !== record.parent;
 	if (record.blocking && !orphan) return;

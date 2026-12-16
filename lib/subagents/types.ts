@@ -189,6 +189,12 @@ export interface AgentRecord {
 	changedRun?: number;
 	/** Its waits for a ChatGPT plan reset in run `run`, and the wait under way (plan-wait.ts). */
 	planWait?: PlanWaitState;
+	/** The swarm run it works for (lib/swarm): its report goes to that run, not to main's mail, and it takes no team slot. */
+	swarm?: string;
+	/** Model replies a run may make; at the last one its tools are blocked and it must reply (wrap-up.ts). */
+	maxTurns?: number;
+	/** OpenCode Go allowance units its replies counted, over all its runs (child.ts reads them from the stream). */
+	allowance?: number;
 }
 
 /** A run's waits for a ChatGPT plan reset (plan-wait.ts); the times are epoch milliseconds. */
@@ -270,6 +276,10 @@ export interface SpawnRequest {
 	panel?: string;
 	maxWindowPct?: number;
 	check?: CheckSpec;
+	/** The swarm run it works for (lib/swarm). */
+	swarm?: string;
+	/** Model replies a run may make before it must reply. */
+	maxTurns?: number;
 }
 
 /** What the team needs from a running child session. */
@@ -303,7 +313,7 @@ export interface ChildHandle {
 }
 
 export interface ChildHooks {
-	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions">>): void;
+	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance">>): void;
 	/**
 	 * Called where the run's loop would ask the model again, with the turn's
 	 * tool results recorded and no tool running: true ends the run's prompt
