@@ -235,3 +235,27 @@ test("worker names fit the team's name limit and stay apart past nine agents", a
 		await done;
 	} finally { await s.cleanup(); }
 });
+
+test("Go units the cap counts never run ahead of the units the run reports", async () => {
+	const s = setup("return await agent('one')", { goUnits: 100 });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const name = s.running()[0]?.name ?? "";
+		const hooks = s.h.hooks.get(name);
+		const usage = (cost: number) => ({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost });
+		hooks?.update({ usage: usage(1) });
+		assert.equal(s.run.goUse().units, 0.6, "an estimate from list cost first");
+		hooks?.update({ allowance: 0.2 });
+		hooks?.update({ usage: usage(1.5) });
+		hooks?.update({ allowance: 0.5 });
+		hooks?.update({ usage: usage(2) });
+		assert.equal(s.run.goUse().units, 0.6, "the measured units replace the estimate, and the cap keeps the highest");
+		hooks?.update({ allowance: 0.9 });
+		hooks?.update({ usage: usage(2.5) });
+		assert.equal(s.run.goUse().units, 0.9);
+		assert.equal(s.run.caps.units, 0.9, "the cap counts what the run reports");
+		s.h.lastCall(name).finish("ok");
+		await done;
+	} finally { await s.cleanup(); }
+});

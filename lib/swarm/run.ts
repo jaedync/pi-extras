@@ -265,8 +265,11 @@ export class SwarmRun {
 			entry.units = use.units;
 			entry.measured = use.measured;
 			const total = this.agents.filter((agent) => agent.kind === "go").reduce((sum, agent) => sum + agent.units, 0);
-			this.caps.addUnits(total - this.goTotal, this.deps.now());
-			this.goTotal = total;
+			// Measured units can come in under the estimate they replace; the cap keeps the highest total, never more.
+			if (total > this.goTotal) {
+				this.caps.addUnits(total - this.goTotal, this.deps.now());
+				this.goTotal = total;
+			}
 		}
 		this.readingsChanged();
 	}
