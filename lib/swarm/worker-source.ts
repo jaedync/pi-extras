@@ -1,10 +1,9 @@
 /**
- * The code of the swarm script's worker thread, as text for `new Worker(code,
- * { eval: true })`: the package is TypeScript that Pi loads, and a worker
- * file would need the same loader.
+ * The code of the swarm script's process, as text for `node -e`: the package
+ * is TypeScript that Pi loads, and a script file would need the same loader.
  *
  * The script runs in a vm context of its own with only the swarm API as
- * globals. Nothing of the worker's realm reaches it: the prelude keeps the
+ * globals. Nothing of the process's own realm reaches it: the prelude keeps the
  * one host function (`send`) in a closure and passes only strings and
  * numbers across, and the context compiles no code from strings. Date.now(),
  * Math.random() and a Date of now throw, so a relaunched run (M3) repeats
@@ -18,6 +17,9 @@ export const MAX_CALLS = 10_000;
 export const MAX_IN_FLIGHT = 128;
 export const MAX_CALL_JSON = 100_000;
 export const MAX_RESULT_JSON = 2_000_000;
+/** Log lines (and the one that says the limit was met) and phases the script may send. */
+export const MAX_LOGS = 1000;
+export const MAX_PHASES = 200;
 
 /** Runs inside the script's context, before the script. Returns the control function the worker calls with primitives only. */
 const PRELUDE = String.raw`"use strict";
@@ -64,7 +66,7 @@ const PRELUDE = String.raw`"use strict";
 	const orNull = (value) => then(PromiseCtor.resolve(value), (result) => result, (error) => { note("an agent task failed, so its result is null: " + text(error && error.message || error)); return null; });
 	const attempt = (fn, ...items) => { try { return orNull(fn(...items)); } catch (error) { return orNull(PromiseCtor.reject(error)); } };
 	const blocked = (what) => function () { throw new Error(what + " is not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp or seed in args."); };
-	const MAX_ITEMS = 4096, MAX_LOGS = 1000, MAX_PHASES = 200, MAX_PROMPT = 30000, MAX_ERROR = 10000;
+	const MAX_ITEMS = 4096, MAX_LOGS = ${MAX_LOGS}, MAX_PHASES = ${MAX_PHASES}, MAX_PROMPT = 30000, MAX_ERROR = 10000;
 	let logs = 0, phases = 0;
 	// Cut here, before the host parses it: a flood of long lines must not load Pi's main thread.
 	const cut = (value, max) => (typeof value !== "string" ? "" : value.length > max ? apply(slice, value, [0, max]) : value);
@@ -151,24 +153,60 @@ const PRELUDE = String.raw`"use strict";
 	};
 })`;
 
-/** The worker's own code: it builds the context, runs the prelude and the script, and relays strings both ways. */
-export const WORKER_SOURCE = `"use strict";
-const { parentPort, workerData } = require("node:worker_threads");
+/**
+ * The script process's own code (`node -e`): it reads the script and its args
+ * from the first line on stdin, builds the context, runs the prelude and the
+ * script, and relays one line for each message both ways. A message line is
+ * the kind, the id and the JSON text, which has no raw line break. Writes to
+ * the pipe block, so Pi's reading sets the pace.
+ */
+export const SCRIPT_PROCESS_SOURCE = `"use strict";
 const vm = require("node:vm");
-const context = vm.createContext(Object.create(null), { name: "swarm script", codeGeneration: { strings: false, wasm: false } });
-const send = (kind, id, json) => { parentPort.postMessage({ kind: String(kind), id: Number(id), json: typeof json === "string" ? json : undefined }); };
+const fs = require("node:fs");
+// Code that escapes the script's context reaches this realm (review round 4: import() and stack formatting throw this realm's errors).
+// The permission model refuses files, processes, workers, addons and the network; these would still signal other processes or load modules.
+for (const name of ["kill", "_kill", "_debugProcess", "_debugEnd", "getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve", "loadEnvFile", "chdir",
+	"setuid", "seteuid", "setgid", "setegid", "setgroups", "initgroups", "mainModule"]) Reflect.deleteProperty(process, name);
+for (const name of ["require", "module", "exports", "__filename", "__dirname"]) Reflect.deleteProperty(globalThis, name);
+// Defense in depth, beside --disallow-code-generation-from-strings: an object of this realm that reaches the script compiles no code here.
+const refuse = function () { throw new Error("Code from strings is not available to a swarm script."); };
+for (const sample of [function () {}, async function () {}, function* () {}, async function* () {}]) Object.defineProperty(Object.getPrototypeOf(sample), "constructor", { value: refuse });
+// One write call on the inherited descriptor, no stream: a stack overflow in the middle of a stream's code would leave it stuck.
+const writeAll = (text) => {
+	const bytes = Buffer.from(text, "utf8");
+	for (let at = 0; at < bytes.length;) {
+		try { at += fs.writeSync(1, bytes, at, bytes.length - at); } catch (error) { if (!error || error.code !== "EAGAIN") throw error; }
+	}
+};
+const send = (kind, id, json) => { writeAll(String(kind) + " " + Number(id) + " " + (typeof json === "string" ? json : "") + "\\n"); };
 let control;
+let started = false;
+let buffer = "";
 // A call can fail before the script awaits it; the script may still await it, so the run goes on (review round 2, M-c).
 process.on("unhandledRejection", () => { if (control) control("note", 0, true, undefined); });
-try {
-	control = vm.runInContext(${JSON.stringify(PRELUDE)}, context, { filename: "swarm-prelude.js" })(send, workerData.args);
-	const run = vm.runInContext("(async () => {\\n" + workerData.body + "\\n})", context, { filename: "swarm-script.js", lineOffset: -1 });
-	parentPort.on("message", (message) => control("settle", Number(message.id), message.ok === true, typeof message.json === "string" ? message.json : undefined));
-	control("start", run);
-	// Defense in depth: an object of this realm that reached the script would give it no way to compile code here.
-	const refuse = function () { throw new Error("Code from strings is not available to a swarm script."); };
-	for (const sample of [function () {}, async function () {}, function* () {}, async function* () {}]) Object.defineProperty(Object.getPrototypeOf(sample), "constructor", { value: refuse });
-} catch (error) {
-	send("error", 0, JSON.stringify(String(error && error.message || error)));
+// Pi closed the pipe: it ended or stopped the run.
+process.stdin.on("end", () => process.exit(0));
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+	buffer += chunk;
+	for (let index = buffer.indexOf("\\n"); index >= 0; index = buffer.indexOf("\\n")) {
+		const line = buffer.slice(0, index);
+		buffer = buffer.slice(index + 1);
+		if (!started) { started = true; begin(JSON.parse(line)); continue; }
+		const first = line.indexOf(" "), second = line.indexOf(" ", first + 1);
+		const ok = line.slice(first + 1, second) === "1", rest = line.slice(second + 1);
+		if (control) control("settle", Number(line.slice(0, first)), ok, ok ? (rest === "" ? undefined : rest) : String(JSON.parse(rest)));
+	}
+});
+function begin(start) {
+	try {
+		// No contextified sandbox object, which a setter on globalThis would hand to the script (review round 4, L1).
+		const context = vm.createContext(vm.constants.DONT_CONTEXTIFY, { name: "swarm script", codeGeneration: { strings: false, wasm: false } });
+		control = vm.runInContext(${JSON.stringify(PRELUDE)}, context, { filename: "swarm-prelude.js" })(send, typeof start.args === "string" ? start.args : undefined);
+		const run = vm.runInContext("(async () => {\\n" + String(start.body) + "\\n})", context, { filename: "swarm-script.js", lineOffset: -1 });
+		control("start", run);
+	} catch (error) {
+		send("error", 0, JSON.stringify(String(error && error.message || error)));
+	}
 }
 `;

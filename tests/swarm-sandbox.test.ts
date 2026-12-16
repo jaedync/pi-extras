@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_CALLS, MAX_IN_FLIGHT, runScript, type ScriptHost } from "../lib/swarm/sandbox.ts";
+import { spawn, spawnSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+import { readFileSync } from "node:fs";
+import { MAX_CALLS, MAX_IN_FLIGHT, runScript, SCRIPT_PROCESS_OPTIONS, type ScriptHost, scriptIsolation, scriptProcessCommand } from "../lib/swarm/sandbox.ts";
 
 function host(answer: (prompt: string, options: Record<string, unknown>) => Promise<unknown> = async (prompt) => `did: ${prompt}`) {
 	const events: string[] = [];
@@ -32,6 +35,7 @@ test("time, randomness and a Date of now throw; a Date of a given time works", a
 });
 
 test("the script has no modules, process, timers, eval or way out to the worker's realm", async () => {
+	const h = host();
 	const attempts = [
 		"return require('fs')",
 		"return process.env",
@@ -47,8 +51,9 @@ test("the script has no modules, process, timers, eval or way out to the worker'
 		const outcome = await runScript(code, undefined, host().value).done;
 		assert.equal(outcome.ok, false, code);
 	}
-	const probe = await runScript("return [typeof process, typeof require, typeof setTimeout, typeof fetch, typeof globalThis.Buffer, Object.keys(globalThis).sort().join(',')]", undefined, host().value).done;
-	assert.deepEqual(probe, { ok: true, value: ["undefined", "undefined", "undefined", "undefined", "undefined", "Date,agent,args,console,log,parallel,phase,pipeline,vote"] });
+	const probe = await runScript("console.log('via console')\nreturn [typeof process, typeof require, typeof setTimeout, typeof fetch, typeof globalThis.Buffer, Object.keys(globalThis).sort().join(',')]", undefined, h.value).done;
+	assert.deepEqual(probe, { ok: true, value: ["undefined", "undefined", "undefined", "undefined", "undefined", "agent,args,log,parallel,phase,pipeline,vote"] });
+	assert.deepEqual(h.events, ["log via console"]);
 });
 
 test("a promise method the script replaces never receives a worker function", async () => {
@@ -255,4 +260,112 @@ test("a script that replaces built-in methods can't send long text or reach the 
 	const outcome = await runScript(code, undefined, h.value).done;
 	assert.deepEqual(outcome, { ok: true, value: { answer: "did: go", seen: 0 } });
 	for (const event of h.events) assert.ok(event.length <= 600, `${event.length} characters reached the host`);
+});
+
+test("the script's process may not read or write files, start processes or workers, open the network or compile code (M1 defense in depth)", () => {
+	const probe = [
+		"const out = {};",
+		"const attempt = (name, fn) => { try { fn(); out[name] = 'allowed'; } catch (error) { out[name] = error.code || 'refused'; } };",
+		"attempt('read', () => require('node:fs').readdirSync('/'));",
+		"attempt('write', () => require('node:fs').writeFileSync('swarm-probe.txt', 'x'));",
+		"attempt('spawn', () => require('node:child_process').execSync('true'));",
+		"attempt('worker', () => new (require('node:worker_threads').Worker)('1', { eval: true }));",
+		"attempt('eval', () => eval('1'));",
+		"attempt('binding', () => process.binding('fs'));",
+		"out.env = Object.keys(process.env).filter((name) => name !== 'SHLVL').concat(process.cwd());",
+		"out.net = process.permission ? process.permission.has('net') : 'no permission model';",
+		"process.stdout.write(JSON.stringify(out));",
+	].join("\n");
+	const { command, args } = scriptProcessCommand(64, probe);
+	const result = spawnSync(command, args, { ...SCRIPT_PROCESS_OPTIONS, encoding: "utf8", timeout: 20_000 });
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(JSON.parse(result.stdout), { read: "ERR_ACCESS_DENIED", write: "ERR_ACCESS_DENIED", spawn: "ERR_ACCESS_DENIED", worker: "ERR_ACCESS_DENIED", eval: "refused", binding: "ERR_ACCESS_DENIED", env: process.platform === "win32" ? [process.cwd()] : ["PWD", "/"], net: false });
+});
+
+test("the script's process is wrapped to die with Pi on Linux and to write no core file", () => {
+	const linux = scriptProcessCommand(64, "1", "linux", { setpriv: "/usr/bin/setpriv", sh: "/bin/sh", unshare: "/usr/bin/unshare" });
+	assert.equal(linux.command, "/bin/sh");
+	assert.deepEqual(linux.args.slice(0, 7), ["-c", 'ulimit -c 0 && exec "$@"', "swarm-script", "/usr/bin/setpriv", "--pdeathsig", "SIGKILL", "--"]);
+	assert.deepEqual(linux.args.slice(7, 14), ["/usr/bin/unshare", "--user", "--net", "--pid", "--fork", "--kill-child", "--"]);
+	assert.deepEqual(linux.args.slice(14), [process.execPath, "--permission", "--disallow-code-generation-from-strings", "--max-old-space-size=64", "-e", "1"]);
+	const noNamespaces = scriptProcessCommand(64, "1", "linux", { setpriv: "/usr/bin/setpriv", sh: "/bin/sh" });
+	assert.equal(noNamespaces.args[7], process.execPath);
+	const mac = scriptProcessCommand(64, "1", "darwin", { setpriv: "/usr/bin/setpriv", sh: "/bin/sh" });
+	assert.deepEqual(mac.args.slice(0, 4), ["-c", 'ulimit -c 0 && exec "$@"', "swarm-script", process.execPath]);
+	const windows = scriptProcessCommand(64, "1", "win32", {});
+	assert.equal(windows.command, process.execPath);
+});
+
+test("on Linux the script's process dies with Pi, even when Pi is killed and the script loops", { skip: process.platform !== "linux" }, async () => {
+	const parent = spawn(process.execPath, ["tests/support/swarm-orphan.ts"], { stdio: ["ignore", "pipe", "inherit"] });
+	const pid = await new Promise<number>((resolve) => parent.stdout.once("data", (chunk: Buffer) => resolve(Number(String(chunk).trim()))));
+	assert.ok(pid > 0);
+	// With namespaces, node is the forked child of unshare.
+	const pids = [pid];
+	for (let attempt = 0; attempt < 400 && scriptIsolation().unshare && pids.length === 1; attempt++) {
+		pids.push(...readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/).filter(Boolean).map(Number));
+		if (pids.length === 1) await sleep(5);
+	}
+	parent.kill("SIGKILL");
+	for (const each of pids) {
+		let alive = true;
+		for (let attempt = 0; attempt < 400 && alive; attempt++) {
+			try {
+				process.kill(each, 0);
+				await sleep(10);
+			} catch (error) {
+				alive = !(error instanceof Error && "code" in error && error.code === "ESRCH");
+			}
+		}
+		assert.equal(alive, false, `the script's process ${each} outlived its parent`);
+	}
+});
+
+test("an error of the process's realm that reaches the script compiles no code (review round 4, C-B)", async () => {
+	const code = [
+		"let leak",
+		"function f(n) { const e = new Error('x'); try { void e.stack } catch (x) { if (!(x instanceof Object)) leak = x } if (leak) return; return f(n + 1) }",
+		"try { f(0) } catch (x) {}",
+		"if (!leak) return 'no leak'",
+		"try { return typeof leak.constructor.constructor('return process')() } catch (x) { return 'blocked' }",
+	].join("\n");
+	const outcome = await runScript(code, undefined, host(async () => null).value).done;
+	assert.ok(outcome.ok && (outcome.value === "no leak" || outcome.value === "blocked"), JSON.stringify(outcome));
+});
+
+test("the process object that escaped code can reach can't signal processes or load modules (review round 4, C-A)", async () => {
+	const code = [
+		"let e",
+		"try { await import('x') } catch (x) { e = x }",
+		"const leaked = []",
+		"try { const proto = Object.getPrototypeOf(Object.getPrototypeOf(e.constructor).prototype); Object.defineProperty(proto, 'traceProcessWarnings', { configurable: true, get() { leaked.push(this) } }) } catch (x) {}",
+		"const late = Promise.reject(new Error('late'))",
+		"await agent('t1')",
+		"late.catch(() => {})",
+		"await agent('t2')",
+		"await agent('t3')",
+		"const proc = leaked.find((value) => value && typeof value === 'object' && 'pid' in value)",
+		"if (!proc) return 'no leak'",
+		"return { kill: typeof proc.kill, rawKill: typeof proc._kill, debug: typeof proc._debugProcess, builtin: typeof proc.getBuiltinModule, binding: typeof proc.binding, dlopen: typeof proc.dlopen, ppid: proc.ppid }",
+	].join("\n");
+	const outcome = await runScript(code, undefined, host(async () => null).value).done;
+	assert.ok(outcome.ok, JSON.stringify(outcome));
+	if (outcome.value === "no leak") return;
+	const { ppid, ...rest } = outcome.value as { ppid: number };
+	assert.deepEqual(rest, { kill: "undefined", rawKill: "undefined", debug: "undefined", builtin: "undefined", binding: "undefined", dlopen: "undefined" });
+	// In its own process namespace it sees no parent, so no other process to signal.
+	if (scriptIsolation().unshare) assert.equal(ppid, 0);
+});
+
+test("Pi holds the bridge's limits itself, for lines that escaped code writes (review round 4)", async () => {
+	let calls = 0;
+	const value: ScriptHost = { agent: () => { calls++; return new Promise(() => undefined); }, vote: async () => null, phase: () => undefined, log: () => undefined };
+	const forge = (line: string, count: number) => `const fs = require("node:fs"); for (let i = 1; i <= ${count}; i++) fs.writeSync(1, ${JSON.stringify(line)}.replace("ID", String(i)) + "\\n"); process.stdin.resume();`;
+	const flood = await runScript("", undefined, value, { source: forge('agent ID {"prompt":"x","options":{}}', 500) }).done;
+	assert.match(flood.ok ? "" : flood.error, /broke the bridge's limits: more than 128 calls at once/);
+	assert.ok(calls <= MAX_IN_FLIGHT, `${calls} calls reached the host`);
+	const logs = await runScript("", undefined, value, { source: forge('log 0 "line"', 1500) }).done;
+	assert.match(logs.ok ? "" : logs.error, /broke the bridge's limits: more than 1001 log lines/);
+	const phases = await runScript("", undefined, value, { source: forge('phase 0 "p"', 300) }).done;
+	assert.match(phases.ok ? "" : phases.error, /broke the bridge's limits: more than 200 phases/);
 });

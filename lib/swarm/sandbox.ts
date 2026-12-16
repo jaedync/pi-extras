@@ -1,11 +1,15 @@
 /**
- * Runs a swarm script off the main thread: a worker thread holds a vm
- * context with only the swarm API (worker-source.ts). A script that loops
- * forever or runs out of memory costs the worker, never Pi, and a stop ends
- * the worker at once. Only strings cross between the threads.
+ * Runs a swarm script outside Pi: a child Node process holds a vm context
+ * with only the swarm API (worker-source.ts). The process runs under Node's
+ * permission model with no grant, so even code that escaped the context can't
+ * read or write files, start processes or workers, load addons or open the
+ * network, and it compiles no code from strings. A script that loops forever
+ * or runs out of memory costs that process, never Pi, and a stop kills it.
+ * Only lines of text cross between the two.
  */
-import { Worker } from "node:worker_threads";
-import { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_RESULT_JSON, WORKER_SOURCE } from "./worker-source.ts";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_LOGS, MAX_PHASES, MAX_RESULT_JSON, SCRIPT_PROCESS_SOURCE } from "./worker-source.ts";
 
 export { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_RESULT_JSON };
 
@@ -22,18 +26,68 @@ export type ScriptOutcome = { ok: true; value: unknown } | { ok: false; error: s
 
 export interface ScriptRun {
 	readonly done: Promise<ScriptOutcome>;
-	/** Ends the worker now; `done` resolves with `why` as the error, unless the script already ended. */
+	/** The script's process. */
+	readonly pid: number | undefined;
+	/** Ends the process now; `done` resolves with `why` as the error, unless the script already ended. */
 	stop(why: string): Promise<void>;
 }
 
 export interface ScriptOptions {
-	/** The worker's heap limit. */
+	/** The process's heap limit. */
 	readonly memoryMb?: number;
+	/** The process's code in place of SCRIPT_PROCESS_SOURCE: tests use it to send lines that escaped code could write. */
+	readonly source?: string;
 }
 
 const DEFAULT_MEMORY_MB = 256;
+/** The longest line Pi reads from the script's process before it stops it. */
+const MAX_LINE = MAX_RESULT_JSON + 64;
+/** Programs that wrap the script's process, where the host has them; `unshare` only where it can make namespaces. */
+export interface HostPrograms { readonly setpriv?: string; readonly sh?: string; readonly unshare?: string }
+const found = (paths: readonly string[]): string | undefined => paths.find((path) => existsSync(path));
+const NAMESPACES = ["--user", "--net", "--pid", "--fork", "--kill-child"];
+let hostPrograms: HostPrograms | undefined;
 
-interface FromWorker { kind: string; id: number; json?: string }
+/** The wrappers this host has, checked once: unprivileged user namespaces can be off (for example by an AppArmor rule). */
+export function scriptIsolation(platform: string = process.platform): HostPrograms {
+	if (hostPrograms) return hostPrograms;
+	const unshare = platform === "linux" ? found(["/usr/bin/unshare", "/bin/unshare"]) : undefined;
+	const works = unshare !== undefined && spawnSync(unshare, [...NAMESPACES, "--", process.execPath, "-e", "0"], { env: {}, stdio: "ignore" }).status === 0;
+	hostPrograms = { setpriv: found(["/usr/bin/setpriv", "/bin/setpriv"]), sh: found(["/bin/sh"]), ...(works ? { unshare } : {}) };
+	return hostPrograms;
+}
+
+/**
+ * The command for the script's process: Node's permission model with no grant
+ * (Node 25 and later also refuse the network), no code from strings, and a
+ * heap limit. On Linux, new user, network and process namespaces leave it no
+ * network and no other process to signal, and setpriv makes it die with Pi,
+ * also when Pi is killed while the script loops. A core limit of 0 keeps a
+ * script that ran out of memory from writing a core file, which took 11 s.
+ */
+export function scriptProcessCommand(memoryMb: number, source: string, platform: string = process.platform, programs: HostPrograms = scriptIsolation(platform)): { command: string; args: string[] } {
+	let argv = [process.execPath, "--permission", "--disallow-code-generation-from-strings", `--max-old-space-size=${memoryMb}`, "-e", source];
+	if (platform === "linux" && programs.unshare) argv = [programs.unshare, ...NAMESPACES, "--", ...argv];
+	if (platform === "linux" && programs.setpriv) argv = [programs.setpriv, "--pdeathsig", "SIGKILL", "--", ...argv];
+	if (platform !== "win32" && programs.sh) argv = [programs.sh, "-c", "ulimit -c 0 && exec \"$@\"", "swarm-script", ...argv];
+	return { command: argv[0] ?? process.execPath, args: argv.slice(1) };
+}
+
+/** The script's process gets no environment, and the file system root as its folder, so it learns no path or setting of Pi's. */
+export const SCRIPT_PROCESS_OPTIONS = { env: {}, cwd: process.platform === "win32" ? undefined : "/", windowsHide: true } as const;
+
+/** Live script processes, killed when Pi exits. */
+const live = new Set<ChildProcess>();
+let exitHook = false;
+function track(child: ChildProcess): void {
+	live.add(child);
+	child.once("close", () => live.delete(child));
+	if (exitHook) return;
+	exitHook = true;
+	process.once("exit", () => { for (const each of live) each.kill("SIGKILL"); });
+}
+
+interface FromScript { kind: string; id: number; json?: string }
 
 /** Values nested deeper than this are refused: a deep value breaks Pi's JSON printing (review round 2, H-A). */
 export const MAX_DEPTH = 256;
@@ -69,15 +123,20 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 /** Starts `body` (the script without its meta block) with `args` as its global. */
 export function runScript(body: string, args: unknown, host: ScriptHost, options: ScriptOptions = {}): ScriptRun {
 	const argsJson = args === undefined ? undefined : JSON.stringify(args);
-	const worker = new Worker(WORKER_SOURCE, {
-		eval: true, workerData: { body, args: argsJson }, env: {}, execArgv: [], argv: [], stdout: true, stderr: true,
-		resourceLimits: { maxOldGenerationSizeMb: options.memoryMb ?? DEFAULT_MEMORY_MB },
-	});
+	const { command, args: argv } = scriptProcessCommand(options.memoryMb ?? DEFAULT_MEMORY_MB, options.source ?? SCRIPT_PROCESS_SOURCE);
+	const child = spawn(command, argv, { ...SCRIPT_PROCESS_OPTIONS, stdio: ["pipe", "pipe", "pipe"] });
+	track(child);
 	let finish: (outcome: ScriptOutcome) => void = () => undefined;
 	let ended = false;
-	let terminated: Promise<number> | undefined;
-	// Once: each terminate() call adds a listener to the worker.
-	const terminate = () => (terminated ??= worker.terminate());
+	let stderr = "";
+	const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+	// Once: the process gets one kill.
+	let killed = false;
+	const terminate = async () => {
+		if (!killed && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		killed = true;
+		await closed;
+	};
 	const done = new Promise<ScriptOutcome>((resolve) => {
 		finish = (outcome) => {
 			if (ended) return;
@@ -86,26 +145,96 @@ export function runScript(body: string, args: unknown, host: ScriptHost, options
 			void terminate();
 		};
 	});
+	const write = (line: string) => { if (!ended && child.stdin?.writable) child.stdin.write(`${line}\n`); };
+	const counts = newCounts();
 	const reply = (id: number, call: () => Promise<unknown>) => {
 		let promise: Promise<unknown>;
 		// A bad message fails its call, not the run.
 		try { promise = call(); } catch (error) { promise = Promise.reject(error); }
 		promise.then(
-			(value) => { if (!ended) worker.postMessage({ id, ok: true, json: value === undefined ? undefined : JSON.stringify(value) }); },
-			(error: unknown) => { if (!ended) worker.postMessage({ id, ok: false, json: errorText(error) }); },
+			(value) => { counts.live--; write(`${id} 1 ${value === undefined ? "" : JSON.stringify(value)}`); },
+			(error: unknown) => { counts.live--; write(`${id} 0 ${JSON.stringify(errorText(error))}`); },
 		);
 	};
-	// Messages still in the queue after the end are not parsed: a flood must not keep Pi's main thread busy (review round 3, H1).
-	worker.on("message", (message: FromWorker) => { if (!ended) handle(message, host, reply, finish); });
-	worker.on("error", (error) => finish({ ok: false, error: workerError(error) }));
-	worker.on("exit", (code) => finish({ ok: false, error: `The script's worker ended (exit code ${code}).` }));
+	// Lines still in the pipe after the end are not parsed: a flood must not keep Pi's main thread busy (review round 3, H1).
+	const read = lineReader(MAX_LINE, (line) => {
+		if (ended) return;
+		const message = splitLine(line);
+		const broken = overLimit(counts, message.kind);
+		if (broken) finish({ ok: false, error: `The script's process broke the bridge's limits: ${broken}.` });
+		else handle(message, host, reply, finish);
+	},
+		() => finish({ ok: false, error: `The script sent a line longer than ${MAX_LINE} characters.` }));
+	child.stdout?.setEncoding("utf8");
+	child.stdout?.on("data", (chunk: string) => { if (!ended) read(chunk); });
+	child.stderr?.setEncoding("utf8");
+	child.stderr?.on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });
+	child.stdin?.on("error", (error) => finish({ ok: false, error: `The script's process stopped reading: ${error.message}` }));
+	child.on("error", (error) => finish({ ok: false, error: `The script's process could not start: ${error.message}` }));
+	child.on("close", (code, signal) => finish({ ok: false, error: exitError(code, signal, stderr) }));
+	write(JSON.stringify({ body, args: argsJson }));
 	return {
 		done,
+		pid: child.pid,
 		async stop(why) {
 			finish({ ok: false, error: why });
 			await terminate();
 		},
 	};
+}
+
+/** Calls `onLine` for each line of a stream; a line longer than `max` calls `onTooLong` instead. */
+export function lineReader(max: number, onLine: (line: string) => void, onTooLong: () => void): (chunk: string) => void {
+	let parts: string[] = [];
+	let size = 0;
+	return (chunk) => {
+		let from = 0;
+		for (let index = chunk.indexOf("\n"); index >= 0; index = chunk.indexOf("\n", from)) {
+			parts.push(chunk.slice(from, index));
+			const line = parts.join("");
+			parts = [];
+			size = 0;
+			from = index + 1;
+			if (line.length > max) return onTooLong();
+			onLine(line);
+		}
+		if (from < chunk.length) {
+			parts.push(chunk.slice(from));
+			size += chunk.length - from;
+			if (size > max) onTooLong();
+		}
+	};
+}
+
+/** What the script sent so far: the prelude keeps it inside these limits, so a line past one came from code that escaped it. */
+interface Counts { calls: number; live: number; logs: number; phases: number }
+const newCounts = (): Counts => ({ calls: 0, live: 0, logs: 0, phases: 0 });
+
+/** Counts one message; past a limit, says which (review round 4). */
+function overLimit(counts: Counts, kind: string): string | undefined {
+	if (kind === "agent" || kind === "vote") {
+		counts.calls++;
+		counts.live++;
+		if (counts.live > MAX_IN_FLIGHT) return `more than ${MAX_IN_FLIGHT} calls at once`;
+		if (counts.calls > MAX_CALLS + 1) return `more than ${MAX_CALLS + 1} calls`;
+	}
+	if (kind === "log" && ++counts.logs > MAX_LOGS + 1) return `more than ${MAX_LOGS + 1} log lines`;
+	if (kind === "phase" && ++counts.phases > MAX_PHASES) return `more than ${MAX_PHASES} phases`;
+	return undefined;
+}
+
+/** A message line: its kind, its id and its JSON text. */
+function splitLine(line: string): FromScript {
+	const first = line.indexOf(" ");
+	const second = line.indexOf(" ", first + 1);
+	if (first < 0 || second < 0) return { kind: "bad", id: 0 };
+	const json = line.slice(second + 1);
+	return { kind: line.slice(0, first), id: Number(line.slice(first + 1, second)), ...(json === "" ? {} : { json }) };
+}
+
+function exitError(code: number | null, signal: NodeJS.Signals | null, stderr: string): string {
+	if (/heap out of memory|Allocation failed/i.test(stderr)) return "The script ran out of memory.";
+	return `The script's process ended (${signal ? `signal ${signal}` : `exit code ${code}`}).`;
 }
 
 function doneOutcome(json: string | undefined): ScriptOutcome {
@@ -116,14 +245,9 @@ function doneOutcome(json: string | undefined): ScriptOutcome {
 	}
 }
 
-function workerError(error: Error): string {
-	const code = (error as { code?: unknown }).code;
-	return code === "ERR_WORKER_OUT_OF_MEMORY" ? "The script ran out of memory." : error.message;
-}
-
 type Reply = (id: number, call: () => Promise<unknown>) => void;
 
-function handle(message: FromWorker, host: ScriptHost, reply: Reply, finish: (outcome: ScriptOutcome) => void): void {
+function handle(message: FromScript, host: ScriptHost, reply: Reply, finish: (outcome: ScriptOutcome) => void): void {
 	try {
 		switch (message.kind) {
 			case "agent": return reply(message.id, () => host.agent(parsed(message.json, "agent") as { prompt: string; options: Record<string, unknown> }));
