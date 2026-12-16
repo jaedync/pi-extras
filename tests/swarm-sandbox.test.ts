@@ -107,3 +107,27 @@ test("a script that eats its memory ends, and Pi does not", async () => {
 test("vote goes to the host", async () => {
 	assert.deepEqual(await runScript('return await vote(3, "real?")', undefined, host().value).done, { ok: true, value: { verdict: true, votes: [], unverified: 0, n: 3 } });
 });
+
+test("memory outside the heap and the clock are out of reach: no typed arrays, Atomics or Intl (review H2, M3)", async () => {
+	const names = ["ArrayBuffer", "SharedArrayBuffer", "Uint8Array", "Int8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView", "Atomics", "WebAssembly", "Intl"];
+	const outcome = await runScript(`return ${JSON.stringify(names)}.filter((name) => typeof globalThis[name] !== "undefined")`, undefined, host().value).done;
+	assert.deepEqual(outcome, { ok: true, value: [] });
+	const big = await runScript("const a = []; for (let i = 0; i < 6; i++) a.push(new Uint8Array(2e8)); return a.length", undefined, host().value).done;
+	assert.equal(big.ok, false);
+	assert.match(big.ok ? "" : big.error, /Uint8Array is not defined/);
+	assert.deepEqual(await runScript("return (1234.5).toLocaleString('en-US') + ' ' + 'b'.localeCompare('a')", undefined, host().value).done, { ok: true, value: "1,234.5 1" });
+});
+
+test("log and phase text is cut, and a flood stops at a limit, inside the worker (review M1)", async () => {
+	const h = host();
+	const outcome = await runScript('log("x".repeat(100000))\nphase("p".repeat(1000))\nfor (let i = 0; i < 5000; i++) log("line " + i)\nreturn 1', undefined, h.value).done;
+	assert.deepEqual(outcome, { ok: true, value: 1 });
+	const logs = h.events.filter((event) => event.startsWith("log "));
+	assert.equal(logs[0]?.length, "log ".length + 500);
+	assert.equal(h.events.find((event) => event.startsWith("phase "))?.length, "phase ".length + 80);
+	assert.ok(logs.length <= 1001, `${logs.length} log lines reached the host`);
+	assert.match(logs.at(-1) ?? "", /log limit/);
+	const long = await runScript('return await agent("x".repeat(30001))', undefined, h.value).done;
+	assert.match(long.ok ? "" : long.error, /longer than 30000 characters/);
+	assert.equal(h.calls.length, 0, "refused in the worker, never sent");
+});

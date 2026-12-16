@@ -8,7 +8,9 @@
  * one host function (`send`) in a closure and passes only strings and
  * numbers across, and the context compiles no code from strings. Date.now(),
  * Math.random() and a Date of now throw, so a relaunched run (M3) repeats
- * the same agent() calls.
+ * the same agent() calls. Typed arrays and ArrayBuffer are gone, because
+ * their memory is outside the heap limit; Intl is gone, because it formats
+ * the time now. Log and phase text is cut and counted before it is sent.
  */
 
 /** Runs inside the script's context, before the script. Returns the control function the worker calls with primitives only. */
@@ -30,7 +32,10 @@ const PRELUDE = String.raw`"use strict";
 	const orNull = (value) => then.call(PromiseCtor.resolve(value), (result) => result, (error) => { send("log", 0, stringify("an agent task failed, so its result is null: " + text(error && error.message || error))); return null; });
 	const attempt = (fn, ...items) => { try { return orNull(fn(...items)); } catch (error) { return orNull(PromiseCtor.reject(error)); } };
 	const blocked = (what) => function () { throw new Error(what + " is not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp or seed in args."); };
-	const MAX_ITEMS = 4096;
+	const MAX_ITEMS = 4096, MAX_LOGS = 1000, MAX_PHASES = 200, MAX_PROMPT = 30000;
+	let logs = 0, phases = 0;
+	// Cut here, before the host parses it: a flood of long lines must not load Pi's main thread.
+	const cut = (value, max) => (value.length > max ? value.slice(0, max) : value);
 	const list = (name, items) => {
 		if (!isArray(items)) throw new TypeError(name + "() takes a list.");
 		if (items.length > MAX_ITEMS) throw new RangeError(name + "() takes at most " + MAX_ITEMS + " items; this list has " + items.length + ".");
@@ -38,6 +43,7 @@ const PRELUDE = String.raw`"use strict";
 	const api = {
 		agent: (prompt, options) => {
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("agent(prompt, options): prompt must be a non-empty string."));
+			if (prompt.length > MAX_PROMPT) return PromiseCtor.reject(new RangeError("agent(): the prompt is longer than " + MAX_PROMPT + " characters. Give the worker a narrow task."));
 			return call("agent", { prompt, options: options === undefined ? {} : options });
 		},
 		vote: (n, prompt, options) => {
@@ -51,8 +57,12 @@ const PRELUDE = String.raw`"use strict";
 			if (typeof fn !== "function") throw new TypeError("pipeline(items, fn): fn must be a function.");
 			return PromiseCtor.all(items.map((item, index) => attempt(fn, item, index)));
 		},
-		phase: (title) => { send("phase", 0, stringify(text(title))); },
-		log: (...parts) => { send("log", 0, stringify(parts.map(text).join(" "))); },
+		phase: (title) => { if (phases++ < MAX_PHASES) send("phase", 0, stringify(cut(text(title), 80))); },
+		log: (...parts) => {
+			logs++;
+			if (logs < MAX_LOGS) send("log", 0, stringify(cut(parts.map(text).join(" "), 500)));
+			else if (logs === MAX_LOGS) send("log", 0, stringify("log limit of " + MAX_LOGS + " lines reached; later lines are dropped."));
+		},
 	};
 	function SwarmDate(...values) {
 		if (!new.target || values.length === 0) throw new Error("Date() and new Date() with no argument are not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp in args.");
@@ -66,6 +76,9 @@ const PRELUDE = String.raw`"use strict";
 	Math.random = blocked("Math.random()");
 	const g = globalThis;
 	if (g.Temporal) Reflect.deleteProperty(g.Temporal, "Now");
+	// Off-heap memory, which the worker's heap limit does not count (review H2), shared-memory sleeps, and Intl, which formats the time now (review M3).
+	for (const name of ["ArrayBuffer", "SharedArrayBuffer", "DataView", "Atomics", "WebAssembly", "Intl", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
+		"Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]) Reflect.deleteProperty(g, name);
 	g.Date = SwarmDate;
 	for (const name of Object.keys(api)) g[name] = api[name];
 	g.console = { log: api.log, info: api.log, warn: api.log, error: api.log };
