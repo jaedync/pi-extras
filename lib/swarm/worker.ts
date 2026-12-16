@@ -66,3 +66,12 @@ export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): voi
 		entry.apply = record.worktreeReport ?? worktreeFooter(record.worktree);
 	}
 }
+
+/** Entries still live or queued when the run gives up waiting for them: failed, with why. */
+export function markUnended(entries: readonly AgentEntry[], reason: string): void {
+	for (const entry of entries) {
+		if (entry.state !== "live" && entry.state !== "queued") continue;
+		entry.state = "failed";
+		entry.reason = reason;
+	}
+}

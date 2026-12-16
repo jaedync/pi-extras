@@ -13,36 +13,67 @@
  * the time now. Log and phase text is cut and counted before it is sent.
  */
 
+/** Calls the script may make in all, and have in flight at once; the largest call and result as JSON (review round 3, H1). */
+export const MAX_CALLS = 10_000;
+export const MAX_IN_FLIGHT = 128;
+export const MAX_CALL_JSON = 100_000;
+export const MAX_RESULT_JSON = 2_000_000;
+
 /** Runs inside the script's context, before the script. Returns the control function the worker calls with primitives only. */
 const PRELUDE = String.raw`"use strict";
 (function (send, argsJson) {
-	const stringify = JSON.stringify, parse = JSON.parse, then = Promise.prototype.then;
-	const PromiseCtor = Promise, isArray = Array.isArray, RealDate = Date, mapCtor = Map;
-	const pending = new mapCtor();
-	const mapGet = mapCtor.prototype.get, mapSet = mapCtor.prototype.set, mapDelete = mapCtor.prototype.delete;
-	let seq = 0;
-	const text = (value) => (typeof value === "string" ? value : stringify(value) ?? String(value));
+	// Taken before the script runs: it may replace any built-in method, and the bridge must not call its versions (review round 3).
+	const stringify = JSON.stringify, parse = JSON.parse, apply = Reflect.apply, promiseThen = Promise.prototype.then, slice = String.prototype.slice;
+	const PromiseCtor = Promise, isArray = Array.isArray, RealDate = Date, RealString = String, mapCtor = Map, RealError = Error, define = Object.defineProperty;
+	const pending = new mapCtor(), waiting = new mapCtor();
+	const mapProto = mapCtor.prototype, mapGetFn = mapProto.get, mapSetFn = mapProto.set, mapDeleteFn = mapProto.delete;
+	const mapGet = (map, key) => apply(mapGetFn, map, [key]), mapSet = (map, key, value) => apply(mapSetFn, map, [key, value]), mapDelete = (map, key) => apply(mapDeleteFn, map, [key]);
+	const then = (promise, onValue, onError) => apply(promiseThen, promise, [onValue, onError]);
+	const MAX_CALLS = ${MAX_CALLS}, MAX_IN_FLIGHT = ${MAX_IN_FLIGHT}, MAX_CALL_JSON = ${MAX_CALL_JSON}, MAX_JSON = ${MAX_RESULT_JSON};
+	let seq = 0, calls = 0, live = 0, head = 0, tail = 0;
+	const text = (value) => (typeof value === "string" ? value : stringify(value) ?? RealString(value));
+	// send is the worker realm's function, so what it throws (a stack overflow inside it) is that realm's object: it never reaches the script (review round 3, C1).
+	const post = (kind, id, json) => { try { send(kind, id, json); return true; } catch (ignored) { return false; } };
+	const dispatch = (id) => {
+		const entry = mapGet(pending, id);
+		live++;
+		if (post(entry.kind, id, entry.json)) { entry.json = undefined; return; }
+		live--;
+		mapDelete(pending, id);
+		entry.reject(new RangeError(entry.kind + "(): the call could not be sent; the script's stack may be too deep."));
+	};
+	// At most MAX_IN_FLIGHT calls wait on Pi at once; the rest wait here, in the worker's own heap (review round 3, H1).
+	const pump = () => {
+		while (live < MAX_IN_FLIGHT && head < tail) {
+			const id = mapGet(waiting, head);
+			mapDelete(waiting, head++);
+			dispatch(id);
+		}
+	};
 	const call = (kind, payload) => new PromiseCtor((resolve, reject) => {
-		const id = ++seq;
 		let json;
 		try { json = stringify(payload); } catch (error) { reject(new TypeError(kind + "(): its arguments must be plain JSON data: " + (error && error.message))); return; }
-		if (json.length > MAX_JSON) { reject(new RangeError(kind + "(): its arguments are larger than " + MAX_JSON + " characters as JSON.")); return; }
-		mapSet.call(pending, id, { resolve, reject });
-		send(kind, id, json);
+		if (json.length > MAX_CALL_JSON) { reject(new RangeError(kind + "(): its arguments are larger than " + MAX_CALL_JSON + " characters as JSON.")); return; }
+		// The call past the limit goes to Pi, which stops the run; later calls stay here.
+		if (++calls > MAX_CALLS + 1) { reject(new RangeError(kind + "(): the script made more than " + MAX_CALLS + " agent and vote calls.")); return; }
+		const id = ++seq;
+		mapSet(pending, id, { kind, json, resolve, reject });
+		mapSet(waiting, tail++, id);
+		pump();
 	});
-	const orNull = (value) => then.call(PromiseCtor.resolve(value), (result) => result, (error) => { note("an agent task failed, so its result is null: " + text(error && error.message || error)); return null; });
+	const orNull = (value) => then(PromiseCtor.resolve(value), (result) => result, (error) => { note("an agent task failed, so its result is null: " + text(error && error.message || error)); return null; });
 	const attempt = (fn, ...items) => { try { return orNull(fn(...items)); } catch (error) { return orNull(PromiseCtor.reject(error)); } };
 	const blocked = (what) => function () { throw new Error(what + " is not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp or seed in args."); };
-	const MAX_ITEMS = 4096, MAX_LOGS = 1000, MAX_PHASES = 200, MAX_PROMPT = 30000, MAX_JSON = 2000000, MAX_ERROR = 10000;
+	const MAX_ITEMS = 4096, MAX_LOGS = 1000, MAX_PHASES = 200, MAX_PROMPT = 30000, MAX_ERROR = 10000;
 	let logs = 0, phases = 0;
 	// Cut here, before the host parses it: a flood of long lines must not load Pi's main thread.
-	const cut = (value, max) => (value.length > max ? value.slice(0, max) : value);
+	const cut = (value, max) => (typeof value !== "string" ? "" : value.length > max ? apply(slice, value, [0, max]) : value);
 	const note = (line) => {
 		logs++;
-		if (logs < MAX_LOGS) send("log", 0, stringify(cut(line, 500)));
-		else if (logs === MAX_LOGS) send("log", 0, stringify("log limit of " + MAX_LOGS + " lines reached; later lines are dropped."));
+		if (logs < MAX_LOGS) post("log", 0, stringify(cut(line, 500)));
+		else if (logs === MAX_LOGS) post("log", 0, stringify("log limit of " + MAX_LOGS + " lines reached; later lines are dropped."));
 	};
-	const fail = (error) => send("error", 0, stringify(cut(text(error && error.message || error), MAX_ERROR)));
+	const fail = (error) => post("error", 0, stringify(cut(text(error && error.message || error), MAX_ERROR)));
 	const tooLong = (name, prompt) => (prompt.length > MAX_PROMPT ? PromiseCtor.reject(new RangeError(name + "(): the prompt is longer than " + MAX_PROMPT + " characters. Give the worker a narrow task.")) : undefined);
 	const list = (name, items) => {
 		if (!isArray(items)) throw new TypeError(name + "() takes a list.");
@@ -68,7 +99,7 @@ const PRELUDE = String.raw`"use strict";
 			if (typeof fn !== "function") throw new TypeError("pipeline(items, fn): fn must be a function.");
 			return PromiseCtor.all(items.map((item, index) => attempt(fn, item, index)));
 		},
-		phase: (title) => { if (phases++ < MAX_PHASES) send("phase", 0, stringify(cut(text(title), 80))); },
+		phase: (title) => { if (phases++ < MAX_PHASES) post("phase", 0, stringify(cut(text(title), 80))); },
 		log: (...parts) => note(parts.map(text).join(" ")),
 	};
 	function SwarmDate(...values) {
@@ -82,6 +113,9 @@ const PRELUDE = String.raw`"use strict";
 	Object.defineProperty(RealDate.prototype, "constructor", { value: SwarmDate });
 	Math.random = blocked("Math.random()");
 	const g = globalThis;
+	// A script that sets Error.prepareStackTrace, or a global Error with one, gets stack frames, and a frame can hold a function of the worker's realm (review round 3, C1).
+	define(RealError, "prepareStackTrace", { value: undefined, writable: false, configurable: false });
+	define(g, "Error", { value: RealError, writable: false, configurable: false });
 	if (g.Temporal) Reflect.deleteProperty(g.Temporal, "Now");
 	// Off-heap memory, which the worker's heap limit does not count (review H2), shared-memory sleeps, and Intl, which formats the time now (review M3).
 	for (const name of ["ArrayBuffer", "SharedArrayBuffer", "DataView", "Atomics", "WebAssembly", "Intl", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
@@ -92,11 +126,13 @@ const PRELUDE = String.raw`"use strict";
 	g.args = argsJson === undefined ? undefined : parse(argsJson);
 	return function control(kind, id, ok, json) {
 		if (kind === "settle") {
-			const entry = mapGet.call(pending, id);
-			mapDelete.call(pending, id);
+			const entry = mapGet(pending, id);
 			if (!entry) return;
+			mapDelete(pending, id);
+			live--;
 			if (ok) entry.resolve(json === undefined ? undefined : parse(json));
-			else entry.reject(new Error(json));
+			else entry.reject(new RealError(json));
+			pump();
 			return;
 		}
 		if (kind === "note") return note("a call failed and the script has not awaited it yet; it can still await it");
@@ -105,11 +141,11 @@ const PRELUDE = String.raw`"use strict";
 			let promise;
 			if (typeof run !== "function") return;
 			try { promise = run(); } catch (error) { fail(error); return; }
-			then.call(promise, (value) => {
+			then(promise, (value) => {
 				let json;
 				try { json = value === undefined ? undefined : stringify(value); } catch (error) { fail("The script's result is not plain JSON data: " + text(error && error.message)); return; }
 				if (json !== undefined && json.length > MAX_JSON) { fail("The script's result is larger than " + MAX_JSON + " characters as JSON."); return; }
-				send("done", 0, json);
+				post("done", 0, json);
 			}, fail);
 		}
 	};
@@ -129,6 +165,9 @@ try {
 	const run = vm.runInContext("(async () => {\\n" + workerData.body + "\\n})", context, { filename: "swarm-script.js", lineOffset: -1 });
 	parentPort.on("message", (message) => control("settle", Number(message.id), message.ok === true, typeof message.json === "string" ? message.json : undefined));
 	control("start", run);
+	// Defense in depth: an object of this realm that reached the script would give it no way to compile code here.
+	const refuse = function () { throw new Error("Code from strings is not available to a swarm script."); };
+	for (const sample of [function () {}, async function () {}, function* () {}, async function* () {}]) Object.defineProperty(Object.getPrototypeOf(sample), "constructor", { value: refuse });
 } catch (error) {
 	send("error", 0, JSON.stringify(String(error && error.message || error)));
 }

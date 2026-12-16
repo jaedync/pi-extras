@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentRecord } from "../lib/subagents/types.ts";
 import { parseSwarmConfig, type SwarmConfig } from "../lib/swarm/config.ts";
-import { IDLE_MS, JOURNAL_MS, MAX_CALLS, SwarmRun, type Timers } from "../lib/swarm/run.ts";
+import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, MAX_CALLS, SwarmRun, type Timers } from "../lib/swarm/run.ts";
 import { parseScript } from "../lib/swarm/script.ts";
 import { teamHarness } from "./support/team-harness.ts";
 
@@ -276,10 +276,14 @@ test("calls past the agent cap get no entry, and the report counts them (review 
 	} finally { await s.cleanup(); }
 });
 
-test("a script that floods agent() calls is stopped at the call limit (review H3)", async () => {
-	const s = setup("for (;;) agent('x')", { config: { maxAgents: 2, maxConcurrent: 1 } });
+test("a script that floods agent() calls is stopped at the call limit, once (review H3, round 3 H1)", async () => {
+	const s = setup("const all = []\nfor (let i = 0; i < 20000; i++) all.push(agent('x'))\nreturn await Promise.allSettled(all)", { config: { maxAgents: 2, maxConcurrent: 1 } });
+	const stop = s.h.team.stop.bind(s.h.team);
+	const stopped: string[] = [];
+	s.h.team.stop = (name, how) => { stopped.push(name); return stop(name, how); };
 	try {
 		await s.run.start();
+		assert.deepEqual(stopped, ["test-run-1"], "the one live worker is stopped once");
 		assert.equal(s.run.state, "stopped");
 		const text = s.delivered[0]?.text ?? "";
 		assert.match(text, new RegExp(`was stopped after .*: its script made more than ${MAX_CALLS} agent and vote calls\\.`));
@@ -374,4 +378,44 @@ test("a run whose team is gone stops and ends without throwing (review round 2, 
 	for (const record of h.team.list()) await h.team.stop(record.name);
 	await done;
 	assert.match(delivered[0] ?? "", /was stopped after .*: the session ended/);
+});
+
+test("many stops stop each live worker once", async () => {
+	const s = setup("return await parallel([() => agent('one'), () => agent('two')])");
+	const stop = s.h.team.stop.bind(s.h.team);
+	const stopped: string[] = [];
+	s.h.team.stop = (name, how) => { stopped.push(name); return stop(name, how); };
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 2, "two workers");
+		await Promise.all([s.run.stop("one"), s.run.stop("two"), s.run.stop("three")]);
+		await done;
+		assert.deepEqual(stopped.sort(), ["test-run-1", "test-run-2"]);
+		assert.match(s.delivered[0]?.text ?? "", /was stopped after .*: one/);
+	} finally { await s.cleanup(); }
+});
+
+test("a worker that never ends after its run ends does not hold back the report (review round 3, medium)", async () => {
+	let open = true;
+	const h = teamHarness({ warn: () => undefined });
+	const parsed = parseScript("return await agent('one')", "stuck");
+	assert.ok(parsed.ok);
+	const delivered: string[] = [];
+	const timers = manualTimers();
+	const run = new SwarmRun({
+		id: "stuck-1", script: parsed.script, args: undefined, config: parseSwarmConfig({}), mainModel: undefined, team: () => (open ? h.team : null),
+		goWindow: { units: 12, source: "default", multiplier: 1 }, windowPct: () => undefined, now: Date.now, timers, deliver: (report) => delivered.push(report.text),
+	});
+	const done = run.start();
+	await until(() => h.team.list().some((record) => record.state === "running"), "the worker");
+	open = false;
+	await run.stop("the session ended");
+	await until(() => timers.has(END_WAIT_MS), "the end wait");
+	assert.deepEqual(delivered, [], "the report waits for the worker first");
+	timers.fire(END_WAIT_MS);
+	await done;
+	assert.match(delivered[0] ?? "", /was stopped after .*: the session ended/);
+	assert.equal(run.agents[0]?.state, "failed");
+	assert.match(run.agents[0]?.reason ?? "", /did not end within 30 s/);
+	for (const record of h.team.list()) await h.team.stop(record.name);
 });

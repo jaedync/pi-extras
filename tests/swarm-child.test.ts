@@ -59,10 +59,12 @@ test("a swarm worker's model is checked against swarm.models, not main's scoped 
 	assert.equal(scopeError({ model: "x/y" }, undefined), undefined);
 });
 
-test("a swarm worker never publishes or reaches other sessions, and a writer has no shell (review round 2, H-C)", () => {
-	const names = ["read", "artifact_publish", "artifact_ask", "postbox_send", "postbox_publish", "intercom", "bash", "powershell", "edit", "write", "web_search"];
-	assert.deepEqual(swarmToolNames(names, true), ["read", "bash", "powershell", "edit", "write", "web_search"]);
-	assert.deepEqual(swarmToolNames(names, false), ["read", "edit", "write", "web_search"]);
+test("a swarm worker never publishes or reaches other sessions, and a writer has no shell (review round 2, H-C; round 3, medium)", () => {
+	const names = ["read", "artifact_publish", "artifact_ask", "postbox_send", "postbox_publish", "intercom", "bash", "powershell", "edit", "write", "web_search",
+		"github_push_files", "mcp", "pull_link", "fetch_content", "tool_feedback", "shell_job_start"];
+	// An allowlist, not a list of tools that publish: an MCP or extension tool main has loaded could push or post.
+	assert.deepEqual(swarmToolNames(names, true), ["read", "bash", "web_search", "pull_link", "fetch_content", "tool_feedback"]);
+	assert.deepEqual(swarmToolNames(names, false), ["read", "edit", "write", "web_search", "pull_link", "fetch_content", "tool_feedback"]);
 	const writer = swarmWorkerInstructions({ readOnly: false, worktree: { path: "/w/t" } });
 	assert.match(writer, /You have no shell/);
 });

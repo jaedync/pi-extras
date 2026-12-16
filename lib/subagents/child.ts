@@ -18,7 +18,7 @@ import { isVirtualModel } from "../routed-model.ts";
 import { CHILD_GUARD_NAME, CHILD_GUARD_PATH, createChildRateLimitGuard } from "../rate-limit-recovery/child.ts";
 import { callPhrase } from "../tool-phrase.ts";
 import { treeBashOperations, withTreeGuideline } from "../tree-bash.ts";
-import { PI_READ_TOOLS, readOnlyTools } from "./allowlist.ts";
+import { PI_READ_TOOLS, READ_ONLY_TOOLS, readOnlyTools } from "./allowlist.ts";
 import { guardBash } from "./bash-guard.ts";
 import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
@@ -85,12 +85,18 @@ export function childExtensionPaths(all: readonly { name: string; sourceInfo?: {
 /** What a swarm never does: publish (artifacts, Postbox) or reach other sessions (intercom, peers). */
 const SWARM_REFUSED = /^(artifact_|postbox_|intercom$|contact_supervisor$|agent_send$|agent_request$|list_peers$)/;
 
-/** Shells that can reach the network, where a writer could push or publish; a read-only worker's bash is sandboxed without network. */
-const WRITER_SHELLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
+/**
+ * What a swarm writer may have: the read-only tools, and edit and write in its
+ * worktree. No shell, so it can't push or publish (review round 2, H-C), and
+ * an allowlist, because an MCP or extension tool that main loaded could push
+ * or post (review round 3).
+ */
+const SWARM_WRITER_TOOLS: ReadonlySet<string> = new Set([...READ_ONLY_TOOLS, "edit", "write"]);
 
-/** A swarm worker's tools: never these, and a writer in its worktree has no shell, so it can't push or publish (review round 2, H-C). */
+/** A swarm worker's tools: a read-only worker's sandboxed bash, or a writer's edit and write, beside the read-only tools; never these. */
 export function swarmToolNames(names: readonly string[], readOnly: boolean): string[] {
-	return names.filter((name) => !SWARM_REFUSED.test(name) && (readOnly || !WRITER_SHELLS.has(name)));
+	const allowed = readOnly ? readOnlyTools(true) : SWARM_WRITER_TOOLS;
+	return names.filter((name) => allowed.has(name) && !SWARM_REFUSED.test(name));
 }
 
 /** The tool names a child gets, before its own `message` (and maybe `subagent`). */

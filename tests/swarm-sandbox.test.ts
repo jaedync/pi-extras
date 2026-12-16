@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runScript, type ScriptHost } from "../lib/swarm/sandbox.ts";
+import { MAX_CALLS, MAX_IN_FLIGHT, runScript, type ScriptHost } from "../lib/swarm/sandbox.ts";
 
 function host(answer: (prompt: string, options: Record<string, unknown>) => Promise<unknown> = async (prompt) => `did: ${prompt}`) {
 	const events: string[] = [];
@@ -142,7 +142,7 @@ test("failed tasks' log lines are cut and counted too, and big arguments stay in
 	const vote = await runScript('return await vote(3, "x".repeat(30001))', undefined, h.value).done;
 	assert.match(vote.ok ? "" : vote.error, /longer than 30000 characters/);
 	const options = await runScript('return await agent("x", { label: "y".repeat(3e6) })', undefined, h.value).done;
-	assert.match(options.ok ? "" : options.error, /larger than 2000000 characters/);
+	assert.match(options.ok ? "" : options.error, /larger than 100000 characters/);
 	const result = await runScript('return "z".repeat(3e6)', undefined, h.value).done;
 	assert.match(result.ok ? "" : result.error, /larger than 2000000 characters/);
 	const thrown = await runScript('throw new Error("e".repeat(50000))', undefined, h.value).done;
@@ -161,4 +161,98 @@ test("a nested value too deep for the host is refused in the bridge (review roun
 	assert.match(outcome.ok ? "" : outcome.error, /nested deeper than 256 levels/);
 	const fine = await runScript("let v = 0\nfor (let i = 0; i < 200; i++) v = [v]\nreturn 1", undefined, host().value).done;
 	assert.deepEqual(fine, { ok: true, value: 1 });
+});
+
+test("a stack overflow inside the bridge gives the script no object of the worker's realm (review round 3, C1)", async () => {
+	const code = `
+		const calls = [];
+		function deep(n) { try { deep(n + 1); } catch (e) {} if (calls.length < 3000) calls.push(agent("x")); }
+		deep(0);
+		const settled = await Promise.allSettled(calls);
+		const foreign = settled.filter((r) => r.status === "rejected" && !(r.reason instanceof Error));
+		let escaped = "no";
+		for (const r of foreign) { try { escaped = String(r.reason.constructor.constructor("return typeof process")()); } catch (e) { escaped = "blocked"; } }
+		return { foreign: foreign.length, escaped };`;
+	for (let round = 0; round < 3; round++) {
+		const outcome = await runScript(code, undefined, host(async () => null).value).done;
+		assert.deepEqual(outcome, { ok: true, value: { foreign: 0, escaped: "no" } });
+	}
+});
+
+test("a script can't get stack frames, so no function of the worker's realm (review round 3, C1)", async () => {
+	const code = `
+		const E = Error;
+		Error.prepareStackTrace = (e, frames) => frames;
+		try { globalThis.Error = { prepareStackTrace: (e, frames) => frames }; } catch (e) {}
+		try { Object.defineProperty(globalThis, "Error", { value: { prepareStackTrace: (e, frames) => frames } }); } catch (e) {}
+		return typeof new E("x").stack;`;
+	assert.deepEqual(await runScript(code, undefined, host().value).done, { ok: true, value: "string" });
+});
+
+test("a flood of calls stays in the worker: a few in flight, each small, none past the call limit (review round 3, H1)", async () => {
+	let live = 0;
+	let most = 0;
+	let calls = 0;
+	const value: ScriptHost = {
+		agent: async () => {
+			calls++;
+			most = Math.max(most, ++live);
+			await new Promise((resolve) => setImmediate(resolve));
+			live--;
+			return null;
+		},
+		vote: async () => null,
+		phase: () => undefined,
+		log: () => undefined,
+	};
+	const big = await runScript('return await agent("go", { schema: { description: "x".repeat(200000) } })', undefined, value).done;
+	assert.match(big.ok ? "" : big.error, /larger than 100000 characters/);
+	assert.equal(calls, 0);
+	const flood = await runScript('const all = []\nfor (let i = 0; i < 12000; i++) all.push(agent("go " + i))\nconst settled = await Promise.allSettled(all)\nreturn settled.filter((r) => r.status === "rejected").length', undefined, value).done;
+	assert.deepEqual(flood, { ok: true, value: 12000 - (MAX_CALLS + 1) });
+	assert.equal(calls, MAX_CALLS + 1, "the call that crosses the limit reaches the host, which stops the run; none after it");
+	assert.ok(most <= MAX_IN_FLIGHT, `${most} calls were in flight`);
+});
+
+test("after a stop the host handles no message still in the queue, and many stops end the worker once (review round 3, H1)", async () => {
+	let calls = 0;
+	const warnings: string[] = [];
+	const onWarning = (warning: Error) => warnings.push(warning.name);
+	process.on("warning", onWarning);
+	let run: ReturnType<typeof runScript> | undefined;
+	const value: ScriptHost = {
+		agent: async () => {
+			calls++;
+			for (let index = 0; index < 20; index++) void run?.stop("enough");
+			return null;
+		},
+		vote: async () => null,
+		phase: () => undefined,
+		log: () => undefined,
+	};
+	run = runScript('for (;;) agent("x".repeat(29000))', undefined, value);
+	assert.deepEqual(await run.done, { ok: false, error: "enough" });
+	await new Promise((resolve) => setImmediate(resolve));
+	process.off("warning", onWarning);
+	assert.equal(calls, 1);
+	assert.deepEqual(warnings.filter((name) => name === "MaxListenersExceededWarning"), []);
+});
+
+test("a script that replaces built-in methods can't send long text or reach the bridge's state (review round 3, H1)", async () => {
+	const h = host();
+	const code = [
+		'String.prototype.slice = function () { return "y".repeat(100000) }',
+		'Array.prototype.join = function () { return "z".repeat(100000) }',
+		"const realCall = Function.prototype.call",
+		"let seen = 0",
+		"Function.prototype.call = function (...items) { seen++; return Reflect.apply(this, items[0], items.slice(1)) }",
+		'log("a", "b")',
+		'phase("p")',
+		'const answer = await agent("go")',
+		"Function.prototype.call = realCall",
+		"return { answer, seen }",
+	].join("\n");
+	const outcome = await runScript(code, undefined, h.value).done;
+	assert.deepEqual(outcome, { ok: true, value: { answer: "did: go", seen: 0 } });
+	for (const event of h.events) assert.ok(event.length <= 600, `${event.length} characters reached the host`);
 });

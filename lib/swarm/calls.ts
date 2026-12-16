@@ -109,3 +109,25 @@ export function tally(results: readonly unknown[]): VoteResult {
 	const no = counted.length - yes;
 	return { verdict: yes > no ? true : no > yes ? false : null, votes, unverified: votes.length - counted.length };
 }
+
+export interface VoteDeps {
+	readonly config: SwarmConfig;
+	readonly mainModel: string | undefined;
+	/** One voter: an agent() call of the run, marked as a vote. */
+	readonly agent: (prompt: string, options: Record<string, unknown>) => Promise<unknown>;
+	readonly log: (text: string) => void;
+}
+
+/** vote(n, prompt, options): n voters with the verdict schema; a wrong option fails the call once, not each voter as an unverified vote. */
+export async function runVote(n: number, prompt: string, options: Record<string, unknown>, deps: VoteDeps): Promise<VoteResult> {
+	const { label, ...rest } = options;
+	const base = typeof label === "string" ? label : "vote";
+	const checked = planAgent(voteTask(prompt), { ...rest, schema: VERDICT_SCHEMA, label: base.slice(0, MAX_LABEL_CHARS) }, deps.config, deps.mainModel);
+	if (!checked.ok) {
+		deps.log(`vote() refused: ${checked.error}`);
+		throw new Error(checked.error.replace(/^agent\(/, "vote("));
+	}
+	const ballots = Array.from({ length: n }, (_, index) => deps.agent(voteTask(prompt), { ...rest, schema: VERDICT_SCHEMA, label: `${base} ${index + 1}/${n}`.slice(0, MAX_LABEL_CHARS) })
+		.then((value) => value, (error: unknown) => { deps.log(`a voter failed: ${error instanceof Error ? error.message : String(error)}`); return null; }));
+	return tally(await Promise.all(ballots));
+}
