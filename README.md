@@ -3244,7 +3244,8 @@ the tool. The tool is registered once at load and its description does not
 change, so the prompt cache holds. It works from `codemode` scripts.
 
 The card shows the phases, the agent estimate, each model with its allowance
-estimate and cap, and the run caps. Its options are Run, View script and
+estimate and cap, the run caps, and whether workers only read or some write.
+It removes terminal control codes from the model's text. Its options are Run, View script and
 Cancel. The cursor starts on Cancel, so a stray Enter starts nothing. After
 Run, the call returns the run id at once. The run's one report reaches main as
 a message when it ends. The workers' own reports never reach main.
@@ -3270,13 +3271,17 @@ imports, files, shell, network, timers, typed arrays or `Intl`. `Date.now()`,
 replayed from its journal. Only plain data crosses into the script. The
 `meta` block must be a plain literal; Pi reads it as data and never runs it.
 A run stops after 10,000 `agent` and `vote` calls. Calls past the agent cap
-resolve `null` at once, and the report counts them.
+resolve `null` at once, and the report counts them. A prompt can have at most
+30,000 characters. Arguments, options and the result can have at most
+2,000,000 characters as JSON and 256 levels of nesting. A worker reply longer
+than 200,000 characters fails its schema check.
 
 **Workers.** Each worker is a subagent of main that gets one narrow task, a
 short preamble, the `clock` tool and at most `maxTurns` replies (default 12).
 It has no `message` or `subagent` tool, and nothing but its run can message
 it. Workers are read-only by default. `shell: true` adds the read-only bash
-sandbox. A writer needs `readOnly: false` and `isolation: "worktree"`, and the
+sandbox. A writer needs `readOnly: false` and `isolation: "worktree"`. It edits with
+the edit and write tools and has no shell, so it can't push or publish. The
 report lists its worktree with the line that applies it. A worker never gets
 artifact, Postbox or intercom tools. Workers take no subagent slot; the run's
 own caps limit them. Their rows stay off the agents widget; the run has one
