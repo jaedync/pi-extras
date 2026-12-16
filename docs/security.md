@@ -779,21 +779,31 @@ the report file, and from there into the context of the parent.
 A swarm run starts only after a person approves its card in Pi's terminal UI.
 The model can only propose one. The `swarm` tool refuses in print, JSON and RPC
 mode and in every subagent, and children never get it. The script that the
-model writes runs in a Node worker thread inside a separate V8 context, with
-an empty environment and no Node options. String code generation and
-WebAssembly are off, and only plain data crosses into it. It can't import
-modules, read files, run commands, open the network or set timers. It has no
-typed arrays, `ArrayBuffer`, `Atomics` or `Intl`: their memory is outside the
-heap limit, or they read the clock. A script that loops forever or fills its
-256 MB heap is stopped. Its log lines are cut and counted in the worker, and a
-run stops after 10,000 `agent` and `vote` calls. At most 128 calls wait on Pi
-at once, and the others wait in the worker's heap. One call is limited to
-100,000 characters as JSON, the result to 2,000,000, every value to 256 levels
-of nesting, and a worker reply to 200,000 characters for its schema check.
-After a run ends, Pi parses no message that is still in the queue. So Pi's
-main thread does a bounded amount of work. The bridge catches every error from
-the worker's side and gives the script a new error of its own realm, and the
-script can't set `Error.prepareStackTrace` to read stack frames. Pi reads the script's `meta` block as data before the card
+model writes runs in a separate Node process, inside a V8 context of its own
+with only the swarm API. A vm context is not a security boundary (review found
+two ways out of it), so the process is the boundary:
+
+- Node's permission model with no grant: the process can't read or write
+  files, start processes or workers, load addons, use the inspector or, on
+  Node 25 and later, open the network.
+- No code from strings (`--disallow-code-generation-from-strings`), and a
+  256 MB heap.
+- No environment, the file system root as its folder, and no `process.kill`,
+  `getBuiltinModule`, `require` or similar functions left in its realm.
+- On Linux where unprivileged user namespaces work, new user, network and
+  process namespaces: no network at all and no other process to signal.
+  `setpriv --pdeathsig` ends it when Pi ends, also when Pi is killed.
+- A core limit of 0, so a script that runs out of memory writes no core file.
+
+Only lines of text cross between Pi and the process. Pi holds the bridge's
+limits itself, so lines that escaped code writes can't go past them: at most
+128 calls at once, 10,001 in all, 1,001 log lines and 200 phases, one call of
+at most 100,000 characters as JSON, a result of at most 2,000,000, values of
+at most 256 levels of nesting, and a worker reply of at most 200,000 characters
+for its schema check. After a run ends, Pi parses no line still in the pipe.
+So Pi's main thread does a bounded amount of work. Inside the context, the
+script has no typed arrays, `ArrayBuffer`, `Atomics` or `Intl`, and it can't
+read stack frames. Pi reads the script's `meta` block as data before the card
 and never runs it. The card removes terminal control codes from model text.
 
 Workers are subagents with the same guards as any child, and these limits:
@@ -838,272 +848,5 @@ result's text instead, stripped of terminal control sequences.
 Folded mode (`/tool-display folded on`, off by default) wraps the render of
 Pi's chat container. It finds that container in Pi's layout through a widget
 that draws nothing and is removed immediately. Each row still renders; the lines
-of folded rows are not drawn, and the rows of an open run are drawn inside a
-rule. The figures on a folded line come from Pi's saved messages (token counts
-and timestamps). Nothing is sent or saved, and the model's context is
-unchanged.
 
-**Chained bash commands are rewritten before they run.** When a command is a
-list of steps joined by `&&`, `||`, `;` or newlines, and the shell is `bash`,
-`sh`, `zsh`, `dash`, `ksh` or `mksh`, Tool Display runs a rewritten
-command in its place so it can time each step:
-
-- It defines two shell functions, `__pi_m` and `__pi_r`, and a variable,
-  `__pi_s`, at the start of the command. The steps can see them (for example
-  in `set` or `declare -f` output).
-- Each step is wrapped in a `{ }` group, not a subshell, so `cd` and variables
-  carry over as before. The group prints a marker line before and after the
-  step, and restores the exit status so `$?`, `&&` and `||` behave as written.
-  The restore cannot cause an exit under `set -e`, also when `set -e` comes from
-  Pi's `shellCommandPrefix`. Errexit stops the script only where it would stop it
-  without the rewrite.
-- Steps joined by `;` stay on one line, and steps on separate lines stay on
-  separate lines. Bash skips the rest of a line after an arithmetic error. With
-  this rule, the rewritten command skips the same commands.
-- A marker line is a record separator byte, `PI:`, a random nonce made for that
-  call, and the step number and exit code. Markers are printed to stdout and
-  removed from the output before Pi, the model or the row sees it. Only markers
-  with the call's own nonce are removed, so a program that prints something
-  similar is left alone.
-
-The splitter is conservative. These commands run exactly as written:
-
-- heredocs, `if`, `for`, `while` and `case` blocks, and background `&`
-- function definitions, and `exit`, `set` and other commands that depend on the
-  shell's own state
-- any mention of `PIPESTATUS`, `LINENO`, `BASH_LINENO`, `BASH_COMMAND` or `$_`,
-  because the rewrite changes their values
-- any mention of `alias` or `eval`
-- a pipeline continued on the next line, and a step that ends in a bare backslash
-- lists longer than 12 steps
-
-`/tool-display chains off` turns the rewrite off, and
-`/tool-display off` or `PI_TOOL_DISPLAY=off` turns off Tool Display entirely.
-
-To show how far a wait has got, Tool Display gives each bash call's shell the
-environment variable `PI_EXTRAS_RUN`, a random id made for that call. The
-command and its output are unchanged; a program that prints its environment
-shows the id. While the call runs, Tool Display reads `/proc` twice a second
-for `sleep` processes: their command line, start time and process group, and
-for each sleep its environment, to find the id. Only processes of your own user
-can be read, and nothing read leaves the process. Background jobs are found by
-their process group in the same scan; on macOS, `ps` lists the sleeps, and
-foreground calls are not watched because macOS does not show another
-process's environment.
-
-Because stdout and stderr arrive through separate pipes, a line of stderr can
-be shown under a neighboring step rather than the one that printed it. The output the model
-reads is the same either way.
-
-Each chained command's step times, exit codes and last 2,048 characters of output per step
-are saved as custom entries in the session file, so a resumed session can show
-them. Custom entries are not sent to the model. Tool Display writes the
-`toolDisplay` section of `pi-extras.json`, and `/tool-display count` writes
-`statusPlus.toolCount`.
-
-**Codemode is not rewritten.** Its numbered call cells observe Pi's nested
-execution events in TUI mode and read the active branch's existing `nestedCalls`
-metadata. A bounded streaming source preview shows only Pi-decoded draft
-arguments, not inferred execution. They never infer execution from JavaScript
-or change tool arguments, execution, results or model context. Call durations include queue and permission
-waits; overlapping lifetimes are not evidence of parallel execution. Sanitized
-live argument/output previews are bounded in memory and cleared on session
-start/shutdown. No nested output logs or new persistence are created. Existing
-Pi metadata determines what a restored row can show; missing output is labeled
-as missing. Live preview truncation is distinct from missing call history;
-genuinely incomplete saved metadata remains marked incomplete. `others off` disables adoption for new codemode rows, matching the
-rest of Tool Display.
-
-## Copy Blocks
-
-Copy Blocks changes only how replies are drawn; nothing it does reaches the
-model or the session file. It writes to the clipboard only when you click a
-`copy` label or run `/copy-block`, through Pi's own clipboard helper (the
-system clipboard, with OSC 52 to the terminal as well). It writes no files.
-
-## Release Notes
-
-Release Notes reads `CHANGELOG.md` from the installed package and writes the
-last version it showed to `releaseNotes.seen` in `pi-extras.json`. When that
-file does not parse, it writes nothing and shows a warning instead. The notes
-are a custom entry in the session file; they are not sent to the model.
-
-## Auto-update
-
-Auto-update is off until you run `node <pi-extras>/lib/auto-update/cli.ts
-enable` in a shell. A session cannot turn it on.
-
-### What it runs
-
-- `npm view`, `npm config get min-release-age` and `git ls-remote --tags`
-  to find new versions. npm and git run in the store folder, so the
-  `.npmrc` of the project where a session started has no effect.
-- `npm install -g --prefix <store folder> --ignore-scripts
-  --min-release-age=0` for Pi, the same as `pi update`. The package
-  installs keep your `min-release-age`, also for their dependencies.
-- `npm install` for an npm package, and `git clone --depth 1` followed by
-  `npm install --omit=dev` for a Git package. These run the package's
-  install scripts, the same as `pi install` does. A new release of a
-  package that you trust runs its code on this machine, and the test step
-  runs its extensions. Pin an entry (`npm:name@1.2.3` or `git:...@v1.0.0`)
-  to stop updates of that package.
-- A test Pi in a temporary home folder, with `PI_OFFLINE=1`. It uses a fake
-  model server on `127.0.0.1` and no account. It does not see `auth.json`.
-- Each check runs as a separate process with low CPU and disk priority
-  (`nice` and, on Linux, `ionice`). A command that runs too long is stopped.
-  A check that runs more than 10 minutes stops its commands and ends. The
-  next check removes the folder that it did not finish, and the temporary
-  folder of its test Pi. The test Pi runs in its own process group, so a
-  stop also stops the processes that its extensions start.
-  `pi update` through the launcher starts a check the same way and does not
-  wait for it.
-
-### Credentials
-
-Auto-update reads no credential file. `npm` and `git` use your own
-configuration, so a private package uses your `.npmrc` token or your Git
-credential helper. Git runs with `GIT_TERMINAL_PROMPT=0` and SSH in batch
-mode, so a check never asks for a password. Error text is cleaned of
-tokens and URL passwords before it goes into the log or `state.json`.
-
-### What it changes
-
-- `~/.local/bin/pi`: `enable` replaces the npm link with the launcher
-  script. `disable` puts back the link.
-- `settings.json`: the `packages` entries that it manages point to folders
-  in the store. It changes only those entries and keeps their filters.
-  It uses Pi's own lock on the file. `disable` puts back the original
-  entries.
-- `pi-extras.json`: the `autoUpdate` section.
-- `pi-extras-update-undo.json` in the agent directory (mode `0600`): a copy
-  of the original `packages` entries and of the old `~/.local/bin/pi`
-  link target, so that `disable` works without the store. An original
-  entry can hold a token URL, the same as `settings.json`. `disable`
-  removes the file.
-- The store (`~/.local/share/pi-extras/updates`, mode `0700`): one folder
-  for each installed version, made read-only after the install, plus
-  `state.json`, `update.log` (at most 256 KB), a lock file, one lease file
-  for each running session (process ID, mode, session file path and the
-  folders it uses) and for each running launcher (its process ID and the
-  Pi folder that it started), restart requests (mode `0600`: the session file path
-  and the launch options that a restart repeats) and `pi-managed` (an
-  empty file; the launcher reads it).
-
-When auto-update is off, a session creates no store and no lease. It writes
-only an error line to `pi-extras.log` in the agent directory if something
-fails. The checks stop with `PI_OFFLINE=1`.
-
-The installed folders are read-only. To remove the store by hand, first run
-`chmod -R u+w` on it, or use the `gc` command.
-
-### Limits
-
-- A new set must pass a startup test. The test does not run a model turn
-  or a tool, so it cannot find a fault that shows only later. Use
-  `/pi-extras update rollback` to go back.
-- `npm install -g` of Pi writes over the launcher. Run `disable` first.
-  The check does not repair the launcher, because the file is outside the
-  store. It records the problem, and sessions show a warning.
-- A lease names every release folder that the process loaded since it
-  started, also after reloads. GC also keeps each folder that
-  `settings.json` names. On Linux, GC also keeps a folder that a process
-  maps, names in its command line, or has as its working folder. macOS has
-  no such process scan: GC keeps only what the sets, the leases and
-  `settings.json` name.
-- The process scan finds the processes that Pi starts (for example a shell
-  command or an MCP server in a release folder), but usually not Pi itself.
-  Pi sets its process title to `pi`, so `/proc/<pid>/cmdline` of a Pi
-  process shows only `pi` and not the path of its Pi folder. Pi reads its
-  JavaScript files and does not map them. Leases protect Pi processes, and
-  GC never removes the folders of the current and the previous set.
-- The launcher writes a lease for the Pi folder that it starts, before it
-  starts Pi and again before each restart. The lease counts while the
-  launcher process lives, and the launcher lives as long as its Pi. A
-  SIGTERM or SIGHUP to the launcher takes effect after its Pi stops. The
-  launcher removes the lease when it stops. If the launcher is killed
-  (SIGKILL), GC finds that its process is gone and removes the lease. GC
-  also removes restart requests that are older than one day. Thus the launcher
-  protects the Pi folder also when Pi does not load pi-extras, for example
-  with `--no-extensions`.
-- A Pi that you start without the launcher (for example by the full path
-  of its store folder) and that does not load pi-extras has no lease. GC
-  can remove its Pi folder after two more Pi updates, on Linux and on
-  macOS. Package folders that such a Pi uses get the same risk.
-- `disable` puts back the Pi and the package versions from before
-  `enable`. These can be older than the versions in the store, and older
-  versions can have known faults. Run `pi update --all` to get the newest.
-- A restart does not repeat `--api-key`, because the restart request is a
-  file. Such a session shows a notice instead.
-- The restart token goes from the launcher to Pi in the environment. The
-  launcher makes a new random token for each start of Pi. Pi removes it
-  from its environment at startup, so the tools, MCP servers and shell
-  jobs that Pi starts do not get it. This is not a security boundary:
-  other processes of the same user can read the start environment of Pi
-  in `/proc/<pid>/environ`. The launcher acts on a request only after Pi
-  stops with exit code 0, and only on the request file of the token of
-  that start.
-- The store serves the agent directory that `enable` used. A check with a
-  different `PI_CODING_AGENT_DIR` changes no `settings.json`, no marker
-  and no `state.json`. It writes the reason only to `update.log`.
-- macOS is not fully tested.
-
-## Idle GC
-
-Idle GC sends nothing anywhere and reads no session data. To get V8's
-collector function, it turns on V8's `--expose-gc` flag for one moment, creates
-one empty `vm` context to read `gc` from, and turns the flag off again, so
-`gc` is not added to Pi's global object. When Node already runs with
-`--expose-gc`, it uses that `gc` instead. It reads the process's resident size
-with `process.memoryUsage.rss()`. Its only file is `idle-gc.log` in the agent
-directory, written only when a collection fails. `PI_IDLE_GC=off` turns it off.
-
-## Herdr Tab Name
-
-Herdr Tab Name runs only when Herdr's environment is present (`HERDR_ENV=1`
-and `HERDR_SOCKET_PATH`), in the TUI. It starts the `herdr` program
-(`HERDR_BIN_PATH`, or `herdr` on the `PATH`) with fixed arguments and no
-shell: `api snapshot` to find the tab of the pane that reports this session,
-and `tab rename <tab id> <label>`. The label is the session name on one line
-with control characters removed, at most 48 characters. In the other
-direction it calls Pi's `setSessionName` with the tab's label. It writes to
-one tab only, the tab that holds this session's pane, and only when that tab
-has one pane. When two panes report the same session (one session open
-twice), it uses only the pane that this process started in. It sends nothing
-over the network. Its only file is `herdr-tab-name.log` in the agent
-directory, written when a `herdr` call or the session rename fails, or when
-it stops a run of changes that cause each other. A line for a failed `herdr`
-call names the subcommand and the exit code, not the label.
-When pi-intercom is loaded, Herdr Tab Name registers the namespace
-`pi-extras/herdr-tab-name` on pi-intercom's extension channel, in the same
-process. It cannot own the channel, and it publishes and stores nothing
-there: it only reads whether the broker connection is up, to time the
-session rename. pi-intercom tells its local broker the namespace name, as it
-does for each registered extension.
-`PI_HERDR_TAB_NAME=off` turns it off.
-
-## Loop Stall
-
-Loop Stall sends nothing anywhere and reads no session data. It runs one
-unref'd timer and a V8 `PerformanceObserver` for GC entries. For a stall it
-reads the main thread's CPU time (`process.threadCpuUsage()`), the process's
-memory use and `/proc/pressure/io`. Its only files are `loop-stall.log` and
-`loop-stall.log.1` in the agent directory, readable only by you. A line holds
-the time, numbers and the labels of slow synchronous operations, such as
-`subagents index save`; never a path, a task or any content.
-`PI_LOOP_STALL=off` turns it off.
-
-## Defer Tools
-
-Defer Tools is off until `deferTools.names` lists tools. It sends nothing by
-itself and writes no files of its own. It reads the `deferTools` section of
-`pi-extras.json` and `PI_EXTRAS_DEFER_TOOLS` once per new session. It writes
-the list (tool names and base URLs only) into the session as a
-`defer-tools/frozen` entry. In a request to Meridian it adds
-`defer_loading: true` to the listed tool declarations. It changes nothing else in the request, and it leaves
-requests to other providers as they are.
-
-## Reporting
-
-Do not open a public issue containing tokens, session links, auth files, raw
-session transcripts or private paths. For a sensitive report, first request a
-private reporting channel without including the sensitive payload.
+[Showing lines 1-840 of 1110 (50.0KB limit). Use offset=841 to continue.]

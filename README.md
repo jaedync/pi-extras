@@ -3265,15 +3265,18 @@ It has these globals and nothing else:
   with `null` for each failure.
 - `phase(title)`, `log(text)` and `args`.
 
-The script runs in a worker thread, in a separate V8 context. It has no
-imports, files, shell, network, timers, typed arrays or `Intl`. `Date.now()`,
+The script runs in a separate Node process, in a V8 context of its own. The
+process runs under Node's permission model with no grant, and on Linux in its
+own user, network and process namespaces where the host allows them (see
+[docs/security.md](docs/security.md)). It starts in about 30 ms. The script has
+no imports, files, shell, network, timers, typed arrays or `Intl`. `Date.now()`,
 `Math.random()` and `new Date()` with no argument throw, so a run can be
 replayed from its journal. Only plain data crosses into the script. The
 `meta` block must be a plain literal; Pi reads it as data and never runs it.
 A run stops after 10,000 `agent` and `vote` calls. Calls past the agent cap
 resolve `null` at once, and the report counts them. A prompt can have at most
 30,000 characters, and one call's arguments at most 100,000 characters as
-JSON. At most 128 calls wait on Pi at once; the others wait in the worker. The
+JSON. At most 128 calls wait on Pi at once; the others wait in the process. The
 result can have at most 2,000,000 characters as JSON, and every value at most
 256 levels of nesting. A worker reply longer than 200,000 characters fails its
 schema check.
