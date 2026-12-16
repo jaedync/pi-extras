@@ -7,14 +7,14 @@
  * reply), and later calls resolve null as not run; the script goes on to its
  * end with what it has. A stop ends the workers and the script at once.
  */
-import { MAIN } from "../subagents/names.ts";
+import { MAIN, NAME_MAX } from "../subagents/names.ts";
 import type { HostTeam } from "../subagents/contract.ts";
 import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
 import { type GoWindow, workerUnits } from "./allowance.ts";
 import { type AgentPlan, correction, planAgent, resultOf, tally, VERDICT_SCHEMA, voteTask, workerTask } from "./calls.ts";
 import { RunCaps } from "./caps.ts";
-import type { SwarmConfig } from "./config.ts";
+import { HARD_MAX, type SwarmConfig } from "./config.ts";
 import { localOpen, resolveWorkerModel } from "./models.ts";
 import { type AgentEntry, type RunState, type RunSummary, reportRecord, reportText, saveJournal } from "./report.ts";
 import { runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
@@ -37,6 +37,9 @@ export const WALL_GRACE_MS = 5 * 60_000;
 export const IDLE_MS = 15_000;
 const MAX_LOGS = 200;
 const MAX_LOG_CHARS = 500;
+
+/** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
+export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - String(HARD_MAX.agents).length).replace(/-+$/, "")}-${seq}`;
 
 export interface RunDeps {
 	readonly id: string;
@@ -218,7 +221,7 @@ export class SwarmRun {
 		const spawned = team.spawn({
 			task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
 			...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: this.id, maxTurns: plan.maxTurns,
-			maxMinutes: this.deps.config.workerMaxMinutes, name: `${this.name.slice(0, 32)}-${entry.seq}`,
+			maxMinutes: this.deps.config.workerMaxMinutes, name: workerName(this.name, entry.seq),
 		});
 		if (!spawned.ok) throw new Error(`the team refused the worker: ${spawned.error}`);
 		entry.name = spawned.record.name;

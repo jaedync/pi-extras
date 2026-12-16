@@ -45,6 +45,8 @@ export function bar(done: number, total: number, cells = BAR_CELLS): string {
 	return `▕${"█".repeat(filled)}${"░".repeat(cells - filled)}▏`;
 }
 
+/** Two decimals under ten units, so a small spend still shows. */
+const unitsText = (units: number): string => units.toFixed(units < 10 ? 2 : 1);
 const rateText = (rate: number): string => (rate >= 1000 ? `${(rate / 1000).toFixed(1)}k` : String(Math.round(rate)));
 
 function phaseText(run: BandRun): string | undefined {
@@ -71,7 +73,7 @@ export function bandParts(run: BandRun, now: number, rate: number): string[] {
 		`${bar(done, total)} ${done}/${total}`,
 		...(live > 0 ? [`${live} live`] : []),
 		...(live > 0 && rate > 0 ? [`${rateText(rate)} tok/s`] : []),
-		...(go.cap !== undefined && (go.units > 0 || run.state === "running") ? [`${go.units.toFixed(1)}/${go.cap.toFixed(1)} units`] : []),
+		...(go.cap !== undefined && (go.units > 0 || run.state === "running") ? [`${unitsText(go.units)}/${unitsText(go.cap)} units`] : []),
 		formatElapsed((run.endedAt ?? now) - run.startedAt),
 		...[endText(run)].filter((part): part is string => !!part),
 	];

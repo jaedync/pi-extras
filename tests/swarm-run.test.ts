@@ -221,3 +221,17 @@ test("a vote with a wrong option fails once, before any voter", async () => {
 		assert.equal(s.run.agents.length, 0);
 	} finally { await s.cleanup(); }
 });
+
+test("worker names fit the team's name limit and stay apart past nine agents", async () => {
+	const s = setup('export const meta = { name: "unchecked-errors-audit-of-everything" }\nreturn await pipeline(args.n, (n) => agent("task " + n))', { args: { n: Array.from({ length: 12 }, (_, index) => index) }, config: { maxConcurrent: 12 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 12, "twelve workers");
+		const names = s.running().map((record) => record.name);
+		assert.equal(new Set(names).size, 12);
+		for (const name of names) assert.ok(name.length <= 24, name);
+		assert.deepEqual(s.run.agents.map((agent) => agent.name), Array.from({ length: 12 }, (_, index) => `unchecked-errors-aud-${index + 1}`));
+		for (const record of s.running()) s.h.lastCall(record.name).finish("ok");
+		await done;
+	} finally { await s.cleanup(); }
+});

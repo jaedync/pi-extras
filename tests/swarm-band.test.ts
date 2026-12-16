@@ -15,8 +15,8 @@ function fakeRun(extra: Record<string, unknown> = {}) {
 
 test("the band line has the run, phase, progress, live count, rate, units and time", () => {
 	const parts = bandParts(fakeRun(), 134_000, 4_900);
-	assert.deepEqual(parts, ["swarm audit-routes", "Verify 3/4", "▕██████░░░░▏ 31/52", "14 live", "4.9k tok/s", "1.8/6.0 units", "2m14s"]);
-	assert.equal(bandLine(fakeRun(), 134_000, 4_900, plain, 200), " swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.8/6.0 units  2m14s");
+	assert.deepEqual(parts, ["swarm audit-routes", "Verify 3/4", "▕██████░░░░▏ 31/52", "14 live", "4.9k tok/s", "1.83/6.00 units", "2m14s"]);
+	assert.equal(bandLine(fakeRun(), 134_000, 4_900, plain, 200), " swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s");
 	assert.ok(bandLine(fakeRun(), 134_000, 4_900, plain, 30).length <= 40);
 });
 
@@ -45,7 +45,9 @@ test("the bar, the rate and the status text", () => {
 	for (let at = 3_000; at <= 30_000; at += 1_000) rate.sample(at, 1_500 + (at - 2_000));
 	assert.equal(Math.round(rate.rate()), 1_000, "only the last ten seconds count");
 	const text = statusText(fakeRun({ stopReason: "it reached its cap of 64 agents" }), 134_000);
-	assert.match(text, /^audit-routes-1a2b: Verify 3\/4  ▕██████░░░░▏ 31\/52  14 live  1\.8\/6\.0 units  2m14s/);
+	assert.match(text, /^audit-routes-1a2b: Verify 3\/4  ▕██████░░░░▏ 31\/52  14 live  1\.83\/6\.00 units  2m14s/);
+	assert.ok(bandParts(fakeRun({ goUse: () => ({ units: 0.0176, cap: 6 }) }), 0, 0).includes("0.02/6.00 units"), "a small spend still shows");
+	assert.ok(bandParts(fakeRun({ goUse: () => ({ units: 12.34, cap: 20 }) }), 0, 0).includes("12.3/20.0 units"));
 	assert.match(text, /Stop reason: it reached its cap of 64 agents\nJournal: \/s\/main\.swarm-audit-routes-1a2b\.json\nLast log lines:\n  found 3/);
 });
 
