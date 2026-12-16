@@ -101,7 +101,7 @@ test("the description is fixed text that names the gate, the models and the caps
 });
 
 test("approveCard: no custom UI or an abort is a cancel; only Run is a run", async () => {
-	const card = { title: "Run swarm a?", phases: [], agents: "1", models: [], caps: "", warnings: [], script: "return 1" };
+	const card = { title: "Run swarm a?", phases: [], agents: "1", models: [], caps: "", files: "read-only", warnings: [], script: "return 1" };
 	assert.equal(await approveCard({ hasUI: true, mode: "tui" }, card), "cancel");
 	const controller = new AbortController();
 	controller.abort();

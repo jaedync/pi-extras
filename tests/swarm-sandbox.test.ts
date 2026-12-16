@@ -131,3 +131,34 @@ test("log and phase text is cut, and a flood stops at a limit, inside the worker
 	assert.match(long.ok ? "" : long.error, /longer than 30000 characters/);
 	assert.equal(h.calls.length, 0, "refused in the worker, never sent");
 });
+
+test("failed tasks' log lines are cut and counted too, and big arguments stay in the worker (review round 2, M-a)", async () => {
+	const h = host();
+	const outcome = await runScript('const big = "x".repeat(100000)\nfor (let i = 0; i < 1500; i++) await parallel([() => { throw big }])\nreturn 1', undefined, h.value).done;
+	assert.deepEqual(outcome, { ok: true, value: 1 });
+	const logs = h.events.filter((event) => event.startsWith("log "));
+	assert.ok(logs.length <= 1001, `${logs.length} lines`);
+	for (const line of logs) assert.ok(line.length <= "log ".length + 500, `${line.length} characters`);
+	const vote = await runScript('return await vote(3, "x".repeat(30001))', undefined, h.value).done;
+	assert.match(vote.ok ? "" : vote.error, /longer than 30000 characters/);
+	const options = await runScript('return await agent("x", { label: "y".repeat(3e6) })', undefined, h.value).done;
+	assert.match(options.ok ? "" : options.error, /larger than 2000000 characters/);
+	const result = await runScript('return "z".repeat(3e6)', undefined, h.value).done;
+	assert.match(result.ok ? "" : result.error, /larger than 2000000 characters/);
+	const thrown = await runScript('throw new Error("e".repeat(50000))', undefined, h.value).done;
+	assert.ok(!thrown.ok && thrown.error.length <= 10_000, "the error is cut in the worker");
+	assert.equal(h.calls.length, 0);
+});
+
+test("a failed call that the script awaits later does not end the run (review round 2, M-c)", async () => {
+	const h = host(async (prompt) => { if (prompt === "bad") throw new Error("refused option"); return `did: ${prompt}`; });
+	const outcome = await runScript('const a = agent("bad")\nconst b = await agent("good")\ntry { await a } catch (error) { return "caught " + error.message + ", " + b }', undefined, h.value).done;
+	assert.deepEqual(outcome, { ok: true, value: "caught refused option, did: good" });
+});
+
+test("a nested value too deep for the host is refused in the bridge (review round 2, H-A)", async () => {
+	const outcome = await runScript("let v = 0\nfor (let i = 0; i < 300; i++) v = [v]\nreturn v", undefined, host().value).done;
+	assert.match(outcome.ok ? "" : outcome.error, /nested deeper than 256 levels/);
+	const fine = await runScript("let v = 0\nfor (let i = 0; i < 200; i++) v = [v]\nreturn 1", undefined, host().value).done;
+	assert.deepEqual(fine, { ok: true, value: 1 });
+});

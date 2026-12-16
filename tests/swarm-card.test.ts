@@ -27,6 +27,22 @@ test("the card shows phases, agents, each model with its cap, and the run caps",
 	assert.match(text, /flash \(opencode-go\/deepseek-v4\.1-flash\): Go allowance up to about 0\.19 units; cap 6\.00 units \(50% of a 12\.0-unit 5-hour window, from the model list\)/);
 	assert.match(text, /Caps: 64 agents, 12 at once, 60 min; each agent at most 12 turns and 10 min/);
 	assert.doesNotMatch(text, /Warning/);
+	assert.match(text, /Files: read-only/);
+});
+
+test("the card says when workers write, and shows no terminal control codes from model text (review round 2, H-C, M-d)", () => {
+	const parsed = parseScript('export const meta = { name: "fix", description: "Fix \\u001b[2K\\u001b[1Ahidden\\u0007 it", phases: ["P\\u001b[8m"] }\nreturn agent("Fix a.ts \\u001b]0;title\\u0007", { readOnly: false, isolation: "worktree" })');
+	assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
+	const card = buildCard(input({ script: parsed.script }));
+	assert.match(cardText(card), /Files: some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step/);
+	const drawn = [...new SwarmCard(card, plain, () => undefined).render(120)];
+	const viewer = new SwarmCard(card, plain, () => undefined, () => 40);
+	viewer.handleInput("\x1b[A");
+	viewer.handleInput("\r");
+	drawn.push(...viewer.render(120));
+	// The resets pi-tui adds where it cuts a line are its own; nothing else may reach the terminal.
+	for (const line of [...drawn, cardText(card)]) assert.doesNotMatch(line.replaceAll("\x1b[0m", ""), /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/, JSON.stringify(line));
+	assert.match(cardText(card), /Fix hidden it/);
 });
 
 test("the card warns about peak hours, a closed local window and models off the list", () => {

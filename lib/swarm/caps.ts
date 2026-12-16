@@ -49,6 +49,7 @@ export class RunCaps {
 	private readonly live = new Map<number, AgentSlot>();
 	private goUsed = 0;
 	private readonly windows = new Map<string, Window>();
+	private agentCapped = false;
 	/** Providers the run has started an agent on, or asked to. */
 	private readonly used = new Set<string>();
 	private stopReason: string | undefined;
@@ -60,6 +61,11 @@ export class RunCaps {
 	/** Why the run stopped, once it has. */
 	get stopped(): string | undefined {
 		return this.stopReason;
+	}
+
+	/** Whether the run stopped at its agent cap: what is live then is within the cap, unlike at a spend or time cap. */
+	get atAgentCap(): boolean {
+		return this.agentCapped;
 	}
 
 	get startedCount(): number { return this.started; }
@@ -118,11 +124,24 @@ export class RunCaps {
 	private crossed(now: number, starting: boolean): string | undefined {
 		const { limits } = this;
 		const reason = now >= limits.deadline ? "it reached its wall-time cap"
-			: starting && this.started >= limits.maxAgents ? `it reached its cap of ${limits.maxAgents} agents`
+			: starting && this.started >= limits.maxAgents ? this.agentCap()
 				: limits.goUnits !== undefined && this.goUsed >= limits.goUnits ? `it used ${this.goUsed.toFixed(2)} of its ${limits.goUnits.toFixed(2)} Go allowance units`
 					: this.windowCrossed();
 		if (reason) this.stopReason = reason;
 		return reason;
+	}
+
+	/** A spend or time cap crossed now, without stopping the run: after the agent cap, live workers still answer to these. */
+	overSpend(now: number): string | undefined {
+		const { limits } = this;
+		if (now >= limits.deadline) return "it reached its wall-time cap";
+		if (limits.goUnits !== undefined && this.goUsed >= limits.goUnits) return `it used ${this.goUsed.toFixed(2)} of its ${limits.goUnits.toFixed(2)} Go allowance units`;
+		return this.windowCrossed();
+	}
+
+	private agentCap(): string {
+		this.agentCapped = true;
+		return `it reached its cap of ${this.limits.maxAgents} agents`;
 	}
 
 	private windowCrossed(): string | undefined {

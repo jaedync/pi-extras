@@ -57,3 +57,12 @@ test("checkSchema returns the parsed value or every problem", () => {
 	const none = checkSchema("I could not do it.", FINDINGS);
 	assert.ok(!none.ok && /no JSON value/.test(none.error));
 });
+
+test("a long reply is refused before any scan, and unclosed openers are read in one pass (review round 2, H-B)", () => {
+	assert.match((checkSchema("x".repeat(200_001), { type: "object" }) as { error: string }).error, /longer than 200000 characters/);
+	assert.equal(extractJson("{".repeat(60_000)).ok, false);
+	assert.equal(extractJson('{"b": ['.repeat(20_000)).ok, false);
+	assert.deepEqual(extractJson('noise { not json } then {"a": [1, "}"]} and [2]'), { ok: true, value: { a: [1, "}"] } });
+	assert.deepEqual(extractJson('[1, {"x": "]"}] tail'), { ok: true, value: [1, { x: "]" }] });
+	assert.deepEqual(extractJson('an opener { that never closes, then {"a": 1}'), { ok: true, value: { a: 1 } });
+});

@@ -85,9 +85,12 @@ export function childExtensionPaths(all: readonly { name: string; sourceInfo?: {
 /** What a swarm never does: publish (artifacts, Postbox) or reach other sessions (intercom, peers). */
 const SWARM_REFUSED = /^(artifact_|postbox_|intercom$|contact_supervisor$|agent_send$|agent_request$|list_peers$)/;
 
-/** A swarm worker's tools: a writer in its worktree keeps the rest of a child's tools, never these. */
-export function swarmToolNames(names: readonly string[]): string[] {
-	return names.filter((name) => !SWARM_REFUSED.test(name));
+/** Shells that can reach the network, where a writer could push or publish; a read-only worker's bash is sandboxed without network. */
+const WRITER_SHELLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
+
+/** A swarm worker's tools: never these, and a writer in its worktree has no shell, so it can't push or publish (review round 2, H-C). */
+export function swarmToolNames(names: readonly string[], readOnly: boolean): string[] {
+	return names.filter((name) => !SWARM_REFUSED.test(name) && (readOnly || !WRITER_SHELLS.has(name)));
 }
 
 /** The tool names a child gets, before its own `message` (and maybe `subagent`). */

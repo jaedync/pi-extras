@@ -22,7 +22,15 @@ export class SwarmRegistry {
 	/** Starts `run`; its report goes to main when it ends. */
 	add(run: SwarmRun): void {
 		this.runs.set(run.id, run);
-		const done = run.start().then(() => this.changed(), (error: unknown) => {
+		let started: Promise<void>;
+		try {
+			started = run.start();
+		} catch (error) {
+			// A run that never started is not kept as running (review round 2, low).
+			this.runs.delete(run.id);
+			throw error;
+		}
+		const done = started.then(() => this.changed(), (error: unknown) => {
 			this.warn(`swarm ${run.id}: the run failed to end cleanly: ${error instanceof Error ? error.message : String(error)}`);
 			this.changed();
 		});

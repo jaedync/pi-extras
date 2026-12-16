@@ -7,7 +7,7 @@
  */
 import { dirname } from "node:path";
 import { mkdirSync } from "node:fs";
-import { writeJsonAtomic } from "../json-file.ts";
+import { writeTextAtomic } from "../json-file.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
 import type { AgentRecord, Usage } from "../subagents/types.ts";
 import { MAIN } from "../subagents/names.ts";
@@ -111,9 +111,19 @@ function writersLines(summary: RunSummary): string[] {
 
 const cutText = (text: string): string => (text.length > RESULT_MAX_CHARS ? `${text.slice(0, RESULT_MAX_CHARS)}\n(cut at ${RESULT_MAX_CHARS} characters; the whole text is in the journal)` : text);
 
+/** `value` as JSON: indented when it can be; a value too deep to indent comes out plain, or as a note (review round 2, H-A). */
+export function jsonText(value: unknown, indent?: number): string {
+	try {
+		return JSON.stringify(value, null, indent) ?? "null";
+	} catch (error) {
+		if (indent !== undefined) return jsonText(value);
+		return JSON.stringify(`(this value can't be shown as JSON: ${error instanceof Error ? error.message : String(error)})`);
+	}
+}
+
 export function resultText(result: unknown): string {
 	if (result === undefined) return "(The script returned nothing.)";
-	const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
+	const text = typeof result === "string" ? result : jsonText(result, 2);
 	return text.length > RESULT_MAX_CHARS ? `${text.slice(0, RESULT_MAX_CHARS)}\n(result cut at ${RESULT_MAX_CHARS} characters; the whole result is in the journal)` : text;
 }
 
@@ -138,7 +148,8 @@ export function reportRecord(summary: RunSummary, text: string): AgentRecord {
 		readOnly: true, fork: false, blocking: false, state, createdAt: summary.startedAt, startedAt: summary.startedAt, endedAt: summary.endedAt,
 		activity: null, toolCalls: summary.agents.reduce((sum, agent) => sum + agent.toolCalls, 0),
 		usage: summary.agents.reduce((sum, agent) => addUsage(sum, agent.usage), ZERO), runs: 1, report: text,
-		...(summary.error ? { error: summary.error } : {}), ...(summary.state === "stopped" && summary.stopReason ? { stopReason: summary.stopReason } : {}),
+		// The row draws this unmarked, so it says only what happened; the marked error is in the report (review round 2, M-b).
+		...(summary.error ? { error: "its script stopped with an error" } : {}), ...(summary.state === "stopped" && summary.stopReason ? { stopReason: summary.stopReason } : {}),
 	};
 }
 
@@ -146,7 +157,7 @@ export function reportRecord(summary: RunSummary, text: string): AgentRecord {
 export function saveJournal(file: string, journal: unknown, warn: (message: string) => void): boolean {
 	try {
 		mkdirSync(dirname(file), { recursive: true });
-		writeJsonAtomic(file, journal);
+		writeTextAtomic(file, `${jsonText(journal, 2)}\n`);
 		return true;
 	} catch (error) {
 		warn(`swarm: could not save the journal ${file}: ${error instanceof Error ? error.message : String(error)}`);

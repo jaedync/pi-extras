@@ -59,6 +59,10 @@ test("a swarm worker's model is checked against swarm.models, not main's scoped 
 	assert.equal(scopeError({ model: "x/y" }, undefined), undefined);
 });
 
-test("a swarm worker never publishes or reaches other sessions, even as a writer", () => {
-	assert.deepEqual(swarmToolNames(["read", "artifact_publish", "artifact_ask", "postbox_send", "postbox_publish", "intercom", "bash", "edit", "web_search"]), ["read", "bash", "edit", "web_search"]);
+test("a swarm worker never publishes or reaches other sessions, and a writer has no shell (review round 2, H-C)", () => {
+	const names = ["read", "artifact_publish", "artifact_ask", "postbox_send", "postbox_publish", "intercom", "bash", "powershell", "edit", "write", "web_search"];
+	assert.deepEqual(swarmToolNames(names, true), ["read", "bash", "powershell", "edit", "write", "web_search"]);
+	assert.deepEqual(swarmToolNames(names, false), ["read", "edit", "write", "web_search"]);
+	const writer = swarmWorkerInstructions({ readOnly: false, worktree: { path: "/w/t" } });
+	assert.match(writer, /You have no shell/);
 });

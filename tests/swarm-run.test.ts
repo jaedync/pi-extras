@@ -308,3 +308,70 @@ test("the journal is written at most once per interval while the run works, and 
 		assert.equal(s.timers.has(JOURNAL_MS), false, "the end clears it");
 	} finally { await s.cleanup(); }
 });
+
+test("at the agent cap the live workers finish their tasks; only calls past it are not run", async () => {
+	const s = setup("return await pipeline([1, 2, 3], (n) => agent('task ' + n))", { config: { maxAgents: 2, maxConcurrent: 2 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 2 && s.run.state === "stopping", "two workers and the cap");
+		for (const record of s.running()) assert.doesNotMatch(s.h.team.get(record.name)?.activity ?? "", /wrapping up/, "within the cap, a worker is not cut short");
+		for (const record of s.running()) s.h.lastCall(record.name).finish("full answer");
+		await done;
+		const text = s.delivered[0]?.text ?? "";
+		assert.match(text, /after it stopped starting agents: it reached its cap of 2 agents/);
+		assert.match(text, /Agents: 2 ran \(2 done, 0 failed\), 1 not run; cap 2\./);
+	} finally { await s.cleanup(); }
+});
+
+test("after the agent cap, a spend cap still cuts the live workers short", async () => {
+	const s = setup("return await pipeline([1, 2, 3], (n) => agent('task ' + n))", { config: { maxAgents: 2, maxConcurrent: 2 }, goUnits: 2 });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 2 && s.run.state === "stopping", "two workers and the agent cap");
+		const [first, second] = s.running();
+		s.h.hooks.get(first?.name ?? "")?.update({ allowance: 1.2 });
+		await until(() => /^wrapping up/.test(s.h.team.get(second?.name ?? "")?.activity ?? ""), "the wrap-up");
+		assert.match(s.h.team.get(first?.name ?? "")?.activity ?? "", /wrapping up: its swarm run went over a cap: it used 1\.20 of its 1\.00 Go allowance units/);
+		for (const record of [first, second]) s.h.lastCall(record?.name ?? "").finish("partial");
+		await done;
+		assert.match(s.delivered[0]?.text ?? "", /it reached its cap of 2 agents/);
+	} finally { await s.cleanup(); }
+});
+
+test("a result nested too deep still ends in one report and a journal (review round 2, H-A)", async () => {
+	const s = setup("let v = 0\nfor (let i = 0; i < 5000; i++) v = [v]\nreturn v");
+	try {
+		await s.run.start();
+		assert.equal(s.delivered.length, 1);
+		assert.match(s.delivered[0]?.text ?? "", /nested deeper than 256 levels/);
+		assert.ok(existsSync(join(s.dir, "swarm-test.json")));
+	} finally { await s.cleanup(); }
+});
+
+test("a refused vote counts toward the call limit (review round 2, M-a)", async () => {
+	const s = setup("for (;;) { try { await vote(3, 'x', { model: 'gpt-6-luna' }) } catch {} }");
+	try {
+		await s.run.start();
+		assert.match(s.delivered[0]?.text ?? "", new RegExp(`its script made more than ${MAX_CALLS} agent and vote calls`));
+	} finally { await s.cleanup(); }
+});
+
+test("a run whose team is gone stops and ends without throwing (review round 2, low)", async () => {
+	let open = true;
+	const h = teamHarness({ warn: () => undefined });
+	const parsed = parseScript("return await agent('one')", "gone");
+	assert.ok(parsed.ok);
+	const delivered: string[] = [];
+	const run = new SwarmRun({
+		id: "gone-1", script: parsed.script, args: undefined, config: parseSwarmConfig({}), mainModel: undefined, team: () => (open ? h.team : null),
+		goWindow: { units: 12, source: "default", multiplier: 1 }, windowPct: () => undefined, now: Date.now, timers: manualTimers(), deliver: (report) => delivered.push(report.text),
+	});
+	const done = run.start();
+	await until(() => h.team.list().some((record) => record.state === "running"), "the worker");
+	open = false;
+	await run.stop("the session ended");
+	// A closing host ends its children; the run only waits for that.
+	for (const record of h.team.list()) await h.team.stop(record.name);
+	await done;
+	assert.match(delivered[0] ?? "", /was stopped after .*: the session ended/);
+});

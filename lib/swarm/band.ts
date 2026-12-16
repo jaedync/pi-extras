@@ -87,10 +87,10 @@ export function bandLine(run: BandRun, now: number, rate: number, paint: Paint, 
 }
 
 /** The run's state as text, for the swarm tool and /swarm. */
-export function statusText(run: BandRun & Pick<SwarmRun, "logs" | "journal">, now: number): string {
+export function statusText(run: BandRun & Pick<SwarmRun, "logs" | "journalFile">, now: number): string {
 	const lines = [`${run.id}: ${bandParts(run, now, 0).slice(1).join("  ")}`];
 	if (run.stopReason) lines.push(`Stop reason: ${run.stopReason}`);
-	if (run.journal) lines.push(`Journal: ${run.journal}`);
+	if (run.journalFile) lines.push(`Journal: ${run.journalFile}`);
 	const logs = run.logs.slice(-5);
 	if (logs.length) lines.push("Last log lines:", ...logs.map((line) => `  ${line}`));
 	return lines.join("\n");

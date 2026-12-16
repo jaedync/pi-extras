@@ -46,11 +46,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		warn(`swarm: could not read the OpenCode Go model list (${error instanceof Error ? error.message : String(error)}); the card uses the built-in window size.`);
 		return goWindow(config, goModel(config), { plan: "go", caps: {}, now });
 	}));
-	const team = () => {
-		const host = access.host();
-		if (!host) throw new Error("This session's subagents closed.");
-		return host.team;
-	};
+	const team = () => access.host()?.team ?? null;
 	const launch = (input: Launch): string => {
 		const id = runId(input.script.name);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);

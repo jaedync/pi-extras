@@ -26,16 +26,24 @@ const PRELUDE = String.raw`"use strict";
 		const id = ++seq;
 		let json;
 		try { json = stringify(payload); } catch (error) { reject(new TypeError(kind + "(): its arguments must be plain JSON data: " + (error && error.message))); return; }
+		if (json.length > MAX_JSON) { reject(new RangeError(kind + "(): its arguments are larger than " + MAX_JSON + " characters as JSON.")); return; }
 		mapSet.call(pending, id, { resolve, reject });
 		send(kind, id, json);
 	});
-	const orNull = (value) => then.call(PromiseCtor.resolve(value), (result) => result, (error) => { send("log", 0, stringify("an agent task failed, so its result is null: " + text(error && error.message || error))); return null; });
+	const orNull = (value) => then.call(PromiseCtor.resolve(value), (result) => result, (error) => { note("an agent task failed, so its result is null: " + text(error && error.message || error)); return null; });
 	const attempt = (fn, ...items) => { try { return orNull(fn(...items)); } catch (error) { return orNull(PromiseCtor.reject(error)); } };
 	const blocked = (what) => function () { throw new Error(what + " is not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp or seed in args."); };
-	const MAX_ITEMS = 4096, MAX_LOGS = 1000, MAX_PHASES = 200, MAX_PROMPT = 30000;
+	const MAX_ITEMS = 4096, MAX_LOGS = 1000, MAX_PHASES = 200, MAX_PROMPT = 30000, MAX_JSON = 2000000, MAX_ERROR = 10000;
 	let logs = 0, phases = 0;
 	// Cut here, before the host parses it: a flood of long lines must not load Pi's main thread.
 	const cut = (value, max) => (value.length > max ? value.slice(0, max) : value);
+	const note = (line) => {
+		logs++;
+		if (logs < MAX_LOGS) send("log", 0, stringify(cut(line, 500)));
+		else if (logs === MAX_LOGS) send("log", 0, stringify("log limit of " + MAX_LOGS + " lines reached; later lines are dropped."));
+	};
+	const fail = (error) => send("error", 0, stringify(cut(text(error && error.message || error), MAX_ERROR)));
+	const tooLong = (name, prompt) => (prompt.length > MAX_PROMPT ? PromiseCtor.reject(new RangeError(name + "(): the prompt is longer than " + MAX_PROMPT + " characters. Give the worker a narrow task.")) : undefined);
 	const list = (name, items) => {
 		if (!isArray(items)) throw new TypeError(name + "() takes a list.");
 		if (items.length > MAX_ITEMS) throw new RangeError(name + "() takes at most " + MAX_ITEMS + " items; this list has " + items.length + ".");
@@ -43,12 +51,15 @@ const PRELUDE = String.raw`"use strict";
 	const api = {
 		agent: (prompt, options) => {
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("agent(prompt, options): prompt must be a non-empty string."));
-			if (prompt.length > MAX_PROMPT) return PromiseCtor.reject(new RangeError("agent(): the prompt is longer than " + MAX_PROMPT + " characters. Give the worker a narrow task."));
+			const long = tooLong("agent", prompt);
+			if (long) return long;
 			return call("agent", { prompt, options: options === undefined ? {} : options });
 		},
 		vote: (n, prompt, options) => {
 			if (typeof n !== "number" || !(n >= 1 && n <= 9) || n !== Math.floor(n)) return PromiseCtor.reject(new TypeError("vote(n, prompt, options): n must be a whole number from 1 to 9."));
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("vote(n, prompt, options): prompt must be a non-empty string."));
+			const long = tooLong("vote", prompt);
+			if (long) return long;
 			return call("vote", { n, prompt, options: options === undefined ? {} : options });
 		},
 		parallel: (tasks) => { list("parallel", tasks); return PromiseCtor.all(tasks.map((task) => (typeof task === "function" ? attempt(task) : orNull(task)))); },
@@ -58,11 +69,7 @@ const PRELUDE = String.raw`"use strict";
 			return PromiseCtor.all(items.map((item, index) => attempt(fn, item, index)));
 		},
 		phase: (title) => { if (phases++ < MAX_PHASES) send("phase", 0, stringify(cut(text(title), 80))); },
-		log: (...parts) => {
-			logs++;
-			if (logs < MAX_LOGS) send("log", 0, stringify(cut(parts.map(text).join(" "), 500)));
-			else if (logs === MAX_LOGS) send("log", 0, stringify("log limit of " + MAX_LOGS + " lines reached; later lines are dropped."));
-		},
+		log: (...parts) => note(parts.map(text).join(" ")),
 	};
 	function SwarmDate(...values) {
 		if (!new.target || values.length === 0) throw new Error("Date() and new Date() with no argument are not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp in args.");
@@ -92,16 +99,18 @@ const PRELUDE = String.raw`"use strict";
 			else entry.reject(new Error(json));
 			return;
 		}
+		if (kind === "note") return note("a call failed and the script has not awaited it yet; it can still await it");
 		if (kind === "start") {
 			const run = id;
 			let promise;
 			if (typeof run !== "function") return;
-			try { promise = run(); } catch (error) { send("error", 0, stringify(text(error && error.message || error))); return; }
+			try { promise = run(); } catch (error) { fail(error); return; }
 			then.call(promise, (value) => {
 				let json;
-				try { json = value === undefined ? undefined : stringify(value); } catch (error) { send("error", 0, stringify("The script's result is not plain JSON data: " + text(error && error.message))); return; }
+				try { json = value === undefined ? undefined : stringify(value); } catch (error) { fail("The script's result is not plain JSON data: " + text(error && error.message)); return; }
+				if (json !== undefined && json.length > MAX_JSON) { fail("The script's result is larger than " + MAX_JSON + " characters as JSON."); return; }
 				send("done", 0, json);
-			}, (error) => { send("error", 0, stringify(text(error && error.message || error))); });
+			}, fail);
 		}
 	};
 })`;
@@ -113,6 +122,8 @@ const vm = require("node:vm");
 const context = vm.createContext(Object.create(null), { name: "swarm script", codeGeneration: { strings: false, wasm: false } });
 const send = (kind, id, json) => { parentPort.postMessage({ kind: String(kind), id: Number(id), json: typeof json === "string" ? json : undefined }); };
 let control;
+// A call can fail before the script awaits it; the script may still await it, so the run goes on (review round 2, M-c).
+process.on("unhandledRejection", () => { if (control) control("note", 0, true, undefined); });
 try {
 	control = vm.runInContext(${JSON.stringify(PRELUDE)}, context, { filename: "swarm-prelude.js" })(send, workerData.args);
 	const run = vm.runInContext("(async () => {\\n" + workerData.body + "\\n})", context, { filename: "swarm-script.js", lineOffset: -1 });

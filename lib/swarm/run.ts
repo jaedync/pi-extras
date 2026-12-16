@@ -7,29 +7,23 @@
  * reply), and later calls resolve null as not run; the script goes on to its
  * end with what it has. A stop ends the workers and the script at once.
  */
-import { MAIN, NAME_MAX } from "../subagents/names.ts";
+import { MAIN } from "../subagents/names.ts";
 import type { HostTeam } from "../subagents/contract.ts";
-import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
-import { worktreeFooter } from "../subagents/worktree.ts";
+import type { AgentRecord } from "../subagents/types.ts";
 import { type GoWindow, workerUnits } from "./allowance.ts";
-import { type AgentPlan, correction, planAgent, resultOf, tally, VERDICT_SCHEMA, voteTask, workerTask } from "./calls.ts";
+import { type AgentPlan, planAgent, tally, VERDICT_SCHEMA, voteTask } from "./calls.ts";
 import { RunCaps } from "./caps.ts";
-import { HARD_MAX, type SwarmConfig } from "./config.ts";
+import type { SwarmConfig } from "./config.ts";
+import { JournalWriter, REAL_TIMERS, type Timers } from "./journal.ts";
 import { localOpen, resolveWorkerModel } from "./models.ts";
-import { type AgentEntry, type RunState, type RunSummary, reportRecord, reportText, saveJournal } from "./report.ts";
+import { type AgentEntry, type RunState, type RunSummary, reportRecord, reportText } from "./report.ts";
 import { runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
 import { Scheduler } from "./scheduler.ts";
 import type { ParsedScript } from "./script.ts";
+import { newEntry, runWorker, settleEntry } from "./worker.ts";
 
-export interface Timers {
-	set(fn: () => void, ms: number): unknown;
-	clear(handle: unknown): void;
-}
-
-const REAL_TIMERS: Timers = {
-	set: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; },
-	clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
+export { JOURNAL_MS, type Timers } from "./journal.ts";
+export { workerName } from "./worker.ts";
 
 /** After the wall cap, live workers get this long to wrap up before the run stops them. */
 export const WALL_GRACE_MS = 5 * 60_000;
@@ -37,14 +31,7 @@ export const WALL_GRACE_MS = 5 * 60_000;
 export const IDLE_MS = 15_000;
 /** agent() and vote() calls a run takes in all; past it the run stops (review H3: a loop of calls loaded Pi's main thread). */
 export const MAX_CALLS = 10_000;
-/** The journal is written at most this often while the run works, and once at its end. */
-export const JOURNAL_MS = 2_000;
-const MAX_LOGS = 200;
-const MAX_PHASES = 50;
-const MAX_LOG_CHARS = 500;
-
-/** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
-export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - String(HARD_MAX.agents).length).replace(/-+$/, "")}-${seq}`;
+const MAX_LOGS = 200, MAX_PHASES = 50, MAX_LOG_CHARS = 500;
 
 export interface RunDeps {
 	readonly id: string;
@@ -52,8 +39,8 @@ export interface RunDeps {
 	readonly args: unknown;
 	readonly config: SwarmConfig;
 	readonly mainModel: string | undefined;
-	/** Read at each spawn: a quiet host may be renewed between agents. */
-	readonly team: () => HostTeam;
+	/** Read at each spawn: a quiet host may be renewed between agents. Null once the session's subagents closed. */
+	readonly team: () => HostTeam | null;
 	readonly goWindow: GoWindow;
 	/** A provider's 5-hour window percent now, or undefined without a reading. */
 	readonly windowPct: (provider: string) => number | undefined;
@@ -93,12 +80,14 @@ export class SwarmRun {
 	private script: ScriptRun | undefined;
 	private idleTimer: unknown;
 	private halting = false;
+	/** Live workers were told to wrap up. */
+	private wrapped = false;
 	/** The script ended: the scheduler's stop only ends its line, and is no cap. */
 	private closing = false;
 	private goTotal = 0;
 	private calls = 0;
 	private extraNotRun = 0;
-	private journalTimer: unknown;
+	private readonly journal: JournalWriter;
 	private report: string | undefined;
 	private finished: Promise<void> | undefined;
 
@@ -117,6 +106,7 @@ export class SwarmRun {
 			localOpen: (now) => localOpen(now, config.local),
 		});
 		this.scheduler = new Scheduler<unknown>(this.caps, { now: deps.now, onStop: (reason) => this.capped(reason) });
+		this.journal = new JournalWriter(deps.journalFile, this.timers, () => this.journalData(), deps.warn);
 	}
 
 	/** Starts the script; `done` resolves once the report went to main. */
@@ -124,10 +114,11 @@ export class SwarmRun {
 		if (this.finished) return this.finished;
 		this.baseline();
 		const team = this.deps.team();
+		if (!team) throw new Error("This session's subagents are not open, and swarm workers are subagents.");
 		this.cleanups.push(team.onChange((record) => { if (record?.swarm === this.id) this.workerChanged(record); }));
 		if (this.deps.subscribeReadings) this.cleanups.push(this.deps.subscribeReadings(() => this.readingsChanged()));
 		const wall = this.deps.config.maxWallMinutes * 60_000;
-		this.handles.push(this.timers.set(() => this.scheduler.recheck(), wall), this.timers.set(() => void this.stop("it ran past its wall-time cap and grace"), wall + WALL_GRACE_MS));
+		this.handles.push(this.timers.set(() => this.recheck(), wall), this.timers.set(() => void this.stop("it ran past its wall-time cap and grace"), wall + WALL_GRACE_MS));
 		this.script = runScript(this.deps.script.body, this.deps.args, {
 			agent: (request) => this.agent(request.prompt, request.options),
 			vote: (request) => this.vote(request.n, request.prompt, request.options),
@@ -145,7 +136,7 @@ export class SwarmRun {
 		this.halting = true;
 		this.stopReason ??= why;
 		this.scheduler.stop(why);
-		for (const entry of this.agents) if (entry.state === "live" && entry.name) void this.deps.team().stop(entry.name, { by: MAIN });
+		this.stopLive();
 		await this.script?.stop(`stopped: ${why}`);
 	}
 
@@ -165,12 +156,8 @@ export class SwarmRun {
 		return this.agents.reduce((sum, entry) => sum + entry.usage.output, 0);
 	}
 
-	get journal(): string | undefined {
+	get journalFile(): string | undefined {
 		return this.deps.journalFile;
-	}
-
-	get description(): string | undefined {
-		return this.deps.script.description;
 	}
 
 	/** The Go units the run used, and its cap. */
@@ -206,11 +193,16 @@ export class SwarmRun {
 		this.changed();
 		const value = result.status === "done" ? result.value : null;
 		entry.result = value;
-		this.saveJournal();
+		this.journal.later();
 		return value;
 	}
 
 	private async vote(n: number, prompt: string, options: Record<string, unknown>): Promise<unknown> {
+		// A refused vote counts too, so a loop of them meets the call limit (review round 2, M-a).
+		if (++this.calls > MAX_CALLS) {
+			void this.stop(`its script made more than ${MAX_CALLS} agent and vote calls`);
+			return null;
+		}
 		const { label, ...rest } = options;
 		const base = typeof label === "string" ? label : "vote";
 		// A wrong option fails the call once, not each voter as an unverified vote.
@@ -225,9 +217,7 @@ export class SwarmRun {
 	}
 
 	private entry(plan: AgentPlan, vote: boolean): AgentEntry {
-		const seq = this.agents.length + 1;
-		const entry: AgentEntry = { seq, label: plan.label ?? `agent ${seq}`, phase: this.phase, model: plan.model.ref, kind: plan.model.kind, provider: plan.model.provider, vote,
-			state: "queued", units: 0, measured: false, usage: NO_USAGE, toolCalls: 0 };
+		const entry = newEntry(this.agents.length + 1, plan, this.phase, vote);
 		this.agents.push(entry);
 		this.changed();
 		return entry;
@@ -236,40 +226,14 @@ export class SwarmRun {
 	/** Runs one worker in the team and returns the script's value for it: its reply, its checked JSON, or null. */
 	private async work(entry: AgentEntry, prompt: string, plan: AgentPlan): Promise<unknown> {
 		const team = this.deps.team();
-		const spawned = team.spawn({
-			task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
-			...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: this.id, maxTurns: plan.maxTurns,
-			maxMinutes: this.deps.config.workerMaxMinutes, name: workerName(this.name, entry.seq),
+		if (!team) throw new Error("This session's subagents closed.");
+		const end = await runWorker(team, entry, prompt, plan, {
+			runId: this.id, runName: this.name, maxMinutes: this.deps.config.workerMaxMinutes, now: this.deps.now,
+			stopped: () => this.caps.stopped !== undefined, live: () => this.changed(),
 		});
-		if (!spawned.ok) throw new Error(`the team refused the worker: ${spawned.error}`);
-		entry.name = spawned.record.name;
-		entry.state = "live";
-		entry.startedAt = this.deps.now();
-		this.changed();
-		let record = await team.whenDone(entry.name);
-		let checked = resultOf(record.report, plan);
-		if (!checked.ok && plan.schema && record.state === "idle" && !this.caps.stopped) {
-			const sent = await team.send(MAIN, entry.name, correction(checked.error), { swarmRuntime: true });
-			if (sent.ok) {
-				record = await team.whenDone(entry.name);
-				checked = resultOf(record.report, plan);
-			}
-		}
-		this.settle(entry, record, checked.ok ? undefined : checked.error);
-		return checked.ok ? checked.value : null;
-	}
-
-	/** An ended worker's record into its entry. */
-	private settle(entry: AgentEntry, record: AgentRecord, problem: string | undefined): void {
-		this.workerChanged(record);
-		const ended = record.state === "idle" && problem === undefined;
-		entry.state = ended ? "done" : "failed";
-		entry.endedAt = record.endedAt ?? this.deps.now();
-		if (!ended) entry.reason = problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;
-		if (record.worktree) {
-			entry.worktree = record.worktree.path;
-			entry.apply = record.worktreeReport ?? worktreeFooter(record.worktree);
-		}
+		this.workerChanged(end.record);
+		settleEntry(entry, end, this.deps.now());
+		return end.value;
 	}
 
 	/** A worker's usage changed: its units, the run's Go total, and the caps. */
@@ -299,7 +263,7 @@ export class SwarmRun {
 			const pct = this.deps.windowPct(provider);
 			if (pct !== undefined) this.caps.reading(provider, pct, now);
 		}
-		this.scheduler.recheck();
+		this.recheck();
 		this.changed();
 	}
 
@@ -319,13 +283,28 @@ export class SwarmRun {
 		return [...new Set([...this.windowStart.keys(), ...this.agents.filter((entry) => entry.kind !== "local").map((entry) => entry.provider)])];
 	}
 
-	/** The scheduler stopped the run: live workers wrap up, unless the run is being stopped outright. */
+	/** The scheduler stopped the run: live workers wrap up, unless the run is being stopped outright or met its agent cap. */
 	private capped(reason: string): void {
 		if (this.closing) return;
 		this.stopReason ??= reason;
 		if (this.state === "running") this.state = "stopping";
-		if (this.halting) return;
-		for (const entry of this.agents) if (entry.state === "live" && entry.name) this.deps.team().wrapUp(entry.name, `its swarm run stopped starting agents: ${reason}`);
+		// Live workers are within the agent cap, so they finish their tasks; a spend or time cap cuts them short.
+		if (this.halting || (this.caps.atAgentCap && this.stopReason === reason)) return this.changed();
+		this.wrapUpLive(`its swarm run stopped starting agents: ${reason}`);
+	}
+
+	/** Caps that new readings or the clock may cross: the scheduler's, and after the agent cap, the spend and time caps. */
+	private recheck(): void {
+		this.scheduler.recheck();
+		if (!this.caps.atAgentCap || this.wrapped || this.halting || this.closing) return;
+		const over = this.caps.overSpend(this.deps.now());
+		if (over) this.wrapUpLive(`its swarm run went over a cap: ${over}`);
+	}
+
+	private wrapUpLive(why: string): void {
+		this.wrapped = true;
+		const team = this.deps.team();
+		for (const entry of this.agents) if (entry.state === "live" && entry.name) team?.wrapUp(entry.name, why);
 		this.changed();
 	}
 
@@ -364,21 +343,38 @@ export class SwarmRun {
 		// A stop ends the script with the stop's own words, which the report already leads with.
 		else if (!this.halting) this.error = outcome.error;
 		this.closing = true;
-		for (const entry of this.agents) if (entry.state === "live" && entry.name) void this.deps.team().stop(entry.name, { by: MAIN, reason: "its swarm script ended without waiting for it" });
+		this.stopLive("its swarm script ended without waiting for it");
 		this.scheduler.stop(this.stopReason ?? "the script ended before it was asked for");
 		while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]);
 		this.endedAt = this.deps.now();
 		this.state = this.halting ? "stopped" : outcome.ok ? "done" : "failed";
-		for (const handle of [...this.handles, this.idleTimer, this.journalTimer]) if (handle !== undefined) this.timers.clear(handle);
-		this.journalTimer = undefined;
+		for (const handle of [...this.handles, this.idleTimer]) if (handle !== undefined) this.timers.clear(handle);
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
-		const summary = this.summary();
-		const text = reportText(summary);
+		const { summary, text } = this.finalReport();
 		this.report = text;
 		// Written before the delivery, so a report that finds no host to take it is still on disk.
-		this.writeJournal();
+		this.journal.close();
 		this.deps.deliver({ record: reportRecord(summary, text), text });
 		this.changed();
+	}
+
+	/** The report, or one that says why it could not be built: the run always reports (review round 2, H-A). */
+	private finalReport(): { summary: RunSummary; text: string } {
+		const build = () => { const summary = this.summary(); return { summary, text: reportText(summary) }; };
+		try {
+			return build();
+		} catch (error) {
+			this.result = undefined;
+			this.error = `its report could not be built: ${error instanceof Error ? error.message : String(error)}`;
+			this.state = "failed";
+			return build();
+		}
+	}
+
+	/** Stops each live worker; with no team left, there is none to stop. */
+	private stopLive(reason?: string): void {
+		const team = this.deps.team();
+		for (const entry of this.agents) if (entry.state === "live" && entry.name) void team?.stop(entry.name, { by: MAIN, ...(reason ? { reason } : {}) });
 	}
 
 	private summary(): RunSummary {
@@ -393,20 +389,8 @@ export class SwarmRun {
 		};
 	}
 
-	/** Writes the journal once the interval passes; the end writes it at once. */
-	private saveJournal(): void {
-		if (!this.deps.journalFile || this.journalTimer !== undefined || this.endedAt !== undefined) return;
-		this.journalTimer = this.timers.set(() => {
-			this.journalTimer = undefined;
-			this.writeJournal();
-		}, JOURNAL_MS);
-	}
-
-	private writeJournal(): void {
-		const file = this.deps.journalFile;
-		if (!file) return;
-		const journal = { version: 1, ...this.summary(), script: this.deps.script.source, args: this.deps.args, logs: this.logs, ...(this.report ? { report: this.report } : {}) };
-		saveJournal(file, journal, this.deps.warn ?? (() => undefined));
+	private journalData(): unknown {
+		return { version: 1, ...this.summary(), script: this.deps.script.source, args: this.deps.args, logs: this.logs, ...(this.report ? { report: this.report } : {}) };
 	}
 
 	private changed(): void {

@@ -20,7 +20,7 @@ export function swarmWorkerInstructions(input: WorkerPreambleInput): string {
 		...(input.maxTurns !== undefined ? [`- You have at most ${input.maxTurns} replies. At the last one your tools stop, and that reply must hold your result.`] : []),
 		"- When the task asks for JSON, reply with only that JSON value.",
 	];
-	if (input.worktree) lines.push(`- Edit files only inside your worktree, ${input.worktree.path}. Do not commit, push or publish.`);
+	if (input.worktree) lines.push(`- Edit files only inside your worktree, ${input.worktree.path}, with the edit and write tools. You have no shell. Do not commit, push or publish.`);
 	else if (input.readOnlyShell) lines.push("- Read-only: your bash runs in a sandbox with read-only files, a private /tmp and no network. Do not try to change files.");
 	else if (input.readOnly) lines.push("- Read-only: you have only tools that read. Do not try to change files or state.");
 	return lines.join("\n");

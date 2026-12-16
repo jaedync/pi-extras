@@ -9,7 +9,7 @@ import { hints, rule, type Paint } from "../computer-use/paint.ts";
 import { estimateUnits, type GoWindow } from "./allowance.ts";
 import type { SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
-import type { ParsedScript } from "./script.ts";
+import { type ParsedScript, stripCode } from "./script.ts";
 
 export type CardAnswer = "run" | "cancel";
 
@@ -32,6 +32,8 @@ export interface Card {
 	/** One line for each model, with its provider's allowance estimate and cap. */
 	readonly models: readonly string[];
 	readonly caps: string;
+	/** Whether workers only read, or some write in worktrees. */
+	readonly files: string;
 	readonly warnings: readonly string[];
 	readonly script: string;
 }
@@ -77,6 +79,13 @@ function modelLine(model: WorkerModel, input: CardInput): string {
 	return `${name}: ${model.provider} 5-hour window ${now}; no agent starts after it rises ${config.windowRisePct} points or reaches ${config.windowMaxPct}%`;
 }
 
+/** Terminal escapes and control characters, which model text must not put on the card (review round 2, M-d). */
+const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g;
+const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+export const plainText = (text: string): string => text.replace(/\t/g, "  ").replace(ESCAPES, "").replace(CONTROLS, "");
+
+const WRITES = /\breadOnly\s*:\s*false\b/;
+
 export function buildCard(input: CardInput): Card {
 	const { script, config } = input;
 	const { models, problems } = modelsOf(input);
@@ -85,15 +94,17 @@ export function buildCard(input: CardInput): Card {
 		if (input.windowPct(provider) === undefined) warnings.push(`${provider} has no 5-hour reading in this session, so only the agent, time and turn caps limit it.`);
 	}
 	if (models.some((model) => model.kind === "go") && input.goWindow.multiplier > 1) warnings.push(`OpenCode peak hours now: Go counts each token ${input.goWindow.multiplier} times.`);
+	const writes = WRITES.test(stripCode(script.body));
 	return {
-		title: `Run swarm ${script.name}?`,
-		...(script.description ? { description: script.description } : {}),
-		phases: script.phases,
+		title: plainText(`Run swarm ${script.name}?`),
+		...(script.description ? { description: plainText(script.description) } : {}),
+		phases: script.phases.map(plainText),
 		agents: agentsText(input),
-		models: models.map((model) => modelLine(model, input)),
-		caps: `${config.maxAgents} agents, ${config.maxConcurrent} at once, ${config.maxWallMinutes} min; each agent at most ${config.maxTurns} turns and ${config.workerMaxMinutes} min, read-only unless it has its own worktree`,
-		warnings,
-		script: script.source,
+		models: models.map((model) => plainText(modelLine(model, input))),
+		caps: `${config.maxAgents} agents, ${config.maxConcurrent} at once, ${config.maxWallMinutes} min; each agent at most ${config.maxTurns} turns and ${config.workerMaxMinutes} min`,
+		files: writes ? "some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step" : "read-only",
+		warnings: warnings.map(plainText),
+		script: script.source.replace(/\r\n?/g, "\n").split("\n").map(plainText).join("\n"),
 	};
 }
 
@@ -105,6 +116,7 @@ export function cardText(card: Card): string {
 		`Agents: ${card.agents}`,
 		"Models:", ...card.models.map((line) => `  ${line}`),
 		`Caps: ${card.caps}`,
+		`Files: ${card.files}`,
 		...card.warnings.map((warning) => `Warning: ${warning}`),
 	].join("\n");
 }
@@ -143,7 +155,7 @@ export class SwarmCard implements Component {
 		const label = (name: string, value: string) => wrap(`${paint.fg("muted", name)} ${paint.fg("text", value)}`);
 		const body = [...wrap(paint.bold(card.title)), ...(card.description ? wrap(paint.fg("muted", card.description)) : []), "",
 			...label("Phases", card.phases.length ? card.phases.join(" → ") : "none named"), ...label("Agents", card.agents),
-			paint.fg("muted", "Models"), ...card.models.flatMap((line) => wrap(`  ${paint.fg("text", line)}`)), ...label("Caps", card.caps),
+			paint.fg("muted", "Models"), ...card.models.flatMap((line) => wrap(`  ${paint.fg("text", line)}`)), ...label("Caps", card.caps), ...label("Files", card.files),
 			...card.warnings.flatMap((warning) => wrap(`${paint.fg("warning", paint.bold("Warning"))} ${paint.fg("text", warning)}`)), ""];
 		CHOICES.forEach((choice, index) => body.push(index === this.selected ? paint.fg("accent", `→ ${choice.label}`) : `  ${paint.fg("text", choice.label)}`));
 		body.push("", hints(paint, [["↑↓", "navigate"], ["enter", "select"], ["esc", "cancel"]]));

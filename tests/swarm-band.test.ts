@@ -8,7 +8,7 @@ const plain = { fg: (_key: string, text: string) => text, bold: (text: string) =
 function fakeRun(extra: Record<string, unknown> = {}) {
 	return {
 		id: "audit-routes-1a2b", name: "audit-routes", state: "running", phase: "Verify", phases: ["Scout", "Audit", "Verify", "Synthesize"],
-		startedAt: 0, endedAt: undefined, stopReason: undefined, logs: ["found 3"], journal: "/s/main.swarm-audit-routes-1a2b.json",
+		startedAt: 0, endedAt: undefined, stopReason: undefined, logs: ["found 3"], journalFile: "/s/main.swarm-audit-routes-1a2b.json",
 		counts: () => ({ done: 31, total: 40, live: 14 }), total: () => 52, goUse: () => ({ units: 1.83, cap: 6 }), outputTokens: () => 0, ...extra,
 	} as unknown as SwarmRun;
 }

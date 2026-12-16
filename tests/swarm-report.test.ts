@@ -62,3 +62,13 @@ test("a journal that cannot be saved is told, not thrown", () => {
 		assert.match(warnings[0] ?? "", /could not save the journal/);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("text that cannot be pretty-printed still shows, and a failed run's row error is short (review round 2, H-A, M-b)", () => {
+	let deep: unknown = 0;
+	for (let i = 0; i < 20_000; i++) deep = [deep];
+	assert.doesNotThrow(() => resultText(deep));
+	const failed = summary({ state: "failed", error: "x".repeat(100_000) });
+	const record = reportRecord(failed, reportText(failed));
+	assert.equal(record.error, "its script stopped with an error");
+	assert.match(reportText(failed), /cut at 12000 characters/);
+});

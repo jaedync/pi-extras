@@ -131,34 +131,48 @@ function fenced(text: string): string[] {
 	return [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((match) => match[1]?.trim() ?? "");
 }
 
-/** Substrings from each { or [ to its matching close, skipping brackets inside strings. */
+/**
+ * The first few outermost bracketed spans, each pass linear with a stack,
+ * skipping brackets inside strings. An opener that never closes starts the
+ * next pass after it, at most eight times. A scan from each opener cost the
+ * square of the reply's length on Pi's main thread (review round 2, H-B).
+ */
 function balanced(text: string): string[] {
 	const found: string[] = [];
-	for (let start = 0; start < text.length && found.length < 8; start++) {
-		if (text[start] !== "{" && text[start] !== "[") continue;
-		const end = closing(text, start);
-		if (end > start) found.push(text.slice(start, end + 1));
+	let from = 0;
+	for (let pass = 0; pass < 8 && found.length === 0 && from < text.length; pass++) {
+		const unclosed = spans(text, from, found);
+		if (unclosed === undefined) break;
+		from = unclosed + 1;
 	}
 	return found;
 }
 
-function closing(text: string, start: number): number {
-	let depth = 0;
+/** Adds the outermost spans from `from` to `found`; returns the first opener that never closed, if one. */
+function spans(text: string, from: number, found: string[]): number | undefined {
+	const opens: number[] = [];
 	let quoted = false;
-	for (let index = start; index < text.length; index++) {
+	for (let index = from; index < text.length && found.length < 8; index++) {
 		const char = text[index];
 		if (quoted) {
 			if (char === "\\") index++;
 			else if (char === '"') quoted = false;
-		} else if (char === '"') quoted = true;
-		else if (char === "{" || char === "[") depth++;
-		else if ((char === "}" || char === "]") && --depth === 0) return index;
+		} else if (char === '"') quoted = opens.length > 0;
+		else if (char === "{" || char === "[") opens.push(index);
+		else if ((char === "}" || char === "]") && opens.length > 0) {
+			const start = opens.pop() ?? index;
+			if (opens.length === 0) found.push(text.slice(start, index + 1));
+		}
 	}
-	return -1;
+	return opens[0];
 }
+
+/** A reply longer than this is refused before any scan: a worker's result should be small. */
+export const MAX_REPLY_CHARS = 200_000;
 
 /** The checked value of a reply, or every way it missed the schema. */
 export function checkSchema(text: string, schema: Schema): Extracted {
+	if (text.length > MAX_REPLY_CHARS) return { ok: false, error: `The reply is longer than ${MAX_REPLY_CHARS} characters. Reply with only the JSON value.` };
 	const extracted = extractJson(text);
 	if (!extracted.ok) return extracted;
 	const errors = validate(extracted.value, schema);
