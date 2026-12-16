@@ -46,7 +46,9 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 	const scheduler = new Scheduler<string>(caps, {
 		now: () => now,
 		onStop: () => { stopped++; stoppedAt ??= launches; },
-		launch: (id, slot) => {
+	});
+	const launch = (slot: { kind: ProviderKind; provider: string }) => (id: number): Promise<string> => {
+		{
 			launches++;
 			// At each start: the caps that a start must respect hold, counting this one.
 			if (caps.startedCount > caps.limits.maxAgents) violations.push(`start ${id}: ${caps.startedCount} agents started`);
@@ -59,11 +61,11 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 			const win = caps.window("anthropic");
 			if (slot.kind === "window" && win.now !== undefined && (win.now >= 90 || win.now - (win.start ?? win.now) >= 50)) violations.push(`start ${id}: window over its cap`);
 			return new Promise<string>((resolve, reject) => live.push({ id, kind: slot.kind, settle: (ok) => (ok ? resolve(`agent ${id}`) : reject(new Error("model error"))) }));
-		},
-	});
+		}
+	};
 	const submit = (kind: ProviderKind) => {
 		const index = results.push("pending") - 1;
-		void scheduler.submit(SLOTS[kind]).then((result) => {
+		void scheduler.submit(SLOTS[kind], launch(SLOTS[kind])).then((result) => {
 			if (results[index] !== "pending") violations.push(`job ${index} resolved twice`);
 			results[index] = result;
 		});

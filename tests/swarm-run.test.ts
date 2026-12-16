@@ -1,0 +1,223 @@
+/**
+ * A swarm run end to end, with the real script sandbox and a team behind a
+ * fake launcher: workers answer when the test says so.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { AgentRecord } from "../lib/subagents/types.ts";
+import { parseSwarmConfig, type SwarmConfig } from "../lib/swarm/config.ts";
+import { IDLE_MS, SwarmRun, type Timers } from "../lib/swarm/run.ts";
+import { parseScript } from "../lib/swarm/script.ts";
+import { teamHarness } from "./support/team-harness.ts";
+
+/** Polls `check` until it holds; a poll, not a guess at how long the worker thread takes. */
+async function until(check: () => boolean, what: string): Promise<void> {
+	for (let attempt = 0; attempt < 2_000; attempt++) {
+		if (check()) return;
+		await sleep(5);
+	}
+	throw new Error(`timed out waiting for ${what}`);
+}
+
+/** Timers the test fires by hand, by their delay. */
+function manualTimers(): Timers & { fire(ms: number): number; has(ms: number): boolean } {
+	const pending = new Map<number, { fn: () => void; ms: number }>();
+	let next = 0;
+	return {
+		set: (fn, ms) => { pending.set(++next, { fn, ms }); return next; },
+		clear: (handle) => { pending.delete(handle as number); },
+		fire: (ms) => {
+			const due = [...pending].filter(([, timer]) => timer.ms === ms);
+			for (const [id] of due) pending.delete(id);
+			for (const [, timer] of due) timer.fn();
+			return due.length;
+		},
+		has: (ms) => [...pending.values()].some((timer) => timer.ms === ms),
+	};
+}
+
+function setup(source: string, options: { config?: Partial<Record<string, unknown>>; args?: unknown; windowPct?: (provider: string) => number | undefined; maxConcurrent?: number; goUnits?: number } = {}) {
+	const h = teamHarness({ maxConcurrent: options.maxConcurrent ?? 4, warn: () => undefined });
+	const parsed = parseScript(source, "test-run");
+	assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
+	const dir = mkdtempSync(join(tmpdir(), "swarm-run-"));
+	const delivered: Array<{ record: AgentRecord; text: string }> = [];
+	const timers = manualTimers();
+	const config: SwarmConfig = parseSwarmConfig(options.config ?? {});
+	const run = new SwarmRun({
+		id: "swarm-test", script: parsed.script, args: options.args, config, mainModel: "anthropic/claude-opus-5-5",
+		team: () => h.team, goWindow: { units: options.goUnits ?? 12, source: "default", multiplier: 1 }, windowPct: options.windowPct ?? (() => undefined),
+		now: Date.now, timers, deliver: (report) => delivered.push(report), journalFile: join(dir, "swarm-test.json"),
+	});
+	const workers = () => h.team.list().filter((record) => record.swarm === "swarm-test");
+	const running = () => workers().filter((record) => record.state === "running");
+	const cleanup = async () => {
+		await run.stop("the test ended");
+		rmSync(dir, { recursive: true, force: true });
+	};
+	return { h, run, delivered, timers, workers, running, cleanup, dir };
+}
+
+test("a pipeline of three workers returns one report to main, and no worker mail", async () => {
+	const s = setup('phase("Audit")\nconst out = await pipeline(args.files, (f) => agent("Audit " + f, { label: f }))\nreturn out', { args: { files: ["a.ts", "b.ts", "c.ts"] } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 3, "three workers");
+		for (const record of s.running()) s.h.lastCall(record.name).finish(`clean: ${record.task}`);
+		await done;
+		assert.equal(s.delivered.length, 1);
+		assert.deepEqual(s.h.main, []);
+		const [report] = s.delivered;
+		assert.match(report?.text ?? "", /^Swarm test-run finished in/);
+		assert.match(report?.text ?? "", /Agents: 3 ran \(3 done, 0 failed\), 0 not run; cap 64\./);
+		assert.match(report?.text ?? "", /Phases: Audit 3\./);
+		assert.match(report?.text ?? "", /clean: Audit a\.ts/);
+		assert.equal(report?.record.state, "idle");
+		assert.equal(s.run.state, "done");
+		const journal = JSON.parse(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
+		assert.equal(journal.agents.length, 3);
+		assert.deepEqual(journal.agents.map((agent: { label: string }) => agent.label), ["a.ts", "b.ts", "c.ts"]);
+		assert.deepEqual(s.workers().map((record) => [record.readOnly, record.maxTurns, record.model]), Array(3).fill([true, 12, "opencode-go/deepseek-v4.1-flash"]));
+	} finally { await s.cleanup(); }
+});
+
+test("a reply that misses its schema gets one correction", async () => {
+	const s = setup('return await agent("Count", { schema: { type: "object", required: ["n"], properties: { n: { type: "integer" } } } })');
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const name = s.running()[0]?.name ?? "";
+		s.h.lastCall(name).finish("about three");
+		await until(() => (s.h.calls.get(name)?.length ?? 0) === 2, "the correction");
+		assert.match(s.h.lastCall(name).text, /Reply again with only the corrected JSON value/);
+		s.h.lastCall(name).finish('{"n": 3}');
+		await done;
+		assert.match(s.delivered[0]?.text ?? "", /"n": 3/);
+	} finally { await s.cleanup(); }
+});
+
+test("the concurrency cap holds workers back until others end", async () => {
+	const s = setup("return await pipeline([1, 2, 3, 4, 5], (n) => agent('task ' + n))", { config: { maxConcurrent: 2 }, maxConcurrent: 1 });
+	try {
+		const done = s.run.start();
+		const finished = new Set<string>();
+		let most = 0;
+		while (finished.size < 5) {
+			await until(() => s.running().some((record) => !finished.has(record.name)), "a new running worker");
+			most = Math.max(most, s.running().length);
+			for (const record of s.running()) {
+				if (finished.has(record.name)) continue;
+				finished.add(record.name);
+				s.h.lastCall(record.name).finish("ok");
+			}
+		}
+		await done;
+		assert.equal(most, 2);
+		assert.match(s.delivered[0]?.text ?? "", /5 ran \(5 done/);
+	} finally { await s.cleanup(); }
+});
+
+test("at the Go allowance cap, live workers wrap up and the rest are not run", async () => {
+	const s = setup("return await pipeline([1, 2, 3, 4], (n) => agent('task ' + n))", { config: { maxConcurrent: 2 }, goUnits: 2 });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 2, "two workers");
+		const [first, second] = s.running();
+		s.h.hooks.get(first?.name ?? "")?.update({ allowance: 0.6 });
+		s.h.hooks.get(second?.name ?? "")?.update({ allowance: 0.5 });
+		await until(() => s.run.state === "stopping", "the cap");
+		assert.match(s.h.team.get(first?.name ?? "")?.activity ?? "", /^wrapping up: its swarm run stopped starting agents: it used 1\.10 of its 1\.00 Go allowance units/);
+		for (const record of [first, second]) s.h.lastCall(record?.name ?? "").finish("partial");
+		await done;
+		const text = s.delivered[0]?.text ?? "";
+		assert.match(text, /after it stopped starting agents: it used 1\.10 of its 1\.00 Go allowance units/);
+		assert.match(text, /Agents: 2 ran \(2 done, 0 failed\), 2 not run/);
+		assert.match(text, /Go allowance: 1\.100 units of its 1\.00-unit cap \(1\.100 reported by OpenCode, 0\.000 estimated/);
+		assert.equal(s.workers().length, 2, "no third worker started");
+	} finally { await s.cleanup(); }
+});
+
+test("a stop ends the workers and the script at once", async () => {
+	const s = setup("await agent('one')\nreturn await agent('two')");
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		await s.run.stop("stopped by the user");
+		await done;
+		assert.equal(s.run.state, "stopped");
+		assert.match(s.delivered[0]?.text ?? "", /was stopped after .*: stopped by the user/);
+		assert.equal(s.workers()[0]?.state, "stopped");
+		assert.equal(s.workers().length, 1);
+	} finally { await s.cleanup(); }
+});
+
+test("a vote counts a failed voter as unverified", async () => {
+	const s = setup('return await vote(3, "Is a.ts:3 a real bug?", { label: "a.ts:3" })');
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 3, "three voters");
+		const [one, two, three] = s.running();
+		s.h.lastCall(one?.name ?? "").finish('{"verdict": true, "reason": "unchecked at a.ts:3"}');
+		s.h.lastCall(two?.name ?? "").fail(new Error("model error"));
+		s.h.lastCall(three?.name ?? "").finish('{"verdict": true, "reason": "confirmed"}');
+		await done;
+		const text = s.delivered[0]?.text ?? "";
+		assert.match(text, /"verdict": true/);
+		assert.match(text, /"unverified": 1/);
+		assert.deepEqual(s.run.agents.map((agent) => agent.label), ["a.ts:3 1/3", "a.ts:3 2/3", "a.ts:3 3/3"]);
+	} finally { await s.cleanup(); }
+});
+
+test("a model off the list fails the call with the allowed list, before any worker", async () => {
+	const s = setup('return await agent("x", { model: "gpt-6-luna" })');
+	try {
+		await s.run.start();
+		assert.equal(s.run.state, "failed");
+		assert.match(s.delivered[0]?.text ?? "", /failed after .*: Model "gpt-6-luna" is not a swarm worker model\. Allowed: flash/);
+		assert.equal(s.workers().length, 0);
+	} finally { await s.cleanup(); }
+});
+
+test("a script stuck on nothing is stopped by the idle check", async () => {
+	const s = setup("await new Promise(() => {})\nreturn 1");
+	try {
+		const done = s.run.start();
+		await until(() => s.timers.has(IDLE_MS), "the idle timer");
+		assert.equal(s.timers.fire(IDLE_MS), 1);
+		await done;
+		assert.equal(s.run.state, "stopped");
+		assert.match(s.delivered[0]?.text ?? "", /waited 15 s with no agent live or waiting/);
+	} finally { await s.cleanup(); }
+});
+
+test("a window that rose 50 points during the run stops it", async () => {
+	let pct = 10;
+	const s = setup("await agent('one', { model: 'haiku' })\nreturn await agent('two', { model: 'haiku' })", { windowPct: (provider) => (provider === "anthropic" ? pct : undefined) });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		pct = 61;
+		const name = s.running()[0]?.name ?? "";
+		s.h.lastCall(name).finish("one done");
+		await done;
+		const text = s.delivered[0]?.text ?? "";
+		assert.match(text, /the anthropic 5-hour window rose 51 points during the run/);
+		assert.match(text, /anthropic 5-hour window: 10% at the start, 61% at the end/);
+		assert.equal(s.workers().length, 1);
+	} finally { await s.cleanup(); }
+});
+
+test("a vote with a wrong option fails once, before any voter", async () => {
+	const s = setup('return await vote(3, "Is it a bug?", { model: "gpt-6-luna" })');
+	try {
+		await s.run.start();
+		assert.equal(s.run.state, "failed");
+		assert.match(s.delivered[0]?.text ?? "", /not a swarm worker model/);
+		assert.equal(s.workers().length, 0);
+		assert.equal(s.run.agents.length, 0);
+	} finally { await s.cleanup(); }
+});

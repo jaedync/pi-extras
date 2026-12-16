@@ -13,17 +13,19 @@ export type JobResult<T> =
 	| { readonly status: "failed"; readonly reason: string }
 	| { readonly status: "not-run"; readonly reason: string };
 
-export interface SchedulerHost<T> {
+export interface SchedulerHost {
 	now(): number;
-	/** Starts the agent; the job ends when this settles. A rejection is an agent that ran and failed. */
-	launch(id: number, slot: AgentSlot): Promise<T>;
 	/** The run reached a cap or was stopped: wrap up the live agents. Called once. */
 	onStop(reason: string): void;
 }
 
+/** Starts the agent; the job ends when this settles. A rejection is an agent that ran and failed. */
+export type Launch<T> = (id: number) => Promise<T>;
+
 interface Waiting<T> {
 	readonly id: number;
 	readonly slot: AgentSlot;
+	readonly launch: Launch<T>;
 	readonly resolve: (result: JobResult<T>) => void;
 	readonly reject: (error: unknown) => void;
 }
@@ -33,9 +35,9 @@ export class Scheduler<T> {
 	private nextId = 0;
 	private told = false;
 	private readonly caps: RunCaps;
-	private readonly host: SchedulerHost<T>;
+	private readonly host: SchedulerHost;
 
-	constructor(caps: RunCaps, host: SchedulerHost<T>) {
+	constructor(caps: RunCaps, host: SchedulerHost) {
 		this.caps = caps;
 		this.host = host;
 	}
@@ -45,11 +47,11 @@ export class Scheduler<T> {
 		return this.line.length;
 	}
 
-	/** Asks for one agent on `slot`. Resolves once it ran, or with why it did not; rejects only when its launch threw before it started. */
-	submit(slot: AgentSlot): Promise<JobResult<T>> {
+	/** Asks for one agent on `slot`, which `launch` starts. Resolves once it ran, or with why it did not; rejects only when `launch` threw before it started. */
+	submit(slot: AgentSlot, launch: Launch<T>): Promise<JobResult<T>> {
 		const id = ++this.nextId;
 		return new Promise<JobResult<T>>((resolve, reject) => {
-			this.line.push({ id, slot, resolve, reject });
+			this.line.push({ id, slot, launch, resolve, reject });
 			this.pump();
 		});
 	}
@@ -83,7 +85,7 @@ export class Scheduler<T> {
 	private begin(job: Waiting<T>): void {
 		this.caps.start(job.id, job.slot);
 		let launched: Promise<T>;
-		try { launched = this.host.launch(job.id, job.slot); }
+		try { launched = job.launch(job.id); }
 		catch (error) {
 			this.caps.end(job.id);
 			job.reject(error);
