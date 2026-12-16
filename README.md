@@ -3272,16 +3272,19 @@ replayed from its journal. Only plain data crosses into the script. The
 `meta` block must be a plain literal; Pi reads it as data and never runs it.
 A run stops after 10,000 `agent` and `vote` calls. Calls past the agent cap
 resolve `null` at once, and the report counts them. A prompt can have at most
-30,000 characters. Arguments, options and the result can have at most
-2,000,000 characters as JSON and 256 levels of nesting. A worker reply longer
-than 200,000 characters fails its schema check.
+30,000 characters, and one call's arguments at most 100,000 characters as
+JSON. At most 128 calls wait on Pi at once; the others wait in the worker. The
+result can have at most 2,000,000 characters as JSON, and every value at most
+256 levels of nesting. A worker reply longer than 200,000 characters fails its
+schema check.
 
 **Workers.** Each worker is a subagent of main that gets one narrow task, a
 short preamble, the `clock` tool and at most `maxTurns` replies (default 12).
 It has no `message` or `subagent` tool, and nothing but its run can message
 it. Workers are read-only by default. `shell: true` adds the read-only bash
-sandbox. A writer needs `readOnly: false` and `isolation: "worktree"`. It edits with
-the edit and write tools and has no shell, so it can't push or publish. The
+sandbox. A writer needs `readOnly: false` and `isolation: "worktree"`. It gets the
+read-only tools and the edit and write tools, and no other tool: no shell and
+no MCP or extension tool, so it can't push or publish. The
 report lists its worktree with the line that applies it. A worker never gets
 artifact, Postbox or intercom tools. Workers take no subagent slot; the run's
 own caps limit them. Their rows stay off the agents widget; the run has one
@@ -3312,7 +3315,9 @@ reply), and the rest resolve `null` as not run. The report says which cap.
 `stop all` stops runs, and `/swarm log <id>` shows a run's log lines. The tool
 takes `action: "status"` and `action: "stop"` too. Each run's journal sits beside
 the session as `<session>.swarm-<id>.json`. In this version a `/reload` or the
-end of the session stops running swarms, and each still reports to main.
+end of the session stops running swarms, and each still reports to main. A
+worker that does not end within 30 s after its run ends is marked failed, and
+the report goes without it.
 
 **Settings.** `swarm` in `pi-extras.json`: `models`, `aliases`,
 `defaultModel`, `maxAgents` (hard limit 256), `maxConcurrent` (32),

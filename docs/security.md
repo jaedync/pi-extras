@@ -786,17 +786,22 @@ modules, read files, run commands, open the network or set timers. It has no
 typed arrays, `ArrayBuffer`, `Atomics` or `Intl`: their memory is outside the
 heap limit, or they read the clock. A script that loops forever or fills its
 256 MB heap is stopped. Its log lines are cut and counted in the worker, and a
-run stops after 10,000 `agent` and `vote` calls. Data from the script is
-limited to 2,000,000 characters and 256 levels of nesting, and a worker reply
-to 200,000 characters for its schema check, so Pi's main thread does a bounded
-amount of work. Pi reads the script's `meta` block as data before the card
+run stops after 10,000 `agent` and `vote` calls. At most 128 calls wait on Pi
+at once, and the others wait in the worker's heap. One call is limited to
+100,000 characters as JSON, the result to 2,000,000, every value to 256 levels
+of nesting, and a worker reply to 200,000 characters for its schema check.
+After a run ends, Pi parses no message that is still in the queue. So Pi's
+main thread does a bounded amount of work. The bridge catches every error from
+the worker's side and gives the script a new error of its own realm, and the
+script can't set `Error.prepareStackTrace` to read stack frames. Pi reads the script's `meta` block as data before the card
 and never runs it. The card removes terminal control codes from model text.
 
 Workers are subagents with the same guards as any child, and these limits:
 
-- Read-only by default. A writer must use its own git worktree and gets no
-  shell (no `bash` or `powershell`), so it can't push or publish. The report
-  lists the worktree for one merge step.
+- Read-only by default. A writer must use its own git worktree. It gets only
+  the read-only tools and `edit` and `write`: no shell and no MCP or extension
+  tool, so it can't push or publish. The report lists the worktree for one
+  merge step.
 - No `message`, `subagent` or `stop_subagent` tool, and no artifact, Postbox or
   intercom tools, also as a writer. Only the run itself can message a worker.
 - Models only from `swarm.models`. `deepseek-v4.1-flash-fast` is always refused.
