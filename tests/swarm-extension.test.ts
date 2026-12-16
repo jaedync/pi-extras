@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -30,13 +30,15 @@ const UP = "\x1b[A", ENTER = "\r";
 function setup() {
 	const h = teamHarness({ warn: () => undefined });
 	const delivered: MainDelivery[] = [];
+	const warnings: string[] = [];
 	const host = { team: h.team, mail: { deliver: (delivery: MainDelivery) => delivered.push(delivery) } } as unknown as HostState;
+	let open = true;
 	const tools: Array<{ name: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }> }> }> = [];
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	const pi = { registerTool: (tool: never) => tools.push(tool), registerCommand: (name: string, command: never) => commands.set(name, command) };
 	const dir = mkdtempSync(join(tmpdir(), "swarm-ext-"));
 	const swarm = installSwarm(pi as never, {
-		host: () => host, agentDir: () => dir, warn: () => undefined, config: () => parseSwarmConfig({}),
+		host: () => (open ? host : null), agentDir: () => dir, warn: (message) => warnings.push(message), config: () => parseSwarmConfig({}),
 		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }), windowPct: () => undefined,
 	});
 	const widgets: unknown[] = [];
@@ -54,7 +56,7 @@ function setup() {
 	};
 	const ctx = { hasUI: true, mode: "tui", ui, sessionManager: { getSessionFile: () => join(dir, "main.jsonl") }, model: { provider: "anthropic", id: "claude-opus-5-5" } };
 	const workers = () => h.team.list().filter((record) => record.swarm !== undefined && record.state === "running");
-	return { h, swarm, tools, commands, ctx, delivered, widgets, notes, cards, workers, cleanup: () => rmSync(dir, { recursive: true, force: true }), dir };
+	return { h, swarm, tools, commands, ctx, delivered, widgets, notes, cards, workers, warnings, close: () => { open = false; }, cleanup: () => rmSync(dir, { recursive: true, force: true }), dir };
 }
 
 test("the tool is registered at load; an approved run reports once through main's mail", async () => {
@@ -120,4 +122,21 @@ test("/swarm: stop, log and unknown words", async () => {
 	assert.match(notes.at(-1) ?? "", /Unknown \/swarm command frobnicate/);
 	assert.equal(runId("audit-routes-and-more-of-the-things", "1a2b"), "audit-routes-and-more-of-1a2b");
 	assert.equal(journalPath(undefined, "/agent", "x-1"), "/agent/swarms/runs/x-1.json");
+});
+
+test("a report with no host to take it is told, and kept in the journal (review M4)", async () => {
+	const s = setup();
+	try {
+		const result = await s.tools[0]?.execute("c1", { script: 'return await agent("one")' }, undefined, undefined, s.ctx);
+		const id = /approved swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
+		await until(() => s.workers().length === 1, "the worker");
+		const worker = s.workers()[0]?.name ?? "";
+		s.close();
+		s.h.lastCall(worker).finish("late");
+		await until(() => s.warnings.some((warning) => warning.includes("report")), "the warning");
+		const journal = journalPath(join(s.dir, "main.jsonl"), s.dir, id);
+		assert.match(s.warnings.find((warning) => warning.includes("report")) ?? "", new RegExp(`swarm ${id}: the session's subagents closed before its report reached main; it is in `));
+		assert.equal(s.delivered.length, 0);
+		await until(() => existsSync(journal) && /"report": "Swarm/.test(readFileSync(journal, "utf8")), "the journal");
+	} finally { s.cleanup(); }
 });

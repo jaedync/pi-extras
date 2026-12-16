@@ -81,6 +81,9 @@ export function buildCard(input: CardInput): Card {
 	const { script, config } = input;
 	const { models, problems } = modelsOf(input);
 	const warnings = [...config.warnings.map((warning) => `pi-extras.json swarm: ${warning}`), ...problems.map((problem) => `${problem} That call fails.`)];
+	for (const provider of new Set(models.filter((model) => model.kind === "window").map((model) => model.provider))) {
+		if (input.windowPct(provider) === undefined) warnings.push(`${provider} has no 5-hour reading in this session, so only the agent, time and turn caps limit it.`);
+	}
 	if (models.some((model) => model.kind === "go") && input.goWindow.multiplier > 1) warnings.push(`OpenCode peak hours now: Go counts each token ${input.goWindow.multiplier} times.`);
 	return {
 		title: `Run swarm ${script.name}?`,

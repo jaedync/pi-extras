@@ -35,7 +35,12 @@ const REAL_TIMERS: Timers = {
 export const WALL_GRACE_MS = 5 * 60_000;
 /** A script with no agent live or waiting for this long waits on nothing: it is stuck. */
 export const IDLE_MS = 15_000;
+/** agent() and vote() calls a run takes in all; past it the run stops (review H3: a loop of calls loaded Pi's main thread). */
+export const MAX_CALLS = 10_000;
+/** The journal is written at most this often while the run works, and once at its end. */
+export const JOURNAL_MS = 2_000;
 const MAX_LOGS = 200;
+const MAX_PHASES = 50;
 const MAX_LOG_CHARS = 500;
 
 /** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
@@ -91,6 +96,10 @@ export class SwarmRun {
 	/** The script ended: the scheduler's stop only ends its line, and is no cap. */
 	private closing = false;
 	private goTotal = 0;
+	private calls = 0;
+	private extraNotRun = 0;
+	private journalTimer: unknown;
+	private report: string | undefined;
 	private finished: Promise<void> | undefined;
 
 	constructor(deps: RunDeps) {
@@ -170,10 +179,19 @@ export class SwarmRun {
 	}
 
 	private async agent(prompt: string, options: Record<string, unknown>, vote = false): Promise<unknown> {
+		if (++this.calls > MAX_CALLS) {
+			void this.stop(`its script made more than ${MAX_CALLS} agent and vote calls`);
+			return null;
+		}
 		const planned = planAgent(prompt, options, this.deps.config, this.deps.mainModel);
 		if (!planned.ok) {
 			this.log(`agent() refused: ${planned.error}`);
 			throw new Error(planned.error);
+		}
+		// Past the one that meets the cap, a call can never start: it is counted, with no entry or journal write.
+		if (this.agents.length > this.caps.limits.maxAgents) {
+			this.extraNotRun++;
+			return null;
 		}
 		const { plan } = planned;
 		const entry = this.entry(plan, vote);
@@ -312,8 +330,10 @@ export class SwarmRun {
 	}
 
 	private enterPhase(title: string): void {
-		this.phase = title.slice(0, 80);
-		if (!this.phases.includes(this.phase)) this.phases.push(this.phase);
+		const phase = title.slice(0, 80);
+		if (!this.phases.includes(phase) && this.phases.length >= MAX_PHASES) return;
+		this.phase = phase;
+		if (!this.phases.includes(phase)) this.phases.push(phase);
 		this.changed();
 	}
 
@@ -341,18 +361,22 @@ export class SwarmRun {
 	/** The script ended: workers it never awaited stop, the others end, and the report goes to main. */
 	private async end(outcome: ScriptOutcome): Promise<void> {
 		if (outcome.ok) this.result = outcome.value;
-		else this.error = outcome.error;
+		// A stop ends the script with the stop's own words, which the report already leads with.
+		else if (!this.halting) this.error = outcome.error;
 		this.closing = true;
 		for (const entry of this.agents) if (entry.state === "live" && entry.name) void this.deps.team().stop(entry.name, { by: MAIN, reason: "its swarm script ended without waiting for it" });
 		this.scheduler.stop(this.stopReason ?? "the script ended before it was asked for");
 		while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]);
 		this.endedAt = this.deps.now();
 		this.state = this.halting ? "stopped" : outcome.ok ? "done" : "failed";
-		for (const handle of [...this.handles, this.idleTimer]) if (handle !== undefined) this.timers.clear(handle);
+		for (const handle of [...this.handles, this.idleTimer, this.journalTimer]) if (handle !== undefined) this.timers.clear(handle);
+		this.journalTimer = undefined;
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		const summary = this.summary();
 		const text = reportText(summary);
-		this.saveJournal();
+		this.report = text;
+		// Written before the delivery, so a report that finds no host to take it is still on disk.
+		this.writeJournal();
 		this.deps.deliver({ record: reportRecord(summary, text), text });
 		this.changed();
 	}
@@ -365,14 +389,23 @@ export class SwarmRun {
 			...(this.stopReason ? { stopReason: this.stopReason } : {}),
 			...(this.error ? { error: this.error } : {}), ...(this.result !== undefined ? { result: this.result } : {}),
 			agents: this.agents, phases: this.phases, maxAgents: config.maxAgents, ...(this.caps.limits.goUnits !== undefined ? { goCap: this.caps.limits.goUnits } : {}),
-			windows, ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}),
+			windows, ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}), ...(this.extraNotRun > 0 ? { extraNotRun: this.extraNotRun } : {}),
 		};
 	}
 
+	/** Writes the journal once the interval passes; the end writes it at once. */
 	private saveJournal(): void {
+		if (!this.deps.journalFile || this.journalTimer !== undefined || this.endedAt !== undefined) return;
+		this.journalTimer = this.timers.set(() => {
+			this.journalTimer = undefined;
+			this.writeJournal();
+		}, JOURNAL_MS);
+	}
+
+	private writeJournal(): void {
 		const file = this.deps.journalFile;
 		if (!file) return;
-		const journal = { version: 1, ...this.summary(), script: this.deps.script.source, args: this.deps.args, logs: this.logs };
+		const journal = { version: 1, ...this.summary(), script: this.deps.script.source, args: this.deps.args, logs: this.logs, ...(this.report ? { report: this.report } : {}) };
 		saveJournal(file, journal, this.deps.warn ?? (() => undefined));
 	}
 

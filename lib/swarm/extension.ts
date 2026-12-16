@@ -53,11 +53,17 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	};
 	const launch = (input: Launch): string => {
 		const id = runId(input.script.name);
+		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow,
 			windowPct: readPct, now: Date.now, expected: input.expected, warn,
-			deliver: ({ record, text }) => access.host()?.mail.deliver({ kind: "swarm", record, text }),
-			changed: () => band.update(), journalFile: journalPath(input.sessionFile, access.agentDir(), id),
+			deliver: ({ record, text }) => {
+				const host = access.host();
+				// The run wrote its journal, report included, before this (review M4).
+				if (host) host.mail.deliver({ kind: "swarm", record, text });
+				else warn(`swarm ${id}: the session's subagents closed before its report reached main; it is in ${journalFile}.`);
+			},
+			changed: () => band.update(), journalFile,
 		}));
 		return id;
 	};

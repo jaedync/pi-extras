@@ -8,7 +8,7 @@
  * allowance units, the local model is free but runs only in its hours and
  * two at a time, and every other provider has a usage window.
  */
-import type { LocalHours, SwarmConfig } from "./config.ts";
+import { type LocalHours, REFUSED_MODELS, type SwarmConfig } from "./config.ts";
 
 export type ProviderKind = "go" | "local" | "window";
 
@@ -61,7 +61,10 @@ function allowedRef(query: string, config: SwarmConfig): string | undefined {
 export function resolveWorkerModel(query: string | undefined, config: SwarmConfig, mainModel: string | undefined): ModelResult {
 	const wanted = (query ?? config.defaultModel).trim();
 	if (wanted === SYNTH) {
-		return mainModel ? { ok: true, model: workerModel(mainModel, SYNTH) } : { ok: false, error: "synth is the main session's model, and there is none now. Choose a worker model." };
+		if (!mainModel) return { ok: false, error: "synth is the main session's model, and there is none now. Choose a worker model." };
+		// The refusal holds for main's model too (review M2).
+		if (REFUSED_MODELS.has(mainModel)) return { ok: false, error: `synth is the main session's model, ${mainModel}, which is never a swarm model: it costs ten times the Go allowance per token. Choose a worker model, or switch main's model.` };
+		return { ok: true, model: workerModel(mainModel, SYNTH) };
 	}
 	const ref = allowedRef(wanted, config);
 	if (ref) return { ok: true, model: workerModel(ref, labelFor(ref, config)) };

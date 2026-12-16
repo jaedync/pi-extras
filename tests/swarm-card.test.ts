@@ -39,6 +39,9 @@ test("the card warns about peak hours, a closed local window and models off the 
 	assert.match(text, /Warning: OpenCode peak hours now: Go counts each token 2 times\./);
 	const dropped = cardText(buildCard(input({ config: parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash-fast", "opencode-go/deepseek-v4.1-flash"] }) })));
 	assert.match(dropped, /Warning: pi-extras\.json swarm: swarm\.models: opencode-go\/deepseek-v4\.1-flash-fast is never a worker model/);
+	const haiku = parseScript('return agent("a", { model: "haiku" })');
+	assert.ok(haiku.ok);
+	assert.match(cardText(buildCard(input({ script: haiku.script, windowPct: () => undefined }))), /Warning: anthropic has no 5-hour reading in this session, so only the agent, time and turn caps limit it\./, "review L1");
 	assert.equal(expectedAgents({ script: parsed.script, config: parseSwarmConfig({ maxAgents: 10 }), expected: 500 }), 10);
 });
 

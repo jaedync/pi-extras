@@ -59,3 +59,9 @@ test("the model list names each alias and synth", () => {
 	assert.equal(modelList(config, MAIN), "flash (opencode-go/deepseek-v4.1-flash), local (fw01/qwen3.8-flash-next), haiku (anthropic/claude-haiku-5-5), synth (main's model, anthropic/claude-opus-5-5)");
 	assert.match(modelList(config, undefined), /synth \(main's model, unknown now\)/);
 });
+
+test("synth on a refused model is refused too (review M2)", () => {
+	const synth = resolveWorkerModel("synth", parseSwarmConfig({}), "opencode-go/deepseek-v4.1-flash-fast");
+	assert.equal(synth.ok, false);
+	assert.match(synth.ok ? "" : synth.error, /deepseek-v4\.1-flash-fast/);
+});
