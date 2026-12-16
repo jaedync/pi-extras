@@ -9,6 +9,7 @@
  * `export const meta = { name, description, phases }` may come first.
  */
 import vm from "node:vm";
+import { parseLiteral } from "./literal.ts";
 
 export interface ParsedScript {
 	readonly name: string;
@@ -71,7 +72,7 @@ function closeOf(stripped: string, open: number): number {
 interface Meta { name?: string; description?: string; phases?: string[] }
 type MetaResult = { ok: true; meta: Meta; body: string } | { ok: false; error: string };
 
-/** The meta block, evaluated as a plain literal in an empty context, and the script without it. */
+/** The meta block, read as a plain literal, and the script without it. */
 function readMeta(source: string, stripped: string): MetaResult {
 	const lead = stripped.length - stripped.trimStart().length;
 	const match = META.exec(stripped.slice(lead));
@@ -79,17 +80,12 @@ function readMeta(source: string, stripped: string): MetaResult {
 	const open = lead + match[0].length;
 	const close = stripped[open] === "{" ? closeOf(stripped, open) : -1;
 	if (close < 0) return { ok: false, error: "meta must be a plain object literal: export const meta = { name, description, phases }." };
-	const literal = source.slice(open, close);
-	if (/[()]|\.\.\.|=>/.test(stripCode(literal))) return { ok: false, error: "meta must be a plain object literal with literal values: no calls, spreads or functions." };
 	const end = stripped[close] === ";" ? close + 1 : close;
 	const body = source.slice(0, lead) + blank(source.slice(lead, end)) + source.slice(end);
-	let value: unknown;
-	try {
-		value = JSON.parse(JSON.stringify(vm.runInNewContext(`(${literal})`, Object.create(null), { timeout: 1_000 })));
-	} catch (error) {
-		return { ok: false, error: `meta must be a plain object literal with literal values: ${error instanceof Error ? error.message : String(error)}` };
-	}
-	return checkMeta(value, body);
+	// Read as data, never run: this is model text, read on Pi's main thread before the card.
+	const literal = parseLiteral(source.slice(open, close));
+	if (!literal.ok) return { ok: false, error: `meta must be a plain object literal with literal values (strings, numbers, true, false, null, lists, objects): ${literal.error}.` };
+	return checkMeta(literal.value, body);
 }
 
 function checkMeta(value: unknown, body: string): MetaResult {

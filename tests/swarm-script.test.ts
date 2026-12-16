@@ -76,3 +76,31 @@ test("a name must be short and plain", () => {
 	assert.ok(parsed.ok);
 	assert.equal(parsed.script.name, "audit-all-the-things");
 });
+
+test("the meta block is read as data: code in it is refused and never runs (review H1)", () => {
+	for (const meta of [
+		'export const meta = { name: "x", k: Function`return 1``` }',
+		'export const meta = { name: "x", toJSON: Function`return 1` }',
+		'export const meta = { name: `x${1}` }',
+		'export const meta = { name: "x", n: 1 + 2 }',
+		'export const meta = { name: "x", g: globalThis }',
+		'export const meta = { ["name"]: "x" }',
+		'export const meta = { name: "x" "y" }',
+		'export const meta = { name: "x", phases: ["a" "b"] }',
+		'export const meta = { name: "x\ny" }',
+	]) {
+		const parsed = parseScript(`${meta}\nreturn 1`);
+		assert.ok(!parsed.ok, meta);
+		assert.match(parsed.error, /^meta must be a plain object literal/, meta);
+	}
+	const ok = parseScript(`export const meta = {
+	// a comment
+	name: 'audit', "description": "say \\"hi\\" \\u00e9", phases: ["A", 'B',], n: -1.5e2, t: true, f: false, z: null, nested: { a: [1, { b: 2 }] }, __proto__: "own",
+};
+return 1`);
+	assert.ok(ok.ok, ok.ok ? "" : ok.error);
+	assert.equal(ok.script.name, "audit");
+	assert.equal(ok.script.description, 'say "hi" é');
+	assert.deepEqual(ok.script.phases, ["A", "B"]);
+	assert.equal(({} as Record<string, unknown>).own, undefined);
+});
