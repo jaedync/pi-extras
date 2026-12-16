@@ -1,0 +1,111 @@
+/**
+ * The code of the swarm script's worker thread, as text for `new Worker(code,
+ * { eval: true })`: the package is TypeScript that Pi loads, and a worker
+ * file would need the same loader.
+ *
+ * The script runs in a vm context of its own with only the swarm API as
+ * globals. Nothing of the worker's realm reaches it: the prelude keeps the
+ * one host function (`send`) in a closure and passes only strings and
+ * numbers across, and the context compiles no code from strings. Date.now(),
+ * Math.random() and a Date of now throw, so a relaunched run (M3) repeats
+ * the same agent() calls.
+ */
+
+/** Runs inside the script's context, before the script. Returns the control function the worker calls with primitives only. */
+const PRELUDE = String.raw`"use strict";
+(function (send, argsJson) {
+	const stringify = JSON.stringify, parse = JSON.parse, then = Promise.prototype.then;
+	const PromiseCtor = Promise, isArray = Array.isArray, RealDate = Date, mapCtor = Map;
+	const pending = new mapCtor();
+	const mapGet = mapCtor.prototype.get, mapSet = mapCtor.prototype.set, mapDelete = mapCtor.prototype.delete;
+	let seq = 0;
+	const text = (value) => (typeof value === "string" ? value : stringify(value) ?? String(value));
+	const call = (kind, payload) => new PromiseCtor((resolve, reject) => {
+		const id = ++seq;
+		let json;
+		try { json = stringify(payload); } catch (error) { reject(new TypeError(kind + "(): its arguments must be plain JSON data: " + (error && error.message))); return; }
+		mapSet.call(pending, id, { resolve, reject });
+		send(kind, id, json);
+	});
+	const orNull = (value) => then.call(PromiseCtor.resolve(value), (result) => result, (error) => { send("log", 0, stringify("an agent task failed, so its result is null: " + text(error && error.message || error))); return null; });
+	const attempt = (fn, ...items) => { try { return orNull(fn(...items)); } catch (error) { return orNull(PromiseCtor.reject(error)); } };
+	const blocked = (what) => function () { throw new Error(what + " is not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp or seed in args."); };
+	const MAX_ITEMS = 4096;
+	const list = (name, items) => {
+		if (!isArray(items)) throw new TypeError(name + "() takes a list.");
+		if (items.length > MAX_ITEMS) throw new RangeError(name + "() takes at most " + MAX_ITEMS + " items; this list has " + items.length + ".");
+	};
+	const api = {
+		agent: (prompt, options) => {
+			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("agent(prompt, options): prompt must be a non-empty string."));
+			return call("agent", { prompt, options: options === undefined ? {} : options });
+		},
+		vote: (n, prompt, options) => {
+			if (typeof n !== "number" || !(n >= 1 && n <= 9) || n !== Math.floor(n)) return PromiseCtor.reject(new TypeError("vote(n, prompt, options): n must be a whole number from 1 to 9."));
+			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("vote(n, prompt, options): prompt must be a non-empty string."));
+			return call("vote", { n, prompt, options: options === undefined ? {} : options });
+		},
+		parallel: (tasks) => { list("parallel", tasks); return PromiseCtor.all(tasks.map((task) => (typeof task === "function" ? attempt(task) : orNull(task)))); },
+		pipeline: (items, fn) => {
+			list("pipeline", items);
+			if (typeof fn !== "function") throw new TypeError("pipeline(items, fn): fn must be a function.");
+			return PromiseCtor.all(items.map((item, index) => attempt(fn, item, index)));
+		},
+		phase: (title) => { send("phase", 0, stringify(text(title))); },
+		log: (...parts) => { send("log", 0, stringify(parts.map(text).join(" "))); },
+	};
+	function SwarmDate(...values) {
+		if (!new.target || values.length === 0) throw new Error("Date() and new Date() with no argument are not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp in args.");
+		return new RealDate(...values);
+	}
+	SwarmDate.prototype = RealDate.prototype;
+	SwarmDate.UTC = RealDate.UTC;
+	SwarmDate.parse = RealDate.parse;
+	SwarmDate.now = blocked("Date.now()");
+	Object.defineProperty(RealDate.prototype, "constructor", { value: SwarmDate });
+	Math.random = blocked("Math.random()");
+	const g = globalThis;
+	if (g.Temporal) Reflect.deleteProperty(g.Temporal, "Now");
+	g.Date = SwarmDate;
+	for (const name of Object.keys(api)) g[name] = api[name];
+	g.console = { log: api.log, info: api.log, warn: api.log, error: api.log };
+	g.args = argsJson === undefined ? undefined : parse(argsJson);
+	return function control(kind, id, ok, json) {
+		if (kind === "settle") {
+			const entry = mapGet.call(pending, id);
+			mapDelete.call(pending, id);
+			if (!entry) return;
+			if (ok) entry.resolve(json === undefined ? undefined : parse(json));
+			else entry.reject(new Error(json));
+			return;
+		}
+		if (kind === "start") {
+			const run = id;
+			let promise;
+			if (typeof run !== "function") return;
+			try { promise = run(); } catch (error) { send("error", 0, stringify(text(error && error.message || error))); return; }
+			then.call(promise, (value) => {
+				let json;
+				try { json = value === undefined ? undefined : stringify(value); } catch (error) { send("error", 0, stringify("The script's result is not plain JSON data: " + text(error && error.message))); return; }
+				send("done", 0, json);
+			}, (error) => { send("error", 0, stringify(text(error && error.message || error))); });
+		}
+	};
+})`;
+
+/** The worker's own code: it builds the context, runs the prelude and the script, and relays strings both ways. */
+export const WORKER_SOURCE = `"use strict";
+const { parentPort, workerData } = require("node:worker_threads");
+const vm = require("node:vm");
+const context = vm.createContext(Object.create(null), { name: "swarm script", codeGeneration: { strings: false, wasm: false } });
+const send = (kind, id, json) => { parentPort.postMessage({ kind: String(kind), id: Number(id), json: typeof json === "string" ? json : undefined }); };
+let control;
+try {
+	control = vm.runInContext(${JSON.stringify(PRELUDE)}, context, { filename: "swarm-prelude.js" })(send, workerData.args);
+	const run = vm.runInContext("(async () => {\\n" + workerData.body + "\\n})", context, { filename: "swarm-script.js", lineOffset: -1 });
+	parentPort.on("message", (message) => control("settle", Number(message.id), message.ok === true, typeof message.json === "string" ? message.json : undefined));
+	control("start", run);
+} catch (error) {
+	send("error", 0, JSON.stringify(String(error && error.message || error)));
+}
+`;

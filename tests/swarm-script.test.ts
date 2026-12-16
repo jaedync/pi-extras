@@ -1,0 +1,78 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseScript } from "../lib/swarm/script.ts";
+
+const AUDIT = `export const meta = {
+  name: 'audit-routes',
+  description: "Find missing auth checks",
+  phases: ["Scout", "Audit", "Verify"],
+}
+
+phase("Scout")
+const { files } = await agent("List every route file.", { schema: FILES, model: "flash" })
+phase('Audit')
+const found = await pipeline(files, (f) => agent("Audit " + f, { model: 'haiku', label: f }))
+phase("Verify")
+const checked = await vote(3, "Is this real?", { model: "flash" })
+phase("Report")
+return await agent("Write one report", { model: "synth" })
+`;
+
+test("meta, phases, models and the agent estimate come from the script", () => {
+	const parsed = parseScript(AUDIT);
+	assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
+	const { script } = parsed;
+	assert.equal(script.name, "audit-routes");
+	assert.equal(script.description, "Find missing auth checks");
+	assert.deepEqual(script.phases, ["Scout", "Audit", "Verify", "Report"]);
+	assert.deepEqual(script.models, ["flash", "haiku", "synth"]);
+	assert.deepEqual(script.estimate, { agents: 6, open: true });
+	assert.ok(!script.body.includes("export const meta"));
+	assert.ok(script.body.includes('phase("Scout")'));
+});
+
+test("a script without meta takes the name it is given", () => {
+	const parsed = parseScript('return await agent("hi")', "quick-look");
+	assert.ok(parsed.ok);
+	assert.equal(parsed.script.name, "quick-look");
+	assert.deepEqual(parsed.script.estimate, { agents: 1, open: false });
+	assert.deepEqual(parsed.script.phases, []);
+});
+
+test("a loop makes the estimate open", () => {
+	const parsed = parseScript("for (const x of args.files) await agent(x)");
+	assert.ok(parsed.ok && parsed.script.estimate.open);
+});
+
+test("imports, require and syntax errors are refused before the run starts", () => {
+	for (const [source, why] of [
+		["import fs from 'node:fs'\nreturn 1", /import/],
+		["const m = await import('node:fs')", /import/],
+		["const fs = require('fs')", /require/],
+		["return await agent(", /Syntax error/],
+		["export const meta = { name: 'x', run: go() }\nreturn 1", /plain object literal/],
+		["export const meta = { name: 5 }\nreturn 1", /meta.name/],
+		["", /empty/],
+	] as const) {
+		const parsed = parseScript(source);
+		assert.ok(!parsed.ok, source);
+		assert.match(parsed.error, why);
+	}
+});
+
+test("words inside strings and comments are not code", () => {
+	const parsed = parseScript('// we never require("x")\nreturn await agent("explain import(\\"x\\") and require(y)")');
+	assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
+});
+
+test("a syntax error names its line in the script as written", () => {
+	const parsed = parseScript("export const meta = { name: 'x' }\nconst a = 1\nconst = 2");
+	assert.ok(!parsed.ok);
+	assert.match(parsed.error, /line 3/);
+});
+
+test("a name must be short and plain", () => {
+	const parsed = parseScript("export const meta = { name: 'Audit All The Things!!' }\nreturn 1");
+	assert.ok(parsed.ok);
+	assert.equal(parsed.script.name, "audit-all-the-things");
+});
