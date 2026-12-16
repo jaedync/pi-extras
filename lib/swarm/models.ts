@@ -1,0 +1,88 @@
+/**
+ * Which model a swarm agent runs on: an alias, a reference or a bare id from
+ * `swarm.models`, or `synth`, which is main's model at the call (the owner
+ * chose main's model as the synthesizer). Every other model is refused, with
+ * the allowed list in the error.
+ *
+ * A model's provider decides which cap watches it (caps.ts): Go counts
+ * allowance units, the local model is free but runs only in its hours and
+ * two at a time, and every other provider has a usage window.
+ */
+import type { LocalHours, SwarmConfig } from "./config.ts";
+
+export type ProviderKind = "go" | "local" | "window";
+
+export interface WorkerModel {
+	readonly ref: string;
+	readonly provider: string;
+	readonly kind: ProviderKind;
+	/** The short name the card shows: the alias, `synth`, or the reference. */
+	readonly label: string;
+}
+
+export type ModelResult = { ok: true; model: WorkerModel } | { ok: false; error: string };
+
+export const SYNTH = "synth";
+const GO_PROVIDER = "opencode-go";
+const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["fw01"]);
+
+const providerOf = (ref: string): string => ref.slice(0, Math.max(0, ref.indexOf("/")));
+
+export function providerKind(ref: string): ProviderKind {
+	const provider = providerOf(ref);
+	if (provider === GO_PROVIDER) return "go";
+	return LOCAL_PROVIDERS.has(provider) ? "local" : "window";
+}
+
+function labelFor(ref: string, config: SwarmConfig): string {
+	return Object.entries(config.aliases).find(([, target]) => target === ref)?.[0] ?? ref;
+}
+
+const workerModel = (ref: string, label: string): WorkerModel => ({ ref, provider: providerOf(ref), kind: providerKind(ref), label });
+
+/** The allowed models, each by its alias, then synth. */
+export function modelList(config: SwarmConfig, mainModel: string | undefined): string {
+	const listed = config.models.map((ref) => {
+		const label = labelFor(ref, config);
+		return label === ref ? ref : `${label} (${ref})`;
+	});
+	return [...listed, `${SYNTH} (main's model, ${mainModel ?? "unknown now"})`].join(", ");
+}
+
+/** The reference `query` names among the allowed models, or undefined. */
+function allowedRef(query: string, config: SwarmConfig): string | undefined {
+	const alias = config.aliases[query];
+	if (alias) return alias;
+	if (config.models.includes(query)) return query;
+	const byId = config.models.filter((ref) => ref.slice(ref.indexOf("/") + 1) === query);
+	return byId.length === 1 ? byId[0] : undefined;
+}
+
+export function resolveWorkerModel(query: string | undefined, config: SwarmConfig, mainModel: string | undefined): ModelResult {
+	const wanted = (query ?? config.defaultModel).trim();
+	if (wanted === SYNTH) {
+		return mainModel ? { ok: true, model: workerModel(mainModel, SYNTH) } : { ok: false, error: "synth is the main session's model, and there is none now. Choose a worker model." };
+	}
+	const ref = allowedRef(wanted, config);
+	if (ref) return { ok: true, model: workerModel(ref, labelFor(ref, config)) };
+	return { ok: false, error: `Model "${wanted}" is not a swarm worker model. Allowed: ${modelList(config, mainModel)}. Set swarm.models in pi-extras.json to change the list.` };
+}
+
+/** The hour and minute at `now` in `timeZone`, as minutes after midnight. */
+function minutesIn(now: number, timeZone: string): number {
+	const parts = new Intl.DateTimeFormat("en-US", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(now));
+	const value = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0);
+	return value("hour") * 60 + value("minute");
+}
+
+/** Whether the local model runs at `now`. */
+export function localOpen(now: number, hours: LocalHours): boolean {
+	const minutes = minutesIn(now, hours.timeZone);
+	return minutes >= hours.startHour * 60 && minutes < hours.endHour * 60;
+}
+
+const twoDigits = (value: number): string => String(value).padStart(2, "0");
+
+export function localHoursText(hours: LocalHours): string {
+	return `${twoDigits(hours.startHour)}:00 to ${twoDigits(hours.endHour)}:00 ${hours.timeZone}`;
+}
