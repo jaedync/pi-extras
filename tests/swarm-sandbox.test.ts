@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
-import { MAX_CALLS, MAX_IN_FLIGHT, runScript, SCRIPT_PROCESS_OPTIONS, type ScriptHost, scriptIsolation, scriptProcessCommand } from "../lib/swarm/sandbox.ts";
+import { cgroupMemoryMb, exitError, MAX_CALLS, MAX_IN_FLIGHT, runScript, SCRIPT_PROCESS_OPTIONS, SCRIPT_TASKS_MAX, type ScriptHost, scriptIsolation, scriptProcessCommand } from "../lib/swarm/sandbox.ts";
 
 function host(answer: (prompt: string, options: Record<string, unknown>) => Promise<unknown> = async (prompt) => `did: ${prompt}`) {
 	const events: string[] = [];
@@ -276,24 +276,51 @@ test("the script's process may not read or write files, start processes or worke
 		"out.net = process.permission ? process.permission.has('net') : 'no permission model';",
 		"process.stdout.write(JSON.stringify(out));",
 	].join("\n");
-	const { command, args } = scriptProcessCommand(64, probe);
-	const result = spawnSync(command, args, { ...SCRIPT_PROCESS_OPTIONS, encoding: "utf8", timeout: 20_000 });
+	const { command, args, env } = scriptProcessCommand(64, probe);
+	const result = spawnSync(command, args, { ...SCRIPT_PROCESS_OPTIONS, env, encoding: "utf8", timeout: 20_000 });
 	assert.equal(result.status, 0, result.stderr);
-	assert.deepEqual(JSON.parse(result.stdout), { read: "ERR_ACCESS_DENIED", write: "ERR_ACCESS_DENIED", spawn: "ERR_ACCESS_DENIED", worker: "ERR_ACCESS_DENIED", eval: "refused", binding: "ERR_ACCESS_DENIED", env: process.platform === "win32" ? [process.cwd()] : ["PWD", "/"], net: false });
+	assert.deepEqual(JSON.parse(result.stdout), { read: "ERR_ACCESS_DENIED", write: "ERR_ACCESS_DENIED", spawn: "ERR_ACCESS_DENIED", worker: "ERR_ACCESS_DENIED", eval: "refused", binding: "ERR_ACCESS_DENIED", env: process.platform === "win32" ? [process.cwd()] : ["/"], net: false });
 });
 
-test("the script's process is wrapped to die with Pi on Linux and to write no core file", () => {
-	const linux = scriptProcessCommand(64, "1", "linux", { setpriv: "/usr/bin/setpriv", sh: "/bin/sh", unshare: "/usr/bin/unshare" });
+test("the script's process is wrapped to die with Pi on Linux, to get no environment and to write no core file", () => {
+	const linux = scriptProcessCommand(64, "1", "linux", { setpriv: "/usr/bin/setpriv", sh: "/bin/sh", env: "/usr/bin/env", unshare: "/usr/bin/unshare" });
 	assert.equal(linux.command, "/bin/sh");
 	assert.deepEqual(linux.args.slice(0, 7), ["-c", 'ulimit -c 0 && exec "$@"', "swarm-script", "/usr/bin/setpriv", "--pdeathsig", "SIGKILL", "--"]);
-	assert.deepEqual(linux.args.slice(7, 14), ["/usr/bin/unshare", "--user", "--net", "--pid", "--fork", "--kill-child", "--"]);
-	assert.deepEqual(linux.args.slice(14), [process.execPath, "--permission", "--disallow-code-generation-from-strings", "--max-old-space-size=64", "-e", "1"]);
+	assert.deepEqual(linux.args.slice(7, 9), ["/usr/bin/env", "-i"]);
+	assert.deepEqual(linux.args.slice(9, 16), ["/usr/bin/unshare", "--user", "--net", "--pid", "--fork", "--kill-child", "--"]);
+	assert.deepEqual(linux.args.slice(16), [process.execPath, "--permission", "--disallow-code-generation-from-strings", "--max-old-space-size=64", "-e", "1"]);
+	assert.deepEqual(linux.env, {});
 	const noNamespaces = scriptProcessCommand(64, "1", "linux", { setpriv: "/usr/bin/setpriv", sh: "/bin/sh" });
 	assert.equal(noNamespaces.args[7], process.execPath);
-	const mac = scriptProcessCommand(64, "1", "darwin", { setpriv: "/usr/bin/setpriv", sh: "/bin/sh" });
-	assert.deepEqual(mac.args.slice(0, 4), ["-c", 'ulimit -c 0 && exec "$@"', "swarm-script", process.execPath]);
+	const mac = scriptProcessCommand(64, "1", "darwin", { setpriv: "/usr/bin/setpriv", sh: "/bin/sh", env: "/usr/bin/env", systemdRun: "/usr/bin/systemd-run", runtimeDir: "/run/user/1" });
+	assert.deepEqual(mac.args.slice(0, 6), ["-c", 'ulimit -c 0 && exec "$@"', "swarm-script", "/usr/bin/env", "-i", process.execPath]);
+	assert.deepEqual(mac.env, {}, "no cgroup off Linux");
 	const windows = scriptProcessCommand(64, "1", "win32", {});
 	assert.equal(windows.command, process.execPath);
+});
+
+test("with a user systemd, the script's process runs in a cgroup scope with memory and task limits (M2)", () => {
+	const programs = { setpriv: "/usr/bin/setpriv", sh: "/bin/sh", env: "/usr/bin/env", unshare: "/usr/bin/unshare", systemdRun: "/usr/bin/systemd-run", runtimeDir: "/run/user/1000" };
+	const scoped = scriptProcessCommand(256, "1", "linux", programs);
+	assert.deepEqual(scoped.args.slice(3, 7), ["/usr/bin/setpriv", "--pdeathsig", "SIGKILL", "--"], "pdeathsig first, so the scope's process dies with Pi");
+	assert.deepEqual(scoped.args.slice(7, 19), ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=512M", "-p", "MemorySwapMax=0", "-p", `TasksMax=${SCRIPT_TASKS_MAX}`, "--"]);
+	assert.deepEqual(scoped.args.slice(19, 21), ["/usr/bin/env", "-i"], "env -i clears the bus folder before the script's process");
+	assert.equal(scoped.args[21], "/usr/bin/unshare");
+	assert.deepEqual(scoped.env, { XDG_RUNTIME_DIR: "/run/user/1000" });
+	assert.equal(cgroupMemoryMb(256), 512);
+});
+
+test("a SIGKILL that Pi did not send, under a cgroup, says it was most likely the memory limit (M2)", () => {
+	assert.match(exitError(null, "SIGKILL", "", 512), /killed, most likely at its cgroup's memory limit of 512 MB/);
+	assert.match(exitError(null, "SIGKILL", ""), /ended \(signal SIGKILL\)/);
+	assert.equal(exitError(null, "SIGABRT", "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory", 512), "The script ran out of memory.");
+});
+
+test("on a host with a user systemd, memory outside the heap meets the cgroup's limit (M2, M1 Found 2)", { skip: !scriptIsolation().systemdRun }, async () => {
+	// Escaped code reaches the process's realm, where Buffer allocates outside the heap.
+	const source = "const kept = []; for (;;) kept.push(Buffer.alloc(32 * 1024 * 1024, 1));";
+	const outcome = await runScript("", undefined, host(async () => null).value, { memoryMb: 64, source }).done;
+	assert.deepEqual(outcome, { ok: false, error: "The script's process was killed, most likely at its cgroup's memory limit of 128 MB." });
 });
 
 test("on Linux the script's process dies with Pi, even when Pi is killed and the script loops", { skip: process.platform !== "linux" }, async () => {

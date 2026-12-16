@@ -9,6 +9,7 @@
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_LOGS, MAX_PHASES, MAX_RESULT_JSON, SCRIPT_PROCESS_SOURCE } from "./worker-source.ts";
 
 export { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_RESULT_JSON };
@@ -39,42 +40,96 @@ export interface ScriptOptions {
 	readonly source?: string;
 }
 
-const DEFAULT_MEMORY_MB = 256;
+export const DEFAULT_MEMORY_MB = 256;
 /** The longest line Pi reads from the script's process before it stops it. */
 const MAX_LINE = MAX_RESULT_JSON + 64;
-/** Programs that wrap the script's process, where the host has them; `unshare` only where it can make namespaces. */
-export interface HostPrograms { readonly setpriv?: string; readonly sh?: string; readonly unshare?: string }
+/** Tasks (processes and threads) in the script's cgroup: Node runs about a dozen threads, and escaped code can start no process. */
+export const SCRIPT_TASKS_MAX = 64;
+/** The cgroup's memory limit: twice the heap, so V8's own out-of-memory error comes first, and memory outside the heap (buffers that escaped code makes) meets this one. */
+export const cgroupMemoryMb = (memoryMb: number): number => memoryMb * 2;
+
+/**
+ * Programs that wrap the script's process, where the host has them: `unshare`
+ * only where it can make namespaces, `systemdRun` only where the user's
+ * systemd puts a process in a cgroup scope with a memory limit it enforces.
+ */
+export interface HostPrograms {
+	readonly setpriv?: string;
+	readonly sh?: string;
+	readonly env?: string;
+	readonly unshare?: string;
+	readonly systemdRun?: string;
+	/** The folder of the user's bus, the one setting systemd-run needs; `env -i` clears it before the script's process starts. */
+	readonly runtimeDir?: string;
+}
 const found = (paths: readonly string[]): string | undefined => paths.find((path) => existsSync(path));
 const NAMESPACES = ["--user", "--net", "--pid", "--fork", "--kill-child"];
 let hostPrograms: HostPrograms | undefined;
 
-/** The wrappers this host has, checked once: unprivileged user namespaces can be off (for example by an AppArmor rule). */
+/** The systemd-run arguments that put the command after them in a new cgroup scope of the user's systemd, with limits. */
+export function scopeArgs(memoryMb: number, tasks = SCRIPT_TASKS_MAX): string[] {
+	return ["--user", "--scope", "--quiet", "--collect", "-p", `MemoryMax=${memoryMb}M`, "-p", "MemorySwapMax=0", "-p", `TasksMax=${tasks}`, "--"];
+}
+
+/** The user's bus folder: `XDG_RUNTIME_DIR`, else `/run/user/<uid>` when it holds the bus. */
+function runtimeDir(): string | undefined {
+	const named = process.env.XDG_RUNTIME_DIR;
+	if (named && existsSync(join(named, "bus"))) return named;
+	const uid = process.getuid?.();
+	const guess = uid === undefined ? undefined : `/run/user/${uid}`;
+	return guess && existsSync(join(guess, "bus")) ? guess : undefined;
+}
+
+/** Whether systemd-run makes a scope here whose memory limit the kernel enforces: the memory controller must be delegated to the user. */
+function cgroupWorks(systemdRun: string, sh: string, dir: string): boolean {
+	const probe = 'test "$(cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max")" = 67108864';
+	return spawnSync(systemdRun, [...scopeArgs(64, 16), sh, "-c", probe], { env: { XDG_RUNTIME_DIR: dir }, stdio: "ignore", timeout: 10_000 }).status === 0;
+}
+
+/** The wrappers this host has, checked once: unprivileged user namespaces can be off (for example by an AppArmor rule), and a host may have no user systemd. */
 export function scriptIsolation(platform: string = process.platform): HostPrograms {
 	if (hostPrograms) return hostPrograms;
-	const unshare = platform === "linux" ? found(["/usr/bin/unshare", "/bin/unshare"]) : undefined;
+	const linux = platform === "linux";
+	const unshare = linux ? found(["/usr/bin/unshare", "/bin/unshare"]) : undefined;
 	const works = unshare !== undefined && spawnSync(unshare, [...NAMESPACES, "--", process.execPath, "-e", "0"], { env: {}, stdio: "ignore" }).status === 0;
-	hostPrograms = { setpriv: found(["/usr/bin/setpriv", "/bin/setpriv"]), sh: found(["/bin/sh"]), ...(works ? { unshare } : {}) };
+	const sh = found(["/bin/sh"]);
+	const systemdRun = linux ? found(["/usr/bin/systemd-run", "/bin/systemd-run"]) : undefined;
+	const dir = systemdRun && sh ? runtimeDir() : undefined;
+	const cgroup = systemdRun !== undefined && sh !== undefined && dir !== undefined && cgroupWorks(systemdRun, sh, dir);
+	hostPrograms = {
+		setpriv: found(["/usr/bin/setpriv", "/bin/setpriv"]), sh, env: found(["/usr/bin/env", "/bin/env"]),
+		...(works ? { unshare } : {}), ...(cgroup ? { systemdRun, runtimeDir: dir } : {}),
+	};
 	return hostPrograms;
 }
+
+/** The command for the script's process, and the environment its first program gets. */
+export interface ScriptCommand { readonly command: string; readonly args: string[]; readonly env: Record<string, string> }
 
 /**
  * The command for the script's process: Node's permission model with no grant
  * (Node 25 and later also refuse the network), no code from strings, and a
  * heap limit. On Linux, new user, network and process namespaces leave it no
- * network and no other process to signal, and setpriv makes it die with Pi,
- * also when Pi is killed while the script loops. A core limit of 0 keeps a
- * script that ran out of memory from writing a core file, which took 11 s.
+ * network and no other process to signal, setpriv makes it die with Pi, also
+ * when Pi is killed while the script loops, and a cgroup scope of the user's
+ * systemd caps its memory (buffers outside the heap too) and its tasks.
+ * `env -i` gives it no environment. A core limit of 0 keeps a script that
+ * ran out of memory from writing a core file, which took 11 s.
  */
-export function scriptProcessCommand(memoryMb: number, source: string, platform: string = process.platform, programs: HostPrograms = scriptIsolation(platform)): { command: string; args: string[] } {
+export function scriptProcessCommand(memoryMb: number, source: string, platform: string = process.platform, programs: HostPrograms = scriptIsolation(platform)): ScriptCommand {
 	let argv = [process.execPath, "--permission", "--disallow-code-generation-from-strings", `--max-old-space-size=${memoryMb}`, "-e", source];
-	if (platform === "linux" && programs.unshare) argv = [programs.unshare, ...NAMESPACES, "--", ...argv];
-	if (platform === "linux" && programs.setpriv) argv = [programs.setpriv, "--pdeathsig", "SIGKILL", "--", ...argv];
+	const linux = platform === "linux";
+	if (linux && programs.unshare) argv = [programs.unshare, ...NAMESPACES, "--", ...argv];
+	if (platform !== "win32" && programs.env) argv = [programs.env, "-i", ...argv];
+	const scoped = linux && programs.systemdRun !== undefined && programs.runtimeDir !== undefined;
+	if (scoped) argv = [programs.systemdRun!, ...scopeArgs(cgroupMemoryMb(memoryMb)), ...argv];
+	if (linux && programs.setpriv) argv = [programs.setpriv, "--pdeathsig", "SIGKILL", "--", ...argv];
 	if (platform !== "win32" && programs.sh) argv = [programs.sh, "-c", "ulimit -c 0 && exec \"$@\"", "swarm-script", ...argv];
-	return { command: argv[0] ?? process.execPath, args: argv.slice(1) };
+	return { command: argv[0] ?? process.execPath, args: argv.slice(1), env: scoped ? { XDG_RUNTIME_DIR: programs.runtimeDir! } : {} };
 }
 
-/** The script's process gets no environment, and the file system root as its folder, so it learns no path or setting of Pi's. */
-export const SCRIPT_PROCESS_OPTIONS = { env: {}, cwd: process.platform === "win32" ? undefined : "/", windowsHide: true } as const;
+/** The script's process gets the file system root as its folder, so it learns no path of Pi's; `env -i` clears the one setting systemd-run needs. */
+export const SCRIPT_PROCESS_OPTIONS = { cwd: process.platform === "win32" ? undefined : "/", windowsHide: true } as const;
 
 /** Live script processes, killed when Pi exits. */
 const live = new Set<ChildProcess>();
@@ -123,8 +178,10 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 /** Starts `body` (the script without its meta block) with `args` as its global. */
 export function runScript(body: string, args: unknown, host: ScriptHost, options: ScriptOptions = {}): ScriptRun {
 	const argsJson = args === undefined ? undefined : JSON.stringify(args);
-	const { command, args: argv } = scriptProcessCommand(options.memoryMb ?? DEFAULT_MEMORY_MB, options.source ?? SCRIPT_PROCESS_SOURCE);
-	const child = spawn(command, argv, { ...SCRIPT_PROCESS_OPTIONS, stdio: ["pipe", "pipe", "pipe"] });
+	const memoryMb = options.memoryMb ?? DEFAULT_MEMORY_MB;
+	const { command, args: argv, env } = scriptProcessCommand(memoryMb, options.source ?? SCRIPT_PROCESS_SOURCE);
+	const child = spawn(command, argv, { ...SCRIPT_PROCESS_OPTIONS, env, stdio: ["pipe", "pipe", "pipe"] });
+	const limit = env.XDG_RUNTIME_DIR === undefined ? undefined : cgroupMemoryMb(memoryMb);
 	track(child);
 	let finish: (outcome: ScriptOutcome) => void = () => undefined;
 	let ended = false;
@@ -171,7 +228,7 @@ export function runScript(body: string, args: unknown, host: ScriptHost, options
 	child.stderr?.on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });
 	child.stdin?.on("error", (error) => finish({ ok: false, error: `The script's process stopped reading: ${error.message}` }));
 	child.on("error", (error) => finish({ ok: false, error: `The script's process could not start: ${error.message}` }));
-	child.on("close", (code, signal) => finish({ ok: false, error: exitError(code, signal, stderr) }));
+	child.on("close", (code, signal) => finish({ ok: false, error: exitError(code, signal, stderr, killed ? undefined : limit) }));
 	write(JSON.stringify({ body, args: argsJson }));
 	return {
 		done,
@@ -232,8 +289,10 @@ function splitLine(line: string): FromScript {
 	return { kind: line.slice(0, first), id: Number(line.slice(first + 1, second)), ...(json === "" ? {} : { json }) };
 }
 
-function exitError(code: number | null, signal: NodeJS.Signals | null, stderr: string): string {
+/** Why the process ended; `cgroupMb` is its cgroup's memory limit when a SIGKILL that Pi did not send most likely came from it. */
+export function exitError(code: number | null, signal: NodeJS.Signals | null, stderr: string, cgroupMb?: number): string {
 	if (/heap out of memory|Allocation failed/i.test(stderr)) return "The script ran out of memory.";
+	if (signal === "SIGKILL" && cgroupMb !== undefined) return `The script's process was killed, most likely at its cgroup's memory limit of ${cgroupMb} MB.`;
 	return `The script's process ended (${signal ? `signal ${signal}` : `exit code ${code}`}).`;
 }
 

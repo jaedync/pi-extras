@@ -4,63 +4,13 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import type { AgentRecord } from "../lib/subagents/types.ts";
-import { parseSwarmConfig, type SwarmConfig } from "../lib/swarm/config.ts";
-import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, MAX_CALLS, SwarmRun, type Timers } from "../lib/swarm/run.ts";
+import { parseSwarmConfig } from "../lib/swarm/config.ts";
+import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, MAX_CALLS, SwarmRun } from "../lib/swarm/run.ts";
 import { parseScript } from "../lib/swarm/script.ts";
 import { teamHarness } from "./support/team-harness.ts";
-
-/** Polls `check` until it holds; a poll, not a guess at how long the worker thread takes. */
-async function until(check: () => boolean, what: string): Promise<void> {
-	for (let attempt = 0; attempt < 2_000; attempt++) {
-		if (check()) return;
-		await sleep(5);
-	}
-	throw new Error(`timed out waiting for ${what}`);
-}
-
-/** Timers the test fires by hand, by their delay. */
-function manualTimers(): Timers & { fire(ms: number): number; has(ms: number): boolean } {
-	const pending = new Map<number, { fn: () => void; ms: number }>();
-	let next = 0;
-	return {
-		set: (fn, ms) => { pending.set(++next, { fn, ms }); return next; },
-		clear: (handle) => { pending.delete(handle as number); },
-		fire: (ms) => {
-			const due = [...pending].filter(([, timer]) => timer.ms === ms);
-			for (const [id] of due) pending.delete(id);
-			for (const [, timer] of due) timer.fn();
-			return due.length;
-		},
-		has: (ms) => [...pending.values()].some((timer) => timer.ms === ms),
-	};
-}
-
-function setup(source: string, options: { config?: Partial<Record<string, unknown>>; args?: unknown; windowPct?: (provider: string) => number | undefined; maxConcurrent?: number; goUnits?: number } = {}) {
-	const h = teamHarness({ maxConcurrent: options.maxConcurrent ?? 4, warn: () => undefined });
-	const parsed = parseScript(source, "test-run");
-	assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
-	const dir = mkdtempSync(join(tmpdir(), "swarm-run-"));
-	const delivered: Array<{ record: AgentRecord; text: string }> = [];
-	const timers = manualTimers();
-	const config: SwarmConfig = parseSwarmConfig(options.config ?? {});
-	const run = new SwarmRun({
-		id: "swarm-test", script: parsed.script, args: options.args, config, mainModel: "anthropic/claude-opus-5-5",
-		team: () => h.team, goWindow: { units: options.goUnits ?? 12, source: "default", multiplier: 1 }, windowPct: options.windowPct ?? (() => undefined),
-		now: Date.now, timers, deliver: (report) => delivered.push(report), journalFile: join(dir, "swarm-test.json"),
-	});
-	const workers = () => h.team.list().filter((record) => record.swarm === "swarm-test");
-	const running = () => workers().filter((record) => record.state === "running");
-	const cleanup = async () => {
-		await run.stop("the test ended");
-		rmSync(dir, { recursive: true, force: true });
-	};
-	return { h, run, delivered, timers, workers, running, cleanup, dir };
-}
+import { manualTimers, setup, until } from "./support/swarm-run-harness.ts";
 
 test("a pipeline of three workers returns one report to main, and no worker mail", async () => {
 	const s = setup('phase("Audit")\nconst out = await pipeline(args.files, (f) => agent("Audit " + f, { label: f }))\nreturn out', { args: { files: ["a.ts", "b.ts", "c.ts"] } });
