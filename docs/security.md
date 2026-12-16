@@ -782,8 +782,12 @@ mode and in every subagent, and children never get it. The script that the
 model writes runs in a Node worker thread inside a separate V8 context, with
 an empty environment and no Node options. String code generation and
 WebAssembly are off, and only plain data crosses into it. It can't import
-modules, read files, run commands, open the network or set timers. A script
-that loops forever or uses too much memory is stopped.
+modules, read files, run commands, open the network or set timers. It has no
+typed arrays, `ArrayBuffer`, `Atomics` or `Intl`: their memory is outside the
+heap limit, or they read the clock. A script that loops forever or fills its
+256 MB heap is stopped. Its log lines are cut and counted in the worker, and a
+run stops after 10,000 `agent` and `vote` calls. Pi reads the script's
+`meta` block as data before the card and never runs it.
 
 Workers are subagents with the same guards as any child, and these limits:
 

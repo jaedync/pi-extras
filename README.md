@@ -3265,9 +3265,12 @@ It has these globals and nothing else:
 - `phase(title)`, `log(text)` and `args`.
 
 The script runs in a worker thread, in a separate V8 context. It has no
-imports, files, shell, network or timers. `Date.now()`, `Math.random()` and
-`new Date()` with no argument throw, so a run can be replayed from its
-journal. Only plain data crosses into the script.
+imports, files, shell, network, timers, typed arrays or `Intl`. `Date.now()`,
+`Math.random()` and `new Date()` with no argument throw, so a run can be
+replayed from its journal. Only plain data crosses into the script. The
+`meta` block must be a plain literal; Pi reads it as data and never runs it.
+A run stops after 10,000 `agent` and `vote` calls. Calls past the agent cap
+resolve `null` at once, and the report counts them.
 
 **Workers.** Each worker is a subagent of main that gets one narrow task, a
 short preamble, the `clock` tool and at most `maxTurns` replies (default 12).
