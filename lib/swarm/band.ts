@@ -1,0 +1,150 @@
+/**
+ * One line for each swarm run above the editor (the minimum M2 band line):
+ *
+ *   swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.8/6.0 units  2m14s
+ *
+ * and the same facts as text for the swarm tool's status and /swarm. A run
+ * that ended stays on the band for a short time, then leaves it.
+ */
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { Paint } from "../computer-use/paint.ts";
+import { painter } from "../computer-use/paint.ts";
+import { formatElapsed } from "../shell-jobs-widget.ts";
+import type { SwarmRegistry } from "./registry.ts";
+import type { SwarmRun } from "./run.ts";
+
+export const BAR_CELLS = 10;
+/** How long an ended run stays on the band. */
+export const LINGER_MS = 20_000;
+const RATE_WINDOW_MS = 10_000;
+const TICK_MS = 1_000;
+const WIDGET_ID = "swarm-runs";
+
+type BandRun = Pick<SwarmRun, "id" | "name" | "state" | "phase" | "phases" | "startedAt" | "endedAt" | "stopReason" | "counts" | "total" | "goUse" | "outputTokens">;
+
+/** Output tokens per second over the last ten seconds, from samples taken at each tick. */
+export class Throughput {
+	private readonly samples: Array<{ at: number; tokens: number }> = [];
+
+	sample(at: number, tokens: number): void {
+		this.samples.push({ at, tokens });
+		while (this.samples.length > 2 && (this.samples[1]?.at ?? at) <= at - RATE_WINDOW_MS) this.samples.shift();
+	}
+
+	rate(): number {
+		const first = this.samples[0];
+		const last = this.samples[this.samples.length - 1];
+		if (!first || !last || last.at <= first.at) return 0;
+		return Math.max(0, (last.tokens - first.tokens) / ((last.at - first.at) / 1000));
+	}
+}
+
+export function bar(done: number, total: number, cells = BAR_CELLS): string {
+	const filled = total > 0 ? Math.min(cells, Math.round((done / total) * cells)) : 0;
+	return `▕${"█".repeat(filled)}${"░".repeat(cells - filled)}▏`;
+}
+
+const rateText = (rate: number): string => (rate >= 1000 ? `${(rate / 1000).toFixed(1)}k` : String(Math.round(rate)));
+
+function phaseText(run: BandRun): string | undefined {
+	if (!run.phase) return undefined;
+	const index = run.phases.indexOf(run.phase);
+	return index < 0 ? run.phase : `${run.phase} ${index + 1}/${run.phases.length}`;
+}
+
+function endText(run: BandRun): string | undefined {
+	if (run.state === "done") return run.stopReason ? "ended at a cap" : "done";
+	if (run.state === "failed") return "failed";
+	if (run.state === "stopped") return "stopped";
+	return run.state === "stopping" ? "stopping: at a cap" : undefined;
+}
+
+/** The band line's parts, in order, as plain text. */
+export function bandParts(run: BandRun, now: number, rate: number): string[] {
+	const { done, live } = run.counts();
+	const total = run.total();
+	const go = run.goUse();
+	return [
+		`swarm ${run.name}`,
+		...[phaseText(run)].filter((part): part is string => !!part),
+		`${bar(done, total)} ${done}/${total}`,
+		...(live > 0 ? [`${live} live`] : []),
+		...(live > 0 && rate > 0 ? [`${rateText(rate)} tok/s`] : []),
+		...(go.cap !== undefined && (go.units > 0 || run.state === "running") ? [`${go.units.toFixed(1)}/${go.cap.toFixed(1)} units`] : []),
+		formatElapsed((run.endedAt ?? now) - run.startedAt),
+		...[endText(run)].filter((part): part is string => !!part),
+	];
+}
+
+export function bandLine(run: BandRun, now: number, rate: number, paint: Paint, width: number): string {
+	const [title, ...rest] = bandParts(run, now, rate);
+	const ended = run.state !== "running";
+	const text = [paint.fg(ended ? "muted" : "accent", paint.bold(title ?? "")), ...rest.map((part) => paint.fg(part.startsWith("▕") ? "text" : "muted", part))].join("  ");
+	return truncateToWidth(` ${text}`, width, "…");
+}
+
+/** The run's state as text, for the swarm tool and /swarm. */
+export function statusText(run: BandRun & Pick<SwarmRun, "logs" | "journal">, now: number): string {
+	const lines = [`${run.id}: ${bandParts(run, now, 0).slice(1).join("  ")}`];
+	if (run.stopReason) lines.push(`Stop reason: ${run.stopReason}`);
+	if (run.journal) lines.push(`Journal: ${run.journal}`);
+	const logs = run.logs.slice(-5);
+	if (logs.length) lines.push("Last log lines:", ...logs.map((line) => `  ${line}`));
+	return lines.join("\n");
+}
+
+interface TuiHost { requestRender(): void }
+interface WidgetUi { setWidget(id: string, content: unknown, options?: unknown): void }
+
+/** The band widget: shown while a run is live or has just ended, redrawn each second. */
+export function createSwarmBand(registry: Pick<SwarmRegistry, "list">, now: () => number = Date.now) {
+	let ui: WidgetUi | null = null;
+	let tui: TuiHost | null = null;
+	let shown = false;
+	let timer: ReturnType<typeof setInterval> | null = null;
+	const rates = new Map<string, Throughput>();
+	const visible = (): SwarmRun[] => registry.list().filter((run) => run.endedAt === undefined || now() - run.endedAt < LINGER_MS);
+	const factory = (host: TuiHost, theme: Theme) => {
+		tui = host;
+		const paint = painter(theme);
+		return { render: (width: number) => visible().map((run) => bandLine(run, now(), rates.get(run.id)?.rate() ?? 0, paint, width)), invalidate: () => undefined };
+	};
+	const setWidget = (content: unknown) => {
+		try {
+			ui?.setWidget(WIDGET_ID, content);
+		} catch {
+			// A stale context after a session switch: nothing to draw on until the next attach.
+			ui = null;
+			shown = false;
+		}
+	};
+	const tick = () => {
+		for (const run of visible()) {
+			const throughput = rates.get(run.id) ?? new Throughput();
+			throughput.sample(now(), run.outputTokens());
+			rates.set(run.id, throughput);
+		}
+		update();
+	};
+	const update = () => {
+		const any = !!ui && visible().length > 0;
+		if (any && !shown) { shown = true; setWidget(factory); }
+		else if (!any && shown) { shown = false; setWidget(undefined); }
+		else tui?.requestRender();
+		if (any && ui) { timer ??= setInterval(tick, TICK_MS); timer.unref?.(); }
+		else if (timer) { clearInterval(timer); timer = null; }
+	};
+	return {
+		attach(next: WidgetUi): void { ui = next; shown = false; update(); },
+		update,
+		detach(): void {
+			if (timer) clearInterval(timer);
+			timer = null;
+			if (shown) setWidget(undefined);
+			shown = false;
+			ui = null;
+			tui = null;
+		},
+	};
+}

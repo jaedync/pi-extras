@@ -353,4 +353,6 @@ export type MainDelivery =
 	/** `quiet`: a run a peer started ended idle; main reads it at its next turn instead of being woken. */
 	| { kind: "report"; record: AgentRecord; quiet?: boolean }
 	/** A panel's members once the last one ended (panel.ts), as one message that wakes main. */
-	| { kind: "panel"; panel: string; records: AgentRecord[] };
+	| { kind: "panel"; panel: string; records: AgentRecord[] }
+	/** A swarm run's one report (swarm/run.ts): its own text, with the run as one row; it wakes main. */
+	| { kind: "swarm"; record: AgentRecord; text: string };

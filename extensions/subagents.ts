@@ -44,6 +44,7 @@ import { createAgentsWidget } from "../lib/subagents/widget.ts";
 import { listLabel } from "../lib/subagents/rows.ts";
 import { awaitChildren, isHeadless } from "../lib/subagents/headless.ts";
 import { watchMotion } from "../lib/extras-config.ts";
+import { installSwarm } from "../lib/swarm/extension.ts";
 
 const markdown = () => sdk.getMarkdownTheme();
 
@@ -85,6 +86,8 @@ export default function subagents(pi: ExtensionAPI) {
 	pi.events?.on(BACKGROUND_REQUEST_EVENT, publishBackground);
 	const motion = watchMotion(pi.events);
 	const widget = createAgentsWidget(motion);
+	// The swarm tool is registered here, once, and never toggled: its workers are this team's members.
+	const swarm = installSwarm(pi, { host, agentDir: () => sdk.getAgentDir() });
 	let mainRun = 0;
 	pi.on("agent_start", async () => { mainRun++; });
 	// Headless runs end once main settles; main waits for its children there instead (headless.ts).
@@ -290,8 +293,10 @@ export default function subagents(pi: ExtensionAPI) {
 		inspectorCwd = ctx.cwd;
 		inspectorTrusted = mainTrust(ctx);
 		if (ctx.hasUI && ctx.mode === "tui") {
-			widget.attach(ctx.ui as never, () => ({ records: current.host().team.list(), pending: current.host().mail.pending() }), inspect, () => viewAll());
+			// A swarm's workers show on its band line, not as rows of their own.
+			widget.attach(ctx.ui as never, () => ({ records: current.host().team.list().filter((record) => !record.swarm), pending: current.host().mail.pending() }), inspect, () => viewAll());
 		}
+		swarm.attach(ctx);
 		if (current.adopted) {
 			// Mail sent before the reload may still wait for Pi to show it.
 			watchPending(ctx);
@@ -365,6 +370,8 @@ export default function subagents(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		// First, while the host still takes mail: each run stopped here sends main its report.
+		await swarm.close(event.reason);
 		if (reconcileTimer) clearInterval(reconcileTimer);
 		reconcileTimer = null;
 		widget.detach();

@@ -57,6 +57,8 @@ export interface RunDeps {
 	readonly changed?: () => void;
 	readonly journalFile?: string;
 	readonly warn?: (message: string) => void;
+	/** The agent count the card showed, for the band's progress until the script asks for more. */
+	readonly expected?: number;
 }
 
 export class SwarmRun {
@@ -139,6 +141,24 @@ export class SwarmRun {
 	counts(): { done: number; total: number; live: number } {
 		const ended = this.agents.filter((entry) => entry.state === "done" || entry.state === "failed" || entry.state === "not-run").length;
 		return { done: ended, total: this.agents.length, live: this.agents.filter((entry) => entry.state === "live").length };
+	}
+
+	/** The agents the band counts toward: those asked for, or the card's estimate while it is larger. */
+	total(): number {
+		return Math.max(this.agents.length, this.deps.expected ?? 0);
+	}
+
+	/** Output tokens all its workers wrote so far. */
+	outputTokens(): number {
+		return this.agents.reduce((sum, entry) => sum + entry.usage.output, 0);
+	}
+
+	get journal(): string | undefined {
+		return this.deps.journalFile;
+	}
+
+	get description(): string | undefined {
+		return this.deps.script.description;
 	}
 
 	/** The Go units the run used, and its cap. */

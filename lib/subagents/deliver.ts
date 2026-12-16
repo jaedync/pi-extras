@@ -163,6 +163,7 @@ export class MainMail implements HostMail {
 			return;
 		}
 		if (delivery.kind === "panel") return this.postReports(delivery.records, true, panelText(delivery.panel, delivery.records, this.now()));
+		if (delivery.kind === "swarm") return this.postReports([delivery.record], true, delivery.text);
 		const id = this.nextId();
 		if (delivery.kind === "relay") {
 			const said = delivery.answered ? `The user answered ${delivery.to}'s question directly:` : `The user messaged ${delivery.to} directly:`;

@@ -33,6 +33,20 @@ test("notes, questions and replies all wake main, steered in while it works", ()
 	assert.equal(sent[1]!.options.deliverAs, "steer");
 });
 
+test("a swarm's one report wakes main at once, with its own text and a report row", () => {
+	const { box, sent } = mail();
+	const run = record("swarm audit", { model: "swarm", report: "Swarm audit finished in 1m." });
+	box.deliver({ kind: "swarm", record: run, text: "Swarm audit finished in 1m.\nAgents: 3 ran." });
+	assert.equal(sent.length, 1, "not batched");
+	assert.equal(sent[0]?.message.customType, REPORT_TYPE);
+	assert.equal(sent[0]?.options.triggerTurn, true);
+	assert.equal(sent[0]?.message.content, "Swarm audit finished in 1m.\nAgents: 3 ran.");
+	assert.doesNotMatch(sent[0]?.message.content ?? "", /Message it/);
+	const details = sent[0]?.message.details as { reports?: ReportSummary[] };
+	assert.equal(details.reports?.[0]?.name, "swarm audit");
+	assert.equal(box.pending().length, 1);
+});
+
 test("what the user said to a child directly is recorded without waking main", () => {
 	const { box, sent } = mail();
 	box.deliver({ kind: "relay", from: "user", to: "scout", text: "stop after the tests", answered: false });
