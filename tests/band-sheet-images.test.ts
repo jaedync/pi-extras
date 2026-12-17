@@ -616,3 +616,44 @@ test("TuiAltScreen overlay compositing preserves iTerm2 payload intact and avoid
 		resetCapabilitiesCache();
 	}
 });
+
+test("higher overlays overlapping middle rows of a multi-row Sheet image suppress Kitty and iTerm2 bleed", () => {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+	try {
+		for (const proto of ["kitty", "iterm2"] as const) {
+			const writes: string[] = [];
+			const term: ConstructorParameters<typeof TuiAltScreen>[0] = {
+				columns: 80, rows: 24, kittyProtocolActive: false,
+				start() {}, stop() {}, async drainInput() {},
+				write(d: string) { writes.push(d); },
+				moveBy() {}, hideCursor() {}, showCursor() {},
+				clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {},
+				setProgress() {}, setProgramStatus() {},
+			};
+			class TestAltScreen extends TuiAltScreen { flush() { this.doRender(); } }
+			const tui = new TestAltScreen(term);
+			tui.start();
+			setCapabilities({ images: proto, trueColor: true, hyperlinks: false });
+			const s = new Sheet(tui, quiet(), {
+				title: () => "t",
+				head: () => [],
+				body: () => Array.from({ length: 15 }, (_, i) => `l${i}`),
+				images: () => [{ line: 0, data: png, mimeType: "image/png", maxHeightRows: 6 }],
+				keys: () => [],
+				live: () => false,
+			}, () => {});
+			s.attach(tui.showOverlay(s, SHEET_OVERLAY));
+			tui.showOverlay(
+				{ render: () => ["+------+", "|MODAL |", "|2..5  |", "+------+"], invalidate() {} },
+				{ anchor: "top-left", row: 2, col: 10, width: 8, maxHeight: 4, nonCapturing: true },
+			);
+			tui.flush();
+			const leaked = writes.join("").match(/\x1b_Ga=[Tp][^\x1b]*\x1b\\|\x1b\[\d+A\x1b\]1337;File=[^\x07]*\x07/g) ?? [];
+			assert.equal(leaked.length, 0, `${proto}: higher overlay overlapping middle image rows must suppress image bleed`);
+			s.dispose();
+			tui.stop();
+		}
+	} finally {
+		resetCapabilitiesCache();
+	}
+});

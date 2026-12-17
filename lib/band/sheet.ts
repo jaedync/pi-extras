@@ -164,14 +164,22 @@ const KITTY_PREFIX = "\x1b_G";
 const ITERM2_PREFIX = "\x1b]1337;File=";
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 const UNSAFE_TERMINAL_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const EXTRA_SEQUENCES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\x1b[PX^_][^\x1b]*(?:\x1b\\|$)|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x9d[^\x07\x9c]*(?:\x07|\x9c|$)|[\x90\x98\x9e\x9f][^\x9c]*(?:\x9c|$)/g;
+
+interface PlacedGraphicSpan {
+	readonly row: number;
+	readonly startRow: number;
+	readonly endRow: number;
+	readonly rawLine: string;
+}
 
 function isGraphicLine(line: string): boolean {
 	return line.includes(KITTY_PREFIX) || line.includes(ITERM2_PREFIX);
 }
 
-/** Strips 7-bit ANSI/OSC/APC/DCS sequences, 8-bit C1 controls, control bytes, and bidi overrides. */
+/** Strips 7-bit ANSI/OSC/APC/DCS/CSI sequences, 8-bit C1 sequences, control bytes, and bidi overrides. */
 function sanitizeSheetText(text: string): string {
-	return stripTerminalSequences(text)
+	return stripTerminalSequences(text.replace(EXTRA_SEQUENCES, ""))
 		.replace(/[\r\n\t]+/g, " ")
 		.replace(UNSAFE_TERMINAL_CHARS, "")
 		.trim();
@@ -214,22 +222,23 @@ function installOverlayImagePassThrough(tui: SheetTui): () => void {
 				const layout = layouts[li] as OverlayLayoutLike | undefined;
 				if (!layout || !(layout.entry?.component instanceof Sheet)) continue;
 				if (layout.col !== 0 || layout.width !== termWidth) continue;
-				const graphicLines = layout.entry.component.graphicScreenLines();
-				if (graphicLines.size === 0) continue;
-				for (const [rowIndex, rawLine] of graphicLines) {
-					if (rowIndex < 0 || rowIndex >= layout.height) continue;
-					const screenRow = layout.row + rowIndex;
+				const graphicSpans = layout.entry.component.graphicScreenSpans();
+				if (graphicSpans.length === 0) continue;
+				for (const span of graphicSpans) {
+					if (span.row < 0 || span.row >= layout.height) continue;
+					const startScreen = layout.row + span.startRow;
+					const endScreen = layout.row + span.endRow;
 					let covered = false;
 					for (let lj = li + 1; lj < layouts.length; lj++) {
 						const above = layouts[lj] as OverlayLayoutLike | undefined;
-						if (above && above.width > 0 && screenRow >= above.row && screenRow < above.row + above.height) {
+						if (above && above.width > 0 && endScreen > above.row && startScreen < above.row + above.height) {
 							covered = true;
 							break;
 						}
 					}
 					if (covered) continue;
-					const outIdx = viewportStart + screenRow;
-					if (outIdx >= 0 && outIdx < out.length) out[outIdx] = rawLine;
+					const outIdx = viewportStart + layout.row + span.row;
+					if (outIdx >= 0 && outIdx < out.length) out[outIdx] = span.rawLine;
 				}
 			}
 			return out;
@@ -316,6 +325,7 @@ export class Sheet implements Component, Focusable {
 	private readonly imageCache = new Map<string, CachedSheetImage>();
 	private readonly activeKittyIds = new Set<number>();
 	private readonly placedGraphicLines = new Map<number, string>();
+	private placedGraphicSpans: PlacedGraphicSpan[] = [];
 	private releaseOverlayPassThrough: (() => void) | null = null;
 	private stopFrames: (() => void) | null = null;
 	private closed = false;
@@ -341,9 +351,9 @@ export class Sheet implements Component, Focusable {
 		if (!this.releaseOverlayPassThrough) this.releaseOverlayPassThrough = installOverlayImagePassThrough(this.tui);
 	}
 
-	/** Output rows from the last render that hold validated Kitty/iTerm2 image sequences. */
-	graphicScreenLines(): ReadonlyMap<number, string> {
-		return this.placedGraphicLines;
+	/** Output rows from the last render that hold validated Kitty/iTerm2 image sequences with their full vertical spans. */
+	graphicScreenSpans(): readonly PlacedGraphicSpan[] {
+		return this.placedGraphicSpans;
 	}
 
 	/** Set by Pi when the keyboard comes to or leaves this view. */
@@ -575,6 +585,7 @@ export class Sheet implements Component, Focusable {
 		this.releaseOverlayPassThrough?.();
 		this.releaseOverlayPassThrough = null;
 		this.placedGraphicLines.clear();
+		this.placedGraphicSpans = [];
 		this.clearActiveKittyImages();
 		this.imageCache.clear();
 	}
@@ -652,14 +663,22 @@ export class Sheet implements Component, Focusable {
 		// Lines the source didn't fit end in an ellipsis rather than a cut word.
 		const fit = (line: string) => ` ${truncateToWidth(line, Math.max(1, w - 2), "…")}`;
 		out.push(...onBackground(head.map(fit), w, gray));
-		const { rows: body, graphicRows } = this.body(w, bodyRows);
+		const { rows: body, graphicRows, graphicSpans } = this.body(w, bodyRows);
 		if (shows.rule) out.push(this.rule(w));
 		const bodyTop = out.length;
 		this.placedGraphicLines.clear();
-		for (const index of graphicRows) {
-			const screenIdx = bodyTop + index;
-			const rawLine = body[index];
-			if (screenIdx < h && rawLine !== undefined) this.placedGraphicLines.set(screenIdx, rawLine);
+		this.placedGraphicSpans = [];
+		for (const span of graphicSpans) {
+			const screenRow = bodyTop + span.row;
+			if (screenRow < h) {
+				this.placedGraphicLines.set(screenRow, span.rawLine);
+				this.placedGraphicSpans.push({
+					row: screenRow,
+					startRow: bodyTop + span.startRow,
+					endRow: Math.min(h, bodyTop + span.endRow),
+					rawLine: span.rawLine,
+				});
+			}
 		}
 		if (ground) {
 			out.push(...body.map((line, index) => (graphicRows.has(index) ? line : (onBackground([line], w, ground)[0] ?? line))));
@@ -878,7 +897,7 @@ export class Sheet implements Component, Focusable {
 	}
 
 	/** The body's rows at the current scroll, each with its scrollbar cell. */
-	private body(w: number, rows: number): { readonly rows: string[]; readonly graphicRows: ReadonlySet<number> } {
+	private body(w: number, rows: number): { readonly rows: string[]; readonly graphicRows: ReadonlySet<number>; readonly graphicSpans: readonly PlacedGraphicSpan[] } {
 		const margin = this.source.flush === true ? "" : " ";
 		const inner = Math.max(1, w - 2 - margin.length);
 		const key = this.source.bodyKey?.();
@@ -924,6 +943,7 @@ export class Sheet implements Component, Focusable {
 		const viewEnd = this.scroll + rows;
 		const visibleKittyIds = new Set<number>();
 		const graphicRows = new Set<number>();
+		const graphicSpans: PlacedGraphicSpan[] = [];
 		const graphicAtRow = new Map<number, { readonly graphic: PlacedImage; readonly fullInView: boolean; readonly clipTop: boolean; readonly clipBottom: boolean; readonly visStart: number; readonly visEnd: number }>();
 
 		for (const graphic of graphics) {
@@ -940,7 +960,16 @@ export class Sheet implements Component, Focusable {
 				graphicAtRow.set(vrow, { graphic, fullInView, clipTop, clipBottom, visStart, visEnd });
 				if (fullInView) {
 					const rawLine = graphic.lines[vrow - graphic.startRow] ?? "";
-					if (isGraphicLine(rawLine)) graphicRows.add(vrow - viewStart);
+					if (isGraphicLine(rawLine)) {
+						const row = vrow - viewStart;
+						graphicRows.add(row);
+						graphicSpans.push({
+							row,
+							startRow: visStart - viewStart,
+							endRow: visEnd - viewStart,
+							rawLine: `${margin}${rawLine}`,
+						});
+					}
 				}
 			}
 		}
@@ -968,7 +997,7 @@ export class Sheet implements Component, Focusable {
 			}
 			return `${margin}${truncateToWidth(lines[vrow] ?? "", inner, "…", true)} ${cell(row)}`;
 		});
-		return { rows: renderedRows, graphicRows };
+		return { rows: renderedRows, graphicRows, graphicSpans };
 	}
 
 	/**
