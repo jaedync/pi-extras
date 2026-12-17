@@ -13,7 +13,7 @@
     ⠦ bash  npm run typecheck 2>&1 | tail -5                                                ━━━━━━━━━━━━────────    2.9s
 
 ## live-3s at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 1 file, edited status-plus-footer.ts, ran 1 command‹›‹/b›                                           ‹error›‹/b›1 fail‹error›‹/b›e‹error›‹/b›d‹dim›‹/b› ‹dim›‹/b› ‹dim›‹/b› ‹text›‹/b›3‹text›‹/b›.‹text›‹/b›0‹text›‹/b›s‹›‹/b›
+‹accent›‹/b›● ‹b›{} ‹text›Read 1 file, edited status-plus-footer.ts, ran 1 command‹›‹/b›                                           ‹error›1 failed‹dim›   ‹text›3.0s‹›
     ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/status-plus-footer.ts‹›                                                       ‹muted›╸‹›‹border›───────────────────‹›    ‹muted›35ms‹›
     ‹error›●‹› ‹muted›edit‹›  ‹toolOutput›lib/status-plus-footer.ts‹›                                                ‹error›failed‹› ‹error›╸‹›‹border›───────────────────‹›    ‹error›30ms‹›
       ‹dim›╰ ‹›‹error›Could not find edits[0] in lib/status-plus-footer.ts. The old text must match exactly including all whitespace…‹›
@@ -36,7 +36,7 @@
     {"edit":"Error: Could not find edits[0] in lib/status-plus-footer.ts.","check":"> tsc -p ."}
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 1 file, edited status-plus-footer.ts, ran 1 command‹›‹/b›                                   ‹error›‹/b›1 failed‹dim›‹/b›  35 tok   ‹muted›‹/b›6.4s‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 1 file, edited status-plus-footer.ts, ran 1 command‹›‹/b›                                   ‹error›1 failed‹dim›  35 tok   ‹muted›6.4s‹›
     ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/status-plus-footer.ts‹›                                                       ‹muted›╸‹›‹border›───────────────────‹›    ‹muted›35ms‹›
     ‹error›●‹› ‹muted›edit‹›  ‹toolOutput›lib/status-plus-footer.ts‹›                                                ‹error›failed‹› ‹error›╸‹›‹border›───────────────────‹›    ‹error›30ms‹›
       ‹dim›╰ ‹›‹error›Could not find edits[0] in lib/status-plus-footer.ts. The old text must match exactly including all whitespace…‹›
@@ -71,7 +71,7 @@
     {"edit":"Error: Could not find edits[0] in lib/status-plus-footer.ts.","check":"> tsc -p ."}
 
 ## done-expanded at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 1 file, edited status-plus-footer.ts, ran 1 command‹›‹/b›                                   ‹error›‹/b›1 failed‹dim›‹/b›  35 tok   ‹muted›‹/b›6.4s‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 1 file, edited status-plus-footer.ts, ran 1 command‹›‹/b›                                   ‹error›1 failed‹dim›  35 tok   ‹muted›6.4s‹›
     ‹dim›1‹›  ‹syntaxKeyword›const‹›‹text› before = ‹›‹syntaxKeyword›await‹›‹text› tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/status-plus-footer.ts"‹›‹text›, ‹›‹text›offset‹›‹text›: ‹›‹syntaxNumber›460‹›‹text›, ‹›‹text›limit‹›‹text›: ‹›‹syntaxNumber›30‹›‹text› });‹›
     ‹dim›2‹›  ‹syntaxKeyword›const‹›‹text› edit = ‹›‹syntaxKeyword›await‹›‹text› tools.edit({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/status-plus-footer.ts"‹›‹text›, ‹›‹text›edits‹›‹text›: [{ ‹›‹text›oldText‹›‹text›: ‹›‹syntaxString›"lines.push(status)"‹›‹text›, ‹›‹text›newT‹dim›…‹›
     ‹dim›3‹›  ‹syntaxKeyword›const‹›‹text› check = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"npm run typecheck 2>&1 | tail -5"‹›‹text› });‹›

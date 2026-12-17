@@ -9,7 +9,7 @@
     ⋯ 6 more calls · slowest read lib/a0.ts                                                 ━━╸━━╸━━╸━━╸━━╸━━╸──    1.7s
 
 ## live-2s at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 2 files, ran 3 commands, edited ‹text›‹b›2‹text›‹b› ‹text›‹b›f‹text›‹b›i‹text›‹b›l‹text›‹b›e‹text›‹b›s‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b›                                                 ‹text›‹/b›2.0s‹›‹/b›
+‹accent›‹/b›● ‹b›{} ‹text›Read 2 files, ran 3 commands, edited 2 files‹›‹/b›                                                                  ‹text›2.0s‹›
     ⠹ ‹muted›edit‹›  ‹toolOutput›lib/a6.ts‹›                                                                       ‹border›──────────────────‹›‹accent›━━‹›   ‹text›200ms‹›
     ‹dim›⋯‹› ‹muted›6 more calls · slowest read lib/a0.ts‹›                                                 ‹muted›━━╸━━╸━━╸━━╸━━╸━━╸──‹›    ‹muted›1.7s‹›
 
@@ -28,7 +28,7 @@
     12 steps
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 3 files, ran 6 commands, edited 3 files‹›‹/b›                                               ‹error›‹/b›1 failed‹dim›‹/b›  14 tok   ‹muted›‹/b›3.7s‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 6 commands, edited 3 files‹›‹/b›                                               ‹error›1 failed‹dim›  14 tok   ‹muted›3.7s‹›
     ‹error›●‹› ‹muted›edit‹›  ‹toolOutput›lib/a6.ts‹›                                                                ‹error›failed‹› ‹border›──────────‹›‹error›━━‹›‹border›────────‹›   ‹error›250ms‹›
       ‹dim›╰ ‹›‹error›Found 2 occurrences of edits[0] in lib/a6.ts. Each oldText must be unique.‹›
     ‹dim›⋯‹› ‹muted›11 more calls · slowest read lib/a0.ts‹›                                                ‹muted›━━━━━━━━━━─╺━━━━━━━━‹›    ‹muted›3.5s‹›
@@ -95,7 +95,7 @@
     12 steps
 
 ## done-expanded at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 3 files, ran 6 commands, edited 3 files‹›‹/b›                                               ‹error›‹/b›1 failed‹dim›‹/b›  14 tok   ‹muted›‹/b›3.7s‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 6 commands, edited 3 files‹›‹/b›                                               ‹error›1 failed‹dim›  14 tok   ‹muted›3.7s‹›
     ‹dim› 1‹›  ‹syntaxKeyword›const‹›‹text› r0 = ‹›‹syntaxKeyword›await‹›‹text› tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/a${i}.ts"‹›‹text› });‹›
     ‹dim› 2‹›  ‹syntaxKeyword›const‹›‹text› r1 = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"npm run lint -- lib/a${i}.ts"‹›‹text› });‹›
     ‹dim› 3‹›  ‹syntaxKeyword›const‹›‹text› r2 = ‹›‹syntaxKeyword›await‹›‹text› tools.edit({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/a${i}.ts"‹›‹text›, ‹›‹text›edits‹›‹text›: [] });‹›

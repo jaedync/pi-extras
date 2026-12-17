@@ -7,7 +7,7 @@
     ⠄ subagent  review-diff · waits                                                         ━━━━━━━━━━╸─────────   30.9s
 
 ## live-31s at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›{} ‹text›‹b›Started 1 subagent‹›‹/b›                                              ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b›                     ‹text›‹/b›31.0s‹›‹/b›
+‹accent›‹/b›● ‹b›{} ‹text›Started 1 subagent‹›‹/b›                                                                                           ‹text›31.0s‹›
     ⠄ ‹muted›subagent‹›  ‹toolOutput›review-diff · waits‹›                                                         ‹accent›━━━━━━━━━━╸‹›‹border›─────────‹›   ‹text›30.9s‹›
 
 ## done at 80 columns, NO_COLOR
@@ -21,6 +21,6 @@
     review-diff reported: 0 critical, 1 high (row height changes when a call ends).
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Started 1 subagent‹›‹/b›                                                                                  ‹dim›‹/b›32 tok   ‹mdHeading›‹/b›2m14s‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Started 1 subagent‹›‹/b›                                                                                  ‹dim›32 tok   ‹mdHeading›2m14s‹›
     ‹success›●‹› ‹muted›subagent‹›  ‹toolOutput›review-diff · waits‹›                                                         ‹muted›━━━━━━━━━━━━━━━━━━━━‹›   ‹mdHeading›2m13s‹›
     ‹toolOutput›review-diff reported: 0 critical, 1 high (row height changes when a call ends).‹›

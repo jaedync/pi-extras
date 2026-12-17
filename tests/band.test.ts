@@ -228,3 +228,16 @@ test("a call written now has a pen that runs while arguments flow, and slows and
 	const color = (flowing: boolean) => renderBand(quiet(), marginPalette, { width: 24, phase: { kind: "writing", elapsedMs: 0, flowing }, segs: MARGIN_SEGS, rail: [], clockMs: 0, motion: "full", margin: true });
 	assert.notEqual(color(true).split(PEN_FRAMES[0]!)[0], color(false).split(PEN_FRAMES[0]!)[0], "flowing and held pens differ in color");
 });
+
+test("a sweep changes only the background from column to column: the text color and weight are not written again", () => {
+	const palette = paletteFrom(quiet())!;
+	const line = renderBand(quiet(), palette, { width: 80, phase: { kind: "running", elapsedMs: 1_000 }, segs: [{ text: "sleep 20", color: "toolTitle", bold: true }], rail: [{ text: "1.0s", color: "text" }], clockMs: 600 });
+	const backgrounds = line.match(/\x1b\[48;/g)?.length ?? 0;
+	const foregrounds = line.match(/\x1b\[(38;|39m)/g)?.length ?? 0;
+	const weights = line.match(/\x1b\[(1|22)m/g)?.length ?? 0;
+	assert.ok(backgrounds > 10, `the sweep shades many columns (${backgrounds})`);
+	// Glyph, title, blank, rail: a few color changes, whatever the sweep does.
+	assert.ok(foregrounds <= 6, `${foregrounds} text colors for ${backgrounds} backgrounds`);
+	assert.ok(weights <= 4, `${weights} weights for ${backgrounds} backgrounds`);
+	assert.equal(stripTerminalSequences(line).length, 80);
+});

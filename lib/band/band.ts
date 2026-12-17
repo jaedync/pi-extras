@@ -276,12 +276,18 @@ export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: 
 		const fg = glyph.color ? (withPalette ? fgCode(theme, glyph.color) : glyph.color) : withPalette ? "\x1b[39m" : "";
 		if (bgCode !== runBg || fg !== runFg || glyph.bold !== runBold || glyph.link !== runLink) {
 			flush();
+			// Only what changed is written: in a sweep the background changes on every column and the text color does not.
+			if (withPalette) {
+				const first = runBg === undefined;
+				if (first || bgCode !== runBg) out += bgCode;
+				if (first || fg !== runFg) out += fg;
+				if (first || glyph.bold !== runBold) out += glyph.bold ? "\x1b[1m" : "\x1b[22m";
+			}
 			runBg = bgCode;
 			runFg = fg;
 			runBold = glyph.bold;
 			runLink = glyph.link;
 			runColor = glyph.color;
-			if (withPalette) out += `${bgCode}${fg}${glyph.bold ? "\x1b[1m" : "\x1b[22m"}`;
 		}
 		runText += glyph.text;
 	}

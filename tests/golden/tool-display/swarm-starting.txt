@@ -21,7 +21,7 @@
     ⋯ 7 more agents, 5 running · slowest flash scout auth/login                             ───━━━━━━━━━━━━━━━──    1.5s
 
 ## running at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›swarm ‹text›‹b›audit-routes‹›‹/b›        ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b›                   ‹text›‹/b›0/52‹dim›‹/b›  ‹accent›‹/b›6 live‹dim›‹/b›  ‹muted›‹/b›4.9k tok/s‹dim›‹/b›  ‹muted›‹/b›0.01/3.00 units‹dim›‹/b›   ‹text›‹/b›1.8s‹›‹/b›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                   ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.01/3.00 units‹dim›   ‹text›1.8s‹›
 ‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
@@ -78,7 +78,7 @@
     ● flash  scout admin/audit
 
 ## expanded at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›swarm ‹text›‹b›audit-routes‹›‹/b›        ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b›                   ‹text›‹/b›0/52‹dim›‹/b›  ‹accent›‹/b›6 live‹dim›‹/b›  ‹muted›‹/b›4.9k tok/s‹dim›‹/b›  ‹muted›‹/b›0.01/3.00 units‹dim›‹/b›   ‹text›‹/b›1.8s‹›‹/b›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                   ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.01/3.00 units‹dim›   ‹text›1.8s‹›
 ‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›

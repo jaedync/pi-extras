@@ -25,7 +25,7 @@
     failed  script error: TypeError: findings.map is not a function (script line 41) after 12.3s
 
 ## failed at 120 columns, theme slots
-‹error›‹/b›● ‹accent›‹b›swarm ‹text›‹b›audit-routes‹›‹/b›                                                               ‹text›‹/b›9/52‹dim›‹/b›  ‹muted›‹/b›0.20/3.00 units‹dim›‹/b›  ‹error›‹/b›failed‹dim›‹/b›  ‹mdHeading›‹/b›12.3s‹›‹/b›
+‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                               ‹text›9/52‹dim›  ‹muted›0.20/3.00 units‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
 ‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
@@ -93,7 +93,7 @@
     failed  script error: TypeError: findings.map is not a function (script line 41) after 12.3s
 
 ## expanded at 120 columns, theme slots
-‹error›‹/b›● ‹accent›‹b›swarm ‹text›‹b›audit-routes‹›‹/b›                                                               ‹text›‹/b›9/52‹dim›‹/b›  ‹muted›‹/b›0.20/3.00 units‹dim›‹/b›  ‹error›‹/b›failed‹dim›‹/b›  ‹mdHeading›‹/b›12.3s‹›‹/b›
+‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                               ‹text›9/52‹dim›  ‹muted›0.20/3.00 units‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
 ‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›

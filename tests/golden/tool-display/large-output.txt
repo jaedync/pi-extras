@@ -9,7 +9,7 @@
         "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.…  … 399 more lines (ctrl+o to expand)
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 1 command‹›‹/b›                                                                                      ‹dim›‹/b›12k tok   ‹muted›‹/b›110ms‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Ran 1 command‹›‹/b›                                                                                      ‹dim›12k tok   ‹muted›110ms‹›
     ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›cat package-lock.json | head -400‹›                                               ‹border›────‹›‹muted›━━━━━━━━━━━━━━━━‹›    ‹muted›75ms‹›
     ‹toolOutput›    "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.‹dim›…‹›  ‹muted›… 399 more lines (‹›‹dim›ctrl+o to expand‹›‹muted›)‹›
 
@@ -100,7 +100,7 @@
 (755 more lines)
 
 ## done-expanded at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 1 command‹›‹/b›                                                                                      ‹dim›‹/b›12k tok   ‹muted›‹/b›110ms‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Ran 1 command‹›‹/b›                                                                                      ‹dim›12k tok   ‹muted›110ms‹›
     ‹dim›1‹›  ‹syntaxKeyword›const‹›‹text› r = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"cat package-lock.json | head -400"‹›‹text› });‹›
     ‹dim›2‹›  ‹syntaxKeyword›return‹›‹text› r.output;‹›
 

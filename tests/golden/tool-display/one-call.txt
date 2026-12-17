@@ -7,7 +7,7 @@
     ⠹ bash  git status --short && git log --oneline -3                                      ╺━━━────────────────   160ms
 
 ## live-0.2s at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 2 commands‹›‹/b›                                                  ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b›                     ‹text›‹/b›200ms‹›‹/b›
+‹accent›‹/b›● ‹b›{} ‹text›Ran 2 commands‹›‹/b›                                                                                               ‹text›200ms‹›
     ⠹ ‹muted›bash‹›  ‹toolOutput›git status --short && git log --oneline -3‹›                                      ‹accent›╺━━━‹›‹border›────────────────‹›   ‹text›160ms‹›
 
 ## done at 80 columns, NO_COLOR
@@ -21,6 +21,6 @@
      M lib/tool-display/codemode.ts  … 3 more lines (ctrl+o to expand)
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 2 commands‹›‹/b›                                                                                      ‹dim›‹/b›49 tok   ‹muted›‹/b›330ms‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Ran 2 commands‹›‹/b›                                                                                      ‹dim›49 tok   ‹muted›330ms‹›
     ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›git status --short && git log --oneline -3‹›                                      ‹border›──‹›‹muted›╺━━━━━━━━━━━━━━━━━‹›   ‹muted›270ms‹›
     ‹toolOutput› M lib/tool-display/codemode.ts‹›  ‹muted›… 3 more lines (‹›‹dim›ctrl+o to expand‹›‹muted›)‹›

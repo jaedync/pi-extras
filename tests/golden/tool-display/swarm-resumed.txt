@@ -23,7 +23,7 @@
     ⋯ 9 more agents, 2 running · slowest flash verify auth/login finding                    ╸━━━━━━━━━━━━━━─────   22.0s
 
 ## running at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›swarm ‹text›‹b›audit-routes‹›‹/b›                                   ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹text›‹/b›7‹text›‹/b›/‹text›‹/b›3‹text›‹/b›0‹dim›‹/b› ‹dim›‹/b› ‹accent›‹/b›3‹accent›‹/b› ‹accent›‹/b›l‹accent›‹/b›ive‹dim›‹/b›  ‹muted›‹/b›4.9k tok/s‹dim›‹/b›  ‹muted›‹/b›0.40/3.00 units‹dim›‹/b›   ‹text›‹/b›22.0s‹›‹/b›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.40/3.00 units‹dim›   ‹text›22.0s‹›
 ‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
@@ -87,7 +87,7 @@
     ● flash  verify users/:id/roles finding                                    restarted ×1 ───━━━──────────────    4.3s
 
 ## expanded at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›swarm ‹text›‹b›audit-routes‹›‹/b›                                   ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹text›‹/b›7‹text›‹/b›/‹text›‹/b›3‹text›‹/b›0‹dim›‹/b› ‹dim›‹/b› ‹accent›‹/b›3‹accent›‹/b› ‹accent›‹/b›l‹accent›‹/b›ive‹dim›‹/b›  ‹muted›‹/b›4.9k tok/s‹dim›‹/b›  ‹muted›‹/b›0.40/3.00 units‹dim›‹/b›   ‹text›‹/b›22.0s‹›‹/b›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.40/3.00 units‹dim›   ‹text›22.0s‹›
 ‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›

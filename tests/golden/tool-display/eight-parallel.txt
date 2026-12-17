@@ -9,7 +9,7 @@
     ⋯ 7 more calls, 1 running · slowest web_search browser devtools network waterfall desi… ━━━━━━━━━━━━━━━─────    1.4s
 
 ## live-1.5s at 120 columns, theme slots
-‹accent›‹/b›● ‹accent›‹b›{} ‹text›‹b›Rea‹text›‹b›d‹text›‹b› ‹text›‹b›3‹text›‹b› ‹text›‹b›f‹text›‹b›i‹text›‹b›l‹text›‹b›e‹text›‹b›s‹text›‹b›,‹text›‹b› ‹text›‹b›r‹text›‹b›a‹text›‹b›n‹text›‹b› ‹text›‹b›2‹text›‹b› ‹text›‹b›c‹text›‹b›o‹text›‹b›m‹text›‹b›m‹text›‹b›a‹text›‹b›n‹text›‹b›d‹text›‹b›s, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›                 ‹text›‹/b›1.5s‹›‹/b›
+‹accent›‹/b›● ‹b›{} ‹text›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›                 ‹text›1.5s‹›
     ⠇ ‹muted›fetch_content‹›  ‹toolOutput›https://developer.chrome.com/docs/devtools/network‹›                     ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
     ‹dim›⋯‹› ‹muted›7 more calls, 1 running · slowest web_search browser devtools network waterfall desi…‹› ‹accent›━━━━━━━━━━━━━━━─────‹›    ‹muted›1.4s‹›
 
@@ -24,7 +24,7 @@
     ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›        ‹dim›‹/b›36 tok   ‹muted›‹/b›3.8s‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›        ‹dim›36 tok   ‹muted›3.8s‹›
     ‹dim›⋯‹› ‹muted›8 calls · slowest fetch_content https://developer.chrome.com/docs/devtools/network‹›    ‹muted›━━━━━━━━━━━━━━━━━━━━‹›    ‹muted›3.7s‹›
     ‹toolOutput›["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]‹›
 
@@ -78,7 +78,7 @@
     ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]
 
 ## done-expanded at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›        ‹dim›‹/b›36 tok   ‹muted›‹/b›3.8s‹›‹/b›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›        ‹dim›36 tok   ‹muted›3.8s‹›
     ‹dim› 1‹›  ‹syntaxKeyword›const‹›‹text› [a, b, c, d, e, f, g, h] = ‹›‹syntaxKeyword›await‹›‹text› ‹›‹accent›Promise‹›‹text›.allSettled([‹›
     ‹dim› 2‹›  ‹text›  tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/tool-display/codemode.ts"‹›‹text› }),‹›
     ‹dim› 3‹›  ‹text›  tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/tool-display/nested.ts"‹›‹text› }),‹›
