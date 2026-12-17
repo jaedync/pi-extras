@@ -19,7 +19,7 @@ const jiti = createJiti(import.meta.url, {
 const phaseSpinner = await jiti.import("../extensions/phase-spinner.ts", { default: true });
 const { TopBorderLink } = await jiti.import("../lib/top-border.ts");
 const { MODE_SPINNERS, REDUCED_FRAME, SPINNER_FRAMES, slotGlyph } = await jiti.import("../lib/band/glyph.ts");
-const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT } = await jiti.import("../lib/extras-config.ts");
+const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, WORKING_STATUS_EVENT } = await jiti.import("../lib/extras-config.ts");
 const { foregroundAnsi } = await jiti.import("@earendil-works/pi-tui");
 const { renderPiWave } = await jiti.import("../lib/cc-phase.ts");
 const quietTheme = await jiti.import("./support/quiet-theme.ts");
@@ -39,7 +39,7 @@ function piLayout() {
 }
 
 const {setVerbs}=await import("./fixtures/phase-config.mjs");
-function harness(t, events, { layout, nativeStatus = false, theme, verbs = "playful" } = {}) {
+function harness(t, events, { layout, nativeStatus = false, theme, verbs = "playful", sessionId } = {}) {
  setVerbs(verbs);
 	let now = 0;
 	let idle = false;
@@ -59,6 +59,7 @@ function harness(t, events, { layout, nativeStatus = false, theme, verbs = "play
 	let factory = () => base;
 	const ctx = {
 		mode: "tui",
+		...(sessionId !== undefined ? { sessionManager: { getSessionId: () => sessionId } } : {}),
 		isIdle: () => idle,
 		hasPendingMessages: () => pending,
 		ui: {
@@ -767,4 +768,56 @@ test("a status ends when Pi disposes it, even if Pi no longer tells this editor"
 	await Promise.resolve();
 	assert.equal(disposed, 1, "Pi's own dispose still runs");
 	assert.deepEqual(h.queue(), []);
+});
+
+test("working-status event replaces Writing reply during background wait, scopes by session, sanitizes escapes, and clears on resume or settle", t => {
+	const events = eventBus();
+	const h = harness(t, events, { verbs: null, sessionId: "sess-a" });
+	h.render();
+	// Idle prompt ignores working-status events so stale events cannot stick.
+	events.emit(WORKING_STATUS_EVENT, { sessionId: "sess-a", message: "Waiting for 1 background task", kind: "background-wait" });
+	assert.doesNotMatch(h.render(100)[0], /Waiting for 1 background task/);
+
+	h.emit("agent_start", {}, 1000);
+	h.emit("before_provider_request", {}, 1000);
+	h.update("text_delta", "Started watch.", 2000);
+	assert.match(h.render(2100)[0], /Writing reply…/);
+
+	// Wrong sessionId is ignored.
+	events.emit(WORKING_STATUS_EVENT, { sessionId: "sess-other", message: "Waiting for wrong session", kind: "background-wait" });
+	assert.match(h.render(2200)[0], /Writing reply…/);
+
+	// Matching sessionId replaces Writing reply and strips ANSI / control / bidi sequences.
+	events.emit(WORKING_STATUS_EVENT, {
+		sessionId: "sess-a",
+		message: "\x1b[31mWaiting for 3 background tasks\x1b[0m\u202e\n...",
+		kind: "background-wait",
+	});
+	const waiting = h.render(3700)[0];
+	assert.match(waiting, /Waiting for 3 background tasks/);
+	assert.doesNotMatch(waiting, /Writing reply/);
+	assert.doesNotMatch(waiting, /\x1b|\u202e/);
+	assert.match(waiting, /Time 00:02\.7 ─$/);
+
+	// Higher-priority Pi status indicator (compaction) still takes precedence.
+	h.show(indicator("compaction", "Compacting context... (Esc to cancel)"), 4000);
+	assert.match(h.render(4200)[0], /Compacting context/);
+	h.show(undefined, 4300);
+
+	// New text delta clears the working-status override back to Writing reply.
+	h.update("text_delta", " Done.", 4500);
+	assert.match(h.render(4600)[0], /Writing reply…/);
+
+	// Setting again and clearing explicitly restores Writing reply.
+	events.emit(WORKING_STATUS_EVENT, { sessionId: "sess-a", message: "Waiting for 1 subagent", kind: "background-wait" });
+	assert.match(h.render(5000)[0], /Waiting for 1 subagent/);
+	events.emit(WORKING_STATUS_EVENT, { sessionId: "sess-a", message: undefined });
+	assert.match(h.render(5100)[0], /Writing reply…/);
+
+	// Tool execution start and prompt settle both clear any override.
+	events.emit(WORKING_STATUS_EVENT, { sessionId: "sess-a", message: "Waiting for 1 background task", kind: "background-wait" });
+	assert.match(h.render(5500)[0], /Waiting for 1 background task/);
+	h.finish(10, 6000);
+	h.settle();
+	assert.doesNotMatch(h.render(7000)[0], /Waiting for 1 background task/);
 });

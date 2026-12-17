@@ -79,6 +79,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   - Shared 120 ms animation grid (at most 10 redraws/s), cached footer and
     band painting, and shared `/proc` read buffer cut live CPU usage 2.4x to
     3.5x.
+- Phase Spinner: added the `pi-extras:working-status` event so peer extensions
+  (such as `pi-antigravity-thin-client` waiting on background tasks) can
+  replace the active phase label in the editor divider with a sanitized
+  session-scoped status until new tokens arrive or the run ends.
 - Status Plus: removed the Antigravity ("Agy ... via agy") row from the footer
   (the `usage` tool keeps the data), and placed extension statuses (such as
   auto-update downloads and voice recording) inside existing footer rows so

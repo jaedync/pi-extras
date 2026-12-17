@@ -20,7 +20,7 @@ import { EditorSlot, type StatusIndicator, type WrappedEditor } from "../lib/edi
 import { errorText, operationalError } from "../lib/operational-log.ts";
 import { everyFrame } from "../lib/band/clock.ts";
 import { TailRow } from "../lib/tail-row.ts";
-import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, readSection } from "../lib/extras-config.ts";
+import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
 import { renderStatusDivider } from "../lib/status-divider.ts";
 import { CHARS_PER_TOKEN, END_ENTRY, parseEndLine, parseVerbs, pickVerb, renderEndLine, renderPiWave, renderRunStatus, smoothTokens, streamRate, type RunLine } from "../lib/cc-phase.ts";
 import { MODE_SPINNERS, PI_WAVE, PI_WAVE_MS, REDUCED_FRAME, isBlockingPeer, slotGlyph, spinnerCadence, type GlyphAnimation } from "../lib/band/glyph.ts";
@@ -166,6 +166,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	let statusShownAt = 0;
 	// First sighting per status kind, so the timer spans a whole event (every retry attempt).
 	let statusEpisodes = new Map<string, number>();
+	let workingStatus: { label: string; startedAt: number } | undefined;
 	let lastRequestAt = Number.NEGATIVE_INFINITY;
 	let topBorder: TopBorderLink | undefined;
 	/** This run's row has been drawn over Pi's working loader, so the loader is out of sight. */
@@ -275,21 +276,40 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	function resetStatus(): void {
 		statusIndicator = undefined;
 		statusEpisodes = new Map();
+		workingStatus = undefined;
 		lastRequestAt = Number.NEGATIVE_INFINITY;
 		retryDelayMs = undefined;
 	}
 
+	function sanitizeWorkingStatus(raw: unknown): string | undefined {
+		if (typeof raw !== "string") return undefined;
+		// Strip 7-bit/8-bit terminal sequences and C0/C1 controls before parseStatusMessage strips bidi/whitespace.
+		const plain = stripTerminalSequences(raw)
+			.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+		const { label } = parseStatusMessage(plain);
+		if (!label) return undefined;
+		return label.length > 120 ? `${label.slice(0, 119)}…` : label;
+	}
+
 	function statusView(now: number): StatusView | undefined {
 		const indicator = statusIndicator;
-		if (!indicator) return undefined;
-		// Pi keeps the retry status up through the retried request; live phases are more useful there.
-		if (indicator.kind === "retry" && lastRequestAt >= statusShownAt) return undefined;
-		const style = (STATUS_STYLES as Partial<Record<string, StatusStyle>>)[indicator.kind] ?? FALLBACK_STATUS_STYLE;
-		const elapsedMs = Math.max(0, now - (statusEpisodes.get(indicator.kind) ?? statusShownAt));
-		const { label, detail } = parseStatusMessage(indicatorText(indicator));
-		const fraction = indicator.kind === "retry" && retryDelayMs !== undefined ? Math.max(0, now - statusShownAt) / retryDelayMs : undefined;
-		const spinner = slotGlyph(style.animation, elapsedMs, { reduced, fraction });
-		return { kind: indicator.kind, spinner, elapsedMs, label, detail, style };
+		if (indicator) {
+			// Pi keeps the retry status up through the retried request; live phases are more useful there.
+			if (indicator.kind === "retry" && lastRequestAt >= statusShownAt) return undefined;
+			const style = (STATUS_STYLES as Partial<Record<string, StatusStyle>>)[indicator.kind] ?? FALLBACK_STATUS_STYLE;
+			const elapsedMs = Math.max(0, now - (statusEpisodes.get(indicator.kind) ?? statusShownAt));
+			const { label, detail } = parseStatusMessage(indicatorText(indicator));
+			const fraction = indicator.kind === "retry" && retryDelayMs !== undefined ? Math.max(0, now - statusShownAt) / retryDelayMs : undefined;
+			const spinner = slotGlyph(style.animation, elapsedMs, { reduced, fraction });
+			return { kind: indicator.kind, spinner, elapsedMs, label, detail, style };
+		}
+		if (active && workingStatus) {
+			const style: StatusStyle = { animation: MODE_SPINNERS.peer, tone: "accent" };
+			const elapsedMs = Math.max(0, now - workingStatus.startedAt);
+			const spinner = slotGlyph(style.animation, elapsedMs, { reduced });
+			return { kind: "working", spinner, elapsedMs, label: workingStatus.label, style };
+		}
+		return undefined;
 	}
 
 	function visualState(now: number): VisualState {
@@ -433,6 +453,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		const now = performance.now();
 		metrics = updateRunMetrics(metrics, { type: "start" });
 		currentContext = ctx;
+		workingStatus = undefined;
 		phase = "prep";
 		stepKey = "prep";
 		phaseStartedAt = now;
@@ -491,6 +512,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		else if (!persistLastRun) lastTotalElapsedMs = undefined;
 		active = false;
 		currentContext = undefined;
+		workingStatus = undefined;
 		runningTools = new Map();
 		pendingToolName = undefined;
 		pendingToolArgs = undefined;
@@ -664,6 +686,26 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (active || statusIndicator || wave) ensureTimer();
 		tick();
 	});
+	pi.events?.on(WORKING_STATUS_EVENT, (value) => {
+		const payload = value as { sessionId?: unknown; message?: unknown } | undefined;
+		if (!payload || typeof payload !== "object") return;
+		const currentSessionId = currentContext ? sessionIdOf(currentContext) : undefined;
+		if (typeof payload.sessionId === "string" && currentSessionId !== undefined && payload.sessionId !== currentSessionId) return;
+		const nextLabel = sanitizeWorkingStatus(payload.message);
+		if (!active || !nextLabel) {
+			if (!workingStatus) return;
+			workingStatus = undefined;
+			lastDrawing = undefined;
+			if (active || statusIndicator || wave) ensureTimer();
+			tick();
+			return;
+		}
+		if (workingStatus?.label === nextLabel) return;
+		workingStatus = { label: nextLabel, startedAt: workingStatus?.startedAt ?? performance.now() };
+		lastDrawing = undefined;
+		ensureTimer();
+		tick();
+	});
 	pi.on("input", (_event, ctx) => {
 		if (active && ctx.isIdle()) finishPrompt(ctx, false);
 		else if (active) continuationPending = true;
@@ -710,6 +752,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if ("delta" in streamEvent && typeof streamEvent.delta === "string" && eventType.endsWith("_delta")) {
 			streamedChars += streamEvent.delta.length;
 			lastTokenAt = performance.now();
+			if (workingStatus) workingStatus = undefined;
 			if (live) live = noteArrival(live, lastTokenAt, streamEvent.delta.length);
 		}
 		metrics = updateRunMetrics(metrics, {
@@ -750,6 +793,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		tick();
 	});
 	pi.on("tool_execution_start", (event, ctx) => {
+		workingStatus = undefined;
 		runningTools = new Map(runningTools).set(event.toolCallId, { name: event.toolName, blocking: isBlockingPeer(event.toolName, event.args), parent: (event as {parentToolCallId?:string}).parentToolCallId });
 		setPhase("run", ctx, "tool_execution_start", true, { tool: event.toolName });
 	});
