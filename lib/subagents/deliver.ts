@@ -34,6 +34,7 @@
 import { type HeldMail, type HostMail, type MailDetails, type MainContext, MESSAGE_TYPE, type OutgoingMessage, type PendingItem, REPORT_TYPE, reportSenders, type ReportSummary, type Route } from "./contract.ts";
 import { reportWithCheck } from "./checks.ts";
 import { noteText, panelText, questionText, reminderText, reportText } from "./format.ts";
+import type { EndedRun } from "./status.ts";
 import type { AgentRecord, MainDelivery } from "./types.ts";
 
 /** How far back a reconcile looks; pending messages are always recent. */
@@ -115,7 +116,7 @@ export class MainMail implements HostMail {
 	private readonly groupBusy: (group: string, except: string) => boolean;
 	private readonly now: () => number;
 	private readonly onChange: () => void;
-	private readonly status: (except: readonly string[], ended: readonly string[]) => string | undefined;
+	private readonly status: (except: readonly string[], ended: readonly EndedRun[]) => string | undefined;
 
 	constructor(options: {
 		port: MainPort;
@@ -130,9 +131,9 @@ export class MainMail implements HostMail {
 		retryMs?: number;
 		/**
 		 * The line each delivery ends with about the live agents besides those it names (status.ts); none without it.
-		 * `ended`: the agents whose reports it carries; empty for any other mail.
+		 * `ended`: the runs whose reports it carries, with their end times from the reports; empty for any other mail.
 		 */
-		status?: (except: readonly string[], ended: readonly string[]) => string | undefined;
+		status?: (except: readonly string[], ended: readonly EndedRun[]) => string | undefined;
 	}) {
 		this.port = options.port;
 		this.route = options.route ?? (() => "wake");
@@ -453,7 +454,8 @@ export class MainMail implements HostMail {
 		if (details.kind === "reminder") return message;
 		const about = details.kind === "report" ? details.reports.map((report) => report.name) : details.kind === "relay" ? [details.to] : [details.from];
 		let line: string | undefined;
-		try { line = this.status(about, details.kind === "report" ? about : []); }
+		const ended = details.kind === "report" ? details.reports.map((report): EndedRun => ({ name: report.name, endedAt: report.endedAt })) : [];
+		try { line = this.status(about, ended); }
 		catch {
 			// A team that is going away has nothing to add; the mail goes without the line.
 			line = undefined;

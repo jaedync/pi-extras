@@ -46,19 +46,33 @@ test("the still-working line says which agent a report starts: a first run that 
 	const review = record("review", { after: ["impl", "docs"], startedAt: NOW - 2_000, usage: NO_USAGE });
 	const docs = record("docs", { state: "idle", endedAt: NOW - 2_500 });
 	const again = record("again", { after: ["impl"], runs: 2, startedAt: NOW - 60_000, usage: NO_USAGE });
-	assert.equal(stillWorking([impl, docs, review, again], ["impl"], NOW, ["impl"]), "Still working: review started after impl 2s, again 1m", "a later run did not start with this report");
-	assert.equal(stillWorking([impl, docs, review], ["impl", "docs"], NOW, ["impl", "docs"]), "Still working: review started after impl, docs 2s");
-	assert.equal(stillWorking([impl, docs, review], ["other"], NOW, ["other"]), "Still working: review 2s", "a delivery from another agent says nothing about it");
+	const ran = (...records: AgentRecord[]) => records.map((r) => ({ name: r.name, endedAt: r.endedAt }));
+	assert.equal(stillWorking([impl, docs, review, again], ["impl"], NOW, ran(impl)), "Still working: review started after impl 2s, again 1m", "a later run did not start with this report");
+	assert.equal(stillWorking([impl, docs, review], ["impl", "docs"], NOW, ran(impl, docs)), "Still working: review started after impl, docs 2s");
+	assert.equal(stillWorking([impl, docs, review], ["other"], NOW, [{ name: "other", endedAt: NOW - 1_000 }]), "Still working: review 2s", "a delivery from another agent says nothing about it");
 	assert.equal(teamNow([review], NOW), "Team now: review 2s.", "the roster in tool results keeps its shape");
 });
 
 test("started after needs a report whose run ended before that run started", () => {
 	const review = record("review", { after: ["impl"], startedAt: NOW - 20 * 60_000, usage: NO_USAGE });
 	const impl = record("impl", { state: "idle", endedAt: NOW - 21 * 60_000 });
-	assert.equal(stillWorking([impl, review], ["impl"], NOW, ["impl"]), "Still working: review started after impl 20m");
+	assert.equal(stillWorking([impl, review], ["impl"], NOW, [{ name: "impl", endedAt: impl.endedAt }]), "Still working: review started after impl 20m");
 	// Main resumed impl, and its second run ended while review still works.
-	assert.equal(stillWorking([{ ...impl, runs: 2, endedAt: NOW - 1_000 }, review], ["impl"], NOW, ["impl"]), "Still working: review 20m", "a later report of impl did not start review");
+	assert.equal(stillWorking([{ ...impl, runs: 2, endedAt: NOW - 1_000 }, review], ["impl"], NOW, [{ name: "impl", endedAt: NOW - 1_000 }]), "Still working: review 20m", "a later report of impl did not start review");
 	assert.equal(stillWorking([impl, review], ["impl"], NOW), "Still working: review 20m", "only a report names the run it starts");
+});
+
+test("a report that goes out after its agent runs again still names the run it started", () => {
+	// impl ended, review started after it, and review's message resumed impl before the report left the batch.
+	const implNow = record("impl", { runs: 2, endedAt: undefined });
+	const review = record("review", { after: ["impl"], startedAt: NOW - 2_000, usage: NO_USAGE });
+	const sent: string[] = [];
+	const mail = new MainMail({ batchMs: 5, port: { send: (message) => { sent.push(message.content); } }, status: (except, ended) => stillWorking([implNow, review], except, NOW, ended) });
+	try {
+		mail.deliver({ kind: "report", record: record("impl", { state: "idle", endedAt: NOW - 3_000 }) });
+		mail.flush();
+		assert.match(sent.at(-1)!, /Still working: review started after impl 2s$/, "the report's own end time, not the live record's");
+	} finally { mail.dispose(); }
 });
 
 test("a note from the agent that a run started after does not say started after; its report does", async () => {

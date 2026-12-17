@@ -28,22 +28,29 @@ export function shortTime(ms: number): string {
 	return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+/** A run whose report a delivery carries: the agent, and when that run ended (the report's own copy). */
+export interface EndedRun {
+	readonly name: string;
+	readonly endedAt?: number;
+}
+
 /**
  * The agents in `ended` that the first run of `record` waited for, when their
  * run ended before it started: their report is what started it (after.ts), so
- * its line says so. A later report of theirs did not.
+ * its line says so. A later report of theirs did not. The end time comes from
+ * the report, as the agent may run again before the mail goes out.
  */
-function startedAfter(record: AgentRecord, get: Lookup, ended: readonly string[]): string[] {
+function startedAfter(record: AgentRecord, ended: readonly EndedRun[]): string[] {
 	const { startedAt } = record;
 	if (record.runs !== 1 || record.state === "queued" || startedAt === undefined) return [];
 	return (record.after ?? []).filter((name) => {
-		const end = ended.includes(name) ? get(name)?.endedAt : undefined;
+		const end = ended.find((run) => run.name === name)?.endedAt;
 		return end !== undefined && end <= startedAt;
 	});
 }
 
 /** What it waits on, in a few words; nothing while it just works. */
-function doing(record: AgentRecord, get: Lookup, ended: readonly string[] = []): string {
+function doing(record: AgentRecord, get: Lookup, ended: readonly EndedRun[] = []): string {
 	switch (record.state) {
 		case "queued": {
 			// A run that waits for a ChatGPT plan reset says until when (plan-wait.ts).
@@ -57,7 +64,7 @@ function doing(record: AgentRecord, get: Lookup, ended: readonly string[] = []):
 		case "interrupted": return "interrupted";
 		default: {
 			if (record.activity?.startsWith("check: ")) return "checking";
-			const after = startedAfter(record, get, ended);
+			const after = startedAfter(record, ended);
 			return after.length > 0 ? `started after ${after.join(", ")}` : "";
 		}
 	}
@@ -69,7 +76,7 @@ function doing(record: AgentRecord, get: Lookup, ended: readonly string[] = []):
  * follow-up to it would re-read. `ended`: the agents whose report a delivery
  * carries; an agent whose first run started with it reads `started after <them>`.
  */
-export function agentStatus(record: AgentRecord, get: Lookup, now: number, ended: readonly string[] = []): string {
+export function agentStatus(record: AgentRecord, get: Lookup, now: number, ended: readonly EndedRun[] = []): string {
 	const working = LIVE_STATES.has(record.state) && record.state !== "queued";
 	const time = working && record.startedAt !== undefined ? shortTime(now - record.startedAt) : "";
 	const cost = working ? record.usage.cost - (record.runCost ?? 0) : 0;
@@ -82,7 +89,7 @@ function bounded(parts: readonly string[]): string {
 }
 
 /** The line a delivery to main ends with: the live agents besides the ones it comes from; undefined when there are none. */
-export function stillWorking(records: readonly AgentRecord[], except: readonly string[], now: number, ended: readonly string[] = []): string | undefined {
+export function stillWorking(records: readonly AgentRecord[], except: readonly string[], now: number, ended: readonly EndedRun[] = []): string | undefined {
 	const get = byName(records);
 	const others = records.filter((record) => LIVE_STATES.has(record.state) && !except.includes(record.name));
 	return others.length > 0 ? `Still working: ${bounded(others.map((record) => agentStatus(record, get, now, ended)))}` : undefined;
