@@ -3344,10 +3344,14 @@ workers that end in another order keep their seqs) and a hash of its prompt,
 options, model and web setting. The resumed run makes its calls again, and the
 rules of Claude Code apply. A call that was done with the same key gets its
 saved result and starts no worker. A call that failed, stopped or never ended
-runs again. The first call whose key differs, and every call after it, run
-again. The report says how many results it reused and how many agents ran
-live. The resume is a new run with its own id and journal; the earlier
-journal stays. With `script`, the tool resumes with an edited script.
+runs again. So does a done call whose reply a run cap, a time budget or a
+window cut short; a reply at the worker's own turn limit is kept. A reused
+writer keeps its worktree, and a writer whose worktree is gone runs again.
+The first call whose key differs, and every call after it, run again. The
+report says how many results it reused and how many agents ran live. The
+resume is a new run with its own id and journal; the earlier journal stays.
+Only one live run at a time may go on from a journal. With `script`, the tool
+resumes with an edited script.
 
 **Saved swarms.** In `/swarm`, `s` saves the selected run's script to
 `~/.pi/agent/swarms/<name>.js`. It refuses a symlink at that path, and a second
