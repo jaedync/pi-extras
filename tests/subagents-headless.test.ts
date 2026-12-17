@@ -67,9 +67,12 @@ test("a live swarm run keeps main waiting between its workers, until its report 
 	const f = fakes();
 	let running = true;
 	let settled = false;
-	const handover = awaitChildren(f.team, f.mail, () => running).then((value) => { settled = true; return value; });
+	let asked = 0;
+	const handover = awaitChildren(f.team, f.mail, () => { asked++; return running; }).then((value) => { settled = true; return value; });
 	f.finish();
-	await sleep(600);
+	// The wait looks again on its own timer: after two more looks with no worker live, it still waits.
+	const seen = asked;
+	while (asked < seen + 2) await sleep(25);
 	assert.equal(settled, false, "no worker is live between two agent() calls, but the run still runs");
 	running = false;
 	f.mailArrives();
