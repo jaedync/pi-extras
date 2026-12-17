@@ -299,6 +299,7 @@ export default function subagents(pi: ExtensionAPI) {
 		if (ctx.hasUI && ctx.mode === "tui") {
 			// A swarm's workers show on its band line, not as rows of their own.
 			widget.attach(ctx.ui as never, () => ({ records: current.host().team.list().filter((record) => !record.swarm), pending: current.host().mail.pending() }), inspect, () => viewAll());
+			const swarmUi = ctx.ui;
 			clearDrill = shareDrillHandler((target) => {
 				if (!inspectorUi) return false;
 				if (target.kind === "subagent") {
@@ -306,7 +307,7 @@ export default function subagents(pi: ExtensionAPI) {
 					inspect(target.name);
 					return true;
 				}
-				return swarm.open(inspectorUi as never, target.id);
+				return swarm.open(swarmUi, target.id);
 			});
 		}
 		swarm.attach(ctx);
