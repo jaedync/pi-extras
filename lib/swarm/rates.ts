@@ -14,6 +14,24 @@ const SMOOTH_SECONDS = 5;
 
 interface Sample { readonly at: number; readonly tokens: number }
 
+/** The rates of a session's live runs, sampled together each second; a run that ended has none. */
+export class RateBook {
+	private readonly runs = new Map<string, RunRates>();
+
+	sample(at: number, runs: Iterable<{ readonly id: string; readonly endedAt: number | undefined; readonly agents: readonly Pick<AgentEntry, "seq" | "state" | "usage">[] }>): void {
+		for (const run of runs) {
+			if (run.endedAt !== undefined) { this.runs.delete(run.id); continue; }
+			const rates = this.runs.get(run.id) ?? new RunRates();
+			rates.sample(at, run.agents);
+			this.runs.set(run.id, rates);
+		}
+	}
+
+	get(id: string): RunRates | undefined {
+		return this.runs.get(id);
+	}
+}
+
 export class RunRates {
 	private last: Sample | undefined;
 	private readonly perSecond: number[] = [];

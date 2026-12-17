@@ -179,21 +179,11 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 export function runScript(body: string, args: unknown, host: ScriptHost, options: ScriptOptions = {}): ScriptRun {
 	const argsJson = args === undefined ? undefined : JSON.stringify(args);
 	const memoryMb = options.memoryMb ?? DEFAULT_MEMORY_MB;
-	const { command, args: argv, env } = scriptProcessCommand(memoryMb, options.source ?? SCRIPT_PROCESS_SOURCE);
-	const child = spawn(command, argv, { ...SCRIPT_PROCESS_OPTIONS, env, stdio: ["pipe", "pipe", "pipe"] });
-	const limit = env.XDG_RUNTIME_DIR === undefined ? undefined : cgroupMemoryMb(memoryMb);
-	track(child);
+	const { child, limit } = startProcess(memoryMb, options.source ?? SCRIPT_PROCESS_SOURCE);
 	let finish: (outcome: ScriptOutcome) => void = () => undefined;
 	let ended = false;
 	let stderr = "";
-	const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-	// Once: the process gets one kill.
-	let killed = false;
-	const terminate = async () => {
-		if (!killed && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-		killed = true;
-		await closed;
-	};
+	const { terminate, killed } = killer(child);
 	const done = new Promise<ScriptOutcome>((resolve) => {
 		finish = (outcome) => {
 			if (ended) return;
@@ -204,15 +194,7 @@ export function runScript(body: string, args: unknown, host: ScriptHost, options
 	});
 	const write = (line: string) => { if (!ended && child.stdin?.writable) child.stdin.write(`${line}\n`); };
 	const counts = newCounts();
-	const reply = (id: number, call: () => Promise<unknown>) => {
-		let promise: Promise<unknown>;
-		// A bad message fails its call, not the run.
-		try { promise = call(); } catch (error) { promise = Promise.reject(error); }
-		promise.then(
-			(value) => { counts.live--; write(`${id} 1 ${value === undefined ? "" : JSON.stringify(value)}`); },
-			(error: unknown) => { counts.live--; write(`${id} 0 ${JSON.stringify(errorText(error))}`); },
-		);
-	};
+	const reply = replier(counts, write);
 	// Lines still in the pipe after the end are not parsed: a flood must not keep Pi's main thread busy (review round 3, H1).
 	const read = lineReader(MAX_LINE, (line) => {
 		if (ended) return;
@@ -228,7 +210,7 @@ export function runScript(body: string, args: unknown, host: ScriptHost, options
 	child.stderr?.on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });
 	child.stdin?.on("error", (error) => finish({ ok: false, error: `The script's process stopped reading: ${error.message}` }));
 	child.on("error", (error) => finish({ ok: false, error: `The script's process could not start: ${error.message}` }));
-	child.on("close", (code, signal) => finish({ ok: false, error: exitError(code, signal, stderr, killed ? undefined : limit) }));
+	child.on("close", (code, signal) => finish({ ok: false, error: exitError(code, signal, stderr, killed() ? undefined : limit) }));
 	write(JSON.stringify({ body, args: argsJson }));
 	return {
 		done,
@@ -237,6 +219,40 @@ export function runScript(body: string, args: unknown, host: ScriptHost, options
 			finish({ ok: false, error: why });
 			await terminate();
 		},
+	};
+}
+
+/** Starts the script's process in its sandbox; `limit` is its cgroup's memory limit, when it has a cgroup. */
+function startProcess(memoryMb: number, source: string): { child: ChildProcess; limit: number | undefined } {
+	const { command, args, env } = scriptProcessCommand(memoryMb, source);
+	const child = spawn(command, args, { ...SCRIPT_PROCESS_OPTIONS, env, stdio: ["pipe", "pipe", "pipe"] });
+	track(child);
+	return { child, limit: env.XDG_RUNTIME_DIR === undefined ? undefined : cgroupMemoryMb(memoryMb) };
+}
+
+/** Kills the process once (a second call only waits), and says whether this side killed it. */
+function killer(child: ChildProcess): { terminate(): Promise<void>; killed(): boolean } {
+	const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+	let killed = false;
+	return {
+		async terminate() {
+			if (!killed && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+			killed = true;
+			await closed;
+		},
+		killed: () => killed,
+	};
+}
+
+/** Answers call `id` with what `call` resolves to; a bad message fails its call, not the run. */
+function replier(counts: Counts, write: (line: string) => void): (id: number, call: () => Promise<unknown>) => void {
+	return (id, call) => {
+		let promise: Promise<unknown>;
+		try { promise = call(); } catch (error) { promise = Promise.reject(error); }
+		promise.then(
+			(value) => { counts.live--; write(`${id} 1 ${value === undefined ? "" : JSON.stringify(value)}`); },
+			(error: unknown) => { counts.live--; write(`${id} 0 ${JSON.stringify(errorText(error))}`); },
+		);
 	};
 }
 

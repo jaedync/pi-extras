@@ -12,7 +12,8 @@
  * since the run started, or the percent it reached. The local model is free,
  * runs two at a time, and only in its hours.
  */
-import type { ProviderKind } from "./models.ts";
+import type { SwarmConfig } from "./config.ts";
+import { localOpen, type ProviderKind } from "./models.ts";
 
 export interface CapLimits {
 	readonly maxAgents: number;
@@ -30,6 +31,15 @@ export interface CapLimits {
 	readonly fallbackCostUsd?: number;
 	/** The machine's local slots, which every run and session shares (local-slots.ts); none in tests that leave them out. */
 	readonly machine?: MachineSlots;
+}
+
+/** A run's limits from its config: its share of the Go window, the local hours, and the machine's local slots when there are any. */
+export function capLimits(config: SwarmConfig, startedAt: number, windowUnits: number, machine?: MachineSlots): CapLimits {
+	return {
+		maxAgents: config.maxAgents, maxConcurrent: config.maxConcurrent, deadline: startedAt + config.maxWallMinutes * 60_000,
+		goUnits: windowUnits * config.allowanceShare, windowRise: config.windowRisePct, windowMax: config.windowMaxPct, localMax: config.local.maxConcurrent,
+		localOpen: (now) => localOpen(now, config.local), fallbackCostUsd: config.fallbackCostUsd, ...(machine ? { machine } : {}),
+	};
 }
 
 /** This run's view of the machine's local slots, by job id: true once the job holds one, or why it can't use them. */

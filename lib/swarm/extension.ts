@@ -79,23 +79,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())),
 		windowPct: readPct, now: Date.now, approve: approveCard, launch,
 	}));
-	pi.registerCommand("swarm", {
-		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), or read a run's log lines (log <id>)",
-		getArgumentCompletions: (prefix: string) => {
-			const words = ["stop", "log", ...registry.list().map((run) => run.id)];
-			return words.filter((word) => word.startsWith(prefix.trim())).map((word) => ({ value: word, label: word }));
-		},
-		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(registry, args, ctx, ctx.hasUI && ctx.mode === "tui" ? (run) => openView(ctx.ui, run) : undefined),
-	});
-	let shown: ShownOverlay | undefined;
-	const openView = (ui: ViewHost, run: string | undefined): void => {
-		if (shown?.isOpen()) return;
-		shown = openSwarmView(ui, {
-			runs: () => registry.list(), rates: (id) => band.rates(id), gate: band.gate, ...(run ? { run } : {}),
-			messages: (name) => team()?.messages(name) ?? [],
-		});
-		shown.closed.then(() => { shown = undefined; }, (error: unknown) => { shown = undefined; warn(`swarm: the /swarm view failed: ${error instanceof Error ? error.message : String(error)}`); });
-	};
+	registerSwarmCommand(pi, registry, viewOpener(registry, band, team, warn));
 	return {
 		registry,
 		attach(ctx: ExtensionContext): void {
@@ -114,6 +98,32 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
  * terminal; without one, they print each run's status. stop and log work in
  * both.
  */
+type Band = ReturnType<typeof createSwarmBand>;
+
+/** Opens the /swarm view, once: a second /swarm while it is open does nothing. */
+function viewOpener(registry: SwarmRegistry, band: Pick<Band, "rates" | "gate">, team: () => HostState["team"] | null, warn: (message: string) => void) {
+	let shown: ShownOverlay | undefined;
+	return (ui: ViewHost, run: string | undefined): void => {
+		if (shown?.isOpen()) return;
+		shown = openSwarmView(ui, {
+			runs: () => registry.list(), rates: (id) => band.rates(id), gate: band.gate, ...(run ? { run } : {}),
+			messages: (name) => team()?.messages(name) ?? [],
+		});
+		shown.closed.then(() => { shown = undefined; }, (error: unknown) => { shown = undefined; warn(`swarm: the /swarm view failed: ${error instanceof Error ? error.message : String(error)}`); });
+	};
+}
+
+function registerSwarmCommand(pi: ExtensionAPI, registry: SwarmRegistry, openView: (ui: ViewHost, run: string | undefined) => void): void {
+	pi.registerCommand("swarm", {
+		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), or read a run's log lines (log <id>)",
+		getArgumentCompletions: (prefix: string) => {
+			const words = ["stop", "log", ...registry.list().map((run) => run.id)];
+			return words.filter((word) => word.startsWith(prefix.trim())).map((word) => ({ value: word, label: word }));
+		},
+		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(registry, args, ctx, ctx.hasUI && ctx.mode === "tui" ? (run) => openView(ctx.ui, run) : undefined),
+	});
+}
+
 export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" | "stop" | "stopAll">, args: string, ctx: Pick<ExtensionCommandContext, "ui">, view?: (run: string | undefined) => void): Promise<void> {
 	const [verb, id] = args.trim().split(/\s+/);
 	if (view && (!verb || registry.get(verb))) return view(verb || undefined);

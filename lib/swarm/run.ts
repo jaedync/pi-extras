@@ -14,16 +14,15 @@ import type { GoWindow } from "./allowance.ts";
 import { type AgentPlan, planAgent, runVote } from "./calls.ts";
 import { RunControls } from "./controls.ts";
 import { type LocalSlots, machineSlots } from "./local-slots.ts";
-import { RunCaps } from "./caps.ts";
+import { capLimits, RunCaps } from "./caps.ts";
 import type { SwarmConfig } from "./config.ts";
 import { JournalWriter, REAL_TIMERS, type Timers } from "./journal.ts";
 import { RunMeter } from "./meter.ts";
-import { localOpen } from "./models.ts";
 import { type AgentEntry, type RunState, type RunSummary, reportRecord, reportText } from "./report.ts";
 import { MAX_CALLS, runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
 import { Scheduler } from "./scheduler.ts";
 import type { ParsedScript } from "./script.ts";
-import { markUnended, newEntry, runWorker, settleEntry } from "./worker.ts";
+import { drainAgents, newEntry, runWithRestarts, settleEntry } from "./worker.ts";
 
 export { JOURNAL_MS, type Timers } from "./journal.ts";
 /** agent() and vote() calls a run takes in all; past it the run stops (review H3). */
@@ -113,13 +112,7 @@ export class SwarmRun {
 		this.phases = [...deps.script.phases];
 		this.startedAt = deps.now();
 		this.timers = deps.timers ?? REAL_TIMERS;
-		const { config } = deps;
-		const goUnits = deps.goWindow.units * config.allowanceShare;
-		this.caps = new RunCaps({
-			maxAgents: config.maxAgents, maxConcurrent: config.maxConcurrent, deadline: this.startedAt + config.maxWallMinutes * 60_000,
-			goUnits, windowRise: config.windowRisePct, windowMax: config.windowMaxPct, localMax: config.local.maxConcurrent,
-			localOpen: (now) => localOpen(now, config.local), fallbackCostUsd: config.fallbackCostUsd, ...(deps.localSlots ? { machine: machineSlots(deps.localSlots, deps.id, deps.warn) } : {}),
-		});
+		this.caps = new RunCaps(capLimits(deps.config, this.startedAt, deps.goWindow.units, deps.localSlots ? machineSlots(deps.localSlots, deps.id, deps.warn) : undefined));
 		this.scheduler = new Scheduler<unknown>(this.caps, { now: deps.now, onStop: (reason) => this.capped(reason), retry: () => this.retryLater() });
 		this.meter = new RunMeter({ caps: this.caps, goWindow: deps.goWindow, windowPct: deps.windowPct, now: deps.now });
 		this.journal = new JournalWriter(deps.journalFile, this.timers, () => this.journalData(), deps.warn);
@@ -176,7 +169,6 @@ export class SwarmRun {
 		return { done: ended, total: this.agents.length, live: this.agents.filter((entry) => entry.state === "live").length };
 	}
 
-	/** The agents the band counts toward: those asked for, or the card's estimate while it is larger. */
 	/** The agents the progress bar counts toward: the model's estimate while it runs, the ones that ran once it ended. */
 	total(): number {
 		return this.endedAt === undefined ? Math.max(this.agents.length, this.deps.expected ?? 0) : this.agents.length;
@@ -257,17 +249,10 @@ export class SwarmRun {
 			runId: this.id, runName: this.name, maxMinutes: this.deps.config.workerMaxMinutes, web: this.deps.script.web, now: this.deps.now,
 			stopped: () => this.caps.stopped !== undefined, live: () => this.changed(),
 		};
-		let end = await runWorker(this.liveTeam(), entry, prompt, plan, run);
-		this.workerChanged(end.record);
-		// A restart: what this worker used stays on the entry, and a new worker takes the same task in the same slot.
-		while (this.controls.takeRestart(entry.seq)) {
-			const refused = this.caps.restart(this.deps.now());
-			if (refused) { this.log(`agent ${entry.seq} was not restarted: ${refused}`); break; }
-			entry.prior = { usage: entry.usage, units: entry.units, toolCalls: entry.toolCalls };
-			entry.restarts = (entry.restarts ?? 0) + 1;
-			end = await runWorker(this.liveTeam(), entry, prompt, plan, run);
-			this.workerChanged(end.record);
-		}
+		// A restart takes the same task in the same slot (M2).
+		const end = await runWithRestarts(() => this.liveTeam(), entry, prompt, plan, run, {
+			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.caps.restart(this.deps.now()), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
+		});
 		settleEntry(entry, end, this.deps.now());
 		return end.value;
 	}
@@ -355,7 +340,7 @@ export class SwarmRun {
 		this.closing = true;
 		this.stopLive("its swarm script ended without waiting for it");
 		this.scheduler.stop(this.stopReason ?? "the script ended before it was asked for");
-		await this.drain();
+		await drainAgents(this.inFlight, this.timers, END_WAIT_MS, this.agents);
 		this.endedAt = this.deps.now();
 		this.state = this.halting ? "stopped" : outcome.ok ? "done" : "failed";
 		for (const handle of [...this.handles, this.idleTimer]) if (handle !== undefined) this.timers.clear(handle);
@@ -367,16 +352,6 @@ export class SwarmRun {
 		this.journal.close();
 		this.deps.deliver({ record: reportRecord(summary, text), text });
 		this.changed();
-	}
-
-	/** Waits for the agents in flight, at most END_WAIT_MS: a worker that never ends must not hold back the report (review round 3). */
-	private async drain(): Promise<void> {
-		let timer: unknown;
-		const late = new Promise<void>((resolve) => { timer = this.timers.set(resolve, END_WAIT_MS); });
-		const settled = (async () => { while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]); })();
-		await Promise.race([settled, late]);
-		this.timers.clear(timer);
-		markUnended(this.agents, `it did not end within ${END_WAIT_MS / 1000} s after its run ended`);
 	}
 
 	/** The report, or one that says why it could not be built: the run always reports (review round 2, H-A). */

@@ -12,7 +12,7 @@ import type { Paint } from "../computer-use/paint.ts";
 import { painter } from "../computer-use/paint.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
 import { noColor, sparkline } from "./hive.ts";
-import { RunRates } from "./rates.ts";
+import { RateBook, type RunRates } from "./rates.ts";
 import { RedrawGate } from "./redraw.ts";
 import type { SwarmRegistry } from "./registry.ts";
 import type { SwarmRun } from "./run.ts";
@@ -109,6 +109,12 @@ export function statusText(run: BandRun & Pick<SwarmRun, "logs" | "journalFile">
 	return lines.join("\n");
 }
 
+/** The band's paint: the theme's colors, or none at all under NO_COLOR. */
+function bandPaint(theme: Theme, env: NodeJS.ProcessEnv): Paint {
+	const themed = painter(theme);
+	return noColor(env) ? { fg: (_key, text) => text, bold: themed.bold } : themed;
+}
+
 interface TuiHost { requestRender(): void }
 interface WidgetUi { setWidget(id: string, content: unknown, options?: unknown): void }
 
@@ -122,13 +128,12 @@ export function createSwarmBand(registry: Pick<SwarmRegistry, "list">, now: () =
 	let tui: TuiHost | null = null;
 	let shown = false;
 	let timer: ReturnType<typeof setInterval> | null = null;
-	const rates = new Map<string, RunRates>();
+	const rates = new RateBook();
 	const visible = (): SwarmRun[] => registry.list().filter((run) => run.endedAt === undefined || now() - run.endedAt < LINGER_MS);
 	const factory = (host: TuiHost, theme: Theme) => {
 		tui = host;
 		gate.bind(() => tui?.requestRender());
-		const themed = painter(theme);
-		const paint: Paint = noColor(env) ? { fg: (_key, text) => text, bold: themed.bold } : themed;
+		const paint = bandPaint(theme, env);
 		return { render: (width: number) => visible().map((run) => bandLine(run, now(), rates.get(run.id)?.rate() ?? 0, paint, width, rates.get(run.id)?.smoothed())), invalidate: () => undefined };
 	};
 	const setWidget = (content: unknown) => {
@@ -140,15 +145,7 @@ export function createSwarmBand(registry: Pick<SwarmRegistry, "list">, now: () =
 			shown = false;
 		}
 	};
-	const tick = () => {
-		for (const run of registry.list()) {
-			if (run.endedAt !== undefined) continue;
-			const sampled = rates.get(run.id) ?? new RunRates();
-			sampled.sample(now(), run.agents);
-			rates.set(run.id, sampled);
-		}
-		update();
-	};
+	const tick = () => { rates.sample(now(), registry.list()); update(); };
 	const update = () => {
 		const any = !!ui && visible().length > 0;
 		if (any && !shown) { shown = true; setWidget(factory); }

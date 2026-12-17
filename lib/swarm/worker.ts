@@ -8,6 +8,7 @@ import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
 import { type AgentPlan, correction, resultOf, workerTask } from "./calls.ts";
 import { HARD_MAX } from "./config.ts";
+import type { Timers } from "./journal.ts";
 import { type AgentEntry, PROMPT_KEEP } from "./report.ts";
 
 /** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
@@ -55,6 +56,40 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 		}
 	}
 	return checked.ok ? { record, value: checked.value } : { record, problem: checked.error, value: null };
+}
+
+export interface Restarts {
+	/** Whether a person asked to restart agent `seq`; asking is used up. */
+	take(seq: number): boolean;
+	/** Why the caps refuse one more start, if they do. */
+	refuse(): string | undefined;
+	log(text: string): void;
+	ended(record: AgentRecord): void;
+}
+
+/** Runs the agent's worker, and again for each restart a person asked for while the caps allow; what earlier workers used stays on the entry. */
+export async function runWithRestarts(team: () => HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun, restarts: Restarts): Promise<WorkerEnd> {
+	let end = await runWorker(team(), entry, prompt, plan, run);
+	restarts.ended(end.record);
+	while (restarts.take(entry.seq)) {
+		const refused = restarts.refuse();
+		if (refused) { restarts.log(`agent ${entry.seq} was not restarted: ${refused}`); break; }
+		entry.prior = { usage: entry.usage, units: entry.units, toolCalls: entry.toolCalls };
+		entry.restarts = (entry.restarts ?? 0) + 1;
+		end = await runWorker(team(), entry, prompt, plan, run);
+		restarts.ended(end.record);
+	}
+	return end;
+}
+
+/** Waits for the agents in flight, at most `ms`: a worker that never ends must not hold back the report (review round 3). Those still live then fail. */
+export async function drainAgents(inFlight: ReadonlySet<Promise<unknown>>, timers: Timers, ms: number, agents: readonly AgentEntry[]): Promise<void> {
+	let timer: unknown;
+	const late = new Promise<void>((resolve) => { timer = timers.set(resolve, ms); });
+	const settled = (async () => { while (inFlight.size > 0) await Promise.allSettled([...inFlight]); })();
+	await Promise.race([settled, late]);
+	timers.clear(timer);
+	markUnended(agents, `it did not end within ${ms / 1000} s after its run ended`);
 }
 
 /** An ended worker's record into its entry. */
