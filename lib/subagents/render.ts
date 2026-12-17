@@ -86,11 +86,54 @@ function draftRows(theme: Theme, segs: readonly Seg[], draft: Draft, width: numb
 	return [agentLine(theme, segs, width, { margin, rail: draftRail(draft, now) }), ...preview];
 }
 
+const PI_THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
+const activePiTheme = (): unknown => (globalThis as Record<symbol, unknown>)[PI_THEME];
+
 class Lines implements Component {
 	private readonly draw: (width: number) => string[];
-	constructor(draw: (width: number) => string[]) { this.draw = draw; }
-	render(width: number): string[] { return this.draw(Math.max(1, width)); }
-	invalidate(): void {}
+	private readonly key?: () => string | undefined;
+	private cache?: { width: number; key: string; activeTheme: unknown; lines: string[] };
+	constructor(draw: (width: number) => string[], key?: () => string | undefined) {
+		this.draw = draw;
+		this.key = key;
+	}
+	render(width: number): string[] {
+		const safe = Math.max(1, width);
+		const key = this.key?.();
+		if (key === undefined) {
+			this.cache = undefined;
+			return this.draw(safe);
+		}
+		const activeTheme = activePiTheme();
+		if (this.cache?.width === safe && this.cache.key === key && this.cache.activeTheme === activeTheme) {
+			return this.cache.lines;
+		}
+		const lines = this.draw(safe);
+		this.cache = { width: safe, key, activeTheme, lines };
+		return lines;
+	}
+	invalidate(): void {
+		this.cache = undefined;
+	}
+}
+
+function cachedExpandable(
+	draw: (width: number, expanded: boolean) => string[],
+	globalExpanded: boolean,
+	key: object,
+	memory: ReturnType<typeof expansionMemory>,
+): Component {
+	const inner = expandable(draw, globalExpanded, key, memory);
+	const expanded = () => memory.overrides.get(key) ?? globalExpanded;
+	const lines = new Lines((width) => draw(width, expanded()), () => (expanded() ? "1" : "0"));
+	return {
+		render: (width: number) => lines.render(width),
+		invalidate: () => {
+			lines.invalidate();
+			inner.invalidate();
+		},
+		...(inner.handleMouse ? { handleMouse: inner.handleMouse.bind(inner) } : {}),
+	};
 }
 
 const oneLine = (text: unknown): string => String(text ?? "").replace(/\s+/g, " ").trim();
@@ -140,60 +183,84 @@ export function subagentCallRow(args: unknown, theme: Theme, context: RowContext
 	const draft = draftOf(context, args, streaming, motion);
 	// A panel's row names its models; each member joins with a row of its own in the widget.
 	const panel = Array.isArray(input.models) ? `panel: ${input.models.map((model) => oneLine(model)).join(", ")}` : undefined;
-	return new Lines((width) => {
-		const now = Date.now();
-		const name = agentOf(context);
-		const record = name ? lookup(name) : undefined;
-		const title = record?.name ?? (oneLine(input.name) || "subagent");
-		const model: Seg[] = [{ text: record ? modelText(record) : panel ?? oneLine(input.model), color: "dim" }];
-		// Before it joins, a short model name says no provider; the agent takes its color when it does.
-		const hue = agentHue(record?.model ?? oneLine(input.model));
-		const waited = record?.blocking === true || input.wait === true;
-		// Expanded, the row shows the whole task the line under the name cuts short.
-		const task = (): string[] => {
-			const text = typeof input.task === "string" ? input.task : "";
-			if (context?.expanded && text) return agentBody(theme, width, text, "muted", null);
-			return text ? [under(theme, width, [{ text: oneLine(text), color: "muted" }])] : [];
-		};
-		if (context?.isPartial && !context.executionStarted) {
-			const head = spaced(who(title, undefined, [], AVATAR_HOLLOW, hue), model);
-			// Its message can end before Pi draws the row again; then it is no longer written now.
-			return draft && streaming() ? draftRows(theme, head, draft, width, now, motion()) : [agentLine(theme, head, width), ...task()];
-		}
-		if (!record) {
-			const where: Seg[] = context?.isError ? [{ text: `${FAILURE_GLYPH} not started`, color: "error" }] : [{ text: "background", color: "dim" }];
-			return [agentLine(theme, spaced(who(title, waited ? undefined : { text: "joined", color: "muted" }, [], AVATAR, hue), model, where), width), ...task()];
-		}
-		// While main waits, the row is the agent's presence, as above the editor.
-		if (waited && LIVE_STATES.has(record.state)) return [presenceLine(theme, { record, depth: 0 }, width, now, motion())];
-		const word: Seg | undefined = waited ? undefined : { text: "joined", color: "muted" };
-		// A waited-on row's report follows it; its task only shows when asked for.
-		const shown = waited && !context?.expanded ? [] : task();
-		return [agentLine(theme, spaced(who(record.name, word, [], avatarOf(record), hue), model, joinStatus(record, now)), width), ...shown];
-	});
+	return new Lines(
+		(width) => {
+			const now = Date.now();
+			const name = agentOf(context);
+			const record = name ? lookup(name) : undefined;
+			const title = record?.name ?? (oneLine(input.name) || "subagent");
+			const model: Seg[] = [{ text: record ? modelText(record) : panel ?? oneLine(input.model), color: "dim" }];
+			// Before it joins, a short model name says no provider; the agent takes its color when it does.
+			const hue = agentHue(record?.model ?? oneLine(input.model));
+			const waited = record?.blocking === true || input.wait === true;
+			// Expanded, the row shows the whole task the line under the name cuts short.
+			const task = (): string[] => {
+				const text = typeof input.task === "string" ? input.task : "";
+				if (context?.expanded && text) return agentBody(theme, width, text, "muted", null);
+				return text ? [under(theme, width, [{ text: oneLine(text), color: "muted" }])] : [];
+			};
+			if (context?.isPartial && !context.executionStarted) {
+				const head = spaced(who(title, undefined, [], AVATAR_HOLLOW, hue), model);
+				// Its message can end before Pi draws the row again; then it is no longer written now.
+				return draft && streaming() ? draftRows(theme, head, draft, width, now, motion()) : [agentLine(theme, head, width), ...task()];
+			}
+			if (!record) {
+				const where: Seg[] = context?.isError ? [{ text: `${FAILURE_GLYPH} not started`, color: "error" }] : [{ text: "background", color: "dim" }];
+				return [agentLine(theme, spaced(who(title, waited ? undefined : { text: "joined", color: "muted" }, [], AVATAR, hue), model, where), width), ...task()];
+			}
+			// While main waits, the row is the agent's presence, as above the editor.
+			if (waited && LIVE_STATES.has(record.state)) return [presenceLine(theme, { record, depth: 0 }, width, now, motion())];
+			const word: Seg | undefined = waited ? undefined : { text: "joined", color: "muted" };
+			// A waited-on row's report follows it; its task only shows when asked for.
+			const shown = waited && !context?.expanded ? [] : task();
+			return [agentLine(theme, spaced(who(record.name, word, [], avatarOf(record), hue), model, joinStatus(record, now)), width), ...shown];
+		},
+		() => {
+			if (context?.isPartial && !context.executionStarted) {
+				if (draft && streaming()) return undefined;
+				return `p|${context.expanded ? 1 : 0}`;
+			}
+			const name = agentOf(context);
+			const record = name ? lookup(name) : undefined;
+			if (!record) return `n|${name ?? ""}|${context?.isError ? 1 : 0}|${context?.expanded ? 1 : 0}`;
+			const waited = record.blocking === true || input.wait === true;
+			if (waited && LIVE_STATES.has(record.state)) return undefined;
+			if (
+				(record.state === "idle" || record.state === "failed" || record.state === "stopped")
+				&& record.startedAt !== undefined
+				&& record.endedAt === undefined
+			) {
+				return undefined;
+			}
+			return `r|${record.name}|${record.state}|${record.model}|${record.thinking ?? ""}|${record.blocking ? 1 : 0}|${record.activity ?? ""}|${record.planWait?.pausedAt ?? ""}|${record.startedAt ?? ""}|${record.endedAt ?? ""}|${record.runs}|${context?.expanded ? 1 : 0}`;
+		},
+	);
 }
 
 export function subagentResultRow(result: unknown, theme: Theme, context: RowContext, markdown?: MarkdownSource): Component {
 	const details = (result as { details?: { wait?: unknown; report?: unknown; detached?: unknown; asked?: unknown } } | null)?.details;
 	rememberAgent(context, details);
 	const text = ((result as { content?: Array<{ text?: string }> } | null)?.content ?? []).map((part) => part.text ?? "").join("\n");
-	return new Lines((width) => {
-		if (context?.isError) return agentBody(theme, width, text, "error", null);
-		// Progress is drawn live in the call row; a partial result would lag behind it.
-		if (context?.isPartial) return [];
-		// The row above already says who, model, cost and time; the model's header would repeat it.
-		if (details?.detached === true) {
-			const why = details.asked === true ? "It asked you something, so the wait ended. Its report will arrive as a message."
-				: "You stopped waiting. It keeps running, and its report will arrive as a message.";
-			return agentBody(theme, width, why, "muted", null);
-		}
-		if (details?.wait === true) {
-			const report = typeof details.report === "string" ? details.report : reportBody(text);
-			return agentBody(theme, width, report, "customMessageText", context?.expanded ? null : REPORT_PREVIEW_LINES + 2, markdownOf(markdown));
-		}
-		// What a background start says is for the model; the call row carries everything the user needs.
-		return [];
-	});
+	return new Lines(
+		(width) => {
+			if (context?.isError) return agentBody(theme, width, text, "error", null);
+			// Progress is drawn live in the call row; a partial result would lag behind it.
+			if (context?.isPartial) return [];
+			// The row above already says who, model, cost and time; the model's header would repeat it.
+			if (details?.detached === true) {
+				const why = details.asked === true ? "It asked you something, so the wait ended. Its report will arrive as a message."
+					: "You stopped waiting. It keeps running, and its report will arrive as a message.";
+				return agentBody(theme, width, why, "muted", null);
+			}
+			if (details?.wait === true) {
+				const report = typeof details.report === "string" ? details.report : reportBody(text);
+				return agentBody(theme, width, report, "customMessageText", context?.expanded ? null : REPORT_PREVIEW_LINES + 2, markdownOf(markdown));
+			}
+			// What a background start says is for the model; the call row carries everything the user needs.
+			return [];
+		},
+		() => (context?.isPartial ? undefined : `${context?.isError ? 1 : 0}|${context?.expanded ? 1 : 0}`),
+	);
 }
 
 const DELIVERED: Record<Delivered, string> = { steered: "delivered", resumed: "resumed", queued: "queued", inbox: "for its next run", replied: "answered", main: "delivered" };
@@ -202,20 +269,29 @@ export function messageCallRow(args: unknown, theme: Theme, context: RowContext,
 	noteLive(context, streaming);
 	const input = (args ?? {}) as { to?: unknown; text?: unknown; expectReply?: unknown };
 	const draft = draftOf(context, args, streaming, motion);
-	return new Lines((width) => {
-		const to = arrowTo(oneLine(input.to), agentHue(lookup(oneLine(input.to))?.model));
-		const text: Seg[] = [{ text: oneLine(input.text), color: "muted" }];
-		// While written, the text goes under the line, as its newest lines.
-		if (draft && streaming()) return draftRows(theme, draft.text ? to : spaced(to, text), draft, width, Date.now(), motion());
-		if (context?.isPartial && !context.executionStarted) return [agentLine(theme, spaced(to, text), width)];
-		const delivered = (context?.state as { delivered?: string } | undefined)?.delivered;
-		// Row state is untyped: any string can be there.
-		const word = (delivered && (DELIVERED as Record<string, string | undefined>)[delivered]) || "";
-		// What became of it comes before the text, so a long message is what gets cut.
-		const status: Seg[] = context?.isError ? [{ text: "not delivered", color: "error" }]
-			: [...(word ? [{ text: word, color: "dim" }] : []), ...(input.expectReply ? [{ text: `${word ? " · " : ""}awaits answer`, color: "warning" }] : [])];
-		return [agentLine(theme, spaced(to, status, text), width)];
-	});
+	const targetName = oneLine(input.to);
+	return new Lines(
+		(width) => {
+			const to = arrowTo(targetName, agentHue(lookup(targetName)?.model));
+			const text: Seg[] = [{ text: oneLine(input.text), color: "muted" }];
+			// While written, the text goes under the line, as its newest lines.
+			if (draft && streaming()) return draftRows(theme, draft.text ? to : spaced(to, text), draft, width, Date.now(), motion());
+			if (context?.isPartial && !context.executionStarted) return [agentLine(theme, spaced(to, text), width)];
+			const delivered = (context?.state as { delivered?: string } | undefined)?.delivered;
+			// Row state is untyped: any string can be there.
+			const word = (delivered && (DELIVERED as Record<string, string | undefined>)[delivered]) || "";
+			// What became of it comes before the text, so a long message is what gets cut.
+			const status: Seg[] = context?.isError ? [{ text: "not delivered", color: "error" }]
+				: [...(word ? [{ text: word, color: "dim" }] : []), ...(input.expectReply ? [{ text: `${word ? " · " : ""}awaits answer`, color: "warning" }] : [])];
+			return [agentLine(theme, spaced(to, status, text), width)];
+		},
+		() => {
+			if (draft && streaming()) return undefined;
+			const delivered = (context?.state as { delivered?: string } | undefined)?.delivered ?? "";
+			const model = lookup(targetName)?.model ?? "";
+			return `${context?.isPartial ? 1 : 0}|${context?.executionStarted ? 1 : 0}|${context?.isError ? 1 : 0}|${delivered}|${model}`;
+		},
+	);
 }
 
 export function messageResultRow(result: unknown, theme: Theme, context: RowContext): Component {
@@ -223,7 +299,10 @@ export function messageResultRow(result: unknown, theme: Theme, context: RowCont
 	const state = context?.state;
 	if (state && typeof state === "object" && typeof details?.delivered === "string") (state as { delivered?: string }).delivered = details.delivered;
 	const text = ((result as { content?: Array<{ text?: string }> } | null)?.content ?? []).map((part) => part.text ?? "").join("\n");
-	return new Lines((width) => (context?.isError ? agentBody(theme, width, text, "error", null) : context?.expanded ? agentBody(theme, width, text, "muted", null) : []));
+	return new Lines(
+		(width) => (context?.isError ? agentBody(theme, width, text, "error", null) : context?.expanded ? agentBody(theme, width, text, "muted", null) : []),
+		() => (context?.isPartial ? undefined : `${context?.isError ? 1 : 0}|${context?.expanded ? 1 : 0}`),
+	);
 }
 
 export function createMessageRenderer(markdown?: MarkdownSource, lookup: Lookup = NOBODY): MessageRenderer {
@@ -239,7 +318,7 @@ export function createMessageRenderer(markdown?: MarkdownSource, lookup: Lookup 
 		const hueOf = (name: string) => agentHue(lookup(name)?.model);
 		const left: Seg[] = details.kind === "relay" ? arrowTo(to, hueOf(to))
 			: who(details.from, undefined, [{ text: ` → ${to}`, color: "dim" }], AVATAR, hueOf(details.from));
-		return expandable((width, expanded) => [agentLine(theme, spaced(left, [{ text: said, color: question ? "warning" : "dim" }]), width),
+		return cachedExpandable((width, expanded) => [agentLine(theme, spaced(left, [{ text: said, color: question ? "warning" : "dim" }]), width),
 			...agentBody(theme, width, details.text, "customMessageText", expanded ? null : MESSAGE_PREVIEW_LINES, markdownOf(markdown))],
 			options.expanded, message as object, memory);
 	};
@@ -279,7 +358,7 @@ export function createReportRenderer(markdown?: MarkdownSource): MessageRenderer
 		const details = message.details as MailDetails | undefined;
 		if (!details || details.kind !== "report" || !Array.isArray(details.reports)) return undefined;
 		// With no band to tell them apart, reports that arrive together keep a blank line between them.
-		return expandable((width, expanded) => details.reports.flatMap((report, index) => [...(index > 0 ? [""] : []), ...reportLines(theme, width, report, expanded, markdownOf(markdown))]),
+		return cachedExpandable((width, expanded) => details.reports.flatMap((report, index) => [...(index > 0 ? [""] : []), ...reportLines(theme, width, report, expanded, markdownOf(markdown))]),
 			options.expanded, message as object, memory);
 	};
 }

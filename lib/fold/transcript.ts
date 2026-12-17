@@ -6,17 +6,19 @@
  * show in a rule under the line, and the rule's end closes it again.
  *
  * Pi has no hook for the transcript as a whole, so this wraps the render of
- * Pi's chat container, the third child of the document Pi mounts first. Every
- * row still renders on every frame, folded or not, because tool rows keep
- * their timing and animation state in their own render; a folded row's lines
- * are dropped. The container's child layout (Pi's `childLines`) is written to
- * match the lines, so clicks land on the rows drawn. Any other layout is left
- * alone.
+ * Pi's chat container, the third child of the document Pi mounts first. Live
+ * and flashing folded rows still render on every frame so tool rows keep
+ * their timing and animation-stop cleanup running; once a closed group and
+ * its rows have settled, hidden children skip redundant renders until the
+ * group opens or their inputs change. The container's child layout (Pi's
+ * `childLines`) is written to match the lines, so clicks land on the rows
+ * drawn. Any other layout is left alone.
  */
 import { Spacer, stripTerminalSequences, Text, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
+import { FLASH_MS } from "../band/band.ts";
 import { isBlockingPeer } from "../band/glyph.ts";
 import { planFold, type FoldGroup, type FoldPlan, type PlanEntry, type PlanItem } from "./plan.ts";
-import { FoldNote, FoldRow, isImage, type FoldRowHost } from "./row.ts";
+import { FoldNote, FoldRow, isImage, type FoldRowHost, type FoldTheme } from "./row.ts";
 import { foldPhrase, thoughtOnly, type FoldFacts, type FoldPhase, type ToolFact } from "./summary.ts";
 import { CHARS_PER_TOKEN } from "../cc-phase.ts";
 import { commandsIn, isShell } from "../tool-count.ts";
@@ -78,6 +80,7 @@ export interface Box {
 	children: Component[];
 	childLines?: ChildLayout;
 	render(width: number): readonly string[];
+	invalidate?(): void;
 }
 
 /** The parts of Pi's tool row this reads. */
@@ -293,8 +296,93 @@ function ruleWidths(plan: FoldPlan, groups: readonly Drawn[], width: number, sho
 
 const NO_THINKING = "no thinking text";
 const NOTHING = "nothing to show";
+const EMPTY_LINES: readonly string[] = [];
+const PI_THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
+const activePiTheme = (): unknown => (globalThis as Record<symbol, unknown>)[PI_THEME];
 
 type Built = "folded" | "visible" | "open" | "plain";
+
+interface SettledMemberSnap {
+	readonly child: Component;
+	readonly kind: "tool" | "reply" | "other";
+	readonly isPartial?: boolean;
+	readonly result?: ToolRow["result"];
+	readonly isError?: boolean;
+	readonly args?: unknown;
+	readonly contentLen?: number;
+	readonly endedAt?: number | undefined;
+	readonly nested?: readonly NestedFact[] | undefined;
+	readonly nestedStatuses?: string;
+	readonly owner?: Reply | undefined;
+	readonly ownerMessage?: ReplyMessage | undefined;
+	readonly ownerStreaming?: boolean;
+	readonly isStreaming?: boolean;
+	readonly lastMessage?: ReplyMessage | undefined;
+}
+
+interface SettledSaidSnap {
+	readonly child: Component;
+	readonly isStreaming: boolean;
+	readonly lastMessage: ReplyMessage | undefined;
+	readonly contentLen: number;
+}
+
+interface SettledFacts {
+	readonly generation: number;
+	readonly firstMemberIndex: number | undefined;
+	readonly members: readonly SettledMemberSnap[];
+	readonly said: readonly SettledSaidSnap[];
+	readonly facts: FoldFacts;
+}
+
+interface SettledChild {
+	readonly generation: number;
+	readonly width: number;
+	readonly showThinking: boolean;
+	readonly expanded: boolean;
+	readonly toolsExpanded: boolean | undefined;
+	readonly reduced: boolean;
+	readonly facts: FoldFacts;
+	readonly theme: FoldTheme | undefined;
+	readonly activeTheme: unknown;
+	readonly groupSize: number;
+	readonly built: Built | undefined;
+	readonly revealed: boolean;
+	readonly hideThinking: unknown;
+}
+
+interface SettledRowLines {
+	readonly generation: number;
+	readonly facts: FoldFacts;
+	readonly width: number;
+	readonly hung: boolean;
+	readonly open: boolean;
+	readonly slim: boolean;
+	readonly theme: FoldTheme | undefined;
+	readonly activeTheme: unknown;
+	readonly lines: readonly string[];
+}
+
+function nestedStatusKey(nested: readonly NestedFact[] | undefined): string {
+	if (!nested || nested.length === 0) return "";
+	let out = "";
+	for (let i = 0; i < nested.length; i++) {
+		const status = nested[i]?.status;
+		out += status && status.length > 0 ? status[0] : "?";
+	}
+	return out;
+}
+
+function nestedStatusesMatch(nested: readonly NestedFact[] | undefined, saved: string): boolean {
+	if (!nested || nested.length === 0) return saved.length === 0;
+	if (nested.length !== saved.length) return false;
+	for (let i = 0; i < nested.length; i++) {
+		const status = nested[i]?.status;
+		const ch = status && status.length > 0 ? status.charCodeAt(0) : 63;
+		if (ch !== saved.charCodeAt(i)) return false;
+	}
+	return true;
+}
 
 /** What the view draws for one group this frame. */
 interface Drawn {
@@ -357,10 +445,24 @@ export class FoldView {
 	/** What liveOpen last said. */
 	private liveShown: boolean | undefined;
 	/** A settled group's facts, kept until one of its rows changes. */
-	private readonly settled = new WeakMap<FoldRow, { key: string; facts: FoldFacts }>();
+	private readonly settled = new WeakMap<FoldRow, SettledFacts>();
+	/** Hidden children inside closed settled groups that already rendered once after settling. */
+	private readonly settledChild = new WeakMap<Component, SettledChild>();
+	/** Tools seen while partial, so post-finish flash duration is honored even without toolEndedAt. */
+	private readonly wasLive = new WeakSet<Component>();
+	/** First timestamp a previously live tool was observed finished. */
+	private readonly finishedAt = new WeakMap<Component, number>();
+	/** Cached FoldRow lines for settled groups. */
+	private readonly rowLines = new WeakMap<FoldRow, SettledRowLines>();
+	/** Bumped on invalidate() to drop settled facts, child skip records, and row lines in O(1). */
+	private generation = 0;
 
 	constructor(host: FoldHost) {
 		this.host = host;
+	}
+
+	invalidate(): void {
+		this.generation++;
 	}
 
 	/** Asked as a reply is built: leave out its thinking? Yes in this transcript, unless its group is open or ctrl+t shows thinking. */
@@ -402,10 +504,54 @@ export class FoldView {
 		const groups = this.groups(children, plan, drawn);
 		groups.forEach((group, at) => this.reveal(children, plan.groups[at]!, group.row, (group.open || showThinking) && thoughtOnly(group.facts)));
 		const open = plan.groups.flatMap((group, at) => (groups[at]!.open ? [...group.members, ...group.said] : []));
-		for (const index of this.rebuild(children, open, showThinking)) drawn[index] = undefined;
+		for (const index of this.rebuild(children, open, showThinking)) {
+			drawn[index] = undefined;
+			const rebuiltChild = children[index];
+			if (rebuiltChild) this.settledChild.delete(rebuiltChild);
+		}
 		this.tellLive(children);
 		const widths = ruleWidths(plan, groups, width, showThinking);
-		const rows = children.map((child, index) => drawn[index] ?? child.render(widths.get(index) ?? width));
+		const hiddenGroup = new Array<number>(children.length).fill(-1);
+		for (let at = 0; at < plan.groups.length; at++) {
+			const drawnGroup = groups[at];
+			const planGroup = plan.groups[at];
+			if (!drawnGroup || !planGroup) continue;
+			if (drawnGroup.open) {
+				for (const index of planGroup.members) {
+					const member = children[index];
+					if (member) this.settledChild.delete(member);
+				}
+				continue;
+			}
+			for (const index of planGroup.members) {
+				const member = children[index];
+				if (!member) continue;
+				if (showThinking && isReply(member) && thought(member.lastMessage)) {
+					this.settledChild.delete(member);
+				} else {
+					hiddenGroup[index] = at;
+				}
+			}
+		}
+		const now = this.host.now();
+		const reduced = this.host.reduced();
+		const theme = this.host.theme();
+		const activeTheme = activePiTheme();
+		const pi = this.expandKey.expanded;
+		const rows: Array<readonly string[]> = children.map((child, index) => {
+			const already = drawn[index];
+			if (already !== undefined) return already;
+			const targetWidth = widths.get(index) ?? width;
+			const groupAt = hiddenGroup[index];
+			if (groupAt !== undefined && groupAt >= 0) {
+				const drawnGroup = groups[groupAt];
+				const planGroup = plan.groups[groupAt];
+				if (drawnGroup && planGroup) {
+					return this.renderHiddenMember(child, targetWidth, drawnGroup.facts, planGroup.members.length, showThinking, pi, now, reduced, theme, activeTheme);
+				}
+			}
+			return child.render(targetWidth);
+		});
 		const lines: string[] = [];
 		const placed: Component[] = [];
 		const parts: Array<readonly string[]> = [];
@@ -434,7 +580,7 @@ export class FoldView {
 			live ||= facts.live;
 			const slim = shown && this.isRedundantHeader(group, facts, children, rows);
 			row.update(facts, { hung, open: shown, slim });
-			put(row, row.render(width));
+			put(row, this.renderFoldRow(row, facts, width, hung, shown, slim, theme, activeTheme));
 			let drewClosedThinking = false;
 			if (shown) {
 				this.drawRun(row, facts, [...group.members, ...group.dropped].sort((a, b) => a - b), children, rows, width, put);
@@ -633,33 +779,282 @@ export class FoldView {
 		return rebuilt;
 	}
 
+	/**
+	 * Skips rendering hidden children inside closed, settled groups once they have
+	 * rendered at least once after settling (so animation-stop cleanup has run).
+	 */
+	private renderHiddenMember(
+		child: Component,
+		targetWidth: number,
+		facts: FoldFacts,
+		groupSize: number,
+		showThinking: boolean,
+		toolsExpanded: boolean | undefined,
+		now: number,
+		reduced: boolean,
+		theme: FoldTheme | undefined,
+		activeTheme: unknown,
+	): readonly string[] {
+		if (facts.live) {
+			if (isToolRow(child) && child.isPartial) {
+				this.wasLive.add(child);
+				this.finishedAt.delete(child);
+			}
+			this.settledChild.delete(child);
+			return child.render(targetWidth);
+		}
+		if (isToolRow(child)) {
+			if (child.isPartial) {
+				this.wasLive.add(child);
+				this.finishedAt.delete(child);
+				this.settledChild.delete(child);
+				return child.render(targetWidth);
+			}
+			const expanded = child.expanded === true;
+			const prev = this.settledChild.get(child);
+			// factsFor already verified result, args, error, content length, endedAt and nested calls.
+			if (
+				prev !== undefined
+				&& prev.generation === this.generation
+				&& prev.width === targetWidth
+				&& prev.showThinking === showThinking
+				&& prev.expanded === expanded
+				&& prev.toolsExpanded === toolsExpanded
+				&& prev.reduced === reduced
+				&& prev.facts === facts
+				&& prev.theme === theme
+				&& prev.activeTheme === activeTheme
+				&& prev.groupSize === groupSize
+			) {
+				return EMPTY_LINES;
+			}
+			const endedAt = this.host.toolEndedAt(child.toolCallId);
+			if (this.wasLive.has(child) && !this.finishedAt.has(child)) {
+				this.finishedAt.set(child, endedAt ?? now);
+			}
+			const doneAt = endedAt ?? this.finishedAt.get(child);
+			const flashing = !reduced && doneAt !== undefined && now >= doneAt && now - doneAt < FLASH_MS;
+			if (flashing) {
+				this.settledChild.delete(child);
+				return child.render(targetWidth);
+			}
+			const rendered = child.render(targetWidth);
+			this.settledChild.set(child, {
+				generation: this.generation,
+				width: targetWidth,
+				showThinking,
+				expanded,
+				toolsExpanded,
+				reduced,
+				facts,
+				theme,
+				activeTheme,
+				groupSize,
+				built: undefined,
+				revealed: false,
+				hideThinking: undefined,
+			});
+			return rendered;
+		}
+		if (isReply(child)) {
+			if (child.isStreaming) {
+				this.settledChild.delete(child);
+				return child.render(targetWidth);
+			}
+			const prev = this.settledChild.get(child);
+			const built = this.built.get(child);
+			const revealed = this.revealed.has(child);
+			const hideThinking = (child as { hideThinkingBlock?: unknown }).hideThinkingBlock;
+			if (
+				prev !== undefined
+				&& prev.generation === this.generation
+				&& prev.width === targetWidth
+				&& prev.showThinking === showThinking
+				&& prev.toolsExpanded === toolsExpanded
+				&& prev.reduced === reduced
+				&& prev.facts === facts
+				&& prev.theme === theme
+				&& prev.activeTheme === activeTheme
+				&& prev.groupSize === groupSize
+				&& prev.built === built
+				&& prev.revealed === revealed
+				&& prev.hideThinking === hideThinking
+			) {
+				return EMPTY_LINES;
+			}
+			const rendered = child.render(targetWidth);
+			this.settledChild.set(child, {
+				generation: this.generation,
+				width: targetWidth,
+				showThinking,
+				expanded: false,
+				toolsExpanded,
+				reduced,
+				facts,
+				theme,
+				activeTheme,
+				groupSize,
+				built,
+				revealed,
+				hideThinking,
+			});
+			return rendered;
+		}
+		return child.render(targetWidth);
+	}
+
+	private renderFoldRow(
+		row: FoldRow,
+		facts: FoldFacts,
+		width: number,
+		hung: boolean,
+		open: boolean,
+		slim: boolean,
+		theme: FoldTheme | undefined,
+		activeTheme: unknown,
+	): readonly string[] {
+		if (facts.live) {
+			this.rowLines.delete(row);
+			return row.render(width);
+		}
+		const cached = this.rowLines.get(row);
+		if (
+			cached !== undefined
+			&& cached.generation === this.generation
+			&& cached.facts === facts
+			&& cached.width === width
+			&& cached.hung === hung
+			&& cached.open === open
+			&& cached.slim === slim
+			&& cached.theme === theme
+			&& cached.activeTheme === activeTheme
+		) {
+			return cached.lines;
+		}
+		if (cached !== undefined && (cached.activeTheme !== activeTheme || cached.generation !== this.generation)) {
+			row.invalidate();
+		}
+		const lines = row.render(width);
+		this.rowLines.set(row, { generation: this.generation, facts, width, hung, open, slim, theme, activeTheme, lines });
+		return lines;
+	}
+
 	/** The facts again only while the group is live or one of its rows changed; a long transcript has many settled groups. */
 	private factsFor(row: FoldRow, children: readonly Component[], group: FoldGroup): FoldFacts {
 		const busy = this.host.busy();
-		let changing = false;
-		// What can change in a settled group: a call's result arriving, its end time, images, a reply finishing.
-		let key = `${busy}|${group.last}|`;
-		for (const index of group.members) {
-			const child = children[index]!;
-			if (isToolRow(child)) {
-				changing ||= child.isPartial;
-				const nested = this.nestedOf(child.toolCallId);
-				const images = imagesIn(child.result);
-				key += `${child.isPartial ? "p" : child.result?.isError ? "e" : "d"}${this.host.toolEndedAt(child.toolCallId) ?? ""}${nested ? `n${nested.map((call) => call.status[0]).join("")}` : ""}${images ? `i${images}` : ""},`;
-			} else if (isReply(child)) {
-				changing ||= child.isStreaming;
-				key += child.isStreaming ? "s," : "r,";
+		if (!(busy && group.last)) {
+			const kept = this.settled.get(row);
+			if (kept !== undefined && kept.generation === this.generation && this.settledMatches(kept, children, group, busy)) {
+				return kept.facts;
 			}
 		}
-		// A reply streaming its words below the line has finished the group's work, so it doesn't keep the line live.
-		for (const index of group.said) key += (children[index] as Partial<Reply>).isStreaming ? "S," : "R,";
+		let changing = false;
+		for (const index of group.members) {
+			const child = children[index];
+			if (isToolRow(child)) {
+				if (child.isPartial) {
+					changing = true;
+					this.wasLive.add(child);
+					this.finishedAt.delete(child);
+				}
+			} else if (isReply(child)) {
+				changing ||= child.isStreaming;
+			}
+		}
 		const live = busy && (group.last || changing);
-		const kept = this.settled.get(row);
-		if (!live && kept?.key === key) return kept.facts;
 		const facts = this.facts(children, group, live, busy);
 		if (live) this.settled.delete(row);
-		else this.settled.set(row, { key, facts });
+		else this.settled.set(row, this.snapshotSettled(children, group, facts));
 		return facts;
+	}
+
+	private settledMatches(kept: SettledFacts, children: readonly Component[], group: FoldGroup, busy: boolean): boolean {
+		if (kept.firstMemberIndex !== group.members[0]) return false;
+		if (kept.members.length !== group.members.length || kept.said.length !== group.said.length) return false;
+		for (let i = 0; i < group.members.length; i++) {
+			const snap = kept.members[i];
+			const idx = group.members[i];
+			const child = idx !== undefined ? children[idx] : undefined;
+			if (!snap || child !== snap.child) return false;
+			if (snap.kind === "tool") {
+				if (!isToolRow(child)) return false;
+				if (child.isPartial !== snap.isPartial) return false;
+				if (busy && child.isPartial) return false;
+				if (child.result !== snap.result) return false;
+				if ((child.result?.isError === true) !== snap.isError) return false;
+				if (child.args !== snap.args) return false;
+				if ((child.result?.content?.length ?? 0) !== snap.contentLen) return false;
+				if (this.host.toolEndedAt(child.toolCallId) !== snap.endedAt) return false;
+				const nested = this.nestedOf(child.toolCallId);
+				if (nested !== snap.nested || !nestedStatusesMatch(nested, snap.nestedStatuses ?? "")) return false;
+				if (snap.owner !== undefined && (snap.owner.isStreaming !== snap.ownerStreaming || snap.owner.lastMessage !== snap.ownerMessage)) return false;
+			} else if (snap.kind === "reply") {
+				if (!isReply(child)) return false;
+				if (child.isStreaming !== snap.isStreaming) return false;
+				if (busy && child.isStreaming) return false;
+				if (child.lastMessage !== snap.lastMessage) return false;
+				if ((child.lastMessage?.content.length ?? 0) !== snap.contentLen) return false;
+			}
+		}
+		for (let i = 0; i < group.said.length; i++) {
+			const snap = kept.said[i];
+			const idx = group.said[i];
+			const child = idx !== undefined ? children[idx] : undefined;
+			if (!snap || child !== snap.child || !isReply(child)) return false;
+			if (child.isStreaming !== snap.isStreaming) return false;
+			if (child.lastMessage !== snap.lastMessage) return false;
+			if ((child.lastMessage?.content.length ?? 0) !== snap.contentLen) return false;
+		}
+		return true;
+	}
+
+	private snapshotSettled(children: readonly Component[], group: FoldGroup, facts: FoldFacts): SettledFacts {
+		const members: SettledMemberSnap[] = [];
+		for (const index of group.members) {
+			const child = children[index];
+			if (!child) continue;
+			if (isToolRow(child)) {
+				const nested = this.nestedOf(child.toolCallId);
+				const owner = ownerOf(children, index);
+				members.push({
+					child,
+					kind: "tool",
+					isPartial: child.isPartial,
+					result: child.result,
+					isError: child.result?.isError === true,
+					args: child.args,
+					contentLen: child.result?.content?.length ?? 0,
+					endedAt: this.host.toolEndedAt(child.toolCallId),
+					nested,
+					nestedStatuses: nestedStatusKey(nested),
+					owner,
+					ownerMessage: owner?.lastMessage,
+					ownerStreaming: owner?.isStreaming ?? false,
+				});
+			} else if (isReply(child)) {
+				members.push({
+					child,
+					kind: "reply",
+					isStreaming: child.isStreaming,
+					lastMessage: child.lastMessage,
+					contentLen: child.lastMessage?.content.length ?? 0,
+				});
+			} else {
+				members.push({ child, kind: "other" });
+			}
+		}
+		const said: SettledSaidSnap[] = [];
+		for (const index of group.said) {
+			const child = children[index];
+			if (!isReply(child)) continue;
+			said.push({
+				child,
+				isStreaming: child.isStreaming,
+				lastMessage: child.lastMessage,
+				contentLen: child.lastMessage?.content.length ?? 0,
+			});
+		}
+		return { generation: this.generation, firstMemberIndex: group.members[0], members, said, facts };
 	}
 
 	private toolsExpanded(): boolean | undefined {
@@ -769,7 +1164,9 @@ export class FoldView {
 interface Slot {
 	/** Lines for the transcript, or undefined for Pi's own; replaced, never wrapped again, by a reload. */
 	draw: ((width: number) => readonly string[] | undefined) | undefined;
+	invalidate: (() => void) | undefined;
 	readonly own: (width: number) => readonly string[];
+	readonly ownInvalidate: (() => void) | undefined;
 }
 
 // On the container and keyed globally, so a reloaded copy of this module takes over the one patch.
@@ -784,7 +1181,8 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 	const hooked = chat as Box & { [SLOT]?: Slot };
 	let slot = hooked[SLOT];
 	if (!slot) {
-		const created: Slot = { draw: undefined, own: chat.render.bind(chat) };
+		const ownInvalidate = typeof chat.invalidate === "function" ? chat.invalidate.bind(chat) : undefined;
+		const created: Slot = { draw: undefined, invalidate: undefined, own: chat.render.bind(chat), ownInvalidate };
 		slot = created;
 		hooked[SLOT] = created;
 		chat.render = (width: number) => {
@@ -797,6 +1195,12 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 			}
 			return lines ?? created.own(width);
 		};
+		if (ownInvalidate) {
+			chat.invalidate = () => {
+				created.invalidate?.();
+				ownInvalidate();
+			};
+		}
 	}
 	const draw = (width: number) => {
 		if (!enabled()) return undefined;
@@ -807,9 +1211,14 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 			return undefined;
 		}
 	};
+	const onInvalidate = () => {
+		view.invalidate();
+	};
 	slot.draw = draw;
+	slot.invalidate = onInvalidate;
 	const owned = slot;
 	return () => {
 		if (owned.draw === draw) owned.draw = undefined;
+		if (owned.invalidate === onInvalidate) owned.invalidate = undefined;
 	};
 }

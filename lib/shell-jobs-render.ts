@@ -47,28 +47,65 @@ export function painter(theme: Theme): Paint {
 	return { fg: (key, text) => safe(() => theme.fg(key, text), text), bold: (text) => safe(() => theme.bold(text), text) };
 }
 
+const PI_THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
+const activePiTheme = (): unknown => (globalThis as Record<symbol, unknown>)[PI_THEME];
+
+const EXPAND_HINT_TTL_MS = 2_000;
+let cachedExpandHint: { value: string; activeTheme: unknown; at: number } | undefined;
+
 /**
  * `keyHint` reads the live keybinding table, which pi only initializes once the
  * interactive theme exists. Tests and headless runs take the plain fallback.
  */
 function expandHint(): string {
-	try {
-		return keyHint("app.tools.expand", "to expand");
-	} catch {
-		return "ctrl+o to expand";
+	const now = Date.now();
+	const activeTheme = activePiTheme();
+	if (
+		cachedExpandHint !== undefined
+		&& cachedExpandHint.activeTheme === activeTheme
+		&& now >= cachedExpandHint.at
+		&& now - cachedExpandHint.at < EXPAND_HINT_TTL_MS
+	) {
+		return cachedExpandHint.value;
 	}
+	let value: string;
+	try {
+		value = keyHint("app.tools.expand", "to expand");
+	} catch {
+		value = "ctrl+o to expand";
+	}
+	cachedExpandHint = { value, activeTheme, at: now };
+	return value;
 }
 
-/** Lines drawn on demand at the width they are given. */
+/** Lines drawn on demand at the width they are given, cached while their key holds. */
 class Lines implements Component {
 	private readonly draw: (width: number) => string[];
-	constructor(draw: (width: number) => string[]) {
+	private readonly key?: () => string | undefined;
+	private cache?: { width: number; key: string; activeTheme: unknown; lines: string[] };
+	constructor(draw: (width: number) => string[], key?: () => string | undefined) {
 		this.draw = draw;
+		this.key = key;
 	}
 	render(width: number): string[] {
-		return this.draw(Math.max(1, width));
+		const safe = Math.max(1, width);
+		const key = this.key?.();
+		if (key === undefined) {
+			this.cache = undefined;
+			return this.draw(safe);
+		}
+		const activeTheme = activePiTheme();
+		if (this.cache?.width === safe && this.cache.key === key && this.cache.activeTheme === activeTheme) {
+			return this.cache.lines;
+		}
+		const lines = this.draw(safe);
+		this.cache = { width: safe, key, activeTheme, lines };
+		return lines;
 	}
-	invalidate(): void {}
+	invalidate(): void {
+		this.cache = undefined;
+		cachedExpandHint = undefined;
+	}
 }
 
 /** Output under a band: its last lines while collapsed, all of it expanded. */
@@ -185,24 +222,39 @@ function startFacts(args: unknown): JobFacts {
  * the background.
  */
 export function renderStartCall(args: unknown, theme: Theme, context?: RowContext, job: () => Job | undefined = () => undefined, now: () => number = Date.now): Component {
-	return new Lines((width) => {
-		const live = job();
-		if (live !== undefined) return [jobRow(theme, factsOf(live), { width, now: now() })];
-		const facts = startFacts(args);
-		if (context?.isPartial && !context.executionStarted) return [jobRow(theme, facts, { width, now: now(), state: "writing" })];
-		if (context?.isError) return [jobRow(theme, facts, { width, now: now(), state: "unstarted" })];
-		return [jobRow(theme, facts, { width, now: now() })];
-	});
+	return new Lines(
+		(width) => {
+			const live = job();
+			if (live !== undefined) return [jobRow(theme, factsOf(live), { width, now: now() })];
+			const facts = startFacts(args);
+			if (context?.isPartial && !context.executionStarted) return [jobRow(theme, facts, { width, now: now(), state: "writing" })];
+			if (context?.isError) return [jobRow(theme, facts, { width, now: now(), state: "unstarted" })];
+			return [jobRow(theme, facts, { width, now: now() })];
+		},
+		() => {
+			const live = job();
+			if (live !== undefined) {
+				if (live.state === "stopping") return undefined;
+				if ((live.state === "done" || live.deliveryFailed) && live.startedAt !== undefined && live.endedAt == null) return undefined;
+				return `j|${live.state}|${live.code ?? ""}|${live.signal ?? ""}|${live.startedAt ?? ""}|${live.endedAt ?? ""}|${live.deliveryFailed ? 1 : 0}|${live.claimed ? 1 : 0}|${live.title ?? ""}|${live.command}`;
+			}
+			if (context?.isPartial) return undefined;
+			return `s|${context?.isError ? 1 : 0}`;
+		},
+	);
 }
 
 /** The start result says where the job runs and logs; the row shows it only for an error, or expanded. */
 export function renderStartResult(result: unknown, theme: Theme, context?: RowContext): Component {
 	const text = textOf((result as { content?: unknown } | null)?.content).trimEnd();
 	const paint = painter(theme);
-	return new Lines((width) => {
-		if (context?.isError) return onBackground(bodyLines(text, { ...paint, fg: (key, line) => paint.fg(key === "toolOutput" ? "error" : key, line) }, width, true), width, bodyBackground(theme));
-		return context?.expanded ? onBackground(bodyLines(text, paint, width, true), width, bodyBackground(theme)) : [];
-	});
+	return new Lines(
+		(width) => {
+			if (context?.isError) return onBackground(bodyLines(text, { ...paint, fg: (key, line) => paint.fg(key === "toolOutput" ? "error" : key, line) }, width, true), width, bodyBackground(theme));
+			return context?.expanded ? onBackground(bodyLines(text, paint, width, true), width, bodyBackground(theme)) : [];
+		},
+		() => (context?.isPartial ? undefined : `${context?.isError ? 1 : 0}|${context?.expanded ? 1 : 0}`),
+	);
 }
 
 /** `shell_job logs`, and the job it addressed by title where this session knows it. */
@@ -227,19 +279,33 @@ export function jobCallSegs(args: unknown, titleOf: (id: string) => string | nul
 
 /** The shell_job row's band: still while it runs (it takes milliseconds), then its result's color. */
 export function renderJobCall(args: unknown, theme: Theme, context?: RowContext, titleOf?: (id: string) => string | null, now: () => number = Date.now): Component {
-	return new Lines((width) => {
-		const done = context?.isPartial === false;
-		const phase = done ? { kind: "done" as const, outcome: context?.isError ? "fail" as const : "ok" as const, sinceMs: Number.POSITIVE_INFINITY } : { kind: "queued" as const };
-		const rail: Seg[] = done && context?.isError ? [{ text: "failed", color: "error" }] : [];
-		return [renderBand(theme, paletteFrom(theme), { width, phase, segs: jobCallSegs(args, titleOf), rail, clockMs: now(), margin: true })];
-	});
+	const rawId = (args as { id?: unknown } | null | undefined)?.id;
+	const id = typeof rawId === "string" ? sanitizeControl(rawId) : "";
+	return new Lines(
+		(width) => {
+			const done = context?.isPartial === false;
+			const phase = done ? { kind: "done" as const, outcome: context?.isError ? "fail" as const : "ok" as const, sinceMs: Number.POSITIVE_INFINITY } : { kind: "queued" as const };
+			const rail: Seg[] = done && context?.isError ? [{ text: "failed", color: "error" }] : [];
+			return [renderBand(theme, paletteFrom(theme), { width, phase, segs: jobCallSegs(args, titleOf), rail, clockMs: now(), margin: true })];
+		},
+		() => {
+			if (context?.isPartial === true) return undefined;
+			const done = context?.isPartial === false;
+			const title = id && titleOf ? (titleOf(id) ?? "") : "";
+			return `${done ? 1 : 0}|${context?.isError ? 1 : 0}|${title}`;
+		},
+	);
 }
 
 /** Result body for `shell_job`, collapsed to the tail like bash output. */
 export function renderJobResult(result: unknown, options: { expanded: boolean }, theme: Theme): Component {
 	const text = textOf((result as { content?: unknown } | null)?.content);
 	const paint = painter(theme);
-	return new Lines((width) => onBackground(bodyLines(text, paint, width, options.expanded), width, bodyBackground(theme)));
+	const hasHidden = overwritten(text).replace(/\n+$/, "").split("\n").length > PREVIEW_LINES + 1;
+	return new Lines(
+		(width) => onBackground(bodyLines(text, paint, width, options.expanded), width, bodyBackground(theme)),
+		() => (options.expanded ? "1" : hasHidden ? `0|${expandHint()}` : "0"),
+	);
 }
 
 /**
@@ -268,22 +334,26 @@ export function createCompletionRenderer(): MessageRenderer {
 		const facts = completionFacts(view, message.details);
 		const output = view.body.replace(/\n+$/, "");
 		const all = output.trim() === "" ? [] : output.split("\n");
-		const lines = new Lines((width) => {
-			const head = jobRow(theme, facts, { width, now: 0 });
-			if (!isExpanded()) {
-				// One line more shows in the row a hint for it would take.
-				const shown = all.length <= COMPLETION_PREVIEW_LINES + 1 ? all : all.slice(-COMPLETION_PREVIEW_LINES);
-				const hidden = all.length - shown.length;
-				const said = `${paint.fg("muted", `\u2026 ${hidden} earlier line${hidden === 1 ? "" : "s"} (`)}${paint.fg("dim", expandHint())}${paint.fg("muted", ")")}`;
-				const hint = hidden === 0 ? [] : [truncateToWidth(`${" ".repeat(ROW_MARGIN)}${theme.fg("border", GUTTER)} ${truncateToWidth(said, Math.max(1, width - BODY_INDENT), "\u2026")}`, width, "\u2026")];
-				return [head, ...hint, ...gutterLines(theme, shown, width)];
-			}
-			const notice = view.notice.length > 0 ? gutterLines(theme, [view.notice], width, "warning") : [];
-			return [head, ...gutterLines(theme, view.meta, width, "dim"), ...gutterLines(theme, all, width), ...notice];
-		});
+		const hasHidden = all.length > COMPLETION_PREVIEW_LINES + 1;
+		const lines = new Lines(
+			(width) => {
+				const head = jobRow(theme, facts, { width, now: 0 });
+				if (!isExpanded()) {
+					// One line more shows in the row a hint for it would take.
+					const shown = all.length <= COMPLETION_PREVIEW_LINES + 1 ? all : all.slice(-COMPLETION_PREVIEW_LINES);
+					const hidden = all.length - shown.length;
+					const said = `${paint.fg("muted", `\u2026 ${hidden} earlier line${hidden === 1 ? "" : "s"} (`)}${paint.fg("dim", expandHint())}${paint.fg("muted", ")")}`;
+					const hint = hidden === 0 ? [] : [truncateToWidth(`${" ".repeat(ROW_MARGIN)}${theme.fg("border", GUTTER)} ${truncateToWidth(said, Math.max(1, width - BODY_INDENT), "\u2026")}`, width, "\u2026")];
+					return [head, ...hint, ...gutterLines(theme, shown, width)];
+				}
+				const notice = view.notice.length > 0 ? gutterLines(theme, [view.notice], width, "warning") : [];
+				return [head, ...gutterLines(theme, view.meta, width, "dim"), ...gutterLines(theme, all, width), ...notice];
+			},
+			() => (isExpanded() ? "1" : hasHidden ? `0|${expandHint()}` : "0"),
+		);
 		return {
 			render: (width: number) => lines.render(width),
-			invalidate: () => {},
+			invalidate: () => lines.invalidate(),
 			handleMouse: (event: { type: string; button: string }) => {
 				if (event.type !== "click" || event.button !== "left") return undefined;
 				overrides.set(key, !isExpanded());
