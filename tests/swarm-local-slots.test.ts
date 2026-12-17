@@ -29,6 +29,25 @@ function folder() {
 	return { dir, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+test("a claim that fails part way (a full disk) leaves no file that would make every other claim wait (review M2 round 1, L1)", () => {
+	const f = folder();
+	try {
+		let failTicket = true;
+		const faulty = new LocalSlots(f.dir, 2, { apply: (dir, op, real) => {
+			if (failTicket && op.kind === "create" && op.name.startsWith("ticket-")) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+			return real(dir, op);
+		} });
+		assert.throws(() => faulty.ask("r:1"), /no space left on device/);
+		assert.deepEqual(readdirSync(f.dir), [], "the choosing file is gone");
+		const other = new LocalSlots(f.dir, 2, { pid: process.ppid });
+		assert.equal(other.ask("q:1"), true, "another claim is not held back");
+		other.releaseAll();
+		failTicket = false;
+		assert.equal(faulty.ask("r:1"), true, "the key can claim again");
+		faulty.releaseAll();
+	} finally { f.done(); }
+});
+
 test("two claims hold, a third waits, and a release lets it in, across processes", () => {
 	const f = folder();
 	try {

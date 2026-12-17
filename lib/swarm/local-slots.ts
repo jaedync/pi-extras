@@ -114,12 +114,12 @@ export function localSlotsDir(env: NodeJS.ProcessEnv = process.env, home = homed
 	return join(env.XDG_STATE_HOME || join(home, ".local", "state"), "pi-extras", "swarm", "local-slots");
 }
 
-function runSteps<T>(dir: string, steps: Steps<T>): T {
+function runSteps<T>(dir: string, steps: Steps<T>, run: ApplyOp = apply): T {
 	let input: unknown;
 	for (;;) {
 		const next = steps.next(input);
 		if (next.done) return next.value;
-		input = apply(dir, next.value);
+		input = run(dir, next.value);
 	}
 }
 
@@ -140,10 +140,14 @@ function apply(dir: string, op: SlotOp): unknown {
 
 interface Claim { readonly id: string; readonly ticket: number; held: boolean }
 
+export type ApplyOp = (dir: string, op: SlotOp) => unknown;
+
 export interface SlotOwner {
 	readonly pid?: number;
 	readonly start?: string;
 	readonly alive?: (owner: ClaimId) => boolean;
+	/** Does one folder operation; tests put faults in front of the real one. */
+	readonly apply?: (dir: string, op: SlotOp, real: ApplyOp) => unknown;
 }
 
 /** A run's view of the machine's slots, by job (caps.ts `MachineSlots`): a folder that can't be used refuses the agent, with why. */
@@ -169,6 +173,7 @@ export class LocalSlots {
 	private readonly pid: number;
 	private readonly start: string;
 	private readonly alive: (owner: ClaimId) => boolean;
+	private readonly apply: ApplyOp;
 	private exitHook = false;
 
 	constructor(dir: string, slots: number, owner: SlotOwner = {}) {
@@ -177,6 +182,8 @@ export class LocalSlots {
 		this.pid = owner.pid ?? process.pid;
 		this.start = owner.start ?? processStart(this.pid) ?? "0";
 		this.alive = owner.alive ?? ((id) => ownerAlive(id));
+		const hook = owner.apply;
+		this.apply = hook ? (dir, op) => hook(dir, op, apply) : apply;
 	}
 
 	/** True once `key` holds a slot. The first ask takes a ticket; later asks check it, so ask again until it holds. */
@@ -186,12 +193,30 @@ export class LocalSlots {
 		if (!claim) {
 			mkdirSync(this.dir, { recursive: true });
 			const id = claimId(this.pid, this.start, randomBytes(4).toString("hex")).text;
-			claim = { id, ticket: runSteps(this.dir, protocol.begin(id)), held: false };
+			claim = { id, ticket: this.begin(id), held: false };
 			this.claims.set(key, claim);
 			this.hookExit();
 		}
-		claim.held = runSteps(this.dir, protocol.check(claim.id, claim.ticket, this.slots, this.alive));
+		claim.held = runSteps(this.dir, protocol.check(claim.id, claim.ticket, this.slots, this.alive), this.apply);
 		return claim.held;
+	}
+
+	/**
+	 * Takes a ticket for `id`. A failure part way (a full disk) removes what it
+	 * made: a choosing file of a live owner makes every claim on the machine
+	 * wait while this Pi lives (review M2 round 1, L1).
+	 */
+	private begin(id: string): number {
+		try {
+			return runSteps(this.dir, protocol.begin(id), this.apply);
+		} catch (error) {
+			try {
+				for (const name of readdirSync(this.dir)) if (fileOf(name)?.id === id) this.apply(this.dir, { kind: "remove", name });
+			} catch (cleanup) {
+				throw new Error(`${error instanceof Error ? error.message : String(error)}; its files in ${this.dir} could not be removed either: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`, { cause: error });
+			}
+			throw error;
+		}
 	}
 
 	/** Gives up `key`'s claim, held or waiting. */
@@ -199,7 +224,7 @@ export class LocalSlots {
 		const claim = this.claims.get(key);
 		if (!claim) return;
 		this.claims.delete(key);
-		for (const op of protocol.release(claim.id, claim.ticket)) apply(this.dir, op);
+		for (const op of protocol.release(claim.id, claim.ticket)) this.apply(this.dir, op);
 	}
 
 	releaseAll(): void {
@@ -216,7 +241,12 @@ export class LocalSlots {
 		if (this.exitHook) return;
 		this.exitHook = true;
 		process.once("exit", () => {
-			try { this.releaseAll(); } catch { /* the next check frees them: their owner is gone */ }
+			try {
+				this.releaseAll();
+			} catch (error) {
+				// The next check on the machine frees them, because their owner is gone; say so once.
+				process.stderr.write(`swarm: could not free local slots in ${this.dir} at exit (${error instanceof Error ? error.message : String(error)}); the next claim frees them.\n`);
+			}
 		});
 	}
 }
