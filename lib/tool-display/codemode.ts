@@ -340,7 +340,10 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			// A tool without event metadata keeps its own result vocabulary and renderer.
 			if (!callsOf(view)) return fallback.body(view, width);
 			const parsed = scriptResult(resultText(view.result));
-			const own = !parsed ? fallback.body(view, width)
+			// The list above is the record of the calls; Pi's renderer would list them again from the details.
+			const details = view.result?.details;
+			const unlisted = { ...view, result: { ...view.result, details: details && typeof details === "object" ? { ...details, calls: [] } : details } };
+			const own = !parsed ? fallback.body(unlisted, width)
 				: parsed.error ? errorLines(view, parsed.error, parsed.after, width) : outputLines(view, parsed.output, width);
 			// Done, the result's lines fill what the live row held, so the row never shrinks as it finishes.
 			const height = heightOf(view.row, view.context.expanded);

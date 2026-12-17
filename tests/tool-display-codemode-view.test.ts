@@ -224,3 +224,22 @@ test("a tap on a script still running opens its source, even with a call already
 	const popup = h.popups[0]!;
 	assert.match(popup.outputLabel(popup.firstStep()), /script source/);
 });
+
+test("live, the list is the only record of the calls: Pi's own renderer does not list them again below it", () => {
+	const h = harness();
+	const calls = new NestedCalls(h.now);
+	const kit = { ...h.kit, nestedCalls: (id: string) => calls.get(id) };
+	// Pi's codemode renderer lists the calls from the result's details, as the script runs and once it ends.
+	const builtin = (...args: unknown[]) => {
+		const result = args[0] as { details?: { calls?: Array<{ name: string; status: string }> } };
+		return { render: () => (result.details?.calls ?? []).map((call) => `${call.status === "running" ? "…" : "✓"} ${call.name} {"command":"x"}`), invalidate() {} };
+	};
+	const script = row(codemodeRenderers(kit, { name: "codemode", renderResult: builtin }), { code: "await Promise.all(work);" }, "script");
+	calls.observe(start("script/1"));
+	calls.observe(start("script/2"));
+	calls.observe(end("script/2"));
+	const details = { calls: [{ id: "script/1", name: "bash", status: "running" }, { id: "script/2", name: "bash", status: "ok" }] };
+	h.advance(1_500);
+	script.update({ executionStarted: true, isPartial: true, result: { content: [], details } });
+	assert.ok(!plain(script.lines(120)).some((line) => /^\s*[…✓] bash \{/.test(line)), plain(script.lines(120)).join("\n"));
+});
