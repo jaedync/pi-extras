@@ -787,17 +787,24 @@ test("working-status event replaces Writing reply during background wait, scopes
 	events.emit(WORKING_STATUS_EVENT, { sessionId: "sess-other", message: "Waiting for wrong session", kind: "background-wait" });
 	assert.match(h.render(2200)[0], /Writing reply…/);
 
-	// Matching sessionId replaces Writing reply and strips ANSI / control / bidi sequences.
+	// Matching sessionId replaces Writing reply and strips ANSI / control / bidi sequences (including U+061C).
 	events.emit(WORKING_STATUS_EVENT, {
 		sessionId: "sess-a",
-		message: "\x1b[31mWaiting for 3 background tasks\x1b[0m\u202e\n...",
+		message: "\x1b[31mWaiting for 3 background tasks\x1b[0m\u202e\u061c\n...",
 		kind: "background-wait",
 	});
 	const waiting = h.render(3700)[0];
 	assert.match(waiting, /Waiting for 3 background tasks/);
 	assert.doesNotMatch(waiting, /Writing reply/);
-	assert.doesNotMatch(waiting, /\x1b|\u202e/);
+	assert.doesNotMatch(waiting, /\x1b|\u202e|\u061c/);
 	assert.match(waiting, /Time 00:02\.7 ─$/);
+
+	// Suppressed retry indicator (retried request already started) falls through to workingStatus.
+	h.show(indicator("retry", "Retrying (1/3) in 4s... (Esc to cancel)"), 3750);
+	h.emit("before_provider_request", {}, 3800);
+	events.emit(WORKING_STATUS_EVENT, { sessionId: "sess-a", message: "Waiting for 2 background tasks", kind: "background-wait" });
+	assert.match(h.render(3900)[0], /Waiting for 2 background tasks/);
+	h.show(undefined, 3950);
 
 	// Higher-priority Pi status indicator (compaction) still takes precedence.
 	h.show(indicator("compaction", "Compacting context... (Esc to cancel)"), 4000);

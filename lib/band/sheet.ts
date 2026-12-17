@@ -241,12 +241,16 @@ function installOverlayImagePassThrough(tui: SheetTui): () => void {
 					if (covered) {
 						const cur = out[outIdx];
 						if (cur && isGraphicLine(cur)) {
-							const kittyId = /,i=(\d+)/.exec(span.rawLine)?.[0];
-							const itermHead = /\x1b\]1337;File=[^\x07]{0,40}/.exec(span.rawLine)?.[0];
-							out[outIdx] = cur.replace(/(?:\x1b\[\d+A)?(?:\x1b_G[^\x1b]*(?:\x1b\\|$)|\x1b\]1337;File=[^\x07\x1b]*(?:\x07)?)/g, (m) => {
-								const belongsToSheet = (kittyId !== undefined && m.includes(kittyId))
-									|| (itermHead !== undefined && m.includes(itermHead))
-									|| (kittyId === undefined && itermHead === undefined);
+							const kittyIdVal = /(?:,|;)i=(\d+)(?=[,;])/.exec(span.rawLine)?.[1];
+							const kittyIdRe = kittyIdVal !== undefined ? new RegExp(`[,;]i=${kittyIdVal}(?:[,;])`) : undefined;
+							const itermSeq = /\x1b\]1337;File=[^\x07\x1b]*(?:\x07|\x1b\\)?/.exec(span.rawLine)?.[0];
+							out[outIdx] = cur.replace(/(?:\x1b\[\d+A)?(?:\x1b_G[^\x1b]*(?:\x1b\\|$)(?:\x1b_Gm=[01];[^\x1b]*(?:\x1b\\|$))*|\x1b\]1337;File=[^\x07\x1b]*(?:\x07|\x1b\\|$))/g, (m) => {
+								const body = m.replace(/^\x1b\[\d+A/, "");
+								const isKittyMatch = kittyIdRe !== undefined && body.startsWith("\x1b_G")
+									&& (kittyIdRe.test(body) || /^\x1b_Gm=[01];/.test(body));
+								const isItermMatch = itermSeq !== undefined && body.startsWith("\x1b]1337;File=")
+									&& (body === itermSeq || (!body.endsWith("\x07") && !body.endsWith("\x1b\\") && itermSeq.startsWith(body)));
+								const belongsToSheet = isKittyMatch || isItermMatch || (kittyIdRe === undefined && itermSeq === undefined);
 								return belongsToSheet ? " ".repeat(visibleWidth(m)) : m;
 							});
 						}

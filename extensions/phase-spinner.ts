@@ -283,9 +283,9 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 
 	function sanitizeWorkingStatus(raw: unknown): string | undefined {
 		if (typeof raw !== "string") return undefined;
-		// Strip 7-bit/8-bit terminal sequences and C0/C1 controls before parseStatusMessage strips bidi/whitespace.
+		// Strip 7-bit/8-bit terminal sequences, C0/C1 controls, and U+061C bidi mark before parseStatusMessage strips other bidi/whitespace.
 		const plain = stripTerminalSequences(raw)
-			.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+			.replace(/[\x00-\x1f\x7f-\x9f\u061c]/g, " ");
 		const { label } = parseStatusMessage(plain);
 		if (!label) return undefined;
 		return label.length > 120 ? `${label.slice(0, 119)}…` : label;
@@ -293,9 +293,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 
 	function statusView(now: number): StatusView | undefined {
 		const indicator = statusIndicator;
-		if (indicator) {
-			// Pi keeps the retry status up through the retried request; live phases are more useful there.
-			if (indicator.kind === "retry" && lastRequestAt >= statusShownAt) return undefined;
+		// Pi keeps the retry status up through the retried request; live phases and working-status overrides are more useful there.
+		if (indicator && !(indicator.kind === "retry" && lastRequestAt >= statusShownAt)) {
 			const style = (STATUS_STYLES as Partial<Record<string, StatusStyle>>)[indicator.kind] ?? FALLBACK_STATUS_STYLE;
 			const elapsedMs = Math.max(0, now - (statusEpisodes.get(indicator.kind) ?? statusShownAt));
 			const { label, detail } = parseStatusMessage(indicatorText(indicator));

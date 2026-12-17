@@ -707,3 +707,88 @@ test("zero-height and side-by-side higher overlays never emit broken iTerm2 OSC 
 		resetCapabilitiesCache();
 	}
 });
+
+test("covered multi-chunk Kitty Sheet scrubs continuation chunks and covered iTerm2 Sheet preserves same-size higher overlay", () => {
+	try {
+		// 1. Multi-chunk Kitty (>4,096 base64 chars -> chunk 0 + m=1/m=0 continuations).
+		const largePng = Buffer.concat([
+			Buffer.from(makePngBase64(64, 64), "base64"),
+			Buffer.alloc(4500, 0x41),
+		]).toString("base64");
+		{
+			const writes: string[] = [];
+			const term: ConstructorParameters<typeof TuiAltScreen>[0] = {
+				columns: 80, rows: 24, kittyProtocolActive: false,
+				start() {}, stop() {}, async drainInput() {},
+				write(d: string) { writes.push(d); },
+				moveBy() {}, hideCursor() {}, showCursor() {},
+				clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {},
+				setProgress() {}, setProgramStatus() {},
+			};
+			class TestAltScreen extends TuiAltScreen { flush() { this.doRender(); } }
+			const tui = new TestAltScreen(term);
+			tui.start();
+			setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+			const s = new Sheet(tui, quiet(), {
+				title: () => "t",
+				head: () => [],
+				body: () => ["a", "b"],
+				images: () => [{ line: 0, data: largePng, mimeType: "image/png", maxHeightRows: 10 }],
+				keys: () => [],
+				live: () => false,
+			}, () => {});
+			s.attach(tui.showOverlay(s, SHEET_OVERLAY));
+			tui.showOverlay(
+				{ render: () => ["+------+", "|MODAL |", "+------+"], invalidate() {} },
+				{ anchor: "top-left", row: 5, col: 50, width: 8, maxHeight: 3, nonCapturing: true },
+			);
+			tui.flush();
+			const out = writes.join("");
+			const leaked = out.match(/\x1b_G(?!a=d\b)[^\x1b]*(?:\x1b\\|$)/g) ?? [];
+			assert.equal(leaked.length, 0, `multi-chunk Kitty continuation chunks must be scrubbed (found ${leaked.length})`);
+			s.dispose();
+			tui.stop();
+		}
+
+		// 2. Same-size higher non-Sheet iTerm2 overlay on the same row must stay intact.
+		const lowerPng = Buffer.alloc(100, 0x11).toString("base64");
+		const upperPng = Buffer.alloc(100, 0x22).toString("base64");
+		{
+			const writes: string[] = [];
+			const term: ConstructorParameters<typeof TuiAltScreen>[0] = {
+				columns: 80, rows: 24, kittyProtocolActive: false,
+				start() {}, stop() {}, async drainInput() {},
+				write(d: string) { writes.push(d); },
+				moveBy() {}, hideCursor() {}, showCursor() {},
+				clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {},
+				setProgress() {}, setProgramStatus() {},
+			};
+			class TestAltScreen extends TuiAltScreen { flush() { this.doRender(); } }
+			const tui = new TestAltScreen(term);
+			tui.start();
+			setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: false });
+			const s = new Sheet(tui, quiet(), {
+				title: () => "t",
+				head: () => [],
+				body: () => ["a", "b"],
+				images: () => [{ line: 0, data: lowerPng, mimeType: "image/png", maxHeightRows: 4 }],
+				keys: () => [],
+				live: () => false,
+			}, () => {});
+			s.attach(tui.showOverlay(s, SHEET_OVERLAY));
+			const upperIterm = `\x1b]1337;File=inline=1;size=100;width=24;height=auto:${upperPng}\x07`;
+			tui.showOverlay(
+				{ render: () => [upperIterm], invalidate() {} },
+				{ anchor: "top-left", row: 4, col: 0, width: 80, maxHeight: 1, nonCapturing: true },
+			);
+			tui.flush();
+			const out = writes.join("");
+			assert.ok(out.includes(upperPng), "higher non-Sheet same-size iTerm2 overlay must stay intact");
+			assert.ok(!out.includes(lowerPng), "lower covered Sheet iTerm2 image must be scrubbed");
+			s.dispose();
+			tui.stop();
+		}
+	} finally {
+		resetCapabilitiesCache();
+	}
+});
