@@ -99,7 +99,7 @@ const COMPACT_AT = 3;
 
 export const isLive = (run: Pick<SwarmRunView, "state">): boolean => run.state === "running" || run.state === "stopping";
 
-const flat = (text: string) => sanitize(stripTerminalSequences(text)).replace(/\s+/g, " ").trim();
+export const flat = (text: string) => sanitize(stripTerminalSequences(text)).replace(/\s+/g, " ").trim();
 /** Two decimals under ten units, so a small spend shows; four beside a cap under 0.1. */
 const units = (value: number, cap: number) => value.toFixed(cap < 0.1 ? 4 : value < 10 ? 2 : 1);
 const rateText = (rate: number) => (rate >= 1_000 ? `${(rate / 1_000).toFixed(1)}k` : String(Math.round(rate)));

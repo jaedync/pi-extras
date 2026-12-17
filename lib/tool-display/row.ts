@@ -123,7 +123,12 @@ export function animate(row: RowState, kit: Kit, phase: BandPhase, alsoMoving = 
 	row.drawnAs = phase.kind;
 	row.keepAlive = keepAlive;
 	const moving = alsoMoving || isAnimated(phase, kit.motion(), margined);
-	if (moving && !row.stopFrames) row.stopFrames = kit.clock.add(() => (outlived(row, kit) ? stopFrames(row) : row.context?.invalidate()));
+	if (moving && !row.stopFrames) row.stopFrames = kit.clock.add(() => {
+		if (!outlived(row, kit)) { row.context?.invalidate(); return; }
+		const ownEnded = row.keepAlive !== undefined;
+		stopFrames(row);
+		if (ownEnded) row.context?.invalidate();
+	});
 	else if (!moving && row.stopFrames) stopFrames(row);
 }
 

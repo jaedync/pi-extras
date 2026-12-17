@@ -147,8 +147,8 @@ export function toolRenderers(kit: Kit, spec: ToolSpec) {
 				const margin = rowMargin(kit, row, drawn.phase);
 				// A call no longer written now (its message ended) keeps no clock.
 				const input = margin === "blank" ? { ...drawn, phase: { kind: "writing" } as const, rail: [] } : drawn;
-				const keepAlive = !view.context.isPartial && (spec.ownClock || spec.moving)
-					? () => { const current = viewOf(kit, row); return current !== undefined && (spec.ownClock?.(current)?.live === true || spec.moving?.(current) === true); }
+				const keepAlive = !view.context.isPartial && spec.ownClock?.(view)?.live === true
+					? () => { const current = viewOf(kit, row); return current !== undefined && spec.ownClock?.(current)?.live === true; }
 					: undefined;
 				animate(row, kit, input.phase, spec.moving?.(view) ?? false, margin === true, keepAlive);
 				const own = spec.below?.(view, width) ?? [];

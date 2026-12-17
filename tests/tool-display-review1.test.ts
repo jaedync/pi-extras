@@ -6,6 +6,7 @@ import * as codemodeMod from "../lib/tool-display/codemode.ts";
 import { codemodeRenderers } from "../lib/tool-display/codemode.ts";
 import { argGist, failureOf, itemOf, targetOf } from "../lib/tool-display/codemode-view.ts";
 import { NestedCalls, type NestedCall } from "../lib/tool-display/nested.ts";
+import { bashSpec } from "../lib/tool-display/shell.ts";
 import { swarmSpec } from "../lib/tool-display/swarm.ts";
 import { swarmLines, swarmTitle, type SwarmRunState, type SwarmRunView } from "../lib/tool-display/swarm-view.ts";
 import { bandOf, toolRenderers } from "../lib/tool-display/tool.ts";
@@ -361,4 +362,90 @@ test("F15: codemode outputLines stays within width even at ultra-narrow widths (
 		const body = spec.body(view, width);
 		assert.ok(body.every((line) => visibleWidth(line) <= Math.max(0, width)), `width ${width} overflowed:\n${body.map(stripTerminalSequences).join("\n")}`);
 	}
+});
+
+test("R2-1a: background swarm invalidates once when its run ends so Pi repaints the settled band", () => {
+	let state: SwarmRunState = "running";
+	let endedAt: number | undefined;
+	let busy = true;
+	const run: SwarmRunView = {
+		id: "bg-r2",
+		name: "audit",
+		get state() { return state; },
+		phase: "Scout",
+		phases: ["Scout"],
+		startedAt: 1_000,
+		get endedAt() { return endedAt; },
+		stopReason: "script error",
+		agents: [],
+		counts: () => ({ done: 0, total: 2, live: state === "running" ? 1 : 0 }),
+		total: () => 2,
+		goUse: () => ({ units: 0.1, cap: 1 }),
+	};
+	const h = harness();
+	const kit = { ...h.kit, motion: () => "reduced" as const, busy: () => busy };
+	const spec = swarmSpec({ name: "swarm" }, { runOf: (id) => (id === "bg-r2" ? run : undefined) });
+	const r = row(toolRenderers(kit, spec), { script: "…" }, "swarm-r2");
+	r.update({ executionStarted: true });
+	h.advance(40);
+	r.update({ executionStarted: true, isPartial: false, isError: false, result: text("Started.", { id: "bg-r2" }) });
+	assert.match(r.lines(80)[0]!, /1 live/);
+	busy = false;
+	// Transition to failed while idle; the next tick must invalidate once so the cached Slot repaints.
+	const beforeInv = r.invalidations();
+	state = "failed";
+	endedAt = 1_160;
+	h.advance(120);
+	h.tick();
+	assert.ok(r.invalidations() > beforeInv, "ending ownClock must invalidate once before stopping frames");
+	assert.equal(h.running(), false, "clock must stop after reduced-motion terminal state");
+	assert.match(r.lines(80)[0]!, /failed/);
+});
+
+test("R2-1b: finished single bash call keeps its finish flash animation alive across ticks", () => {
+	const h = harness();
+	const r = row(toolRenderers(h.kit, bashSpec), { command: "echo hi" }, "bash-r2");
+	r.update({ executionStarted: true });
+	h.advance(50);
+	r.update({ executionStarted: true, isPartial: false, isError: false, result: text("hi") });
+	const peak = r.raw(80)[0]!;
+	assert.equal(h.running(), true, "finish flash must arm the clock");
+	const inv0 = r.invalidations();
+	h.advance(120);
+	h.tick();
+	assert.ok(r.invalidations() > inv0, "bash finish flash must stay alive across ticks instead of stopping at tick 1");
+	assert.equal(h.running(), true, "finish flash must remain armed at 120ms");
+	h.advance(900);
+	h.tick();
+	assert.notEqual(r.raw(80)[0], peak, "bash band must settle past peak flash");
+});
+
+test("R2-2: swarmSpec().label() strips ANSI and OSC escape sequences from run.name", () => {
+	const run: SwarmRunView = {
+		id: "esc-lbl",
+		name: "\x1b]52;c;cHdu\x07audit\x1b[2J",
+		state: "done",
+		phase: "Done",
+		phases: ["Done"],
+		startedAt: 0,
+		endedAt: 100,
+		agents: [],
+		counts: () => ({ done: 0, total: 0, live: 0 }),
+		total: () => 0,
+		goUse: () => ({ units: 0 }),
+	};
+	const h = harness();
+	const spec = swarmSpec({ name: "swarm" }, { runOf: (id) => (id === "esc-lbl" ? run : undefined) });
+	const view = {
+		kit: h.kit,
+		context: { args: {}, toolCallId: "s", state: {}, lastComponent: undefined, cwd: "/tmp", executionStarted: true, argsComplete: true, isPartial: false, expanded: false, isError: false, invalidate() {} },
+		row: {},
+		theme,
+		paint: { fg: (_k: string, s: string) => s, bold: (s: string) => s },
+		result: text("ok", { id: "esc-lbl" }),
+		now: 100,
+	};
+	const lbl = spec.label(view);
+	assert.equal(hasControl(lbl), false, `swarmSpec.label leaked escapes: ${JSON.stringify(lbl)}`);
+	assert.equal(lbl, "swarm audit");
 });

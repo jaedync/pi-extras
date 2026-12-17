@@ -6,7 +6,7 @@
  */
 import { foreignSpec, type ForeignTool } from "./foreign.ts";
 import { BODY_INDENT } from "./row.ts";
-import { isLive, swarmLead, swarmLines, swarmTitle, type SwarmRunView } from "./swarm-view.ts";
+import { flat, isLive, swarmLead, swarmLines, swarmTitle, type SwarmRunView } from "./swarm-view.ts";
 import type { ToolSpec, View } from "./tool.ts";
 
 export interface SwarmSource {
@@ -26,7 +26,7 @@ export function swarmSpec(tool: ForeignTool, source: SwarmSource): ToolSpec {
 	const runOf = (view: View) => { const id = runIdOf(view); return id === undefined ? undefined : source.runOf(id); };
 	return {
 		...fallback,
-		label: (view) => `swarm${runOf(view) ? ` ${runOf(view)?.name}` : ""}`,
+		label: (view) => { const name = runOf(view)?.name; const clean = name ? flat(name) : ""; return clean ? `swarm ${clean}` : "swarm"; },
 		title: (view, width) => { const run = runOf(view); return run ? swarmTitle(run) : fallback.title(view, width); },
 		lead: (view) => { const run = runOf(view); return run ? swarmLead(run, source.rateOf?.(run.id) ?? 0) : []; },
 		ownClock: (view) => { const run = runOf(view); return run ? { elapsedMs: Math.max(0, (run.endedAt ?? view.now) - run.startedAt), live: isLive(run) } : undefined; },
