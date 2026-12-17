@@ -128,9 +128,9 @@ function localModel(entry: unknown, ref: string, warnings: string[]): LocalModel
 	const hours = parseHours(entry.hours);
 	if (entry.hours !== undefined && !hours) return `has the hours ${JSON.stringify(entry.hours)}; give them as "HH:MM-HH:MM"`;
 	if (hours && entry.timeZone === undefined) return `has hours but no timeZone; give the IANA zone of its hours, for example "Europe/Berlin"`;
-	const zone = entry.timeZone ?? "UTC";
+	const zone = entry.timeZone === undefined ? "UTC" : entry.timeZone;
 	if (typeof zone !== "string" || !validZone(zone)) return `has the time zone ${JSON.stringify(entry.timeZone)}, which this runtime does not know`;
-	const wanted = entry.maxConcurrent ?? 1;
+	const wanted = entry.maxConcurrent === undefined ? 1 : entry.maxConcurrent;
 	if (typeof wanted !== "number" || !Number.isInteger(wanted) || wanted < 1) return `has maxConcurrent ${JSON.stringify(entry.maxConcurrent)}, which is not a whole number of 1 or more`;
 	if (wanted > HARD_MAX.local) warnings.push(`swarm.localModels: ${ref} has maxConcurrent ${wanted}, above the hard limit of ${HARD_MAX.local}; ${HARD_MAX.local} is used.`);
 	return { maxConcurrent: Math.min(wanted, HARD_MAX.local), ...(hours ? { hours } : {}), timeZone: zone };

@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ClaimId, claimId, LocalSlots, machineSlots, ownerAlive, protocol, type SlotOp } from "../lib/swarm/local-slots.ts";
@@ -317,6 +317,18 @@ test("each check uses the lowest limit that a live claim in the folder declared,
 		narrow.releaseAll();
 		assert.equal(wide.ask("b:6"), true, "with the narrow claim gone, the wide limit is back");
 		wide.releaseAll();
+		assert.deepEqual(readdirSync(f.dir), []);
+	} finally { f.done(); }
+});
+
+test("a corrupt claim file with a .0 limit suffix is removed as malformed and does not block slots (review local recheck)", () => {
+	const f = folder();
+	try {
+		writeFileSync(join(f.dir, "ticket-1-201.1.abc.0"), "");
+		const slots = new LocalSlots(f.dir, 2, { pid: 202, start: "1", alive: () => true });
+		assert.equal(slots.ask("r:1"), true);
+		assert.ok(!readdirSync(f.dir).includes("ticket-1-201.1.abc.0"), "corrupt .0 claim must be removed");
+		slots.releaseAll();
 		assert.deepEqual(readdirSync(f.dir), []);
 	} finally { f.done(); }
 });

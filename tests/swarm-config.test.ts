@@ -170,3 +170,14 @@ test("the old swarm.local key is told: it is no longer read (review local, 5)", 
 	assert.match(parseSwarmConfig({ local: { maxConcurrent: 2 } }).warnings.join("\n"), /swarm\.local is no longer read; list each local model in swarm\.localModels/);
 	assert.deepEqual(parseSwarmConfig({}).warnings, []);
 });
+
+test("explicit null for timeZone or maxConcurrent fails closed instead of using defaults (review local recheck)", () => {
+	const nullZone = parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash", "local/m"], localModels: { "local/m": { hours: "09:00-17:00", timeZone: null } } });
+	assert.ok(nullZone.localModels["local/m"]?.bad, "timeZone: null must fail closed");
+	assert.equal(nullZone.localModels["local/m"]?.maxConcurrent, 0);
+	assert.deepEqual(nullZone.models, ["opencode-go/deepseek-v4.1-flash"]);
+	const nullMax = parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash", "local/m"], localModels: { "local/m": { maxConcurrent: null } } });
+	assert.ok(nullMax.localModels["local/m"]?.bad, "maxConcurrent: null must fail closed");
+	assert.equal(nullMax.localModels["local/m"]?.maxConcurrent, 0);
+	assert.deepEqual(nullMax.models, ["opencode-go/deepseek-v4.1-flash"]);
+});

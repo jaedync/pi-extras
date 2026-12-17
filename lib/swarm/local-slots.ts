@@ -45,7 +45,10 @@ export const claimId = (pid: number, start: string, nonce: string, limit?: numbe
 
 function parseId(text: string): ClaimId | undefined {
 	const match = ID.exec(text);
-	return match ? claimId(Number(match[1]), match[2] ?? "", match[3] ?? "", match[4] === undefined ? undefined : Number(match[4])) : undefined;
+	if (!match) return undefined;
+	const limit = match[4] === undefined ? undefined : Number(match[4]);
+	if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) return undefined;
+	return claimId(Number(match[1]), match[2] ?? "", match[3] ?? "", limit);
 }
 
 /** The claim a file belongs to, and its ticket number if it is a ticket. */
