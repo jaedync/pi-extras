@@ -114,8 +114,17 @@ async function setup(options: { legacy?: boolean; manager?: any; measurements?: 
 	return { session, faux, errors, async close() { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); } };
 }
 
+/** Columns of a call line's timing bar, first and last. */
+function barSpan(line: string): [number, number] {
+	const cells = [...line].flatMap((char, index) => (/[━╸╺]/.test(char) ? [index] : []));
+	assert.ok(cells.length > 0, `no bar: ${line}`);
+	return [cells[0]!, cells.at(-1)!];
+}
+
+const overlap = (a: string, b: string) => { const [a0, a1] = barSpan(a); const [b0, b1] = barSpan(b); return a0 <= b1 && b0 <= a1; };
+
 function elapsedMs(line: string): number {
-	const match = /\bdone\s+(\d+(?:\.\d+)?)(ms|s)$/.exec(line);
+	const match = /\s(\d+(?:\.\d+)?)(ms|s)$/.exec(line);
 	assert.ok(match, `missing call elapsed: ${line}`);
 	return Number(match[1]) * (match[2] === "s" ? 1_000 : 1);
 }
@@ -127,11 +136,12 @@ function assertExclusiveRun(f: any, measurements: ReturnType<typeof probe>, live
 	assert.ok(measurements.executions[1]!.start >= measurements.executions[0]!.end);
 	assert.equal(measurements.hookCalls.length, 2, "real nested calls cross extension validation/permission hooks");
 	assert.equal(measurements.hookResults.length, 2, "real nested results cross extension result hooks");
-	assert.ok(measurements.snapshots.some((lines) => lines.filter((line) => /ƒ[12].*overlap.*running/.test(line)).length === 2));
-	assert.match(plain(live).join("\n"), /codemode/, "finished root call stays visible by default");
+	assert.ok(measurements.snapshots.some((lines) => lines.filter((line) => /[⠁-⣿] fixture_write/.test(line)).length === 2), "both calls show as running at once");
+	assert.match(plain(live).join("\n"), /codemode|fixture_write/, "finished root call stays visible by default");
 	const lines = unfolded(live);
-	assert.match(lines.join("\n"), /ƒ1.*fixture_write.*overlap.*done/);
-	assert.match(lines.join("\n"), /ƒ2.*fixture_write.*overlap.*done/);
+	const calls = lines.filter((line) => /● fixture_write.*\d+ms$/.test(line));
+	assert.equal(calls.length, 2, lines.join("\n"));
+	assert.ok(overlap(calls[0]!, calls[1]!), "their bars overlap: the lifetimes did");
 	assert.doesNotMatch(lines.join("\n"), /parallel/i);
 	const saved = resultOf(f.session);
 	assert.equal(saved.isError, false, JSON.stringify(saved.content));
@@ -140,7 +150,7 @@ function assertExclusiveRun(f: any, measurements: ReturnType<typeof probe>, live
 	const call = saved.nestedCalls.calls[1];
 	const actual = measurements.executions[1]!;
 	assert.ok(call.durationMs > actual.end - actual.start + 70, "saved duration includes the exclusive queue wait");
-	const displayed = elapsedMs(lines.find((line) => /ƒ2/.test(line))!);
+	const displayed = elapsedMs(calls[1]!);
 	assert.ok(displayed > actual.end - actual.start + 70, "display time is call lifetime, not execution duration");
 	assert.ok(Math.abs(displayed - call.durationMs) < 60, "live display and durable record share call-lifetime semantics");
 	return saved;
@@ -174,10 +184,10 @@ test("native codemode executes exclusive requests serially while cells truthfull
 		const row = rowFor(restored.session, persisted.toolCallId, { code: SCRIPT });
 		row.updateResult({ content: persisted.content, details: persisted.details, isError: persisted.isError }, false);
 		const lines = unfolded(row);
-		assert.match(lines.join("\n"), /ƒ1.*fixture_write.*done/);
-		assert.match(lines.join("\n"), /ƒ2.*fixture_write.*done/);
-		assert.ok(lines.find((line) => /ƒ2/.test(line))!.endsWith(formatTime(persisted.nestedCalls.calls[1].durationMs)));
-		assert.doesNotMatch(lines.join("\n"), /parallel|overlap|running/);
+		const calls = lines.filter((line) => /● fixture_write/.test(line));
+		assert.equal(calls.length, 2, lines.join("\n"));
+		assert.ok(calls[1]!.endsWith(formatTime(persisted.nestedCalls.calls[1].durationMs)));
+		assert.doesNotMatch(lines.join("\n"), /parallel|overlap|running|[━╸╺]/, "no start times are saved, so no bars are guessed");
 		assert.doesNotMatch(lines[0]!, /\d+(?:\.\d+)?(?:ms|s)$/, "restoration does not guess a root start/finish time");
 		assert.deepEqual(restored.errors, []);
 		assert.equal(restored.faux.state.callCount, 0, "restoration performs no provider request");
@@ -203,7 +213,7 @@ test("native codemode huge nested results truncate UI previews without marking d
 		assert.equal(saved.nestedCalls.complete, true);
 		assert.equal(saved.nestedCalls.calls.length, 2);
 		assert.ok(saved.nestedCalls.calls.every((call: any) => call.status === "ok"));
-		assert.match(unfolded(live).join("\n"), /ƒ2.*fixture_write.*done/);
+		assert.match(unfolded(live).join("\n"), /● fixture_write.*\d+ms\n.*● fixture_write.*\d+ms/);
 		assert.doesNotMatch(plain(live).join("\n"), /nested call record incomplete/);
 		assert.deepEqual(f.errors, []);
 	} finally { await f.close(); }
@@ -232,7 +242,7 @@ test("native oversized nested arguments reconcile durable incomplete history int
 		assert.ok(saved.nestedCalls.calls.every((call: any) => call.status === "ok"));
 		assert.equal(durableMessageSeen, true);
 		assert.match(unfolded(live).join("\n"), /nested call record incomplete/);
-		assert.match(plain(live).join("\n"), /ƒ2.*fixture_write.*done/);
+		assert.match(plain(live).join("\n"), /● fixture_write.*\d+ms\n.*● fixture_write.*\d+ms/);
 		assert.deepEqual(f.errors, []);
 	} finally { await f.close(); }
 });
@@ -250,7 +260,7 @@ test("legacy foreign codemode keeps its result vocabulary and original execute w
 		f.faux.setResponses([ai.fauxAssistantMessage(ai.fauxToolCall("codemode", { code: "return 'legacy';" })), ai.fauxAssistantMessage("Finished legacy execution.")]);
 		await f.session.prompt("Run the foreign script.");
 		const lines = unfolded(row).join("\n");
-		assert.match(lines, /codemode, JavaScript/);
+		assert.match(lines, /\{\} codemode/);
 		assert.match(lines, /foreign result vocabulary/);
 		assert.doesNotMatch(lines, /ƒ\d|overlap|parallel/);
 		assert.equal(f.session.getToolDefinition("codemode").execute, execute);

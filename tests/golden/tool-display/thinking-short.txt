@@ -1,0 +1,33 @@
+## live at 80 columns, NO_COLOR
+⠼ Thinking 1.2s
+  The user wants the footer to keep its height. The status line from auto-update
+  adds a row today, so the screen moves. Put it in the right cell of row two
+  instead.
+
+## live at 120 columns, NO_COLOR
+⠼ Thinking 1.2s
+  The user wants the footer to keep its height. The status line from auto-update adds a row today, so the screen moves.
+  Put it in the right cell of row two instead.
+
+## live at 120 columns, theme slots
+‹accent›⠼ ‹›‹muted›Thinking 1.2s‹›
+  ‹dim›The user wants the footer to keep its height. The status line from auto-update adds a row today, so the screen moves.‹›
+  ‹dim›Put it in the right cell of row two instead.‹›
+
+## done at 80 columns, NO_COLOR
+
+∴ Thought for 2.4s
+
+● Done. The footer keeps its height now.
+
+## done at 120 columns, NO_COLOR
+
+∴ Thought for 2.4s
+
+● Done. The footer keeps its height now.
+
+## done at 120 columns, theme slots
+]133;A
+‹dim›∴ Thought for 2.4s‹›
+
+]133;B]133;C‹text›●‹› Done. The footer keeps its height now.

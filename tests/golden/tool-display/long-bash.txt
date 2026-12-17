@@ -1,0 +1,38 @@
+## live-3s at 80 columns, NO_COLOR
+● {} Ran 1 command                                                         3.0s
+    ⠧ bash  CI=1 npm test 2>&1 | tail -20                     ━━━━━━────    2.9s
+
+## live-3s at 120 columns, NO_COLOR
+● {} Ran 1 command                                                                                                 3.0s
+    ⠧ bash  CI=1 npm test 2>&1 | tail -20                                                   ━━━━━━━━━━━━────────    2.9s
+
+## live-3s at 120 columns, theme slots
+‹accent›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 1 command‹›‹/b›                                                                                            ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹text›‹/b›3‹text›‹/b›.‹text›‹/b›0‹text›‹/b›s‹›‹/b›
+    ⠧ ‹muted›bash‹›  ‹toolOutput›CI=1 npm test 2>&1 | tail -20‹›                                                   ‹accent›━━━━━━━━━━━━‹›‹border›────────‹›    ‹text›2.9s‹›
+
+## live-12s at 80 columns, NO_COLOR
+● {} Ran 1 command                                                        12.0s
+    ⠏ bash  CI=1 npm test 2>&1 | tail -20                     ━━━━━━━━──   11.9s
+
+## live-12s at 120 columns, NO_COLOR
+● {} Ran 1 command                                                                                                12.0s
+    ⠏ bash  CI=1 npm test 2>&1 | tail -20                                                   ━━━━━━━━━━━━━━━━────   11.9s
+
+## live-12s at 120 columns, theme slots
+‹accent›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 1 command‹›‹/b›                                                                                                ‹text›‹/b›12.0s‹›‹/b›
+    ⠏ ‹muted›bash‹›  ‹toolOutput›CI=1 npm test 2>&1 | tail -20‹›                                                   ‹accent›━━━━━━━━━━━━━━━━‹›‹border›────‹›   ‹text›11.9s‹›
+
+## done at 80 columns, NO_COLOR
+● {} Ran 1 command                                              188 tok   20.4s
+    ● bash  CI=1 npm test 2>&1 | tail -20                     ━━━━━━━━━━   20.3s
+    ok 1 - tool-display renders row 1  … 19 more lines (ctrl+o to expand)
+
+## done at 120 columns, NO_COLOR
+● {} Ran 1 command                                                                                      188 tok   20.4s
+    ● bash  CI=1 npm test 2>&1 | tail -20                                                   ━━━━━━━━━━━━━━━━━━━━   20.3s
+    ok 1 - tool-display renders row 1  … 19 more lines (ctrl+o to expand)
+
+## done at 120 columns, theme slots
+‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 1 command‹›‹/b›                                                                                      ‹dim›‹/b›188 tok   ‹mdHeading›‹/b›20.4s‹›‹/b›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›CI=1 npm test 2>&1 | tail -20‹›                                                   ‹muted›━━━━━━━━━━━━━━━━━━━━‹›   ‹mdHeading›20.3s‹›
+    ‹toolOutput›ok 1 - tool-display renders row 1‹›  ‹muted›… 19 more lines (‹›‹dim›ctrl+o to expand‹›‹muted›)‹›

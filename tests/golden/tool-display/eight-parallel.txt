@@ -1,0 +1,102 @@
+## live-1.5s at 80 columns, NO_COLOR
+● {} Read 3 files, ran 2 commands, searched the web 1 time, 2 more         1.5s
+    ⠇ fetch_content  https://developer.chrome.com/docs/devto… ━━━━━━━╸──    1.4s
+    ⋯ 7 more calls, 1 running · slowest web_search browser d… ━━━━━━━╸──    1.4s
+
+## live-1.5s at 120 columns, NO_COLOR
+● {} Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern                 1.5s
+    ⠇ fetch_content  https://developer.chrome.com/docs/devtools/network                     ━━━━━━━━━━━━━━━─────    1.4s
+    ⋯ 7 more calls, 1 running · slowest web_search browser devtools network waterfall desi… ━━━━━━━━━━━━━━━─────    1.4s
+
+## live-1.5s at 120 columns, theme slots
+‹accent›‹/b›● ‹accent›‹b›{} ‹text›‹b›Rea‹text›‹b›d‹text›‹b› ‹text›‹b›3‹text›‹b› ‹text›‹b›f‹text›‹b›i‹text›‹b›l‹text›‹b›e‹text›‹b›s‹text›‹b›,‹text›‹b› ‹text›‹b›r‹text›‹b›a‹text›‹b›n‹text›‹b› ‹text›‹b›2‹text›‹b› ‹text›‹b›c‹text›‹b›o‹text›‹b›m‹text›‹b›m‹text›‹b›a‹text›‹b›n‹text›‹b›d‹text›‹b›s, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›                 ‹text›‹/b›1.5s‹›‹/b›
+    ⠇ ‹muted›fetch_content‹›  ‹toolOutput›https://developer.chrome.com/docs/devtools/network‹›                     ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
+    ‹dim›⋯‹› ‹muted›7 more calls, 1 running · slowest web_search browser devtools network waterfall desi…‹› ‹accent›━━━━━━━━━━━━━━━─────‹›    ‹muted›1.4s‹›
+
+## done at 80 columns, NO_COLOR
+● {} Read 3 files, ran 2 commands, 3 more                         36 tok   3.8s
+    ⋯ 8 calls · slowest fetch_content https://developer.chro… ━━━━━━━━━━    3.7s
+    ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","f…
+
+## done at 120 columns, NO_COLOR
+● {} Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern        36 tok   3.8s
+    ⋯ 8 calls · slowest fetch_content https://developer.chrome.com/docs/devtools/network    ━━━━━━━━━━━━━━━━━━━━    3.7s
+    ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]
+
+## done at 120 columns, theme slots
+‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›        ‹dim›‹/b›36 tok   ‹muted›‹/b›3.8s‹›‹/b›
+    ‹dim›⋯‹› ‹muted›8 calls · slowest fetch_content https://developer.chrome.com/docs/devtools/network‹›    ‹muted›━━━━━━━━━━━━━━━━━━━━‹›    ‹muted›3.7s‹›
+    ‹toolOutput›["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]‹›
+
+## done-expanded at 80 columns, NO_COLOR
+● {} Read 3 files, ran 2 commands, 3 more                         36 tok   3.8s
+     1  const [a, b, c, d, e, f, g, h] = await Promise.allSettled([
+     2    tools.read({ path: "lib/tool-display/codemode.ts" }),
+     3    tools.read({ path: "lib/tool-display/nested.ts" }),
+     4    tools.read({ path: "lib/band/band.ts" }),
+     5    tools.bash({ command: "git log --oneline -20 -- lib/tool-display" }),
+     6    tools.bash({ command: "rg -n 'renderCall' lib | head -40" }),
+     7    tools.web_search({ query: "browser devtools network waterfall design"…
+     8    tools.fetch_content({ url: "https://developer.chrome.com/docs/devtool…
+     9    tools.grep({ pattern: "numberedLine", path: "lib" }),
+    10  ]);
+    11  return [a, b, c, d, e, f, g, h].map((r) => r.status);
+
+    ● read           lib/tool-display/codemode.ts             ╸─────────    40ms
+    ● read           lib/tool-display/nested.ts               ╸─────────    48ms
+    ● read           lib/band/band.ts                         ╸─────────    51ms
+    ● bash           git log --oneline -20 -- lib/tool-displ… ━╸────────   394ms
+    ● bash           rg -n 'renderCall' lib | head -40        ━─────────   232ms
+    ● web_search     browser devtools network waterfall desi… ━━━━━━━━──    2.8s
+    ● fetch_content  https://developer.chrome.com/docs/devto… ━━━━━━━━━━    3.7s
+    ● grep           numberedLine in lib                      ╸─────────    86ms
+    ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fu
+    lfilled","fulfilled"]
+
+## done-expanded at 120 columns, NO_COLOR
+● {} Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern        36 tok   3.8s
+     1  const [a, b, c, d, e, f, g, h] = await Promise.allSettled([
+     2    tools.read({ path: "lib/tool-display/codemode.ts" }),
+     3    tools.read({ path: "lib/tool-display/nested.ts" }),
+     4    tools.read({ path: "lib/band/band.ts" }),
+     5    tools.bash({ command: "git log --oneline -20 -- lib/tool-display" }),
+     6    tools.bash({ command: "rg -n 'renderCall' lib | head -40" }),
+     7    tools.web_search({ query: "browser devtools network waterfall design" }),
+     8    tools.fetch_content({ url: "https://developer.chrome.com/docs/devtools/network" }),
+     9    tools.grep({ pattern: "numberedLine", path: "lib" }),
+    10  ]);
+    11  return [a, b, c, d, e, f, g, h].map((r) => r.status);
+
+    ● read           lib/tool-display/codemode.ts                                           ╸───────────────────    40ms
+    ● read           lib/tool-display/nested.ts                                             ╸───────────────────    48ms
+    ● read           lib/band/band.ts                                                       ╸───────────────────    51ms
+    ● bash           git log --oneline -20 -- lib/tool-display                              ━━╸─────────────────   394ms
+    ● bash           rg -n 'renderCall' lib | head -40                                      ━╸──────────────────   232ms
+    ● web_search     browser devtools network waterfall design                              ━━━━━━━━━━━━━━━╸────    2.8s
+    ● fetch_content  https://developer.chrome.com/docs/devtools/network                     ━━━━━━━━━━━━━━━━━━━━    3.7s
+    ● grep           numberedLine in lib                                                    ━───────────────────    86ms
+    ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]
+
+## done-expanded at 120 columns, theme slots
+‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›        ‹dim›‹/b›36 tok   ‹muted›‹/b›3.8s‹›‹/b›
+    ‹dim› 1‹›  ‹syntaxKeyword›const‹›‹text› [a, b, c, d, e, f, g, h] = ‹›‹syntaxKeyword›await‹›‹text› ‹›‹accent›Promise‹›‹text›.allSettled([‹›
+    ‹dim› 2‹›  ‹text›  tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/tool-display/codemode.ts"‹›‹text› }),‹›
+    ‹dim› 3‹›  ‹text›  tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/tool-display/nested.ts"‹›‹text› }),‹›
+    ‹dim› 4‹›  ‹text›  tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/band/band.ts"‹›‹text› }),‹›
+    ‹dim› 5‹›  ‹text›  tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"git log --oneline -20 -- lib/tool-display"‹›‹text› }),‹›
+    ‹dim› 6‹›  ‹text›  tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"rg -n 'renderCall' lib | head -40"‹›‹text› }),‹›
+    ‹dim› 7‹›  ‹text›  tools.web_search({ ‹›‹text›query‹›‹text›: ‹›‹syntaxString›"browser devtools network waterfall design"‹›‹text› }),‹›
+    ‹dim› 8‹›  ‹text›  tools.fetch_content({ ‹›‹text›url‹›‹text›: ‹›‹syntaxString›"https://developer.chrome.com/docs/devtools/network"‹›‹text› }),‹›
+    ‹dim› 9‹›  ‹text›  tools.grep({ ‹›‹text›pattern‹›‹text›: ‹›‹syntaxString›"numberedLine"‹›‹text›, ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib"‹›‹text› }),‹›
+    ‹dim›10‹›  ‹text›]);‹›
+    ‹dim›11‹›  ‹syntaxKeyword›return‹›‹text› [a, b, c, d, e, f, g, h].map(‹›‹syntaxFunction›(‹›‹text›r‹›‹syntaxFunction›) =>‹›‹text› r.status);‹›
+
+    ‹success›●‹› ‹muted›read‹›           ‹toolOutput›lib/tool-display/codemode.ts‹›                                           ‹muted›╸‹›‹border›───────────────────‹›    ‹muted›40ms‹›
+    ‹success›●‹› ‹muted›read‹›           ‹toolOutput›lib/tool-display/nested.ts‹›                                             ‹muted›╸‹›‹border›───────────────────‹›    ‹muted›48ms‹›
+    ‹success›●‹› ‹muted›read‹›           ‹toolOutput›lib/band/band.ts‹›                                                       ‹muted›╸‹›‹border›───────────────────‹›    ‹muted›51ms‹›
+    ‹success›●‹› ‹muted›bash‹›           ‹toolOutput›git log --oneline -20 -- lib/tool-display‹›                              ‹muted›━━╸‹›‹border›─────────────────‹›   ‹muted›394ms‹›
+    ‹success›●‹› ‹muted›bash‹›           ‹toolOutput›rg -n 'renderCall' lib | head -40‹›                                      ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›232ms‹›
+    ‹success›●‹› ‹muted›web_search‹›     ‹toolOutput›browser devtools network waterfall design‹›                              ‹muted›━━━━━━━━━━━━━━━╸‹›‹border›────‹›    ‹muted›2.8s‹›
+    ‹success›●‹› ‹muted›fetch_content‹›  ‹toolOutput›https://developer.chrome.com/docs/devtools/network‹›                     ‹muted›━━━━━━━━━━━━━━━━━━━━‹›    ‹muted›3.7s‹›
+    ‹success›●‹› ‹muted›grep‹›           ‹toolOutput›numberedLine in lib‹›                                                    ‹muted›━‹›‹border›───────────────────‹›    ‹muted›86ms‹›
+    ‹toolOutput›["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]‹›

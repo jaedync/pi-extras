@@ -405,12 +405,12 @@ test("codemode adopts only presentation, observes nested events, restores saved 
 		await h.run("chains off");
 		const restored = piRow(tool, { code: "return 1;" });
 		restored.updateResult({ content: [{ type: "text", text: "one" }], isError: false }, false);
-		assert.match(drawn(restored), /ƒ1.*read.*done.*22ms/);
+		assert.match(drawn(restored), /● read +22ms/);
 		const live = new ToolExecutionComponent("codemode", "live", { code: "return 2;" }, {}, tool as never, ui as never, "/work") as unknown as PiRow;
 		h.fire("tool_execution_start", { toolCallId: "live/1", parentToolCallId: "live", toolName: "write", args: { path: "file" } });
-		assert.match(drawn(live), /ƒ1.*write.*running/);
+		assert.match(drawn(live), /[⠁-⣿] write/);
 		h.fire("tool_execution_end", { toolCallId: "live/1", parentToolCallId: "live", toolName: "write", isError: false, result: { content: [] } });
-		assert.match(drawn(live), /ƒ1.*write.*done/);
+		assert.match(drawn(live), /● write/);
 		assert.equal(tool.execute, execute);
 		await h.run("others off");
 		assert.equal(piRow(tool).getCallRenderer(), tool.renderCall);

@@ -15,17 +15,19 @@ const setup = () => {
 	return { ...h, calls, script };
 };
 
-test("call numbers share one width past nine calls, in the row and the popup", () => {
+test("eleven calls line up: one column each for names, targets, bars and times, in the row and the popup", () => {
 	const h = setup();
 	for (let index = 1; index <= 11; index++) {
 		h.calls.observe(start(`script/${index}`));
+		h.advance(10 * index);
 		h.calls.observe({ ...end(`script/${index}`), toolCallId: `script/${index}` });
 	}
 	h.script.update({ executionStarted: true, isPartial: false, expanded: true, result: text("ok") });
-	const calls = h.script.lines(90).filter((line) => /ƒ\d+/.test(line));
-	assert.equal(calls.length, 11);
+	const calls = h.script.lines(100).filter((line) => /● read/.test(line));
+	assert.equal(calls.length, 11, "expanded, every call has a line");
 	assert.equal(new Set(calls.map((line) => line.indexOf("read"))).size, 1, "names start in one column");
-	assert.match(calls[0]!, / {2}ƒ1 {2}read/, "the padding sits before ƒ so it hugs its number");
+	assert.equal(new Set(calls.map((line) => line.indexOf("界"))).size, 1, "targets start in one column");
+	assert.equal(new Set(calls.map((line) => line.length)).size, 1, "times end at the right edge");
 	assert.ok(h.script.click());
 	const head = h.popups[0]!.head(theme, 80, 0).map((line) => stripTerminalSequences(line));
 	assert.equal(head.length, 13);
@@ -35,20 +37,26 @@ test("call numbers share one width past nine calls, in the row and the popup", (
 test("codemode observes actual nested calls, overlap and timing, never JS syntax", () => {
 	const h = setup();
 	h.script.update({ executionStarted: true });
-	assert.match(h.script.lines()[0]!, /\{\} codemode, JavaScript/);
+	assert.match(h.script.lines()[0]!, /\{\} codemode/);
 	assert.equal(h.script.lines().length, 1, "does not guess execution from JS source");
 	h.calls.observe(start("script/1"));
 	h.advance(120);
 	h.calls.observe(start("script/2", "script", "bash"));
 	h.script.update({ executionStarted: true });
-	assert.match(h.script.lines().join("\n"), /ƒ1.*read.*overlap.*running/);
-	assert.match(h.script.lines().join("\n"), /ƒ2.*bash.*overlap.*running/);
+	const live = h.script.lines(100);
+	assert.match(live[0]!, /\{\} Read 1 file, ran 1 command/, "the header says what the script did so far");
+	const read = live.find((line) => line.includes("read"))!;
+	const bash = live.find((line) => line.includes("bash"))!;
+	assert.match(read, /━/);
+	assert.ok(bash.indexOf("━") <= read.indexOf("─", read.indexOf("━")), "the later call's bar starts where the first one still runs: they overlap");
 	h.advance(280);
 	h.calls.observe(end("script/1"));
 	h.calls.observe(end("script/2", true));
 	h.script.update({ executionStarted: true, isPartial: false, result: text("script failed"), isError: true });
-	assert.match(h.script.lines().join("\n"), /read.*done.*400ms/);
-	assert.match(h.script.lines().join("\n"), /bash.*failed.*280ms/);
+	const done = h.script.lines(100).join("\n");
+	assert.match(done, /read.*400ms/);
+	assert.match(done, /bash.*failed.*280ms/);
+	assert.match(done, /╰ failed/, "the failure's first line is under its call");
 	assert.ok(h.script.click());
 	assert.match(h.popups[0]!.head(theme, 80, 0).join("\n"), /1 script source/);
 	assert.match(h.popups[0]!.output(theme, 80, 0).join("\n"), /await tools.read/);
@@ -63,9 +71,10 @@ test("nested records restore duration and unfinished status without guessed star
 	] });
 	h.script.update({ isPartial: false, result: text("result") });
 	const lines = h.script.lines().join("\n");
-	assert.match(lines, /read.*done.*35ms/);
+	assert.match(lines, /read.*35ms/);
 	assert.match(lines, /bash.*unfinished/);
 	assert.match(lines, /incomplete/);
+	assert.doesNotMatch(lines, /━|╸|╺/, "no start times, so no timing bars");
 	assert.doesNotMatch(lines, /parallel|overlap|running|0ms|sequential/);
 	assert.doesNotMatch(h.script.lines()[0]!, /\d+ms|\d+\.\ds/);
 	h.script.click();
@@ -86,9 +95,9 @@ test("built-in streamed details are authoritative fallback, bounded and safe at 
 	const h = setup();
 	const calls = Array.from({ length: 12 }, (_, i) => ({ id: String(i), name: "read界😀", args: "{path: 'file'}", status: i === 11 ? "cancelled" : "ok", durationMs: i + 1 }));
 	h.script.update({ executionStarted: true, isPartial: false, result: text("output", { calls }) });
-	assert.ok(h.script.lines().length <= 8);
-	assert.match(h.script.lines().join("\n"), /11 ok, 1 stopped/, "the cells count every call");
-	assert.match(h.script.lines().join("\n"), /aborted/);
+	assert.ok(h.script.lines().length <= 12, h.script.lines().join("\n"));
+	assert.match(h.script.lines().join("\n"), /⋯ 11 more calls/, "the calls that ended well fold into one line");
+	assert.match(h.script.lines().join("\n"), /stopped/, "the stopped call stays in view");
 	for (const width of [1, 2, 4, 8, 20, 40]) {
 		assert.ok(h.script.raw(width).every((line) => visibleWidth(line) <= width), `width ${width}`);
 	}
@@ -110,7 +119,7 @@ test("nested descendants are not mistaken for parallel siblings and reduced moti
 	h.advance(50);
 	h.calls.observe(end("script/2", true));
 	script.update({ executionStarted: true, isPartial: false, result: text("aborted", { calls: [{ id: "script/2", name: "read", status: "cancelled" }] }), isError: true });
-	assert.match(script.lines().join("\n"), /read.*aborted/);
+	assert.match(script.lines().join("\n"), /read.*stopped/);
 });
 
 test("live nested output is bounded with honest truncation and omission notices", () => {

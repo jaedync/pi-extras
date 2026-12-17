@@ -33,21 +33,21 @@ function setup() {
 test("real Pi row shows writing fallback, then incremental decoded JavaScript even while collapsed", () => {
 	const h = setup();
 	try {
-		assert.match(plain(h.component).join("\n"), /Writing JavaScript…/);
+		assert.match(plain(h.component)[0]!, /\{\} codemode.*writing/, "the band says the script is being written");
 		for (const code of ["await tools.", 'await tools.bash({ command: "printf', 'await tools.bash({ command: "printf \\\"界😀\\\"" });\nreturn']) {
 			const partial = JSON.stringify({ code }).slice(0, -2);
 			h.component.updateArgs(parseStreamingJson(partial));
 			const output = plain(h.component).join("\n");
-			assert.match(output, /Writing JavaScript…/);
+			assert.match(output, /writing/);
 			assert.ok(output.includes(code.split("\n")[0]!), output);
 			assert.doesNotMatch(output, /ƒ\d|queued|running|\d+ calls/);
 		}
 		h.component.updateArgs({ code: "return 'complete';" });
 		h.component.setArgsComplete();
-		assert.doesNotMatch(plain(h.component).join("\n"), /Writing JavaScript/);
+		assert.doesNotMatch(plain(h.component).join("\n"), /writing/);
 		assert.match(plain(h.component).join("\n"), /queued/);
 		h.component.markExecutionStarted();
-		assert.doesNotMatch(plain(h.component).join("\n"), /Writing JavaScript|ƒ\d/);
+		assert.doesNotMatch(plain(h.component).join("\n"), /writing|return 'complete'|ƒ\d/, "running, the preview gives way to the call list");
 	} finally { h.kit.clock.stop(); }
 });
 
@@ -60,7 +60,7 @@ test("streaming source preview is bounded, sanitized, updates after invalidation
 				h.component.updateArgs({ [key]: Array.from({ length: 100 }, (_, i) => `// ${i} ${"界😀".repeat(200)}`).join("\n") + "\nawait tools.read({" });
 				const lines = plain(h.component);
 				assert.ok(lines.length <= 7, `preview stays restrained: ${lines.length} lines`);
-				assert.match(lines.join("\n"), /preview truncated/);
+				assert.match(lines.join("\n"), /…$/m, "a long line is cut, not wrapped");
 				assert.match(lines.join("\n"), /await tools.read/);
 				for (const width of [1, 2, 4, 8, 20, 40]) assert.ok(h.component.render(width).every((line: string) => tui.visibleWidth(line) <= width), `width ${width}`);
 			}
@@ -69,6 +69,6 @@ test("streaming source preview is bounded, sanitized, updates after invalidation
 		h.component.invalidate();
 		assert.doesNotMatch(plain(h.component).join("\n"), /private|\x00|\x07/);
 		h.component.updateResult({ content: [{ type: "text", text: "cancelled" }], isError: true }, false);
-		assert.doesNotMatch(plain(h.component).join("\n"), /Writing JavaScript|queued|ƒ\d/);
+		assert.doesNotMatch(plain(h.component).join("\n"), /writing|queued|ƒ\d/);
 	} finally { h.kit.clock.stop(); }
 });

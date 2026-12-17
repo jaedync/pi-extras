@@ -15,7 +15,7 @@ import { codemodeRenderers } from "../../lib/tool-display/codemode.ts";
 import { readRenderers } from "../../lib/tool-display/files.ts";
 import { bashRenderers } from "../../lib/tool-display/shell.ts";
 import { installThinkingTail, thoughtLabel } from "../../lib/tool-display/thinking.ts";
-import { stage, text, theme, toolRow } from "./env.ts";
+import { stage, text, theme, toolRow, assistantMessage } from "./env.ts";
 
 const WIDTH = 120;
 const s = stage();
@@ -33,7 +33,7 @@ function codemodeRow(calls: number, live = false): ReturnType<typeof toolRow> {
 	const base = s.now();
 	row.update({ executionStarted: true });
 	for (let i = 0; i < calls; i++) {
-		const name = TOOLS[i % TOOLS.length]!;
+		const name = TOOLS[i % TOOLS.length] ?? "read";
 		s.start(id, `${id}/${i}`, name, { command: `git log --oneline -${i + 1} -- lib/tool-display`, path: `lib/file-${i}.ts` }, base - 1_000_000 + i * 50);
 		if (!live || i < calls - 2) s.end(id, `${id}/${i}`, name, base - 1_000_000 + i * 50 + 120 + i * 40, `output of call ${i}\nsecond line`, i === 3);
 	}
@@ -47,11 +47,11 @@ function codemodeRow(calls: number, live = false): ReturnType<typeof toolRow> {
 
 function reply(index: number): Component {
 	const thinking = "Check the nested calls and the footer. ".repeat(4 + (index % 20));
-	return new AssistantMessageComponent({ role: "assistant", content: [{ type: "thinking", thinking }, { type: "text", text: `Reply ${index}: the rows line up and the footer keeps its height.` }], stopReason: "stop", usage: { output: 200 }, timestamp: 1_000 } as never, true);
+	return new AssistantMessageComponent(assistantMessage([{ type: "thinking", thinking }, { type: "text", text: `Reply ${index}: the rows line up and the footer keeps its height.` }], 200), true);
 }
 
 function bashRow(index: number) {
-	const row = toolRow(bashRenderers(s.kit) as never, { command: `npm run lint -- lib/file-${index}.ts && git diff --stat` }, `bash-${index}`);
+	const row = toolRow(bashRenderers(s.kit), { command: `npm run lint -- lib/file-${index}.ts && git diff --stat` }, `bash-${index}`);
 	row.update({ executionStarted: true });
 	s.advance(300);
 	row.update({ executionStarted: true, isPartial: false, result: text("lib/a.ts | 3 ++-\n1 file changed") });
@@ -59,7 +59,7 @@ function bashRow(index: number) {
 }
 
 function readRow(index: number) {
-	const row = toolRow(readRenderers(s.kit) as never, { path: `lib/tool-display/file-${index}.ts` }, `read-${index}`);
+	const row = toolRow(readRenderers(s.kit), { path: `lib/tool-display/file-${index}.ts` }, `read-${index}`);
 	row.update({ executionStarted: true });
 	s.advance(20);
 	row.update({ executionStarted: true, isPartial: false, result: text("export const a = 1;\nexport const b = 2;\n".repeat(20)) });
@@ -68,7 +68,7 @@ function readRow(index: number) {
 
 for (let i = 0; i < 200; i++) {
 	const kind = i % 5;
-	if (kind === 0 || kind === 2) rows.push(codemodeRow(SPREAD[i % SPREAD.length]!).component);
+	if (kind === 0 || kind === 2) rows.push(codemodeRow(SPREAD[i % SPREAD.length] ?? 1).component);
 	else if (kind === 1 || kind === 4) rows.push(reply(i));
 	else rows.push(i % 2 ? bashRow(i) : readRow(i));
 }
@@ -77,7 +77,8 @@ rows.push(live.component);
 const chat = new Container();
 chat.children = rows;
 
-const median = (values: number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]!;
+/** The value at fraction `at` of the sorted values (0.5: the median). */
+const rank = (values: readonly number[], at: number) => values.toSorted((a, b) => a - b)[Math.floor(values.length * at)] ?? Number.NaN;
 const time = (fn: () => void, runs: number) => {
 	for (let i = 0; i < 5; i++) fn();
 	const out: number[] = [];
@@ -86,7 +87,7 @@ const time = (fn: () => void, runs: number) => {
 		fn();
 		out.push(performance.now() - t);
 	}
-	return { median: median(out), p90: out.toSorted((a, b) => a - b)[Math.floor(out.length * 0.9)]! };
+	return { median: rank(out, 0.5), p90: rank(out, 0.9) };
 };
 
 const full = time(() => { chat.invalidate(); chat.render(WIDTH); }, 40);

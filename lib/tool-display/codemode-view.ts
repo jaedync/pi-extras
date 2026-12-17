@@ -1,113 +1,173 @@
 /**
- * The calls a codemode script made, as lines under its row. A script of more
- * than LIST_MAX calls gets one strip of cells, one per call in the order the
- * calls started, colored and shaped by status, with a count. Under the strip
- * go the calls that did not end well (FAILED_SHOWN at most) and the newest
- * running call. So a 12-call parallel script with one failure takes a few
- * lines on a phone, and the failure shows without ctrl+o.
- *
- * A cell keeps its place while the script runs. Past CELL_ROWS rows, whole
- * rows of the oldest calls leave the strip and the count says how many, so
- * the strip then moves up one row at a time.
+ * What a codemode row says about its script, apart from how it draws it:
+ * each call as a list item (calls-view.ts) with what it worked on and, for a
+ * failure, the line that says why; the script's own result without
+ * codemode's envelope; and a script error's message and source position.
  */
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { Seg } from "../band/band.ts";
+import type { ListItem } from "./calls-view.ts";
 import { keyArg } from "./foreign.ts";
+import { shownPath } from "./kit.ts";
 import { OMITTED_OUTPUT, type NestedCall } from "./nested.ts";
-import type { Paint } from "./kit.ts";
-
-/**
- * A cell's shape says its status without color. All are East Asian Width N
- * and have no emoji form, so a terminal set to draw ambiguous glyphs wide
- * still draws them one column. `■` is not used: it means stopped elsewhere.
- */
-export const CELL: Readonly<Record<NestedCall["status"], string>> = { ok: "▮", error: "✕", running: "▯", cancelled: "-", unfinished: "?" };
-const CELL_COLOR = { ok: "muted", error: "error", running: "accent", cancelled: "dim", unfinished: "warning" } as const;
-/** A space after each group of this many cells, so a count can be read off the line. */
-const CELL_GROUP = 5;
-/** Rows of cells at most. */
-export const CELL_ROWS = 2;
-/** A script with this many calls or fewer shows each as a line: cells would add a line and say less. */
-export const LIST_MAX = 4;
-/** Calls that did not end well a collapsed row lists, one line each; more are counted. */
-export const FAILED_SHOWN = 3;
-/** Below this width a call line under the strip leaves out `overlap`: the strip shows the calls ran together, and the room goes to the command. */
-export const OVERLAP_MIN_WIDTH = 100;
-
-type CountColor = "muted" | "error" | "accent" | "dim" | "warning";
-const COUNT_WORDS: ReadonlyArray<[NestedCall["status"], string, CountColor]> = [
-	["running", "running", "accent"], ["ok", "ok", "muted"], ["error", "failed", "error"], ["cancelled", "stopped", "dim"], ["unfinished", "unfinished", "warning"],
-];
-
-/** The words after the cells: `+30 earlier, 11 ok, 1 failed`. The counts are of every call. */
-export function countWords(calls: readonly NestedCall[], earlier = 0): Array<{ text: string; color: CountColor }> {
-	const counts = new Map<NestedCall["status"], number>();
-	for (const call of calls) counts.set(call.status, (counts.get(call.status) ?? 0) + 1);
-	return [
-		...(earlier > 0 ? [{ text: `+${earlier} earlier`, color: "dim" as const }] : []),
-		...COUNT_WORDS.flatMap(([status, word, color]) => (counts.get(status) ? [{ text: `${counts.get(status)} ${word}`, color }] : [])),
-	];
-}
-
-/**
- * The strip, wrapped to `width` after `indent`, with the count after the
- * last cell when it fits, else on a line of its own. Rows hold whole groups
- * of CELL_GROUP cells, so a cell's column depends only on its place in its row.
- */
-export function cellLines(all: readonly NestedCall[], paint: Paint, width: number, indent: number): string[] {
-	const room = Math.max(CELL_GROUP + 1, width - indent);
-	const perLine = Math.max(CELL_GROUP, Math.floor((room + 1) / (CELL_GROUP + 1)) * CELL_GROUP);
-	const dropped = Math.max(0, Math.ceil((all.length - perLine * CELL_ROWS) / perLine) * perLine);
-	const calls = all.slice(dropped);
-	const pad = " ".repeat(indent);
-	const lines: string[] = [];
-	for (let first = 0; first < calls.length; first += perLine) {
-		lines.push(pad + calls.slice(first, first + perLine).map((call, offset) =>
-			`${offset > 0 && offset % CELL_GROUP === 0 ? " " : ""}${paint.fg(CELL_COLOR[call.status], CELL[call.status])}`).join(""));
-	}
-	const words = countWords(all, dropped);
-	const tail = words.map((word) => paint.fg(word.color, word.text)).join(paint.fg("dim", ", "));
-	const tailWidth = words.reduce((sum, word) => sum + word.text.length, 0) + 2 * Math.max(0, words.length - 1);
-	const last = lines.at(-1);
-	const joined = last !== undefined && visibleWidth(last) + 2 + tailWidth <= width
-		? [...lines.slice(0, -1), `${last}  ${tail}`] : [...lines, pad + tail];
-	return joined.map((line) => truncateToWidth(line, width, "…"));
-}
 
 /** Calls that did not end well: failed, stopped, or never ended. */
 export const needsEye = (call: NestedCall): boolean => call.status === "error" || call.status === "cancelled" || call.status === "unfinished";
 
-export interface CallsPlan {
-	/** Whether the row draws the strip of cells. */
-	readonly strip: boolean;
-	/** The calls that get a line, by index, in the order drawn. */
-	readonly shown: readonly number[];
-	/** Calls that did not end well and got no line. */
-	readonly hidden: number;
-}
-
-/** What a row draws of its calls: every call when short or expanded; else the strip, the calls that did not end well first, then the newest running one. */
-export function planCalls(calls: readonly NestedCall[], expanded: boolean): CallsPlan {
-	const strip = calls.length > LIST_MAX;
-	if (!strip || expanded) return { strip, shown: calls.map((_, index) => index), hidden: 0 };
-	const trouble = calls.flatMap((call, index) => (needsEye(call) ? [index] : []));
-	const running = calls.flatMap((call, index) => (call.status === "running" ? [index] : []));
-	return { strip, shown: [...trouble.slice(0, FAILED_SHOWN), ...running.slice(-1)], hidden: Math.max(0, trouble.length - FAILED_SHOWN) };
-}
+const parse = (args: string | undefined): unknown => {
+	if (args === undefined || !args.trimStart().startsWith("{")) return undefined;
+	// Arguments cut to the live cache's size no longer parse; they show as given.
+	try {
+		return JSON.parse(args) as unknown;
+	} catch (error) {
+		if (error instanceof SyntaxError) return undefined;
+		throw error;
+	}
+};
 
 /** A call's arguments as a person reads them, by the rule foreign rows use: `ls -la` for `{"command":"ls -la"}`; other shapes stay as given. */
 export function argGist(args: string | undefined): string | undefined {
-	if (args === undefined || !args.trimStart().startsWith("{")) return args;
-	let parsed: unknown;
-	// Arguments cut to the live cache's size no longer parse; they show as given.
-	try { parsed = JSON.parse(args); } catch { return args; }
-	return keyArg(parsed) ?? args;
+	const parsed = parse(args);
+	return parsed === undefined ? args : keyArg(parsed) ?? args;
 }
 
-/** The first line a failed call said, for the line under it; undefined when it said nothing. */
-export function failureGist(call: NestedCall): string | undefined {
-	if (call.status !== "error") return undefined;
-	const text = call.error ?? call.output ?? "";
+/** A tool's own name, without an MCP bridge's prefix: `browser_navigate` for `mcp__playwright__browser_navigate`. */
+export function shortName(name: string): string {
+	const flat = name.replace(/\s+/g, " ").trim();
+	return flat.startsWith("mcp__") ? flat.split("__").at(-1) || flat : flat;
+}
+
+/** The argument that names what each tool works on, most telling first. */
+const TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
+	bash: ["command"], shell: ["command"], read: ["path"], edit: ["path"], write: ["path"], ls: ["path"],
+	grep: ["pattern"], find: ["pattern"], web_search: ["query"], kagi_search: ["query"], gov_search: ["query"],
+	fetch_content: ["url", "urls"], pull_link: ["url"], subagent: ["name", "id"], message: ["to"], intercom: ["to"],
+	postbox_send: ["to"], postbox_ask: ["to"], shell_job_start: ["title", "command"], shell_job: ["id", "action"],
+	artifact_publish: ["title", "path"], artifact_ask: ["title"],
+};
+const PATH_TOOLS = new Set(["read", "edit", "write", "ls"]);
+
+const text = (value: unknown): string | undefined => {
+	if (typeof value === "string" && value.trim()) return value.replace(/\s+/g, " ").trim();
+	if (Array.isArray(value) && typeof value[0] === "string") return `${value[0]}${value.length > 1 ? ` +${value.length - 1}` : ""}`;
+	return undefined;
+};
+
+/** What a call worked on, as its line shows it: a path (home as `~`), a command, a query, a URL, an agent's name. */
+export function targetOf(name: string, args: string | undefined): { text?: string; cutStart: boolean } {
+	const tool = shortName(name);
+	const parsed = parse(args) as Record<string, unknown> | undefined;
+	if (!parsed || typeof parsed !== "object") return { ...(args ? { text: args.replace(/\s+/g, " ").trim() } : {}), cutStart: false };
+	const keys = TARGET_KEYS[tool] ?? [];
+	const found = keys.map((key) => text(parsed[key])).find((value) => value !== undefined);
+	if (tool === "grep" && found && typeof parsed.path === "string") return { text: `${found} in ${shownPath(parsed.path)}`, cutStart: false };
+	if (tool === "subagent") {
+		const action = typeof parsed.action === "string" && parsed.action !== "start" ? `${parsed.action} ` : "";
+		const waits = parsed.wait === true ? " · waits" : "";
+		return { text: `${action}${found ?? ""}${waits}`.trim() || undefined, cutStart: false };
+	}
+	if (found !== undefined) return PATH_TOOLS.has(tool) ? { text: shownPath(found), cutStart: true } : { text: found, cutStart: false };
+	// No argument says it in words: the arguments as given, as JSON.
+	const words = keyArg(parsed) ?? args?.replace(/\s+/g, " ").trim();
+	return { ...(words ? { text: words } : {}), cutStart: false };
+}
+
+/** Words in a line of output that say it is the error. */
+const ERROR_WORDS = /error|fail|fatal|denied|not found|no such|cannot|can't|invalid|unknown|refused|traceback|exception|✗|✕/i;
+
+/** The line of a command's output that says why it failed: the last one that names an error, else the last one. */
+function telling(lines: readonly string[]): Seg | undefined {
+	const line = [...lines].reverse().find((candidate) => ERROR_WORDS.test(candidate)) ?? lines.at(-1);
+	return line ? { text: line, color: "error" } : undefined;
+}
+
+/**
+ * How a failed call ended, for its line: `exit 2` or `timed out` before the
+ * bar, and under it the line that says why. A shell call's error text ends
+ * with Pi's exit line, so the reason is the output line before it, not the
+ * first line, which is usually the start of the output.
+ */
+export function failureOf(call: NestedCall): { tag?: Seg; note?: Seg } {
+	if (call.status !== "error") return {};
+	const raw = call.error ?? call.output ?? "";
 	// The live cache's note says nothing about the failure; the popup's script result has it.
-	if (text === OMITTED_OUTPUT) return undefined;
-	return text.split("\n").map((part) => part.trim()).find((part) => part.length > 0);
+	if (raw === OMITTED_OUTPUT) return {};
+	const lines = raw.split("\n").map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("… nested output truncated"));
+	const last = lines.at(-1) ?? "";
+	const exit = /^Command exited with code (\d+)$/.exec(last);
+	if (exit) return { tag: { text: `exit ${exit[1]}`, color: "error" }, ...optional("note", telling(lines.slice(0, -1))) };
+	const timeout = /^Command timed out after ([\d.]+) seconds?$/.exec(last);
+	if (timeout) return { tag: { text: "timed out", color: "warning" }, ...optional("note", telling(lines.slice(0, -1))) };
+	if (/^(?:Command|Operation) aborted$/.test(last)) return { tag: { text: "aborted", color: "muted" }, ...optional("note", telling(lines.slice(0, -1))) };
+	return optional("note", lines[0] ? { text: lines[0], color: "error" } : undefined);
+}
+
+const optional = <K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } => (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
+
+/** One nested call as a line of the list; `base` is when the script started, on the calls' clock. */
+export function itemOf(call: NestedCall, base: number | undefined): ListItem {
+	const target = targetOf(call.name, call.args);
+	const startMs = call.startedAt !== undefined && base !== undefined ? Math.max(0, call.startedAt - base) : undefined;
+	const endMs = startMs !== undefined && call.status !== "running" && call.durationMs !== undefined ? startMs + call.durationMs : undefined;
+	const failure = failureOf(call);
+	// Every call that did not end well says so in words too, so the line reads without color.
+	const word = failure.tag ?? STATE_TAG[call.status];
+	return {
+		key: call.id, state: call.status, name: shortName(call.name), cutStart: target.cutStart,
+		...(target.text ? { target: target.text } : {}),
+		...(startMs !== undefined ? { startMs } : {}),
+		...(endMs !== undefined ? { endMs } : {}),
+		...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
+		...failure,
+		...(word ? { tag: word } : {}),
+	};
+}
+
+const STATE_TAG: Partial<Record<NestedCall["status"], Seg>> = {
+	error: { text: "failed", color: "error" },
+	cancelled: { text: "stopped", color: "muted" },
+	unfinished: { text: "unfinished", color: "warning" },
+};
+
+export interface ScriptError {
+	/** The error's first line: `TypeError: Cannot read properties of undefined`. */
+	readonly message: string;
+	/** Its other lines, without the stack. */
+	readonly detail: readonly string[];
+	/** Where in the script, 1-based, when the stack names codemode.js. */
+	readonly line?: number;
+	readonly column?: number;
+}
+
+export interface ScriptResult {
+	/** What the script returned, as codemode wrote it. */
+	readonly output: string;
+	readonly error?: ScriptError;
+	/** Codemode's closing words after an error: which calls were made before it. */
+	readonly after?: string;
+}
+
+const ENVELOPE = /^Script (completed|failed)\nWall time [^\n]*\nOutput:\n?/;
+const CALLS_AFTER = /\n\n(?=Tool calls made before the failure|No tool calls were made)/;
+
+/** Codemode's result text, split into what the script returned and its error; undefined for any other shape. */
+export function scriptResult(raw: string): ScriptResult | undefined {
+	const head = ENVELOPE.exec(raw);
+	if (!head) return undefined;
+	const rest = raw.slice(head[0].length);
+	if (head[1] === "completed") return { output: rest };
+	const thrown = /^Script error:\n([\s\S]*)$/.exec(rest);
+	const body = thrown?.[1] ?? rest;
+	const [error = "", ...after] = body.split(CALLS_AFTER);
+	const lines = error.split("\n");
+	const position = lines.map((line) => /codemode\.js:(\d+):(\d+)/.exec(line)).find((match) => match !== null);
+	const kept = lines.filter((line) => !/^\s+at\s/.test(line) && line.trim() !== "");
+	return {
+		output: "",
+		error: {
+			message: kept[0]?.trim() ?? "Script failed",
+			detail: kept.slice(1),
+			...(position ? { line: Number(position[1]), column: Number(position[2]) } : {}),
+		},
+		...(after.length > 0 ? { after: after.join("\n\n").trim() } : {}),
+	};
 }

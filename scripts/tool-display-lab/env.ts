@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { highlightCode } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AnimationClock, type Timers } from "../../lib/band/clock.ts";
 import type { Kit, RenderContext } from "../../lib/tool-display/kit.ts";
 import { NestedCalls } from "../../lib/tool-display/nested.ts";
@@ -90,6 +91,14 @@ export function toolRow(renderers: Renderers, args: unknown, toolCallId: string)
 		invalidate: () => { call?.invalidate(); result?.invalidate(); },
 	};
 	return { update, component, render: (width: number) => component.render(width) };
+}
+
+/** A finished assistant reply with these parts, as Pi stores one. */
+export function assistantMessage(content: AssistantMessage["content"], output: number): AssistantMessage {
+	return {
+		role: "assistant", content, api: "anthropic-messages", provider: "anthropic", model: "lab", stopReason: "stop", timestamp: 1_000,
+		usage: { input: 0, output, cacheRead: 0, cacheWrite: 0, totalTokens: output, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+	};
 }
 
 export const text = (value: string, details?: unknown) => ({ content: [{ type: "text", text: value }], details });

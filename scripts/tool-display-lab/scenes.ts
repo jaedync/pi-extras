@@ -6,12 +6,12 @@
  *
  * The same scenes run before and after a change, so the captures compare.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent";
 import { codemodeRenderers } from "../../lib/tool-display/codemode.ts";
 import { installThinkingTail, renderThinkingTail, thoughtLabel } from "../../lib/tool-display/thinking.ts";
-import { stage, text, theme, toolRow } from "./env.ts";
+import { assistantMessage, stage, text, theme, toolRow } from "./env.ts";
 
 export interface SceneCall { readonly name: string; readonly args: unknown; readonly start: number; readonly end?: number; readonly output?: string; readonly error?: boolean }
 export interface Scene {
@@ -123,7 +123,7 @@ export const SCENES: readonly Scene[] = [
 		name: "twelve-mixed",
 		code: lines(12, (i) => `const r${i} = await tools.${["read", "bash", "edit", "bash"][i % 4]}(${["{ path: \"lib/a${i}.ts\" }", "{ command: \"npm run lint -- lib/a${i}.ts\" }", "{ path: \"lib/a${i}.ts\", edits: [] }", "{ command: \"git diff --stat\" }"][i % 4]});`),
 		calls: Array.from({ length: 12 }, (_, i) => ({
-			name: ["read", "bash", "edit", "bash"][i % 4]!,
+			name: ["read", "bash", "edit", "bash"][i % 4] ?? "read",
 			args: [{ path: `lib/a${i}.ts` }, { command: `npm run lint -- lib/a${i}.ts` }, { path: `lib/a${i}.ts`, edits: [] }, { command: "git diff --stat" }][i % 4],
 			start: i * 300, end: i * 300 + 250, error: i === 6, output: i === 6 ? "Found 2 occurrences of edits[0] in lib/a6.ts. Each oldText must be unique." : "ok",
 		})),
@@ -132,14 +132,18 @@ export const SCENES: readonly Scene[] = [
 	},
 ];
 
-function sceneStates(scene: Scene): Array<{ state: string; width: number; lines: string[] }> {
+export function sceneStates(scene: Scene): Array<{ state: string; width: number; lines: string[] }> {
 	const out: Array<{ state: string; width: number; lines: string[] }> = [];
 	const parent = `toolu_${scene.name}`;
 	const ids = scene.calls.map((_, index) => `${parent}/${index + 1}`);
-	const events = scene.calls.flatMap((call, index) => [
-		{ at: call.start, apply: (s: ReturnType<typeof stage>) => s.start(parent, ids[index]!, call.name, call.args, call.start) },
-		...(call.end === undefined ? [] : [{ at: call.end, apply: (s: ReturnType<typeof stage>) => s.end(parent, ids[index]!, call.name, call.end!, call.output ?? "", call.error === true) }]),
-	]).sort((a, b) => a.at - b.at);
+	const events = scene.calls.flatMap((call, index) => {
+		const id = `${parent}/${index + 1}`;
+		const { end } = call;
+		return [
+			{ at: call.start, apply: (s: ReturnType<typeof stage>) => s.start(parent, id, call.name, call.args, call.start) },
+			...(end === undefined ? [] : [{ at: end, apply: (s: ReturnType<typeof stage>) => s.end(parent, id, call.name, end, call.output ?? "", call.error === true) }]),
+		];
+	}).sort((a, b) => a.at - b.at);
 	const build = (until: number) => {
 		const s = stage();
 		const row = toolRow(codemodeRenderers(s.kit, { name: "codemode" }), { code: scene.code }, parent);
@@ -153,7 +157,7 @@ function sceneStates(scene: Scene): Array<{ state: string; width: number; lines:
 		for (const at of scene.live) {
 			const { row } = build(at);
 			row.update({ executionStarted: true });
-			out.push({ state: `live-${Math.round(at / 100) / 10}s`, width, lines: row.render(width) });
+			out.push({ state: `live-${Math.round(at / 100) / 10}s`, width, lines: [...row.render(width)] });
 		}
 		for (const expanded of scene.expanded ? [false, true] : [false]) {
 			const { s, row } = build(scene.doneAt);
@@ -164,7 +168,7 @@ function sceneStates(scene: Scene): Array<{ state: string; width: number; lines:
 			// Past the finish flash, as the owner sees a row a second later.
 			s.at(scene.doneAt + 2_000);
 			row.update(done);
-			out.push({ state: expanded ? "done-expanded" : "done", width, lines: row.render(width) });
+			out.push({ state: expanded ? "done-expanded" : "done", width, lines: [...row.render(width)] });
 		}
 	}
 	return out;
@@ -173,7 +177,7 @@ function sceneStates(scene: Scene): Array<{ state: string; width: number; lines:
 const SHORT_THOUGHT = "The user wants the footer to keep its height. The status line from auto-update adds a row today, so the screen moves. Put it in the right cell of row two instead.";
 const LONG_THOUGHT = Array.from({ length: 14 }, (_, i) => `Step ${i + 1}: check how the nested call list folds when a script has many calls. The p90 script has five calls and the p99 has nine, so the list must fold past eight while it keeps every failure in view and the newest running call.`).join("\n\n");
 
-function thinkingStates(): Array<{ scene: string; state: string; width: number; lines: string[] }> {
+export function thinkingStates(): Array<{ scene: string; state: string; width: number; lines: string[] }> {
 	const out: Array<{ scene: string; state: string; width: number; lines: string[] }> = [];
 	const undo = installThinkingTail({ mode: () => "tail", hiddenAtStart: () => true, theme: () => theme, gutter: () => true, summary: (message) => thoughtLabel((message as { ms?: number }).ms) });
 	try {
@@ -182,9 +186,9 @@ function thinkingStates(): Array<{ scene: string; state: string; width: number; 
 				// Live: the phase spinner's tail under the spinner line (hideThinkingBlock true).
 				const tail = renderThinkingTail(thought, width, theme);
 				out.push({ scene, state: "live", width, lines: [theme.fg("accent", "⠼ ") + theme.fg("muted", `Thinking ${(ms / 2000).toFixed(1)}s`), ...tail] });
-				const message = { role: "assistant", content: [{ type: "thinking", thinking: thought }, { type: "text", text: "Done. The footer keeps its height now." }], stopReason: "stop", usage: { output: 300 }, timestamp: 1_000, ms };
-				const reply = new AssistantMessageComponent(message as never, true);
-				out.push({ scene, state: "done", width, lines: reply.render(width) });
+				const message = Object.assign(assistantMessage([{ type: "thinking", thinking: thought }, { type: "text", text: "Done. The footer keeps its height now." }], 300), { ms });
+				const reply = new AssistantMessageComponent(message, true);
+				out.push({ scene, state: "done", width, lines: [...reply.render(width)] });
 			}
 		}
 	} finally {
@@ -199,7 +203,9 @@ if (import.meta.main) {
 	mkdirSync(dir, { recursive: true });
 	let files = 0;
 	const write = (scene: string, state: string, width: number, rows: readonly string[]) => {
-		writeFileSync(join(dir, `${scene}--${state}--${width}.ans`), `${rows.join("\n")}\n`);
+		const file = join(dir, `${scene}--${state}--${width}.ans`);
+		writeFileSync(`${file}.tmp`, `${rows.join("\n")}\n`);
+		renameSync(`${file}.tmp`, file);
 		files++;
 	};
 	for (const scene of SCENES) {

@@ -1,0 +1,143 @@
+## done at 80 columns, NO_COLOR
+● {} Ran 1 command                                              12k tok   110ms
+    ● bash  cat package-lock.json | head -400                 ──━━━━━━━━    75ms
+        "node_modules/pkg-0": { "version":…  … 399 more lines (ctrl+o to expand)
+
+## done at 120 columns, NO_COLOR
+● {} Ran 1 command                                                                                      12k tok   110ms
+    ● bash  cat package-lock.json | head -400                                               ────━━━━━━━━━━━━━━━━    75ms
+        "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.…  … 399 more lines (ctrl+o to expand)
+
+## done at 120 columns, theme slots
+‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 1 command‹›‹/b›                                                                                      ‹dim›‹/b›12k tok   ‹muted›‹/b›110ms‹›‹/b›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›cat package-lock.json | head -400‹›                                               ‹border›────‹›‹muted›━━━━━━━━━━━━━━━━‹›    ‹muted›75ms‹›
+    ‹toolOutput›    "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.‹dim›…‹›  ‹muted›… 399 more lines (‹›‹dim›ctrl+o to expand‹›‹muted›)‹›
+
+## done-expanded at 80 columns, NO_COLOR
+● {} Ran 1 command                                              12k tok   110ms
+    1  const r = await tools.bash({ command: "cat package-lock.json | head -400…
+    2  return r.output;
+
+    ● bash  cat package-lock.json | head -400                 ──━━━━━━━━    75ms
+        "node_modules/pkg-0": { "version": "1.0.0", "resolved":
+    "https://registry.npmjs.org/pkg-0/-/pkg-0-1.0.0.tgz" },
+        "node_modules/pkg-1": { "version": "1.1.0", "resolved":
+    "https://registry.npmjs.org/pkg-1/-/pkg-1-1.1.0.tgz" },
+        "node_modules/pkg-2": { "version": "1.2.0", "resolved":
+    "https://registry.npmjs.org/pkg-2/-/pkg-2-1.2.0.tgz" },
+        "node_modules/pkg-3": { "version": "1.3.0", "resolved":
+    "https://registry.npmjs.org/pkg-3/-/pkg-3-1.3.0.tgz" },
+        "node_modules/pkg-4": { "version": "1.4.0", "resolved":
+    "https://registry.npmjs.org/pkg-4/-/pkg-4-1.4.0.tgz" },
+        "node_modules/pkg-5": { "version": "1.5.0", "resolved":
+    "https://registry.npmjs.org/pkg-5/-/pkg-5-1.5.0.tgz" },
+        "node_modules/pkg-6": { "version": "1.6.0", "resolved":
+    "https://registry.npmjs.org/pkg-6/-/pkg-6-1.6.0.tgz" },
+        "node_modules/pkg-7": { "version": "1.7.0", "resolved":
+    "https://registry.npmjs.org/pkg-7/-/pkg-7-1.7.0.tgz" },
+        "node_modules/pkg-8": { "version": "1.8.0", "resolved":
+    "https://registry.npmjs.org/pkg-8/-/pkg-8-1.8.0.tgz" },
+        "node_modules/pkg-9": { "version": "1.9.0", "resolved":
+    "https://registry.npmjs.org/pkg-9/-/pkg-9-1.9.0.tgz" },
+        "node_modules/pkg-10": { "version": "1.10.0", "resolved":
+    "https://registry.npmjs.org/pkg-10/-/pkg-10-1.10.0.tgz" },
+        "node_modules/pkg-11": { "version": "1.11.0", "resolved":
+    "https://registry.npmjs.org/pkg-11/-/pkg-11-1.11.0.tgz" },
+        "node_modules/pkg-12": { "version": "1.12.0", "resolved":
+    "https://registry.npmjs.org/pkg-12/-/pkg-12-1.12.0.tgz" },
+        "node_modules/pkg-13": { "version": "1.13.0", "resolved":
+    "https://registry.npmjs.org/pkg-13/-/pkg-13-1.13.0.tgz" },
+        "node_modules/pkg-14": { "version": "1.14.0", "resolved":
+    "https://registry.npmjs.org/pkg-14/-/pkg-14-1.14.0.tgz" },
+        "node_modules/pkg-15": { "version": "1.15.0", "resolved":
+    "https://registry.npmjs.org/pkg-15/-/pkg-15-1.15.0.tgz" },
+        "node_modules/pkg-16": { "version": "1.16.0", "resolved":
+    "https://registry.npmjs.org/pkg-16/-/pkg-16-1.16.0.tgz" },
+        "node_modules/pkg-17": { "version": "1.17.0", "resolved":
+(765 more lines)
+
+## done-expanded at 120 columns, NO_COLOR
+● {} Ran 1 command                                                                                      12k tok   110ms
+    1  const r = await tools.bash({ command: "cat package-lock.json | head -400" });
+    2  return r.output;
+
+    ● bash  cat package-lock.json | head -400                                               ────━━━━━━━━━━━━━━━━    75ms
+        "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/pkg-0/-/pkg-0-1.0.0.tgz" },
+        "node_modules/pkg-1": { "version": "1.1.0", "resolved": "https://registry.npmjs.org/pkg-1/-/pkg-1-1.1.0.tgz" },
+        "node_modules/pkg-2": { "version": "1.2.0", "resolved": "https://registry.npmjs.org/pkg-2/-/pkg-2-1.2.0.tgz" },
+        "node_modules/pkg-3": { "version": "1.3.0", "resolved": "https://registry.npmjs.org/pkg-3/-/pkg-3-1.3.0.tgz" },
+        "node_modules/pkg-4": { "version": "1.4.0", "resolved": "https://registry.npmjs.org/pkg-4/-/pkg-4-1.4.0.tgz" },
+        "node_modules/pkg-5": { "version": "1.5.0", "resolved": "https://registry.npmjs.org/pkg-5/-/pkg-5-1.5.0.tgz" },
+        "node_modules/pkg-6": { "version": "1.6.0", "resolved": "https://registry.npmjs.org/pkg-6/-/pkg-6-1.6.0.tgz" },
+        "node_modules/pkg-7": { "version": "1.7.0", "resolved": "https://registry.npmjs.org/pkg-7/-/pkg-7-1.7.0.tgz" },
+        "node_modules/pkg-8": { "version": "1.8.0", "resolved": "https://registry.npmjs.org/pkg-8/-/pkg-8-1.8.0.tgz" },
+        "node_modules/pkg-9": { "version": "1.9.0", "resolved": "https://registry.npmjs.org/pkg-9/-/pkg-9-1.9.0.tgz" },
+        "node_modules/pkg-10": { "version": "1.10.0", "resolved":
+    "https://registry.npmjs.org/pkg-10/-/pkg-10-1.10.0.tgz" },
+        "node_modules/pkg-11": { "version": "1.11.0", "resolved":
+    "https://registry.npmjs.org/pkg-11/-/pkg-11-1.11.0.tgz" },
+        "node_modules/pkg-12": { "version": "1.12.0", "resolved":
+    "https://registry.npmjs.org/pkg-12/-/pkg-12-1.12.0.tgz" },
+        "node_modules/pkg-13": { "version": "1.13.0", "resolved":
+    "https://registry.npmjs.org/pkg-13/-/pkg-13-1.13.0.tgz" },
+        "node_modules/pkg-14": { "version": "1.14.0", "resolved":
+    "https://registry.npmjs.org/pkg-14/-/pkg-14-1.14.0.tgz" },
+        "node_modules/pkg-15": { "version": "1.15.0", "resolved":
+    "https://registry.npmjs.org/pkg-15/-/pkg-15-1.15.0.tgz" },
+        "node_modules/pkg-16": { "version": "1.16.0", "resolved":
+    "https://registry.npmjs.org/pkg-16/-/pkg-16-1.16.0.tgz" },
+        "node_modules/pkg-17": { "version": "1.17.0", "resolved":
+    "https://registry.npmjs.org/pkg-17/-/pkg-17-1.17.0.tgz" },
+        "node_modules/pkg-18": { "version": "1.18.0", "resolved":
+    "https://registry.npmjs.org/pkg-18/-/pkg-18-1.18.0.tgz" },
+        "node_modules/pkg-19": { "version": "1.19.0", "resolved":
+    "https://registry.npmjs.org/pkg-19/-/pkg-19-1.19.0.tgz" },
+        "node_modules/pkg-20": { "version": "1.20.0", "resolved":
+    "https://registry.npmjs.org/pkg-20/-/pkg-20-1.20.0.tgz" },
+        "node_modules/pkg-21": { "version": "1.21.0", "resolved":
+    "https://registry.npmjs.org/pkg-21/-/pkg-21-1.21.0.tgz" },
+        "node_modules/pkg-22": { "version": "1.22.0", "resolved":
+(755 more lines)
+
+## done-expanded at 120 columns, theme slots
+‹success›‹/b›● ‹accent›‹b›{} ‹text›‹b›Ran 1 command‹›‹/b›                                                                                      ‹dim›‹/b›12k tok   ‹muted›‹/b›110ms‹›‹/b›
+    ‹dim›1‹›  ‹syntaxKeyword›const‹›‹text› r = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"cat package-lock.json | head -400"‹›‹text› });‹›
+    ‹dim›2‹›  ‹syntaxKeyword›return‹›‹text› r.output;‹›
+
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›cat package-lock.json | head -400‹›                                               ‹border›────‹›‹muted›━━━━━━━━━━━━━━━━‹›    ‹muted›75ms‹›
+    ‹toolOutput›    "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/pkg-0/-/pkg-0-1.0.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-1": { "version": "1.1.0", "resolved": "https://registry.npmjs.org/pkg-1/-/pkg-1-1.1.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-2": { "version": "1.2.0", "resolved": "https://registry.npmjs.org/pkg-2/-/pkg-2-1.2.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-3": { "version": "1.3.0", "resolved": "https://registry.npmjs.org/pkg-3/-/pkg-3-1.3.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-4": { "version": "1.4.0", "resolved": "https://registry.npmjs.org/pkg-4/-/pkg-4-1.4.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-5": { "version": "1.5.0", "resolved": "https://registry.npmjs.org/pkg-5/-/pkg-5-1.5.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-6": { "version": "1.6.0", "resolved": "https://registry.npmjs.org/pkg-6/-/pkg-6-1.6.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-7": { "version": "1.7.0", "resolved": "https://registry.npmjs.org/pkg-7/-/pkg-7-1.7.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-8": { "version": "1.8.0", "resolved": "https://registry.npmjs.org/pkg-8/-/pkg-8-1.8.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-9": { "version": "1.9.0", "resolved": "https://registry.npmjs.org/pkg-9/-/pkg-9-1.9.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-10": { "version": "1.10.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-10/-/pkg-10-1.10.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-11": { "version": "1.11.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-11/-/pkg-11-1.11.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-12": { "version": "1.12.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-12/-/pkg-12-1.12.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-13": { "version": "1.13.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-13/-/pkg-13-1.13.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-14": { "version": "1.14.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-14/-/pkg-14-1.14.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-15": { "version": "1.15.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-15/-/pkg-15-1.15.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-16": { "version": "1.16.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-16/-/pkg-16-1.16.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-17": { "version": "1.17.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-17/-/pkg-17-1.17.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-18": { "version": "1.18.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-18/-/pkg-18-1.18.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-19": { "version": "1.19.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-19/-/pkg-19-1.19.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-20": { "version": "1.20.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-20/-/pkg-20-1.20.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-21": { "version": "1.21.0", "resolved":
+    ‹toolOutput›"https://registry.npmjs.org/pkg-21/-/pkg-21-1.21.0.tgz" },‹›
+    ‹toolOutput›    "node_modules/pkg-22": { "version": "1.22.0", "resolved":
+(755 more lines)
