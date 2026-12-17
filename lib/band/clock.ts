@@ -1,7 +1,8 @@
 /**
- * One timer for every animated row. A running band re-renders about ten times
- * a second; a finished one keeps ticking only until its flash settles. With
- * reduced motion the rate drops to once a second, enough to keep times moving.
+ * One timer for every animated row. A running band re-renders about eight
+ * times a second; a finished one keeps ticking only until its flash settles.
+ * With reduced motion the rate drops to about once a second, enough to keep
+ * times moving.
  *
  * Every animation in pi-extras (bands, the phase spinner, the jobs widget,
  * popups) ticks off one shared frame timer. Pi redraws the whole screen for
@@ -9,9 +10,16 @@
  * rate running out of step would each cost a full redraw.
  */
 
-export const FRAME_QUANTUM_MS = 40;
 export const FRAME_MS = 120;
-export const REDUCED_FRAME_MS = 1_000;
+/**
+ * Every rate is a whole number of frames: a faster request (a spinner's 70ms
+ * glyphs, a 40ms sweep) ticks once a frame, and a slower one on the same
+ * grid. So the screen redraws at most 1000 / FRAME_MS times a second
+ * (8.3) however many animations run, and never between two frames.
+ */
+export const FRAME_QUANTUM_MS = FRAME_MS;
+/** Eight frames: about once a second, on the frame grid. */
+export const REDUCED_FRAME_MS = 8 * FRAME_MS;
 
 export interface Timers {
 	setInterval(fn: () => void, ms: number): unknown;

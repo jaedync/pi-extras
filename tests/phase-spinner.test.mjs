@@ -506,7 +506,7 @@ for (const continuation of ["retry", "overflow recovery", "queued follow-up"]) t
 	assert.equal(h.entries[1].data.elapsedMs, 2000);
 });
 
-test("full motion sends faster than preparation and skips unchanged frames", t => {
+test("full motion redraws on the frame grid while preparing and sending, and skips unchanged frames", t => {
 	t.mock.timers.enable({apis:["setInterval"]});
 	const events=eventBus();
 	const color={kind:"rgb",r:80,g:100,b:180};
@@ -514,15 +514,16 @@ test("full motion sends faster than preparation and skips unchanged frames", t =
 	const h=harness(t,events,{layout:piLayout(),theme});
 	events.emit(DISPLAY_SETTINGS_EVENT,{motion:"full"});h.render();h.emit("agent_start");
 	const prepared=h.renders;
-	h.advance(40,40);assert.equal(h.renders,prepared,"preparation does not poll at sending cadence");
-	h.advance(80,40);assert.equal(h.renders,prepared,"unchanged glyph and clocks do not redraw");
-	h.advance(160,80);assert.ok(h.renders>prepared,"the preparation clock advances");
-	h.emit("before_provider_request",{},200);const sending=h.renders;
-	h.advance(250,50);assert.ok(h.renders>sending,"the sending shimmer uses fast frames");
-	const unchanged=h.renders;h.advance(250,80);assert.equal(h.renders,unchanged);
+	h.advance(40,40);h.advance(80,40);assert.equal(h.renders,prepared,"nothing redraws between two frames");
+	h.advance(240,160);assert.ok(h.renders>prepared,"the preparation clock advances on a frame");
+	h.emit("before_provider_request",{},240);const sending=h.renders;
+	h.advance(300,60);assert.equal(h.renders,sending,"the sending shimmer waits for the next frame too");
+	h.advance(480,180);assert.ok(h.renders>sending,"the sending shimmer moves");
+	assert.ok(h.renders-sending<=2,"at most one redraw a frame");
+	const unchanged=h.renders;h.advance(480,80);assert.equal(h.renders,unchanged);
 });
 
-test("reduced motion keeps tenths ticking at about ten redraws per second and none while idle", t => {
+test("reduced motion keeps tenths ticking once a frame (8 redraws a second) and none while idle", t => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const events = eventBus(), h = harness(t, events, { layout: piLayout(), verbs: null });
 	h.render(); h.emit("agent_start");
@@ -531,7 +532,8 @@ test("reduced motion keeps tenths ticking at about ten redraws per second and no
 	h.advance(80, 80);
 	assert.equal(h.renders, before, "neither visible clock changed within its first tenth");
 	for (let at = 160; at <= 1040; at += 80) h.advance(at, 80);
-	assert.equal(h.renders - before, 10);
+	// Frames at 120, 240, … 960 ms, 8 at most; this clock reads in 80ms steps, so two frames can show one tenth.
+	assert.ok(h.renders - before >= 7 && h.renders - before <= 8, `${h.renders - before} redraws`);
 	assert.ok(h.render()[0].startsWith(glyph), "the spinner holds still");
 	assert.match(h.render()[0], /Preparing… 00:01\.0/);
 	h.finish(1, 1040); h.emit("agent_end"); h.settle();

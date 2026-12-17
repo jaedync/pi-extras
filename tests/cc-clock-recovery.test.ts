@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { everyFrame } from "../lib/band/clock.ts";
+import { everyFrame, FRAME_MS } from "../lib/band/clock.ts";
 import { MODE_SPINNERS, spinnerCadence } from "../lib/band/glyph.ts";
 test("a transient frame error retains its owner and never writes into the TUI",t=>{
  t.mock.timers.enable({apis:["setInterval"]});const errors=t.mock.method(console,"error",()=>{});
  let calls=0;const off=everyFrame(()=>{if(++calls===1)throw new Error("transient render");},40);t.after(off);
- t.mock.timers.tick(80);assert.equal(calls,2);assert.equal(errors.mock.callCount(),0);
+ t.mock.timers.tick(2*FRAME_MS);assert.equal(calls,2);assert.equal(errors.mock.callCount(),0);
 });
 test("Wave's timer stays fixed as its smoothed rate drifts",t=>{
  t.mock.timers.enable({apis:["setInterval"]});const original=setInterval;let created=0;
@@ -18,9 +18,9 @@ test("Wave's timer stays fixed as its smoothed rate drifts",t=>{
  }
  off?.();assert.equal(created,1);
 });
-test("40ms-aligned consumers retain exact relative timing without jitter",t=>{
+test("consumers faster than a frame tick together once a frame, without jitter",t=>{
  t.mock.timers.enable({apis:["setInterval"]});const ticks:string[]=[];
  const fast=everyFrame(()=>ticks.push("fast"),70),slow=everyFrame(()=>ticks.push("slow"),100);
- t.after(()=>{fast();slow();});t.mock.timers.tick(240);
- assert.deepEqual(ticks,["fast","slow","fast","fast","slow"]);
+ t.after(()=>{fast();slow();});t.mock.timers.tick(2*FRAME_MS);
+ assert.deepEqual(ticks,["fast","slow","fast","slow"]);
 });

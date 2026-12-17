@@ -33,6 +33,7 @@ import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRES
 import { limitKey } from "../lib/plan-billing.ts";
 import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, withPolledBalances, type LimitEntry, type PricedModel } from "../lib/status-plus-logic.ts";
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
+import { everyFrame } from "../lib/band/clock.ts";
 import { TWEEN_FRAME_MS, flashIntensity, incrementAt, isActive, retarget, valueAt, type Tween } from "../lib/status-plus-tween.ts";
 import { EMPTY_PROVIDER, cacheState, cacheTtl } from "../lib/status-plus-render.ts";
 import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
@@ -125,7 +126,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	let requestFooterRender: (() => void) | undefined;
 	/** Counter animation for the spend cell; a frame timer runs only while a tween is live. */
 	let costTween: Tween | undefined;
-	let frameTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Stops the one frame a live tween asked for (lib/band/clock.ts everyFrame). */
+	let frameTimer: (() => void) | undefined;
 	/** Latest limit snapshot per provider, shared with usage-guard through the process-wide store. */
 	const providerLimits = sharedLimitStore();
 	/** Providers with activity on this branch; gates which pollers may run. */
@@ -300,10 +302,13 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		costTween = retarget(costTween, cost, now);
 		const live = isActive(costTween, now);
 		if (live && !frameTimer) {
-			frameTimer = setTimeout(() => {
-				frameTimer = undefined;
+			// On the shared frame grid, so the tween adds no redraws between the bands' own.
+			const stop = everyFrame(() => {
+				stop();
+				if (frameTimer === stop) frameTimer = undefined;
 				requestFooterRender?.();
 			}, TWEEN_FRAME_MS);
+			frameTimer = stop;
 		}
 		return { cost: valueAt(costTween, now), airtimeMs, flash: flashIntensity(costTween, now), delta: incrementAt(costTween, now) };
 	}
@@ -862,7 +867,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		// New or resumed session: its first total is the baseline, not a change to animate.
 		costTween = undefined;
 		stopCatchUp();
-		if (frameTimer) clearTimeout(frameTimer);
+		frameTimer?.();
 		frameTimer = undefined;
 		// Clear leftovers from previous versions of this extension; the grid
 		// footer carries everything the old status segment showed.
@@ -896,7 +901,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		latestCtx = undefined;
 		if (timer) clearInterval(timer);
 		timer = undefined;
-		if (frameTimer) clearTimeout(frameTimer);
+		frameTimer?.();
 		frameTimer = undefined;
 	});
 }
