@@ -120,3 +120,19 @@ test("/swarm run <name> [args as JSON] offers a saved script on its card, and re
 		assert.match(s.delivered[0]?.kind === "swarm" ? s.delivered[0].text : "", /ok Audit b\.ts/);
 	} finally { await s.cleanup(); }
 });
+
+test("/swarm run reads the command's own project and trust: a project script runs only when Pi trusts it", async () => {
+	const s = setup();
+	try {
+		s.swarm.attach(s.ctx as never);
+		const repo = join(s.dir, "repo");
+		mkdirSync(join(repo, ".pi", "swarms"), { recursive: true });
+		writeFileSync(join(repo, ".pi", "swarms", "proj.js"), 'return await agent("from the project")');
+		const command = s.commands.get("swarm");
+		await command?.handler("run proj", { ...s.ctx, cwd: repo, isProjectTrusted: () => false });
+		assert.match(s.notes.at(-1) ?? "", /No saved swarm proj in .*loads only in a trusted project/);
+		await command?.handler("run proj", { ...s.ctx, cwd: repo, isProjectTrusted: () => true });
+		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), /Script project script .*proj\.js/);
+		await until(() => s.workers().length === 1, "the project's worker");
+	} finally { await s.cleanup(); }
+});

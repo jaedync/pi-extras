@@ -11,7 +11,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { HostState } from "../subagents/contract.ts";
 import { goWindow, type GoWindow, readGoWindow, windowPct } from "./allowance.ts";
 import { createSwarmBand } from "./band.ts";
-import { registerSwarmCommand } from "./commands.ts";
+import { type PlaceContext, registerSwarmCommand } from "./commands.ts";
 import { journalIds, journalPath, loadJournal } from "./journals.ts";
 import type { Launch, OfferDeps } from "./offer.ts";
 import { registerResearch } from "./research.ts";
@@ -86,7 +86,10 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	pi.registerTool(swarmTool({ ...offer, registry, journal }));
 	// The session the extension last attached to: completions get no context of their own.
 	let session: { file?: string; cwd?: string; trusted?: boolean } = {};
-	const places = (): SavedPlaces => ({ agentDir: access.agentDir(), ...(session.cwd ? { cwd: session.cwd } : {}), ...(session.trusted !== undefined ? { trusted: session.trusted } : {}) });
+	const places = (ctx?: PlaceContext): SavedPlaces => {
+		const here = ctx?.cwd ? { cwd: ctx.cwd, ...(typeof ctx.isProjectTrusted === "function" ? { trusted: ctx.isProjectTrusted() } : {}) } : session;
+		return { agentDir: access.agentDir(), ...(here.cwd ? { cwd: here.cwd } : {}), ...(here.trusted !== undefined ? { trusted: here.trusted } : {}) };
+	};
 	const save = (id: string, replace: boolean) => saved(registry, access.agentDir(), id, replace);
 	registerSwarmCommand(pi, { registry, offer, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView: viewOpener(registry, band, team, warn, save) });
 	registerResearch(pi, offer);

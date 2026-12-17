@@ -18,12 +18,14 @@ export interface CommandDeps {
 	readonly journal: (id: string, sessionFile: string | undefined) => JournalLookup;
 	/** This session's journal ids, for resume's completions: the session the extension last attached to. */
 	readonly journalIds: () => string[];
-	/** Where saved scripts load from now: the person's folder, and a trusted project's. */
-	readonly places: () => SavedPlaces;
+	/** Where saved scripts load from: the person's folder, and a trusted project's; a command's own context when it has one. */
+	readonly places: (ctx?: PlaceContext) => SavedPlaces;
 	readonly openView?: (ui: ExtensionCommandContext["ui"], run: string | undefined) => void;
 }
 
 type Notify = Pick<ExtensionCommandContext, "ui">;
+/** A command's folder and its trust answer, which decide whether the project's saved scripts load. */
+export interface PlaceContext { readonly cwd?: string; isProjectTrusted?(): boolean }
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const live = (run: { state: string } | undefined): boolean => run?.state === "running" || run?.state === "stopping";
 
@@ -46,13 +48,14 @@ async function resumeCommand(deps: CommandDeps, id: string | undefined, ctx: Off
 }
 
 /** /swarm run <name> [args as JSON]: a saved script on its card. */
-async function runCommand(deps: CommandDeps, rest: string, ctx: OfferContext & Notify): Promise<void> {
+async function runCommand(deps: CommandDeps, rest: string, ctx: OfferContext & Notify & PlaceContext): Promise<void> {
 	const [name = ""] = rest.trim().split(/\s+/);
-	if (!name) return ctx.ui.notify(`Usage: /swarm run <name> [args as JSON]. Saved: ${listSaved(deps.places()).map((script) => script.name).join(", ") || "none yet (press s in /swarm to save a run's script)"}.`, "info");
+	const places = deps.places(ctx);
+	if (!name) return ctx.ui.notify(`Usage: /swarm run <name> [args as JSON]. Saved: ${listSaved(places).map((script) => script.name).join(", ") || "none yet (press s in /swarm to save a run's script)"}.`, "info");
 	const json = rest.trim().slice(name.length).trim();
 	let args: unknown;
 	try { args = json ? JSON.parse(json) : undefined; } catch (error) { return ctx.ui.notify(`The args after ${name} must be JSON: ${message(error)}`, "warning"); }
-	const read = readSaved(deps.places(), name);
+	const read = readSaved(places, name);
 	if (!read.ok) return ctx.ui.notify(read.error, "warning");
 	const parsed = parseScript(read.source, name);
 	if (!parsed.ok) return ctx.ui.notify(`The saved swarm ${read.saved.file} can't run: ${parsed.error}`, "warning");
@@ -81,7 +84,7 @@ export function registerSwarmCommand(pi: ExtensionAPI, deps: CommandDeps): void 
 		getArgumentCompletions: (prefix: string) => swarmCompletions(deps, prefix),
 		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(deps.registry, args, ctx, ctx.hasUI && ctx.mode === "tui" && deps.openView ? (run) => deps.openView?.(ctx.ui, run) : undefined, {
 			resume: (id) => resumeCommand(deps, id, ctx as OfferContext & Notify),
-			run: (rest) => runCommand(deps, rest, ctx as OfferContext & Notify),
+			run: (rest) => runCommand(deps, rest, ctx as OfferContext & Notify & PlaceContext),
 		}),
 	});
 }
