@@ -30,6 +30,7 @@ const cleanText = (text: string): string => sanitize(stripTerminalSequences(text
 const finite = (value: number | undefined): value is number => typeof value === "number" && Number.isFinite(value);
 
 export type ItemState = "queued" | "running" | "ok" | "error" | "cancelled" | "unfinished";
+export type CompactMode = "latest" | "slowest";
 
 export interface ListItem {
 	/** Stable across frames. */
@@ -65,11 +66,14 @@ export interface ListOptions {
 	/** How hidden items are named in the fold line, one and many: `["call", "calls"]`, `["agent", "agents"]`. */
 	readonly noun?: readonly [string, string];
 	/**
-	 * A collapsed row's list: more items than this show the ones that need an eye (with
-	 * their notes) plus the 2 longest calls; one summary line stands for the rest,
-	 * with per-state counts, a bar when calls overlap, and the slowest hidden call's time.
+	 * A collapsed row's list: when more than `compactAt` items exist, compacts according to
+	 * `compactMode` (default `"latest"`): keeps the latest `compactAt` calls plus any that
+	 * need an eye (with their notes), placing the `⋯ N earlier` summary above the shown calls
+	 * so new calls scroll in at the bottom like a terminal tail.
 	 */
 	readonly compactAt?: number;
+	/** `"latest"` (default): rolling tail with `⋯ N earlier` above; `"slowest"`: 2 longest calls with `⋯ N more` below. */
+	readonly compactMode?: CompactMode;
 	/** Wrap error/failure notes across multiple lines (expanded view) instead of cutting to one line. */
 	readonly wrapNotes?: boolean;
 }
@@ -371,10 +375,10 @@ function stateCounts(items: readonly ListItem[]): string {
  * state counts, the slowest hidden call and its own duration (never the group
  * span), plus a merged bar when the list shows bars.
  */
-function summaryLine(theme: BandTheme, hidden: readonly ListItem[], others: number, columns: Columns, options: ListOptions): string {
+function summaryLine(theme: BandTheme, hidden: readonly ListItem[], others: number, columns: Columns, options: ListOptions, label: "earlier" | "more" = "earlier"): string {
 	const [one, many] = options.noun ?? ["call", "calls"];
 	const counts = stateCounts(hidden);
-	const head = others > 0 ? `${hidden.length} more` : `${hidden.length} ${hidden.length === 1 ? one : many}`;
+	const head = others > 0 ? `${hidden.length} ${label}` : `${hidden.length} ${hidden.length === 1 ? one : many}`;
 	const count = counts ? `${head} · ${counts}` : head;
 	const slow = slowest(hidden, options.nowMs);
 	const bar = mergedBar(hidden, columns, options.nowMs);
@@ -404,19 +408,46 @@ export function shownItems(items: readonly ListItem[], foldAt: number | undefine
 }
 
 /**
- * Which items a collapsed list shows on their own lines: every item that needs
- * an eye plus up to COMPACT_FEATURED of the longest remaining calls (running
- * calls first while live), leaving at least two items for the summary line.
+ * Which items a collapsed list shows on their own lines:
+ * - `"latest"` (default): every item that needs an eye plus the latest `compactAt`
+ *   non-queued calls (falling back to queued items if fewer than `compactAt` have started).
+ * - `"slowest"`: every item that needs an eye plus up to COMPACT_FEATURED of the longest
+ *   remaining calls (running calls first while live), leaving at least two items hidden.
  */
-export function featuredItems(items: readonly ListItem[], compactAt: number | undefined, nowMs = 0): boolean[] {
+export function featuredItems(items: readonly ListItem[], compactAt: number | undefined, nowMs = 0, mode: CompactMode = "latest"): boolean[] {
 	if (compactAt === undefined || items.length <= compactAt) return items.map(() => true);
 	const picked = items.map((item) => needsEye(item));
-	const candidates = items
-		.map((item, index) => ({ index, running: item.state === "running", ms: durationOf(item, nowMs) ?? -1 }))
-		.filter((entry) => !picked[entry.index]);
-	candidates.sort((a, b) => Number(b.running) - Number(a.running) || b.ms - a.ms || a.index - b.index);
-	const want = Math.min(COMPACT_FEATURED, Math.max(0, candidates.length - 2));
-	for (const entry of candidates.slice(0, want)) picked[entry.index] = true;
+	if (mode === "slowest") {
+		const candidates = items
+			.map((item, index) => ({ index, running: item.state === "running", ms: durationOf(item, nowMs) ?? -1 }))
+			.filter((entry) => !picked[entry.index]);
+		candidates.sort((a, b) => Number(b.running) - Number(a.running) || b.ms - a.ms || a.index - b.index);
+		const want = Math.min(COMPACT_FEATURED, Math.max(0, candidates.length - 2));
+		for (const entry of candidates.slice(0, want)) picked[entry.index] = true;
+		return picked;
+	}
+	if (compactAt <= 0) return picked;
+	const activeIndices: number[] = [];
+	const waitingIndices: number[] = [];
+	const notRunIndices: number[] = [];
+	for (let index = 0; index < items.length; index++) {
+		const item = items[index];
+		if (!item) continue;
+		if (item.state !== "queued") activeIndices.push(index);
+		else if (item.tag?.text === "not run") notRunIndices.push(index);
+		else waitingIndices.push(index);
+	}
+	const latestActive = activeIndices.slice(-compactAt);
+	for (const index of latestActive) picked[index] = true;
+	let remaining = compactAt - latestActive.length;
+	if (remaining > 0) {
+		const padWaiting = waitingIndices.slice(-remaining);
+		for (const index of padWaiting) picked[index] = true;
+		remaining -= padWaiting.length;
+	}
+	if (remaining > 0) {
+		for (const index of notRunIndices.slice(-remaining)) picked[index] = true;
+	}
 	return picked;
 }
 
@@ -424,10 +455,13 @@ export function listLines(theme: BandTheme, items: readonly ListItem[], options:
 	if (items.length === 0 || options.width <= 0) return [];
 	const columns = columnsOf(items, options);
 	if (options.compactAt !== undefined && items.length > options.compactAt) {
-		const featured = featuredItems(items, options.compactAt, options.nowMs);
+		const mode = options.compactMode ?? "latest";
+		const featured = featuredItems(items, options.compactAt, options.nowMs, mode);
 		const lines = items.flatMap((item, index) => !featured[index] ? [] : [itemLine(theme, item, columns, options), ...(item.note ? noteLines(theme, item.note, options) : [])]);
 		const hidden = items.filter((_, index) => !featured[index]);
-		return hidden.length > 0 ? [...lines, summaryLine(theme, hidden, items.length - hidden.length, columns, options)] : lines;
+		if (hidden.length === 0) return lines;
+		if (mode === "slowest") return [...lines, summaryLine(theme, hidden, items.length - hidden.length, columns, options, "more")];
+		return [summaryLine(theme, hidden, items.length - hidden.length, columns, options, "earlier"), ...lines];
 	}
 	const shown = shownItems(items, options.foldAt);
 	const lines: string[] = [];

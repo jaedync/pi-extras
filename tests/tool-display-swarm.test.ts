@@ -64,7 +64,7 @@ test("a failed agent keeps its line and why; agents a cap kept from starting are
 	assert.match(shown[failed + 1]!, /╰ the worker ended without a reply/);
 	assert.match(shown.join("\n"), /✓ Verify 9\/12 3 not run ✓4 ✗1 \?2/);
 	assert.ok(!shown.some((line) => /not run +$/.test(line) || /finding +not run/.test(line)), "no line for each agent that never ran");
-	assert.match(shown.join("\n"), /⋯ 33 more · 30 ok, 3 not run/);
+	assert.match(shown.join("\n"), /⋯ 32 earlier · 29 ok, 3 not run/);
 	assert.match(shown.join("\n"), /findings +4 verified · 1 refuted · 2 unverified/);
 	assert.match(shown.join("\n"), /ended +the Go allowance cap of 3\.0 units was reached; no new agent started after 1m36s/);
 	assert.equal(lines(run, now, 120, true).filter((line) => /finding +not run/.test(line)).length, 3, "expanded, each one with its word");

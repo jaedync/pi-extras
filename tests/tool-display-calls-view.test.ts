@@ -26,7 +26,32 @@ test("timing bars hide for single calls and non-overlapping sequential calls, an
 	assert.match(plain(listLines(theme, par, { width: 120, indent: 4, nowMs: 1_000, motion: "full" })).join("\n"), /[━╸╺]/);
 });
 
-test("fold summary shows per-state counts, features the 2 longest calls, and shows the slowest hidden call's own duration", () => {
+test("compact rolling-latest tail shows the latest compactAt calls plus pinned failures in chronological order with earlier summary above", () => {
+	const items: ListItem[] = Array.from({ length: 12 }, (_, i) => ({
+		key: String(i),
+		state: i === 6 ? "error" : "ok",
+		name: i % 2 === 0 ? "read" : "bash",
+		target: `lib/a${i}.ts`,
+		startMs: i * 300,
+		endMs: i * 300 + (i === 2 ? 900 : i === 8 ? 600 : 250),
+		...(i === 6 ? { tag: { text: "failed", color: "error" }, note: { text: "boom", color: "error" } } : {}),
+	}));
+	const lines = plain(listLines(theme, items, { width: 80, indent: 4, nowMs: 4_000, motion: "full", compactAt: 3, noun: ["call", "calls"] }));
+	// Summary line sits ABOVE the shown calls, counting the 8 earlier ok calls and showing slowest hidden duration (900ms, NOT group span).
+	const summary = lines[0]!;
+	assert.match(summary, /⋯ 8 earlier · 8 ok/, summary);
+	assert.match(summary, /900ms$/, summary);
+	assert.doesNotMatch(summary, /3\.\ds/, summary);
+	// Pinned failure (a6 + note) followed chronologically by latest 3 calls (a9, a10, a11).
+	assert.match(lines[1]!, /lib\/a6\.ts.*failed/, lines.join("\n"));
+	assert.match(lines[2]!, /╰ boom/, lines.join("\n"));
+	assert.match(lines[3]!, /lib\/a9\.ts/, lines.join("\n"));
+	assert.match(lines[4]!, /lib\/a10\.ts/, lines.join("\n"));
+	assert.match(lines[5]!, /lib\/a11\.ts/, lines.join("\n"));
+	assert.equal(lines.length, 6);
+});
+
+test("compact slowest mode features the 2 longest calls plus failures with summary below", () => {
 	const items: ListItem[] = Array.from({ length: 12 }, (_, i) => ({
 		key: String(i),
 		state: i === 6 ? "error" : "ok",
@@ -36,7 +61,7 @@ test("fold summary shows per-state counts, features the 2 longest calls, and sho
 		endMs: i * 300 + (i === 2 ? 900 : i === 9 ? 600 : 250),
 		...(i === 6 ? { tag: { text: "failed", color: "error" }, note: { text: "boom", color: "error" } } : {}),
 	}));
-	const lines = plain(listLines(theme, items, { width: 80, indent: 4, nowMs: 4_000, motion: "full", compactAt: 3, noun: ["call", "calls"] }));
+	const lines = plain(listLines(theme, items, { width: 80, indent: 4, nowMs: 4_000, motion: "full", compactAt: 3, compactMode: "slowest", noun: ["call", "calls"] }));
 	const text = lines.join("\n");
 	// Failed call + 2 longest ok calls (a2 at 900ms, a9 at 600ms) shown before fold.
 	assert.match(text, /lib\/a2\.ts.*900ms/);

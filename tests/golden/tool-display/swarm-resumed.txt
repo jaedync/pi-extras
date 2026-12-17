@@ -6,9 +6,10 @@
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
 
-    ⠴ flash  verify auth/login finding                        ╺━━━━━━╸──   20.0s
+    ⋯ 7 earlier · 6 ok, 1 running · slowest fl…               ━━━━━━━╸──   20.0s
     ⠴ flash  verify auth/logout finding                       ╺━━━━━━╸──   19.1s
-    ⋯ 8 more · 7 ok, 1 running · slowest flash…               ╸━━━━━━╸──   18.2s
+    ⠴ flash  verify users/:id finding                         ─━━━━━━╸──   18.2s
+    ● flash  verify users/:id/roles finding     restarted ×1  ─╺━───────    4.3s
 
 ## running at 120 columns, NO_COLOR
 ● swarm audit-routes                                                  7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
@@ -18,9 +19,10 @@
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
 
-    ⠴ flash  verify auth/login finding                                                      ─━━━━━━━━━━━━━━─────   20.0s
+    ⋯ 7 earlier · 6 ok, 1 running · slowest flash verify auth/login finding                 ╸━━━━━━━━━━━━━━─────   20.0s
     ⠴ flash  verify auth/logout finding                                                     ─╺━━━━━━━━━━━━━─────   19.1s
-    ⋯ 8 more · 7 ok, 1 running · slowest flash verify users/:id finding                     ╸─╺━━━━━━━━━━━━─────   18.2s
+    ⠴ flash  verify users/:id finding                                                       ──╺━━━━━━━━━━━━─────   18.2s
+    ● flash  verify users/:id/roles finding                                   restarted ×1  ───━━━──────────────    4.3s
 
 ## running at 120 columns, theme slots
 ‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.40/3.00 units‹dim›   ‹text›22.0s‹›
@@ -30,9 +32,10 @@
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 6/6‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 1/4‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/login finding‹›                                                      ‹border›─‹›‹accent›━━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›20.0s‹›
+    ‹dim›⋯‹› ‹muted›7 earlier · 6 ok, 1 running · slowest flash verify auth/login finding‹›                 ‹accent›╸━━━━━━━━━━━━━━─────‹›   ‹mdHeading›20.0s‹›
     ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›─‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›19.1s‹›
-    ‹dim›⋯‹› ‹muted›8 more · 7 ok, 1 running · slowest flash verify users/:id finding‹›                     ‹accent›╸─╺━━━━━━━━━━━━─────‹›   ‹mdHeading›18.2s‹›
+    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›──‹›‹accent›╺━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›18.2s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id/roles finding‹›                                   ‹muted›restarted ×1‹›  ‹border›───‹›‹muted›━━━‹›‹border›──────────────‹›    ‹muted›4.3s‹›
 
 ## expanded at 80 columns, NO_COLOR
 ● swarm audit-routes          7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s

@@ -5,11 +5,11 @@
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 9/10 1 failed  ○ Verify  ○ Synthesize
 
-    ● flash  scout billing/invoices                           ━━━━━━━━━━   11.5s
-    ● flash  scout billing/webhook                            ━━━━━━━━━━   11.5s
+    ⋯ 7 earlier · 7 ok · slowest flash scout billing…         ━━━━━━━━━━   11.5s
+    ● flash  scout admin/audit                                ━━━━━━━━━━   11.4s
     ● flash  scout files/upload                       failed  ╺━━━━━━━━━   11.3s
       ╰ the worker ended without a reply: provider 429 after 3 retries
-    ⋯ 7 more · 7 ok · slowest flash scout admin/flags         ━━━━━━━━━━   11.4s
+    ● flash  scout files/:id                                  ╺━━━━━━━━━   11.3s
     failed   script error: TypeError: findings.map is not a function (script
              line 41) after 12.3s
 
@@ -20,11 +20,11 @@
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 9/10 1 failed  ○ Verify  ○ Synthesize
 
-    ● flash  scout billing/invoices                                                         ╺━━━━━━━━━━━━━━━━━━━   11.5s
-    ● flash  scout billing/webhook                                                          ╺━━━━━━━━━━━━━━━━━━━   11.5s
+    ⋯ 7 earlier · 7 ok · slowest flash scout billing/invoices                               ╺━━━━━━━━━━━━━━━━━━━   11.5s
+    ● flash  scout admin/audit                                                              ╺━━━━━━━━━━━━━━━━━━━   11.4s
     ● flash  scout files/upload                                                     failed  ─━━━━━━━━━━━━━━━━━━━   11.3s
       ╰ the worker ended without a reply: provider 429 after 3 retries
-    ⋯ 7 more · 7 ok · slowest flash scout admin/flags                                       ╺━━━━━━━━━━━━━━━━━━━   11.4s
+    ● flash  scout files/:id                                                                ─━━━━━━━━━━━━━━━━━━━   11.3s
     failed   script error: TypeError: findings.map is not a function (script line 41) after 12.3s
 
 ## failed at 120 columns, theme slots
@@ -34,11 +34,11 @@
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 9/10‹›‹error› 1 failed‹›‹dim›  ‹›‹dim›○ Verify‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.5s‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.5s‹›
+    ‹dim›⋯‹› ‹muted›7 earlier · 7 ok · slowest flash scout billing/invoices‹›                               ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.5s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout admin/audit‹›                                                              ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.4s‹›
     ‹error›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/upload‹›                                                     ‹error›failed‹›  ‹border›─‹›‹error›━━━━━━━━━━━━━━━━━━━‹›   ‹error›11.3s‹›
       ‹dim›╰ ‹›‹error›the worker ended without a reply: provider 429 after 3 retries‹›
-    ‹dim›⋯‹› ‹muted›7 more · 7 ok · slowest flash scout admin/flags‹›                                       ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.4s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/:id‹›                                                                ‹border›─‹›‹muted›━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.3s‹›
 ‹dim›    failed   ‹›‹error›script error: TypeError: findings.map is not a function (script line 41) after 12.3s‹›
 
 ## expanded at 80 columns, NO_COLOR

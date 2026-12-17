@@ -34,7 +34,7 @@ function random(seed: number): () => number {
 	};
 }
 
-test("a 12-call parallel script with one failure shows the failure, 2 longest calls, per-state summary, and result's first line", () => {
+test("a 12-call parallel script with one failure shows the earlier summary above the pinned failure, latest 3 calls, and result's first line", () => {
 	const h = setup();
 	for (let i = 1; i <= 12; i++) h.calls.observe(start(`script/${i}`));
 	h.advance(2_500);
@@ -44,15 +44,20 @@ test("a 12-call parallel script with one failure shows the failure, 2 longest ca
 	for (const width of [44, 80, 120, 190]) {
 		const lines = h.script.lines(width);
 		const where = `${width}:\n${lines.join("\n")}`;
-		assert.ok(lines.length <= 7, where);
+		assert.ok(lines.length <= 8, where);
 		// Counts tool calls (12 calls: 11 succeeded, 1 failed), never shell &&/; sub-commands.
 		assert.match(lines[0]!, width < 60 ? /\{\} Ran 11 commands/ : /\{\} Ran 11 commands, 1 command failed/, where);
+		assert.match(lines[1]!, /⋯ 8 earlier · 8 ok/, `${where}: earlier summary sits above shown calls with state counts`);
 		const failed = lines.findIndex((line) => /● bash.*failed/.test(line));
-		assert.ok(failed > 0, where);
+		assert.equal(failed, 2, `${where}: pinned failure comes chronologically after earlier summary`);
 		assert.match(lines[failed]!, width < 60 ? /bash +sleep 1; echo/ : /bash +sleep 1; echo script\/9/, `${where}: the command, not its JSON`);
 		assert.match(lines[failed]!, /failed/, `${where}: says it failed in words`);
 		assert.match(lines[failed + 1]!, /╰ exit 3/, `${where}: why, without ctrl+o`);
-		assert.match(lines[failed + 2]!, /⋯ 9 more · 9 ok/, `${where}: one line for the rest with state counts`);
+		if (width >= 80) {
+			assert.match(lines[failed + 2]!, /script\/10/, `${where}: latest 3 in chronological order`);
+			assert.match(lines[failed + 3]!, /script\/11/, `${where}: latest 3 in chronological order`);
+			assert.match(lines[failed + 4]!, /script\/12/, `${where}: latest 3 in chronological order`);
+		}
 		assert.match(lines.at(-1)!, /0: fulfilled +… 11 more lines/, `${where}: the result's first line, and how many more`);
 		assert.ok(h.script.raw(width).every((line) => visibleWidth(line) <= width), `${width}: fits`);
 	}
@@ -65,7 +70,7 @@ test("a 12-call parallel script with one failure shows the failure, 2 longest ca
 	assert.match(h.script.lines(120).join("\n"), /1  await Promise\.all\(work\);/, "and the script, numbered");
 });
 
-test("while a script runs, the 2 longest running calls have lines and the summary counts the rest by state", () => {
+test("while a script runs, the latest 3 calls scroll in at the bottom under the earlier summary", () => {
 	const h = setup();
 	for (let i = 1; i <= 8; i++) h.calls.observe(start(`script/${i}`));
 	h.calls.observe(end("script/1"));
@@ -73,8 +78,11 @@ test("while a script runs, the 2 longest running calls have lines and the summar
 	h.script.update({ executionStarted: true });
 	const lines = h.script.lines(80);
 	const running = lines.filter((line) => /^ {4}[⠁-⣿] bash/.test(line));
-	assert.equal(running.length, 2, lines.join("\n"));
-	assert.match(lines.join("\n"), /⋯ 6 more · 1 ok, 5 running/);
+	assert.equal(running.length, 3, lines.join("\n"));
+	assert.match(lines[1]!, /⋯ 5 earlier · 1 ok, 4 running/, lines.join("\n"));
+	assert.match(lines[2]!, /script\/6/);
+	assert.match(lines[3]!, /script\/7/);
+	assert.match(lines[4]!, /script\/8/);
 });
 
 test("a script of three calls or fewer keeps a line per call and no summary", () => {
@@ -85,17 +93,23 @@ test("a script of three calls or fewer keeps a line per call and no summary", ()
 	assert.doesNotMatch(h.script.lines(80).join("\n"), /⋯/);
 	h.calls.observe(start("script/4")); h.calls.observe(end("script/4"));
 	h.script.update({ executionStarted: true, isPartial: false, result: text("ok") });
-	assert.match(h.script.lines(80).join("\n"), /⋯ 2 more · 2 ok/, "a fourth call features 2 and folds the rest");
+	const lines = h.script.lines(80);
+	assert.match(lines[1]!, /⋯ 1 earlier · 1 ok/, "a fourth call scrolls to latest 3 with 1 earlier above");
+	assert.match(lines[2]!, /script\/2/);
+	assert.match(lines[3]!, /script\/3/);
+	assert.match(lines[4]!, /script\/4/);
 });
 
 test("every call that did not end well keeps a line with its word: failed, stopped, unfinished", () => {
 	const items: ListItem[] = (["ok", "error", "cancelled", "unfinished", "ok"] as ItemState[]).map((state, index) => itemOf({ id: String(index), name: "bash", status: state as NestedCall["status"], args: JSON.stringify({ command: `step ${index}` }), durationMs: 100 } as NestedCall, undefined));
 	const lines = list(items, 80, { compactAt: 3 });
+	assert.match(lines[0]!, /⋯ 1 earlier · 1 ok/, lines.join("\n"));
 	assert.match(lines.join("\n"), /step 1 +failed/);
 	assert.match(lines.join("\n"), /step 2 +stopped/);
 	assert.match(lines.join("\n"), /step 3 +unfinished/);
-	assert.match(lines.at(-1)!, /⋯ 2 more · 2 ok/);
-	assert.deepEqual(featuredItems(items, 3), [false, true, true, true, false]);
+	assert.match(lines.at(-1)!, /step 4/);
+	assert.deepEqual(featuredItems(items, 3), [false, true, true, true, true]);
+	assert.deepEqual(featuredItems(items, 3, 0, "slowest"), [false, true, true, true, false]);
 	assert.deepEqual(featuredItems(items, 5), [true, true, true, true, true], "at or under compactAt, every item");
 });
 
