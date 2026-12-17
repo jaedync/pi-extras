@@ -326,9 +326,13 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			// The script is counted through its calls; its own failure is the rail's to say.
 			const facts = factsOfCall("codemode", view.context.args, false, calls.map((call) => ({ name: call.name, status: call.status, ...(call.args ? { args: call.args } : {}) })));
 			const said = foldPhrase({ tools: facts, live: view.context.isPartial, tokens: 0 }).said;
-			// The rail is drawn in full; the words keep what is left of the line, in whole kinds.
+			if (width === undefined) return [mark, { text: said, color: "text", bold: true }];
+			// The rail is drawn in full; the words keep what is left of the line: a changed file counted rather than named, then whole kinds.
 			const rail = (this.lead?.(view, { kind: "queued" }) ?? []).reduce((sum, seg) => sum + visibleWidth(seg.text), 0);
-			return [mark, { text: width === undefined ? said : wholeKinds(said, width - TITLE_RESERVE - rail), color: "text", bold: true }];
+			const room = width - TITLE_RESERVE - rail;
+			const counted = visibleWidth(said) <= room ? said
+				: foldPhrase({ tools: facts.map(({ file: _file, ...fact }) => fact), live: view.context.isPartial, tokens: 0 }).said;
+			return [mark, { text: wholeKinds(counted, room), color: "text", bold: true }];
 		},
 		lead(view) {
 			const calls = callsOf(view)?.calls ?? [];

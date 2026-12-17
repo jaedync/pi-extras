@@ -268,3 +268,19 @@ test("live, Pi's renderer is asked again only when the result changes or its ref
 	assert.ok(first > 0, "the renderer is asked");
 	assert.ok(asked - first <= 1, `asked ${asked} times in 6 frames over 240ms`);
 });
+
+test("a header too narrow for a file's name counts the files before it leaves kinds out", () => {
+	const h = setup();
+	const call = (id: string, toolName: string, args: object) => h.calls.observe({ type: "tool_execution_start", toolCallId: id, parentToolCallId: "script", toolName, args });
+	const done = (id: string, toolName: string, isError = false) => h.calls.observe({ type: "tool_execution_end", toolCallId: id, parentToolCallId: "script", toolName, result: text(isError ? "Could not find edits[0]" : "ok"), isError });
+	call("script/1", "read", { path: "lib/status-plus-footer.ts" });
+	done("script/1", "read");
+	call("script/2", "edit", { path: "lib/status-plus-footer.ts" });
+	done("script/2", "edit", true);
+	call("script/3", "bash", { command: "npm run typecheck" });
+	done("script/3", "bash");
+	h.advance(6_400);
+	h.script.update({ executionStarted: true, isPartial: false, isError: false, result: text("Script completed\nWall time 6.4 seconds\nOutput:\n{}") });
+	assert.match(plain(h.script.lines(120))[0]!, /Read 1 file, edited status-plus-footer\.ts, ran 1 command/, "wide: the edited file by name");
+	assert.match(plain(h.script.lines(80))[0]!, /Read 1 file, edited 1 file, ran 1 command /, `narrow: counted, every kind kept:\n${plain(h.script.lines(80))[0]}`);
+});
