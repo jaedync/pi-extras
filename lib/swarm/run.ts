@@ -274,7 +274,7 @@ export class SwarmRun {
 		};
 		// A restart takes the same task in the same slot (M2).
 		const end = await runWithRestarts(() => this.liveTeam(), entry, prompt, plan, run, {
-			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.controls.restartRefusal(entry) ?? this.caps.restart(this.deps.now()), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
+			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.controls.restartRefusal(entry) ?? this.caps.restart(this.deps.now(), entry.kind), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
 		});
 		settleEntry(entry, end, this.deps.now());
 		return end.value;

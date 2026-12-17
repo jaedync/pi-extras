@@ -147,3 +147,17 @@ test("with OpenCode's whole-percent readings, the window stays within one point 
 		} finally { rmSync(dir, { recursive: true, force: true }); }
 	}
 });
+
+test("a restart of a Go agent asks the guard too, and a refused restart leaves the run going (M4)", () => {
+	let why: string | undefined;
+	const { gate, calls } = fakeGate(() => why);
+	const caps = new RunCaps(limits(gate, { maxAgents: 10 }));
+	caps.start(1, GO);
+	assert.equal(caps.restart(T0, "go"), undefined);
+	why = "the OpenCode Go 5-hour window would pass 90%";
+	assert.equal(caps.restart(T0, "go"), `no Go agent starts now: ${why}`);
+	assert.equal(caps.restart(T0, "window"), undefined, "a restart of another kind does not ask the guard");
+	assert.equal(caps.stopped, undefined, "a refused restart does not stop the run");
+	assert.equal(calls.refusal, 2);
+	assert.equal(caps.startedCount, 3);
+});

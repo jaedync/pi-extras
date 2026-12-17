@@ -272,3 +272,20 @@ test("vote results are kept for the tally: verified, refuted and unverified", as
 		assert.deepEqual(s.run.controls.tally("Other"), { verified: 0, refuted: 0, unverified: 0 });
 	} finally { await s.cleanup(); }
 });
+
+test("a restart that the Go window guard would refuse leaves the agent running, and an ended run closes its gate (M4)", async () => {
+	let why: string | undefined;
+	const gate = { refusal: () => why, live: () => undefined, spent: () => undefined, closed: 0, close() { this.closed++; } };
+	const s = setup("return await agent('task', { label: 'only' })", { deps: { goGate: gate } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const name = s.running()[0]?.name ?? "";
+		why = "the OpenCode Go 5-hour window would pass 90%";
+		assert.equal(await s.run.controls.restartAgent(1), `no Go agent starts now: ${why}`);
+		assert.equal(s.h.team.get(name)?.state, "running", "the worker was not stopped");
+		s.h.lastCall(name).finish("ok");
+		await done;
+		assert.equal(gate.closed, 1);
+	} finally { await s.cleanup(); }
+});

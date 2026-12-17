@@ -202,9 +202,12 @@ export class RunCaps {
 	}
 
 	/** One more start for an agent that is live again in its own slot (a restart); returns why not, past the agent cap or after a stop. */
-	restart(now: number): string | undefined {
+	restart(now: number, kind?: ProviderKind): string | undefined {
 		const reason = this.stopReason ?? this.overSpend(now);
 		if (reason) return `the run stopped starting agents: ${reason}`;
+		// A restarted Go worker can spend another agent's share, so it asks the Go window guard as a start does (M4); a refusal stops only the restart.
+		const window = kind === "go" ? this.limits.goGate?.refusal(now) : undefined;
+		if (window) return `no Go agent starts now: ${window}`;
 		if (this.started >= this.limits.maxAgents) return `a restart would pass the agent cap of ${this.limits.maxAgents}`;
 		this.started++;
 		return undefined;

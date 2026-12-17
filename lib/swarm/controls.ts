@@ -95,7 +95,9 @@ export class RunControls {
 	restartRefusal(entry: Pick<AgentEntry, "kind">): string | undefined {
 		if (this.paused) return "the run holds new starts, and a restart is a new start; resume the run first";
 		if (entry.kind === "local" && !this.deps.caps.limits.localOpen(this.deps.now())) return "the local model runs only in its hours";
-		return undefined;
+		// Asked before the worker stops, so a restart that the Go window guard would refuse leaves the agent running (M4).
+		const window = entry.kind === "go" ? this.deps.caps.limits.goGate?.refusal(this.deps.now()) : undefined;
+		return window === undefined ? undefined : `no Go agent starts now: ${window}`;
 	}
 
 	/** Whether the agent's worker ended for a restart; asking takes the request. */
