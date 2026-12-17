@@ -584,3 +584,27 @@ test("each status takes the row with the most room left, so statuses that do not
 		for (const row of layout.statusRows) assert.equal(text[row.y]!.slice(row.x0, row.x1), extensionStatuses.find((status) => status.key === row.key)!.text);
 	}
 });
+
+test("statuses with no room to show in full each still show their start, in a row of their own", () => {
+	const extensionStatuses = [
+		{ key: "auto-update", text: "auto-update: downloading pi 1.11.0 40%" },
+		{ key: "voice", text: "voice: recording 0:05" },
+		{ key: "subagents", text: "subagents: 2 running" },
+	];
+	for (const width of [80, 100, 120]) {
+		for (const base of [model(), model({ rows: [] })]) {
+			for (const count of [2, 3]) {
+				const shown = extensionStatuses.slice(0, count);
+				const idle = renderFooter(base, width, paint);
+				const layout = footerLayout({ ...base, extensionStatuses: shown }, width, paint);
+				const text = layout.lines.map(stripAnsi);
+				assert.equal(layout.lines.length, idle.length, `${width}: the height stays`);
+				for (const status of shown) {
+					const head = status.text.slice(0, status.text.indexOf(":") + 1);
+					assert.ok(text.some((line) => line.includes(head)), `${width}, ${count} statuses: ${status.key} shows:\n${text.join("\n")}`);
+				}
+				if (count <= layout.lines.length - 1) assert.equal(new Set(layout.statusRows.map((row) => row.y)).size, count, `${width}: one row each:\n${text.join("\n")}`);
+			}
+		}
+	}
+});

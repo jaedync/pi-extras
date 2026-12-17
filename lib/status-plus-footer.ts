@@ -215,8 +215,8 @@ const STATUS_JOIN = " · ";
  * that no row has room for takes at least STATUS_MIN columns from the right
  * end of a row whose tail matters least: a provider row's reset times (the
  * first cell narrow layouts drop), else the second grid line, never the first
- * (clock, context, model, spend, place). The row's own cells come back when
- * the status ends.
+ * (clock, context, model, spend, place), and a row no other status holds
+ * while there is one. The row's own cells come back when the status ends.
  */
 function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: string; text: string }>, width: number, paint: Painter, providerRows: number): { lines: string[]; rows: StatusRow[] } {
 	if (statuses.length === 0 || lines.length === 0 || width <= 0) return { lines: [...lines], rows: [] };
@@ -228,10 +228,13 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 	const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
 	const all = lines.map((_, index) => index);
 	const victims = providerRows > 0 ? all.slice(-providerRows) : all.length > 1 ? all.slice(1) : all;
+	// A status cut to fit still shows its start; two in one cut cell would hide the second, so each takes a row of its own while one is free.
+	const unheld = (indices: readonly number[]) => indices.filter((y) => (groups[y]?.length ?? 0) === 0);
+	const fallback = () => [unheld(victims), unheld(all.slice(1)), victims].find((indices) => indices.length > 0) ?? victims;
 	for (const status of statuses) {
 		const want = visibleWidth(status.text);
 		const roomy = most(all);
-		const y = roomAt(roomy) >= want ? roomy : most(victims);
+		const y = roomAt(roomy) >= want ? roomy : most(fallback());
 		used[y] = (used[y] ?? 0) + want + ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
 		groups[y]?.push(status);
 	}
@@ -239,20 +242,22 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 	const rows: StatusRow[] = [];
 	groups.forEach((group, y) => {
 		if (group.length === 0) return;
-		const cell = Math.max(0, Math.min(used[y] ?? 0, width, Math.max((free[y] ?? 0) - STATUS_GAP, STATUS_MIN)));
+		const joins = STATUS_JOIN.length * (group.length - 1);
+		// Each status in a cut cell keeps at least STATUS_MIN columns, so a second one is never cut away whole.
+		const cell = Math.max(0, Math.min(used[y] ?? 0, width, Math.max((free[y] ?? 0) - STATUS_GAP, STATUS_MIN * group.length + joins)));
+		const shares = fairShares(group.map((status) => visibleWidth(status.text)), cell - joins);
 		const x0 = width - cell;
 		let x = x0;
-		let text = "";
+		let shown = "";
 		for (const [index, status] of group.entries()) {
-			const join = index > 0 ? STATUS_JOIN : "";
-			if (x + join.length >= width) break;
+			const share = shares[index] ?? 0;
+			if (share <= 0) continue;
+			const join = shown ? STATUS_JOIN : "";
 			const start = x + join.length;
-			const end = Math.min(width, start + visibleWidth(status.text));
-			rows.push({ y, x0: start, x1: end, key: status.key });
-			text += paint.fg("dim", join) + status.text;
-			x = start + visibleWidth(status.text);
+			rows.push({ y, x0: start, x1: start + share, key: status.key });
+			shown += paint.fg("dim", join) + truncateVisible(status.text, share, paint.fg("dim", ELLIPSIS));
+			x = start + share;
 		}
-		const shown = truncateVisible(text, cell, paint.fg("dim", ELLIPSIS));
 		const own = lines[y] ?? "";
 		const kept = visibleWidth(own) + STATUS_GAP <= x0 ? own : truncateVisible(own, Math.max(0, x0 - STATUS_GAP), paint.fg("dim", ELLIPSIS));
 		out[y] = padEndVisible(kept, x0) + shown;
@@ -514,6 +519,19 @@ function shown(row: FooterRow): boolean {
  */
 export function footerKey(model: FooterModel): string {
 	return JSON.stringify({ ...model, nowMs: Math.floor(model.nowMs / 1_000) });
+}
+
+/** Columns for each width out of `room`: a narrow one takes what it needs, the rest share what is left evenly. */
+function fairShares(widths: readonly number[], room: number): number[] {
+	const shares = widths.map(() => 0);
+	let left = Math.max(0, room);
+	const order = widths.map((want, index) => ({ want, index })).toSorted((a, b) => a.want - b.want);
+	order.forEach(({ want, index }, at) => {
+		const share = Math.min(want, Math.floor(left / (order.length - at)));
+		shares[index] = share;
+		left -= share;
+	});
+	return shares;
 }
 
 export function footerLayout(model: FooterModel, width: number, paint: Painter): { lines: string[]; tools: Span; statusRows: StatusRow[] } {
