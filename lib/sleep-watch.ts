@@ -9,13 +9,15 @@
  * there foreground calls go unwatched. A background job leads its own process
  * group, which both systems show.
  *
- * Scans run twice a second, only while some command is watched. One reads
- * each process's 6-byte `comm` and looks closer only at sleeps: 3 ms for 400
- * processes.
+ * Scans run at 1 Hz while a watched command has an active sleep (or right
+ * after a new watch starts) and back off to every 2.5 s when idle, stopping
+ * completely once nothing is watched. Each scan checks a 16-byte reused buffer
+ * for `sleep\n`, skips foreign-UID PIDs via a bounded TTL cache on real /proc,
+ * and reads stat/cmdline/environ only for matching sleeps.
  */
 
 import { execFile } from "node:child_process";
-import { closeSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import type { LiveSleeps, SeenSleep } from "./sleep-progress.ts";
 
 export const RUN_VARIABLE = "PI_EXTRAS_RUN";
@@ -33,9 +35,13 @@ export interface SleepProcess {
 /** Whose sleeps: a foreground call's run, or a background job's process group. */
 export type SleepOwner = { readonly run: string } | { readonly pgid: number };
 
-const SCAN_MS = 500;
+const ACTIVE_SCAN_MS = 1_000;
+const IDLE_SCAN_MS = 2_500;
 /** A watch nobody holds stops this long after anyone last asked about it. */
 const IDLE_MS = 10_000;
+const UID_CACHE_TTL_MS = 30_000;
+const UID_CACHE_MAX = 4_096;
+const IGNORABLE_PROC_ERRORS = new Set(["ENOENT", "ESRCH", "EACCES", "EPERM", "ENOTDIR", "EISDIR", "EINVAL", "EIO"]);
 const FIRST_KEPT = 8;
 const RECENT_KEPT = 32;
 /** Linux reports start times in clock ticks of 1/100 s (USER_HZ) on every architecture Node runs on. */
@@ -91,9 +97,84 @@ const readText = (path: string): string | undefined => {
 	}
 };
 
+/** Reused 16-byte buffer for /proc/<pid>/comm reads (TASK_COMM_LEN = 16). */
+const COMM_SCRATCH = Buffer.allocUnsafe(16);
+
+function isIgnorableProcError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null || !("code" in error)) return false;
+	return typeof error.code === "string" && IGNORABLE_PROC_ERRORS.has(error.code);
+}
+
+function isPidName(name: string): boolean {
+	if (name.length === 0) return false;
+	for (let i = 0; i < name.length; i++) {
+		const code = name.charCodeAt(i);
+		if (code < 48 || code > 57) return false;
+	}
+	return true;
+}
+
+function isSleepComm(path: string): boolean {
+	let fd: number | undefined;
+	try {
+		fd = openSync(path, "r");
+		const read = readSync(fd, COMM_SCRATCH, 0, COMM_SCRATCH.length, 0);
+		return (
+			read === 6 &&
+			COMM_SCRATCH[0] === 115 &&
+			COMM_SCRATCH[1] === 108 &&
+			COMM_SCRATCH[2] === 101 &&
+			COMM_SCRATCH[3] === 101 &&
+			COMM_SCRATCH[4] === 112 &&
+			COMM_SCRATCH[5] === 10
+		);
+	} catch (error) {
+		if (!isIgnorableProcError(error)) throw error;
+		return false;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+/**
+ * Bounded TTL cache for /proc/<pid> UID checks (real /proc only).
+ * Positive values hold expiresAt for foreign-UID PIDs (skipped with 0 syscalls).
+ * Negative values hold -expiresAt for own-UID PIDs (comm still checked; statSync skipped).
+ */
+const pidUidCache = new Map<string, number>();
+
+/**
+ * Cache of parsed /proc/<pid> metadata for live `sleep` processes (real /proc only).
+ * Pruned on every scan to keep only PIDs still running as `sleep`, since a sleep's
+ * cmdline, start time, pgid and PI_EXTRAS_RUN do not change while it runs.
+ */
+const sleepInfoCache = new Map<string, SleepProcess>();
+
+function rememberPidUid(name: string, foreign: boolean, now: number): void {
+	if (!pidUidCache.has(name) && pidUidCache.size >= UID_CACHE_MAX) {
+		for (const [key, value] of pidUidCache) {
+			const expiresAt = value < 0 ? -value : value;
+			if (expiresAt <= now) pidUidCache.delete(key);
+		}
+		if (pidUidCache.size >= UID_CACHE_MAX) {
+			for (const oldest of pidUidCache.keys()) {
+				pidUidCache.delete(oldest);
+				break;
+			}
+		}
+	}
+	const expiresAt = now + UID_CACHE_TTL_MS;
+	pidUidCache.set(name, foreign ? expiresAt : -expiresAt);
+}
+
+let realBootMs: number | undefined;
+
 function bootMs(proc: string): number | undefined {
+	if (proc === "/proc" && realBootMs !== undefined) return realBootMs;
 	const btime = /^btime (\d+)$/m.exec(readText(`${proc}/stat`) ?? "");
-	return btime ? Number(btime[1]) * 1_000 : undefined;
+	const ms = btime ? Number(btime[1]) * 1_000 : undefined;
+	if (proc === "/proc" && ms !== undefined) realBootMs = ms;
+	return ms;
 }
 
 function linuxSleep(proc: string, pid: number, boot: number): SleepProcess | undefined {
@@ -111,13 +192,84 @@ function linuxSleep(proc: string, pid: number, boot: number): SleepProcess | und
 
 /** The sleeps running now, from /proc. */
 export function linuxSleeps(proc = "/proc"): SleepProcess[] {
-	const boot = bootMs(proc);
-	if (boot === undefined) return [];
+	let names: string[];
+	try {
+		names = readdirSync(proc);
+	} catch (error) {
+		if (!isIgnorableProcError(error)) throw error;
+		return [];
+	}
+	const myUid = proc === "/proc" && typeof process.getuid === "function" ? process.getuid() : undefined;
+	const now = myUid !== undefined ? Date.now() : 0;
 	const found: SleepProcess[] = [];
-	for (const name of readdirSync(proc)) {
-		if (!/^\d+$/.test(name) || readText(`${proc}/${name}/comm`) !== "sleep\n") continue;
+	let seenSleeps: Set<string> | undefined;
+	let boot: number | undefined;
+	let bootLoaded = false;
+
+	for (let i = 0; i < names.length; i++) {
+		const name = names[i];
+		if (name === undefined || !isPidName(name)) continue;
+
+		let uidChecked = false;
+		if (myUid !== undefined) {
+			const cached = pidUidCache.get(name);
+			if (cached !== undefined) {
+				if (cached > 0) {
+					if (cached > now) continue;
+					pidUidCache.delete(name);
+				} else if (-cached > now) {
+					uidChecked = true;
+				} else {
+					pidUidCache.delete(name);
+				}
+			}
+		}
+
+		if (!isSleepComm(`${proc}/${name}/comm`)) {
+			if (myUid !== undefined && !uidChecked) {
+				try {
+					const { uid } = statSync(`${proc}/${name}`);
+					rememberPidUid(name, uid !== myUid, now);
+				} catch (error) {
+					if (!isIgnorableProcError(error)) throw error;
+				}
+			}
+			continue;
+		}
+
+		if (myUid !== undefined) {
+			seenSleeps ??= new Set();
+			seenSleeps.add(name);
+			const cachedSleep = sleepInfoCache.get(name);
+			if (cachedSleep !== undefined && now <= cachedSleep.startedAt + cachedSleep.ms + 5_000) {
+				found.push(cachedSleep);
+				continue;
+			}
+		}
+
+		if (!bootLoaded) {
+			boot = bootMs(proc);
+			bootLoaded = true;
+		}
+		if (boot === undefined) return [];
 		const sleep = linuxSleep(proc, Number(name), boot);
-		if (sleep) found.push(sleep);
+		if (sleep) {
+			if (myUid !== undefined) {
+				if (sleepInfoCache.size >= UID_CACHE_MAX) sleepInfoCache.clear();
+				sleepInfoCache.set(name, sleep);
+			}
+			found.push(sleep);
+		}
+	}
+
+	if (myUid !== undefined && sleepInfoCache.size > 0) {
+		if (seenSleeps === undefined) {
+			sleepInfoCache.clear();
+		} else {
+			for (const key of sleepInfoCache.keys()) {
+				if (!seenSleeps.has(key)) sleepInfoCache.delete(key);
+			}
+		}
 	}
 	return found;
 }
@@ -158,20 +310,36 @@ interface Watched {
 const keyOf = (owner: SleepOwner) => ("run" in owner ? `run:${owner.run}` : `pgid:${owner.pgid}`);
 const owns = (key: string, sleep: SleepProcess) => key === `pgid:${sleep.pgid}` || (sleep.run !== undefined && key === `run:${sleep.run}`);
 
+export interface SleepWatchOptions {
+	list: () => SleepProcess[] | Promise<SleepProcess[]>;
+	now?: () => number;
+	timers?: Timers;
+	seesRuns?: boolean;
+	scanMs?: number;
+	activeScanMs?: number;
+	idleScanMs?: number;
+}
+
 export class SleepWatch {
 	private readonly list: () => SleepProcess[] | Promise<SleepProcess[]>;
 	private readonly now: () => number;
 	private readonly timers: Timers;
 	/** Whether the system shows a process's environment, so a foreground call's run can be found. */
 	private readonly seesRuns: boolean;
+	private readonly activeScanMs: number;
+	private readonly idleScanMs: number;
 	private readonly watched = new Map<string, Watched>();
 	private handle: unknown;
+	private intervalMs: number | undefined;
+	private generation = 0;
 	private scanning = false;
 
-	constructor(options: { list: () => SleepProcess[] | Promise<SleepProcess[]>; now?: () => number; timers?: Timers; seesRuns?: boolean }) {
+	constructor(options: SleepWatchOptions) {
 		this.list = options.list;
 		this.seesRuns = options.seesRuns ?? true;
 		this.now = options.now ?? Date.now;
+		this.activeScanMs = options.activeScanMs ?? options.scanMs ?? ACTIVE_SCAN_MS;
+		this.idleScanMs = options.idleScanMs ?? options.scanMs ?? IDLE_SCAN_MS;
 		this.timers = options.timers ?? { setInterval: (fn, ms) => setInterval(fn, ms).unref(), clearInterval: (handle) => clearInterval(handle as NodeJS.Timeout) };
 	}
 
@@ -206,23 +374,40 @@ export class SleepWatch {
 
 	private entry(key: string): Watched {
 		let entry = this.watched.get(key);
+		let added = false;
 		if (!entry) {
 			entry = { refs: 0, askedAt: this.now(), count: 0, seen: new Set(), first: [], recent: [] };
 			this.watched.set(key, entry);
+			this.generation++;
+			added = true;
 		}
-		if (this.handle === undefined) this.handle = this.timers.setInterval(() => void this.scan(), SCAN_MS);
+		if (this.handle === undefined || added) this.schedule(this.activeScanMs);
 		return entry;
+	}
+
+	private schedule(ms: number): void {
+		if (this.handle !== undefined && this.intervalMs === ms) return;
+		if (this.handle !== undefined) this.timers.clearInterval(this.handle);
+		this.intervalMs = ms;
+		this.handle = this.timers.setInterval(() => void this.scan(), ms);
 	}
 
 	private async scan(): Promise<void> {
 		if (this.scanning) return;
 		this.scanning = true;
+		const generation = this.generation;
 		try {
 			const now = this.now();
 			for (const [key, entry] of this.watched) if (entry.refs <= 0 && now - entry.askedAt > IDLE_MS) this.watched.delete(key);
 			if (this.watched.size === 0) return this.stop();
 			const sleeps = await this.list();
-			for (const [key, entry] of this.watched) this.record(entry, sleeps.filter((sleep) => owns(key, sleep)));
+			if (this.watched.size === 0) return this.stop();
+			let hasActiveSleep = false;
+			for (const [key, entry] of this.watched) {
+				this.record(entry, sleeps.filter((sleep) => owns(key, sleep)));
+				if (entry.running !== undefined || entry.seen.size > 0) hasActiveSleep = true;
+			}
+			this.schedule(hasActiveSleep || this.generation !== generation ? this.activeScanMs : this.idleScanMs);
 		} catch {
 			// A failed scan only leaves the rows without live progress until the next one.
 		} finally {
@@ -250,6 +435,7 @@ export class SleepWatch {
 	private stop(): void {
 		if (this.handle !== undefined) this.timers.clearInterval(this.handle);
 		this.handle = undefined;
+		this.intervalMs = undefined;
 	}
 }
 
