@@ -21,7 +21,7 @@ import { isOffline } from "../lib/offline.ts";
 import { errorText, operationalError, operationalLine } from "../lib/operational-log.ts";
 import { truncateToWidth, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { CHAIN_EVENT } from "../lib/chain/run.ts";
-import { footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterModel, type FooterRow, type Span, type StatusRow } from "../lib/status-plus-footer.ts";
+import { footerKey, footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterModel, type FooterRow, type Span, type StatusRow } from "../lib/status-plus-footer.ts";
 import { inRexPane, readOpenLinksInRex, rexLinkOpener, runRex } from "../lib/rex-open.ts";
 import { isRemoteSession, keepLinkCopy, linkCopier, linkOpener, readCopyLinks, readOpenLinksOn, runSsh, type LinkCopier } from "../lib/status-plus-links.ts";
 import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../lib/tool-count.ts";
@@ -516,17 +516,26 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		}
 	}
 
+	/** The last footer layout and what it was drawn from. */
+	let lastFooter: { key: string; width: number; theme: unknown; layout: ReturnType<typeof footerLayout> } | undefined;
+
 	/**
 	 * Pi's TUI does not catch a footer's render, and a throw there ends Pi. A
 	 * figure the footer cannot draw costs the grid for that frame, not the session.
 	 */
 	function renderFooter(ctx: ExtensionContext, footerData: FooterData, width: number, theme: Parameters<typeof footerLayout>[2]): string[] {
 		try {
-			const layout = footerLayout(footerModel(ctx, footerData), width, theme);
+			const model = footerModel(ctx, footerData);
+			const key = footerKey(model);
+			const kept = lastFooter;
+			// The bands animate at 8 frames a second; the grid changes far less often.
+			const layout = kept && kept.key === key && kept.width === width && kept.theme === theme ? kept.layout : footerLayout(model, width, theme);
+			lastFooter = { key, width, theme, layout };
 			toolsSpan = layout.tools;
 			statusRows = layout.statusRows;
-			return layout.lines;
+			return [...layout.lines];
 		} catch (error) {
+			lastFooter = undefined;
 			toolsSpan = undefined;
 			statusRows = [];
 			operationalError(LOG_FILE, "status-plus", `footer render failed: ${errorText(error)}`);
