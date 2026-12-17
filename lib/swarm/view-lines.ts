@@ -107,10 +107,12 @@ function phaseState(run: ViewRun, phase: string, entries: readonly AgentEntry[],
 	return phase === run.phase ? { word: "current", color: "accent" } : { word: "waiting", color: "dim" };
 }
 
-function tallyText(run: ViewRun, phase: string, paint: ViewPaint): string {
+/** A vote phase's verdicts; `compact` leaves out a count of zero, for a narrow line. */
+function tallyText(run: ViewRun, phase: string, paint: ViewPaint, compact = false): string {
 	const tally = run.controls.tally(phase === NO_PHASE ? undefined : phase);
 	if (tally.verified + tally.refuted + tally.unverified === 0) return "";
-	return [paint.fg("success", `${tally.verified} verified`), paint.fg("warning", `${tally.refuted} refuted`), paint.fg("muted", `${tally.unverified} unverified`)].join(paint.fg("dim", " · "));
+	const parts: Array<[number, string, string]> = [[tally.verified, "verified", "success"], [tally.refuted, "refuted", "warning"], [tally.unverified, "unverified", "muted"]];
+	return parts.filter(([count]) => !compact || count > 0).map(([count, word, color]) => paint.fg(color, `${count} ${word}`)).join(paint.fg("dim", " · "));
 }
 
 /** A run's phases: each with its counts, its vote tally, its state, and its hive grid. */
@@ -124,9 +126,12 @@ export function phaseLines(run: ViewRun, selected: number, paint: ViewPaint, wid
 		const entries = run.agents.filter((entry) => phaseOf(entry) === phase);
 		const state = phaseState(run, phase, entries, index);
 		const step = phase === NO_PHASE ? "" : `${run.phases.indexOf(phase) + 1}/${run.phases.length}`;
-		const facts = [countsText(paint, entries), tallyText(run, phase, paint)].filter(Boolean).join("   ");
-		const left = `${index === selected ? paint.fg("accent", MARK) : " "} ${paint.bold(paint.fg("text", pad(phase, titleWidth)))}  ${paint.fg("dim", pad(step, 5))} ${facts}`;
+		const line = (compact: boolean) => {
+			const facts = [countsText(paint, entries), tallyText(run, phase, paint, compact)].filter(Boolean).join("   ");
+			return `${index === selected ? paint.fg("accent", MARK) : " "} ${paint.bold(paint.fg("text", pad(phase, titleWidth)))}  ${paint.fg("dim", pad(step, 5))} ${facts}`;
+		};
 		const room = Math.max(1, width - visibleWidth(state.word) - 2);
+		const left = visibleWidth(line(false)) <= room ? line(false) : line(true);
 		const cut = truncateToWidth(left, room, "…");
 		const start = lines.length;
 		lines.push(`${cut}${" ".repeat(Math.max(2, width - visibleWidth(cut) - visibleWidth(state.word)))}${paint.fg(state.color, state.word)}`);

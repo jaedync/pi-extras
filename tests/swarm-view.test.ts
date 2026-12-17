@@ -99,6 +99,16 @@ test("one run opens at its phases: each with its step, counts, tally, state and 
 	assert.match(shown.at(-1)!, /enter\/→ agents.*←\/esc back.*p pause.*x x stop run/);
 });
 
+test("a narrow phase line leaves out a tally count of zero before it cuts the line", () => {
+	const run = fakeRun();
+	(run.controls as { tally: unknown }).tally = (phase: string | undefined) => (phase === "Verify" ? { verified: 2, refuted: 1, unverified: 0 } : { verified: 0, refuted: 0, unverified: 0 });
+	const wide = open([run], { columns: 120 }).lines().join("\n");
+	assert.match(wide, /2 verified · 1 refuted · 0 unverified/);
+	const narrow = open([run], { columns: 80 }).lines().join("\n");
+	assert.match(narrow, /2 verified · 1 refuted +running/);
+	assert.doesNotMatch(narrow, /unveri/);
+});
+
 test("enter goes in, esc and left come back; f filters; the detail shows prompt, tools, result and spend", () => {
 	const { press, lines, closed, view } = open([fakeRun()]);
 	const footer = () => view.keys().map((key) => `${key.key} ${key.label}`).join(" · ");
