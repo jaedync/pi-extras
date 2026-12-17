@@ -6,6 +6,7 @@
  * (M3) and for reading what the report leaves out.
  */
 import { dirname } from "node:path";
+import type { RunPlan } from "./plan.ts";
 import { mkdirSync } from "node:fs";
 import { writeTextAtomic } from "../json-file.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
@@ -84,6 +85,8 @@ export interface RunSummary {
 	readonly interrupted?: boolean;
 	/** The run whose journal this resumed run reused (M3). */
 	readonly resumedFrom?: string;
+	/** What the run will do, worked out at its start: what the approval card showed before the owner removed it (plan.ts). */
+	readonly plan?: RunPlan;
 }
 
 const count = (agents: readonly AgentEntry[], state: AgentState): number => agents.filter((agent) => agent.state === state).length;
@@ -174,10 +177,10 @@ function resumeLine(summary: RunSummary): string | undefined {
 	return `Resumed from ${summary.resumedFrom}: ${by("reused")} agent results reused from its journal; ${live} agents ran live (${by("rerun")} failed, stopped or unfinished there, ${by("changed")} changed or after a change, ${by("new")} new).`;
 }
 
-/** A stopped run, an interrupted one too, can go on through its card (M3). */
+/** A stopped run, an interrupted one too, can go on with /swarm resume (M3). */
 function resumeHint(summary: RunSummary): string | undefined {
 	if (summary.state !== "stopped") return undefined;
-	return `To go on, run /swarm resume ${summary.id}: it shows its card again, and its ${count(summary.agents, "done")} done agent results are reused where their calls are the same.`;
+	return `To go on, run /swarm resume ${summary.id}, or call the swarm tool with action resume: it starts again, and its ${count(summary.agents, "done")} done agent results are reused where their calls are the same.`;
 }
 
 /** What main reads. */

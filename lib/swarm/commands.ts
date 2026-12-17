@@ -1,21 +1,24 @@
 /**
  * /swarm: with a terminal, no words (or a run's id) open the view over the
- * terminal; without one, they print each run's status. stop and log work in
- * both. resume <id> and run <name> [args as JSON] offer a run on its card
- * (M3): a person's command starts nothing without the card either.
+ * terminal; without one, they print each run's status. stop, log and script
+ * work in both. resume <id> and run <name> [args as JSON] start a run at
+ * once (M3; no approval card since the owner's decision of 2026-12-16), and
+ * say its plan.
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 import { statusText } from "./band.ts";
 import type { JournalLookup } from "./journals.ts";
-import { type Offer, type OfferContext, type OfferDeps, offerRun, resumeOffer, sessionFileOf } from "./offer.ts";
+import { planText } from "./plan.ts";
+import { resumeRequest, sessionFileOf, type StartContext, type StartDeps, type StartRequest, startRun } from "./start.ts";
 import type { SwarmRegistry } from "./registry.ts";
 import { listSaved, readSaved, type SavedPlaces } from "./saved.ts";
 import { parseScript } from "./script.ts";
+import { plainText } from "./text.ts";
 
 export interface CommandDeps {
 	readonly registry: SwarmRegistry;
-	readonly offer: OfferDeps;
+	readonly start: StartDeps;
 	readonly journal: (id: string, sessionFile: string | undefined) => JournalLookup;
 	/** This session's journal ids, for resume's completions: the session the extension last attached to. */
 	readonly journalIds: () => string[];
@@ -30,26 +33,26 @@ export interface PlaceContext { readonly cwd?: string; isProjectTrusted?(): bool
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const live = (run: { state: string } | undefined): boolean => run?.state === "running" || run?.state === "stopping";
 
-/** Offers `offer` on its card from a command, and says how it went. */
-export async function offerFromCommand(deps: OfferDeps, offer: Offer, ctx: OfferContext & Notify): Promise<void> {
+/** Starts `request` from a command, and says its plan, or why it did not start. */
+export async function startFromCommand(deps: StartDeps, request: StartRequest, ctx: StartContext & Notify): Promise<void> {
 	try {
-		const id = await offerRun(deps, offer, undefined, ctx);
-		ctx.ui.notify(id ? `Swarm ${id} started. Its report comes to main as a message when it ends; /swarm shows it now.` : "Cancelled on the card: no swarm started.", "info");
+		const { id, plan } = await startRun(deps, request, undefined, ctx);
+		ctx.ui.notify(`Swarm ${id} started. Its report comes to main as a message when it ends; /swarm shows it now.\n${planText(plan)}`, "info");
 	} catch (error) {
 		ctx.ui.notify(message(error), "warning");
 	}
 }
 
-/** /swarm resume <id>: the run's journal, offered again on its card. */
-async function resumeCommand(deps: CommandDeps, id: string | undefined, ctx: OfferContext & Notify): Promise<void> {
-	if (!id) return ctx.ui.notify("Usage: /swarm resume <id>. It offers a stopped or interrupted run of this session again on its card; finished agents give their saved results.", "info");
-	let offer: Offer;
-	try { offer = resumeOffer(id, deps.journal(id, sessionFileOf(ctx)), live(deps.registry.get(id))); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
-	return offerFromCommand(deps.offer, offer, ctx);
+/** /swarm resume <id>: the run's journal, started again. */
+async function resumeCommand(deps: CommandDeps, id: string | undefined, ctx: StartContext & Notify): Promise<void> {
+	if (!id) return ctx.ui.notify("Usage: /swarm resume <id>. It starts a stopped or interrupted run of this session again; finished agents give their saved results.", "info");
+	let request: StartRequest;
+	try { request = resumeRequest(id, deps.journal(id, sessionFileOf(ctx)), live(deps.registry.get(id))); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
+	return startFromCommand(deps.start, request, ctx);
 }
 
-/** /swarm run <name> [args as JSON]: a saved script on its card. */
-async function runCommand(deps: CommandDeps, rest: string, ctx: OfferContext & Notify & PlaceContext): Promise<void> {
+/** /swarm run <name> [args as JSON]: a saved script, started. */
+async function runCommand(deps: CommandDeps, rest: string, ctx: StartContext & Notify & PlaceContext): Promise<void> {
 	const [name = ""] = rest.trim().split(/\s+/);
 	const places = deps.places(ctx);
 	if (!name) return ctx.ui.notify(`Usage: /swarm run <name> [args as JSON]. Saved: ${listSaved(places).map((script) => script.name).join(", ") || "none yet (press s in /swarm to save a run's script)"}.`, "info");
@@ -61,7 +64,7 @@ async function runCommand(deps: CommandDeps, rest: string, ctx: OfferContext & N
 	const parsed = parseScript(read.source, name);
 	if (!parsed.ok) return ctx.ui.notify(`The saved swarm ${read.saved.file} can't run: ${parsed.error}`, "warning");
 	const origin = `${read.saved.scope === "project" ? "project" : "saved"} script ${read.saved.file}`;
-	return offerFromCommand(deps.offer, { script: parsed.script, args, origin }, ctx);
+	return startFromCommand(deps.start, { script: parsed.script, args, origin }, ctx);
 }
 
 /** The words after /swarm that complete here: a verb or run id, and after resume or run, a journal id or a saved name. */
@@ -75,7 +78,7 @@ export function swarmCompletions(deps: Pick<CommandDeps, "registry" | "journalId
 		const shown = items.filter((item) => item.label.startsWith(word));
 		return shown.length ? shown : null;
 	}
-	const words = ["stop", "log", "resume", "run", ...deps.registry.list().map((run) => run.id)];
+	const words = ["stop", "log", "script", "resume", "run", ...deps.registry.list().map((run) => run.id)];
 	return words.filter((word) => word.startsWith(text.trim())).map((word) => ({ value: word, label: word }));
 }
 
@@ -111,11 +114,11 @@ export function withSavedSwarms(base: AutocompleteProvider, places: () => SavedP
 
 export function registerSwarmCommand(pi: ExtensionAPI, deps: CommandDeps): void {
 	pi.registerCommand("swarm", {
-		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), read its log (log <id>), resume one (resume <id>), or run a saved swarm (run <name> [args as JSON])",
+		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), read its log or script (log <id>, script <id>), resume one (resume <id>), or run a saved swarm (run <name> [args as JSON])",
 		getArgumentCompletions: (prefix: string) => swarmCompletions(deps, prefix),
 		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(deps.registry, args, ctx, ctx.hasUI && ctx.mode === "tui" && deps.openView ? (run) => deps.openView?.(ctx.ui, run) : undefined, {
-			resume: (id) => resumeCommand(deps, id, ctx as OfferContext & Notify),
-			run: (rest) => runCommand(deps, rest, ctx as OfferContext & Notify & PlaceContext),
+			resume: (id) => resumeCommand(deps, id, ctx as StartContext & Notify),
+			run: (rest) => runCommand(deps, rest, ctx as StartContext & Notify & PlaceContext),
 		}),
 	});
 }
@@ -140,9 +143,14 @@ export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" 
 		if (!run) return ctx.ui.notify(id ? `No swarm run ${id}.` : "Usage: /swarm log <id>", id ? "warning" : "info");
 		return ctx.ui.notify(run.logs.length ? `Log of ${run.id}:\n${run.logs.join("\n")}` : `${run.id} has logged nothing.`, "info");
 	}
+	if (verb === "script") {
+		const run = id ? registry.get(id) : undefined;
+		if (!run) return ctx.ui.notify(id ? `No swarm run ${id}.` : "Usage: /swarm script <id>", id ? "warning" : "info");
+		return ctx.ui.notify(`Script of ${run.id}:\n${plainText(run.source)}`, "info");
+	}
 	if (verb === "resume" && more) return more.resume(id);
 	if (verb === "run" && more) return more.run(args.trim().slice("run".length));
-	if (verb) return ctx.ui.notify(`Unknown /swarm command ${verb}. Use /swarm, /swarm stop <id>, /swarm log <id>, /swarm resume <id>, or /swarm run <name>.`, "warning");
+	if (verb) return ctx.ui.notify(`Unknown /swarm command ${verb}. Use /swarm, /swarm stop <id>, /swarm log <id>, /swarm script <id>, /swarm resume <id>, or /swarm run <name>.`, "warning");
 	const runs = registry.list();
-	ctx.ui.notify(runs.length ? runs.map((run) => statusText(run, Date.now())).join("\n\n") : "No swarm runs in this session. The model proposes a run with the swarm tool, and you approve it on its card.", "info");
+	ctx.ui.notify(runs.length ? runs.map((run) => statusText(run, Date.now())).join("\n\n") : "No swarm runs in this session. The model starts one with the swarm tool; /swarm run <name> starts a saved one.", "info");
 }

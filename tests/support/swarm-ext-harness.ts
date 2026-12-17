@@ -1,7 +1,8 @@
 /**
  * The swarm feature as the subagents extension installs it, for tests: a
- * team behind a fake launcher, main's mail, a terminal whose person approves
- * each card (Up, Up, Enter), and a folder for the agent dir and the session.
+ * team behind a fake launcher, main's mail, a terminal that draws each
+ * overlay and presses Up, Up, Enter on it, each run's plan as text, and a
+ * folder for the agent dir and the session.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import type { HostState } from "../../lib/subagents/contract.ts";
 import type { MainDelivery } from "../../lib/subagents/types.ts";
 import { parseSwarmConfig } from "../../lib/swarm/config.ts";
 import { installSwarm, type SwarmAccess } from "../../lib/swarm/extension.ts";
+import { planText } from "../../lib/swarm/plan.ts";
 import { teamHarness } from "./team-harness.ts";
 
 export async function until(check: () => boolean, what: string): Promise<void> {
@@ -41,18 +43,20 @@ export function setup(access: Partial<SwarmAccess> = {}) {
 	});
 	const widgets: unknown[] = [];
 	const notes: string[] = [];
-	const cards: string[] = [];
+	const screens: string[] = [];
 	const ui = {
 		setWidget: (_id: string, content: unknown) => widgets.push(content),
 		notify: (text: string) => notes.push(text),
-		/** The person at the terminal: reads the card, moves up twice to Run, presses Enter. */
+		/** The person at the terminal: reads the overlay (the /swarm view), moves up twice, presses Enter. */
 		custom: async <T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (result: T) => void) => Component) => new Promise<T>((resolve) => {
-			const card = factory({ terminal: { rows: 40 }, requestRender: () => undefined }, theme, {}, resolve);
-			cards.push(card.render(100).join("\n"));
-			for (const key of [UP, UP, ENTER]) card.handleInput?.(key);
+			const shown = factory({ terminal: { rows: 40 }, requestRender: () => undefined }, theme, {}, resolve);
+			screens.push(shown.render(100).join("\n"));
+			for (const key of [UP, UP, ENTER]) shown.handleInput?.(key);
 		}),
 	};
 	const ctx = { hasUI: true, mode: "tui", ui, cwd: dir, isProjectTrusted: () => false, sessionManager: { getSessionFile: () => join(dir, "main.jsonl") }, model: { provider: "anthropic", id: "claude-opus-5-5" } };
 	const workers = () => h.team.list().filter((record) => record.swarm !== undefined && record.state === "running");
-	return { h, swarm, tools, commands, ctx, delivered, widgets, notes, cards, workers, warnings, close: () => { open = false; }, cleanup: async () => { await swarm.registry.stopAll("the test ended", 50); rmSync(dir, { recursive: true, force: true }); }, dir };
+	/** Each run's plan as text, in start order: what the approval card showed before the owner removed it. */
+	const plans = () => swarm.registry.list().map((run) => (run.plan ? planText(run.plan) : ""));
+	return { h, swarm, tools, commands, ctx, delivered, widgets, notes, screens, plans, workers, warnings, close: () => { open = false; }, cleanup: async () => { await swarm.registry.stopAll("the test ended", 50); rmSync(dir, { recursive: true, force: true }); }, dir };
 }

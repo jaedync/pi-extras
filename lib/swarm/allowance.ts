@@ -1,6 +1,6 @@
 /**
  * How much of each provider's 5-hour window a swarm run uses, for its caps
- * (caps.ts) and its approval card.
+ * (caps.ts) and its plan (plan.ts).
  *
  * Go: each worker's record sums the `usage.opencode.allowance` that its
  * responses reported (subagents/allowance-meter.ts). A response without the
@@ -28,7 +28,7 @@ const DEFAULT_RATIO = 0.6;
 /** Used when no list or table knows the model: about 60 units a month on this account (derived 2026-12-16). */
 export const FALLBACK_MONTHLY_UNITS = 60;
 const WINDOW_SHARE = OPENCODE_GO_WINDOW_SHARE.rolling ?? 0.2;
-/** Units a small worker (about 12 short turns) uses, for the card's estimate: a median 60-turn run used about 0.043. */
+/** Units a small worker (about 12 short turns) uses, for the plan's estimate: a median 60-turn run used about 0.043. */
 export const UNITS_PER_TURN = 0.0008;
 const FIVE_HOURS_S = 5 * 3600;
 
@@ -72,7 +72,7 @@ export function workerUnits(record: UnitsUse, multiplier = 1): { units: number; 
 	return { units: record.usage.cost * ratioFor(record.model) * multiplier, measured: false };
 }
 
-/** The card's estimate for `agents` workers of up to `maxTurns` replies each. */
+/** The plan's estimate for `agents` workers of up to `maxTurns` replies each. */
 export const estimateUnits = (agents: number, maxTurns: number, multiplier = 1): number => agents * maxTurns * UNITS_PER_TURN * multiplier;
 
 /** Whether an entry is a whole-provider 5-hour window. */

@@ -1,11 +1,15 @@
 /**
- * Offering a run to the person at the terminal: the one path from a script
- * to a started run. The model's swarm tool, /swarm resume, /swarm run and
- * /swarm-research all come through here, so every run passes the same gate
- * and the same card (M3).
+ * Starting a run: the one path from a script to a started run. The model's
+ * swarm tool, /swarm resume, /swarm run and /swarm-research all come
+ * through here, so every run passes the same gate and the same checks.
+ * There is no approval card (owner decision, 2026-12-16): the run starts at
+ * once, and its plan (plan.ts) stays on it as data. What holds a run is
+ * the gate (no subagent starts one), the sandbox (fail closed: no start
+ * where the script's process could reach the network), the model list and
+ * the caps that the run enforces as it works.
  */
 import type { GoWindow } from "./allowance.ts";
-import { buildCard, type Card, type CardAnswer, expectedAgents, type ResumeNote } from "./card.ts";
+import { buildPlan, expectedAgents, type ResumeNote, type RunPlan } from "./plan.ts";
 import type { SwarmConfig } from "./config.ts";
 import { type GateContext, gateRefusal } from "./gate.ts";
 import type { JournalLookup } from "./journals.ts";
@@ -23,9 +27,11 @@ export interface Launch {
 	readonly sessionFile: string | undefined;
 	/** A resumed run's earlier journal (M3). */
 	readonly replay?: Replay;
+	/** What the run will do: the data the approval card used to show. */
+	readonly plan: RunPlan;
 }
 
-export interface OfferDeps {
+export interface StartDeps {
 	/** Whether this session's subagent team is open; workers are its members. */
 	readonly served: () => boolean;
 	readonly config: () => SwarmConfig;
@@ -34,18 +40,17 @@ export interface OfferDeps {
 	readonly goWindow: (config: SwarmConfig, now: number) => Promise<GoWindow>;
 	readonly windowPct: (provider: string) => number | undefined;
 	readonly now: () => number;
-	readonly approve: (ctx: GateContext, card: Card, signal: AbortSignal | undefined) => Promise<CardAnswer>;
 	/** Builds the run and starts it; returns its id. */
 	readonly launch: (launch: Launch) => string;
 }
 
-export interface OfferContext extends GateContext {
+export interface StartContext extends GateContext {
 	readonly model?: { readonly provider: string; readonly id: string };
 	readonly sessionManager?: { getSessionFile?(): string | undefined };
 }
 
-/** A script to offer, with its args, the model's agent count, and for a resume its journal; `origin` says where a saved or bundled script came from. */
-export interface Offer {
+/** A script to start, with its args, the model's agent count, and for a resume its journal; `origin` says where a saved or bundled script came from. */
+export interface StartRequest {
 	readonly script: ParsedScript;
 	readonly args: unknown;
 	readonly agents?: number;
@@ -56,32 +61,37 @@ export interface Offer {
 	readonly origin?: string;
 }
 
-export const sessionFileOf = (ctx: OfferContext): string | undefined => ctx.sessionManager?.getSessionFile?.();
+export const sessionFileOf = (ctx: StartContext): string | undefined => ctx.sessionManager?.getSessionFile?.();
 
-/** Shows the card for `offer` and starts the run when the person picks Run; undefined when they cancel. Throws why a run can't be offered here. */
-export async function offerRun(deps: OfferDeps, offer: Offer, signal: AbortSignal | undefined, ctx: OfferContext): Promise<string | undefined> {
+export interface Started {
+	readonly id: string;
+	readonly plan: RunPlan;
+}
+
+/** Starts the run that `request` asks for, at once; throws why it can't start here. An aborted call starts nothing. */
+export async function startRun(deps: StartDeps, request: StartRequest, signal: AbortSignal | undefined, ctx: StartContext): Promise<Started> {
 	const refusal = gateRefusal(ctx);
 	if (refusal) throw new Error(refusal);
 	if (!deps.served()) throw new Error("This session's subagents are not open, and swarm workers are subagents. Run /subagents to see why.");
 	const config = deps.config();
 	const sandbox = deps.sandbox();
-	// Fail closed: no card where the script's process could reach the network (M2).
+	// Fail closed: no run where the script's process could reach the network (M2).
 	const reduced = reducedSandboxRefusal(sandbox, config.allowReducedSandbox);
 	if (reduced) throw new Error(reduced);
 	const now = deps.now();
 	const goWindow = await deps.goWindow(config, now);
 	const mainModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-	const counted = offer.agents !== undefined ? { expected: offer.agents } : {};
-	const card = buildCard({ script: offer.script, config, mainModel, goWindow, ...counted, ...(offer.agentsFrom ? { expectedFrom: offer.agentsFrom } : {}), now, windowPct: deps.windowPct, sandbox,
-		...(offer.resume ? { resume: offer.resume } : {}), ...(offer.origin ? { origin: offer.origin } : {}) });
-	const answer = signal?.aborted ? "cancel" : await deps.approve(ctx, card, signal);
-	if (answer !== "run" || signal?.aborted) return undefined;
-	const expected = expectedAgents({ script: offer.script, config, ...counted });
-	return deps.launch({ script: offer.script, args: offer.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), ...(offer.replay ? { replay: offer.replay } : {}) });
+	const counted = request.agents !== undefined ? { expected: request.agents } : {};
+	const plan = buildPlan({ script: request.script, config, mainModel, goWindow, ...counted, ...(request.agentsFrom ? { expectedFrom: request.agentsFrom } : {}), now, windowPct: deps.windowPct, sandbox,
+		...(request.resume ? { resume: request.resume } : {}), ...(request.origin ? { origin: request.origin } : {}), args: request.args });
+	if (signal?.aborted) throw new Error("The swarm call was aborted before its run started: no run started.");
+	const expected = expectedAgents({ script: request.script, config, ...counted });
+	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), plan, ...(request.replay ? { replay: request.replay } : {}) });
+	return { id, plan };
 }
 
-/** What a resume of run `id` offers: its journal's script (or an edited one) and args, and a replay of its results. Throws why it can't be resumed. */
-export function resumeOffer(id: string, lookup: JournalLookup, live: boolean, edited?: string): Offer {
+/** What a resume of run `id` starts: its journal's script (or an edited one) and args, and a replay of its results. Throws why it can't be resumed. */
+export function resumeRequest(id: string, lookup: JournalLookup, live: boolean, edited?: string): StartRequest {
 	if (live) throw new Error(`Swarm ${id} is still running. Stop it first (/swarm stop ${id}), or wait for its report.`);
 	if (!lookup.ok) throw new Error(lookup.error);
 	const { journal } = lookup;

@@ -16,7 +16,7 @@ export interface WorkerModel {
 	readonly ref: string;
 	readonly provider: string;
 	readonly kind: ProviderKind;
-	/** The short name the card shows: the alias, `synth`, or the reference. */
+	/** The short name the plan shows: the alias, `synth`, or the reference. */
 	readonly label: string;
 }
 

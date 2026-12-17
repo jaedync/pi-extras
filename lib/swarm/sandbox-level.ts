@@ -1,6 +1,6 @@
 /**
  * What keeps the swarm script's process in, on this host, in words for the
- * approval card: "process + namespaces + cgroup". The process part (Node's
+ * run's plan: "process + namespaces + cgroup". The process part (Node's
  * permission model) is always there; namespaces and the cgroup need Linux
  * with unprivileged user namespaces and a user systemd (sandbox.ts).
  *
@@ -22,13 +22,13 @@ export const NODE_NETWORK_PERMISSION = { major: 25, minor: 3 } as const;
 const NETWORK_TEXT = `${NODE_NETWORK_PERMISSION.major}.${NODE_NETWORK_PERMISSION.minor}`;
 
 export interface SandboxLevel {
-	/** The parts, for the card: "process + namespaces + cgroup". */
+	/** The parts, for the plan: "process + namespaces + cgroup". */
 	readonly text: string;
 	/** What each part is. */
 	readonly detail: string;
 	/** Whether the script's process can't reach the network. */
 	readonly network: boolean;
-	/** What this host's sandbox lacks, for card warnings. */
+	/** What this host's sandbox lacks, for plan warnings. */
 	readonly gaps: readonly string[];
 	/** The Node version the script's process runs, as major.minor. */
 	readonly node: string;

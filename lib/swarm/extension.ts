@@ -13,11 +13,10 @@ import { goWindow, type GoWindow, readGoWindow, windowPct } from "./allowance.ts
 import { createSwarmBand } from "./band.ts";
 import { type PlaceContext, registerSwarmCommand, withSavedSwarms } from "./commands.ts";
 import { journalIds, journalPath, loadJournal } from "./journals.ts";
-import type { Launch, OfferDeps } from "./offer.ts";
+import type { Launch, StartDeps } from "./start.ts";
 import { registerResearch } from "./research.ts";
 import { type SavedPlaces, saveScript } from "./saved.ts";
 import { FLASH, HARD_MAX, loadSwarmConfig, type SwarmConfig } from "./config.ts";
-import { approveCard } from "./gate.ts";
 import { providerKind } from "./models.ts";
 import { STOP_GRACE_MS, SwarmRegistry } from "./registry.ts";
 import { SwarmRun } from "./run.ts";
@@ -55,7 +54,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	const band = createSwarmBand(registry);
 	const readPct = access.windowPct ?? ((provider: string) => windowPct(provider, Date.now()));
 	const readWindow = access.goWindow ?? ((config: SwarmConfig, now: number): Promise<GoWindow> => readGoWindow(access.agentDir(), config, goModel(config), now).then((window) => window, (error: unknown) => {
-		warn(`swarm: could not read the OpenCode Go model list (${error instanceof Error ? error.message : String(error)}); the card uses the built-in window size.`);
+		warn(`swarm: could not read the OpenCode Go model list (${error instanceof Error ? error.message : String(error)}); the run's plan uses the built-in window size.`);
 		return goWindow(config, goModel(config), { plan: "go", caps: {}, now });
 	}));
 	const team = () => access.host()?.team ?? null;
@@ -66,7 +65,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		const id = runId(input.script.name);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
 		registry.add(new SwarmRun({
-			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, ...(input.replay ? { replay: input.replay } : {}),
+			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, plan: input.plan, ...(input.replay ? { replay: input.replay } : {}),
 			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots: localSlots(),
 			deliver: ({ record, text }) => {
 				const host = access.host();
@@ -78,12 +77,12 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		}));
 		return id;
 	};
-	const offer: OfferDeps = {
+	const start: StartDeps = {
 		served: () => access.host() !== null, config: access.config ?? (() => loadSwarmConfig()), goWindow: readWindow,
-		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, approve: approveCard, launch,
+		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch,
 	};
 	const journal = (id: string, sessionFile: string | undefined) => loadJournal(sessionFile, access.agentDir(), id);
-	pi.registerTool(swarmTool({ ...offer, registry, journal }));
+	pi.registerTool(swarmTool({ ...start, registry, journal }));
 	// The session the extension last attached to: completions get no context of their own.
 	let session: { file?: string; cwd?: string; trusted?: boolean } = {};
 	const places = (ctx?: PlaceContext): SavedPlaces => {
@@ -98,8 +97,8 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		completing.add(ui);
 		ui.addAutocompleteProvider((base) => withSavedSwarms(base, () => places()));
 	};
-	registerSwarmCommand(pi, { registry, offer, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView: viewOpener(registry, band, team, warn, save) });
-	registerResearch(pi, offer);
+	registerSwarmCommand(pi, { registry, start, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView: viewOpener(registry, band, team, warn, save) });
+	registerResearch(pi, start);
 	return {
 		registry,
 		attach(ctx: ExtensionContext): void {

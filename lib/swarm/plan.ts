@@ -1,19 +1,17 @@
 /**
- * The approval card: what a proposed swarm will do and what it may spend,
- * for a person to run or cancel. The model proposes; only a key press in
- * the terminal starts a run. The cursor starts on Cancel, so a stray Enter
- * while the card appears starts nothing.
+ * A run's plan: what it will do and what it may spend, worked out when it
+ * starts. The owner's decision of 2026-12-16 removed the approval card: a
+ * swarm starts at once, and its caps and sandbox are what hold it. The plan
+ * stays on the run as data (RunSummary.plan, the tool result's details), so
+ * the transcript and /swarm can show what the card showed. Every string in
+ * it is plain text: model text loses its terminal escapes (plainText).
  */
-import { matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
-import { hints, rule, type Paint } from "../computer-use/paint.ts";
 import { estimateUnits, type GoWindow } from "./allowance.ts";
 import { HARD_MAX, type SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
 import type { SandboxLevel } from "./sandbox-level.ts";
 import { type ParsedScript, stripCode } from "./script.ts";
 import { plainText } from "./text.ts";
-
-export type CardAnswer = "run" | "cancel";
 
 /** What a resume reuses (M3): the earlier run, how it ended, its done results and the ones that run again. */
 export interface ResumeNote {
@@ -25,7 +23,7 @@ export interface ResumeNote {
 	readonly edited?: boolean;
 }
 
-export interface CardInput {
+export interface PlanInput {
 	readonly script: ParsedScript;
 	readonly config: SwarmConfig;
 	readonly mainModel: string | undefined;
@@ -42,10 +40,14 @@ export interface CardInput {
 	readonly resume?: ResumeNote;
 	/** Where a saved or bundled script came from (M3). */
 	readonly origin?: string;
+	/** The args the script reads, shown cut (review M3 round 1, M1). */
+	readonly args?: unknown;
 }
 
-export interface Card {
-	readonly title: string;
+/** What the run will do, as plain text for each part: stable data for the transcript row and /swarm. */
+export interface RunPlan {
+	/** The script's meta name. */
+	readonly name: string;
 	readonly description?: string;
 	readonly phases: readonly string[];
 	readonly agents: string;
@@ -59,18 +61,30 @@ export interface Card {
 	/** The script process's sandbox level and what each part is. */
 	readonly sandbox: string;
 	readonly warnings: readonly string[];
-	readonly script: string;
+	/** The args as JSON, cut to MAX_ARGS_SHOWN characters; absent when the script gets none. */
+	readonly args?: string;
 	/** What a resume reuses, and where a saved or bundled script came from (M3). */
 	readonly resume?: string;
 	readonly origin?: string;
 }
 
+/** The most characters of the args that a plan shows. */
+export const MAX_ARGS_SHOWN = 300;
+
+function argsText(args: unknown): string | undefined {
+	if (args === undefined) return undefined;
+	let json: string | undefined;
+	try { json = JSON.stringify(args); } catch (error) { return `not JSON (${error instanceof Error ? error.message : String(error)})`; }
+	if (json === undefined) return undefined;
+	return json.length > MAX_ARGS_SHOWN ? `${json.slice(0, MAX_ARGS_SHOWN)}… (${json.length} characters)` : json;
+}
+
 /** The agents the run is expected to start: the model's count, else what the script text shows. */
-export function expectedAgents(input: Pick<CardInput, "script" | "expected" | "config">): number {
+export function expectedAgents(input: Pick<PlanInput, "script" | "expected" | "config">): number {
 	return Math.min(input.config.maxAgents, input.expected ?? input.script.estimate.agents);
 }
 
-function agentsText(input: CardInput): string {
+function agentsText(input: PlanInput): string {
 	const { estimate } = input.script;
 	const shown = `the script shows ${estimate.agents} agent call${estimate.agents === 1 ? "" : "s"}${estimate.open ? " inside a fan-out" : ""}`;
 	const from = input.expectedFrom;
@@ -80,7 +94,7 @@ function agentsText(input: CardInput): string {
 }
 
 /** The models the run may use: those the script names, and the default. */
-function modelsOf(input: CardInput): { models: WorkerModel[]; problems: string[] } {
+function modelsOf(input: PlanInput): { models: WorkerModel[]; problems: string[] } {
 	const models: WorkerModel[] = [];
 	const problems: string[] = [];
 	for (const query of [...input.script.models, input.config.defaultModel]) {
@@ -91,7 +105,7 @@ function modelsOf(input: CardInput): { models: WorkerModel[]; problems: string[]
 	return { models, problems };
 }
 
-function modelLine(model: WorkerModel, input: CardInput): string {
+function modelLine(model: WorkerModel, input: PlanInput): string {
 	const name = model.label === model.ref ? model.ref : `${model.label} (${model.ref})`;
 	const { config } = input;
 	if (model.kind === "go") {
@@ -113,21 +127,22 @@ function resumeText(note: ResumeNote): string {
 	return `of ${note.from} (${note.state}): up to ${note.reusable} saved agent results are reused where their calls are the same; ${note.unfinished} that stopped or failed run again${edited}`;
 }
 
-/** Model text on the card has no terminal escapes or control characters (review round 2, M-d). */
+/** Model text in the plan has no terminal escapes or control characters (review round 2, M-d). */
 export { plainText };
 
 const WRITES = /\breadOnly\s*:\s*false\b/;
 
-export function buildCard(input: CardInput): Card {
+export function buildPlan(input: PlanInput): RunPlan {
 	const { script, config } = input;
 	const { models, problems } = modelsOf(input);
 	const warnings = [...config.warnings.map((warning) => `pi-extras.json swarm: ${warning}`), ...problems.map((problem) => `${problem} That call fails.`)];
-	// Only a run that config let through without a network guard gets here with one open (tool.ts).
+	// Only a run that config let through without a network guard gets here with one open (start.ts).
 	if (!input.sandbox.network) warnings.push(`reduced sandbox (swarm.allowReducedSandbox): ${input.sandbox.gaps.join("; ")}`);
 	if (models.some((model) => model.kind === "go") && input.goWindow.multiplier > 1) warnings.push(`OpenCode peak hours now: Go counts each token ${input.goWindow.multiplier} times.`);
 	const writes = WRITES.test(stripCode(script.body));
+	const args = argsText(input.args);
 	return {
-		title: plainText(`Run swarm ${script.name}?`),
+		name: plainText(script.name),
 		...(script.description ? { description: plainText(script.description) } : {}),
 		phases: script.phases.map(plainText),
 		agents: agentsText(input),
@@ -137,115 +152,25 @@ export function buildCard(input: CardInput): Card {
 		web: script.web ? "on: workers may search and fetch web pages (meta web: true); a URL can carry data out" : "off: workers get no web tools",
 		sandbox: `${input.sandbox.text} (${input.sandbox.detail})`,
 		warnings: warnings.map(plainText),
-		script: script.source.replace(/\r\n?/g, "\n").split("\n").map(plainText).join("\n"),
+		...(args !== undefined ? { args: plainText(args) } : {}),
 		...(input.resume ? { resume: plainText(resumeText(input.resume)) } : {}), ...(input.origin ? { origin: plainText(input.origin) } : {}),
 	};
 }
 
-/** The card as plain text, for logs and tests. */
-export function cardText(card: Card): string {
+/** The plan as plain text: the tool result, /swarm, logs and tests. */
+export function planText(plan: RunPlan): string {
 	return [
-		card.title, ...(card.description ? [card.description] : []), "",
-		...(card.origin ? [`Script: ${card.origin}`] : []),
-		...(card.resume ? [`Resume: ${card.resume}`] : []),
-		`Phases: ${card.phases.length ? card.phases.join(" → ") : "none named"}`,
-		`Agents: ${card.agents}`,
-		"Models:", ...card.models.map((line) => `  ${line}`),
-		`Caps: ${card.caps}`,
-		`Files: ${card.files}`,
-		`Web: ${card.web}`,
-		`Sandbox: ${card.sandbox}`,
-		...card.warnings.map((warning) => `Warning: ${warning}`),
+		`Swarm ${plan.name}${plan.description ? `: ${plan.description}` : ""}`,
+		...(plan.origin ? [`Script: ${plan.origin}`] : []),
+		...(plan.resume ? [`Resume: ${plan.resume}`] : []),
+		...(plan.args !== undefined ? [`Args: ${plan.args}`] : []),
+		`Phases: ${plan.phases.length ? plan.phases.join(" → ") : "none named"}`,
+		`Agents: ${plan.agents}`,
+		"Models:", ...plan.models.map((line) => `  ${line}`),
+		`Caps: ${plan.caps}`,
+		`Files: ${plan.files}`,
+		`Web: ${plan.web}`,
+		`Sandbox: ${plan.sandbox}`,
+		...plan.warnings.map((warning) => `Warning: ${warning}`),
 	].join("\n");
-}
-
-const CHOICES: ReadonlyArray<{ label: string; key: "run" | "view" | "cancel" }> = [
-	{ label: "Run", key: "run" }, { label: "View script", key: "view" }, { label: "Cancel", key: "cancel" },
-];
-
-export class SwarmCard implements Component {
-	private selected = CHOICES.length - 1;
-	private viewing = false;
-	private scroll = 0;
-	private finished = false;
-	private readonly lines: string[];
-	private readonly card: Card;
-	private readonly paint: Paint;
-	private readonly done: (answer: CardAnswer) => void;
-	private readonly rows: () => number;
-
-	constructor(card: Card, paint: Paint, done: (answer: CardAnswer) => void, rows: () => number = () => 24) {
-		this.card = card;
-		this.paint = paint;
-		this.done = done;
-		this.rows = rows;
-		this.lines = card.script.split("\n");
-	}
-
-	render(width: number): string[] {
-		return this.viewing ? this.renderScript(width) : this.renderCard(width);
-	}
-
-	private renderCard(width: number): string[] {
-		const { paint, card } = this;
-		const inner = Math.max(10, width - 2);
-		const wrap = (text: string) => wrapTextWithAnsi(text, inner);
-		const label = (name: string, value: string) => wrap(`${paint.fg("muted", name)} ${paint.fg("text", value)}`);
-		const body = [...wrap(paint.bold(card.title)), ...(card.description ? wrap(paint.fg("muted", card.description)) : []), "",
-			...(card.origin ? label("Script", card.origin) : []), ...(card.resume ? label("Resume", card.resume) : []),
-			...label("Phases", card.phases.length ? card.phases.join(" → ") : "none named"), ...label("Agents", card.agents),
-			paint.fg("muted", "Models"), ...card.models.flatMap((line) => wrap(`  ${paint.fg("text", line)}`)), ...label("Caps", card.caps), ...label("Files", card.files), ...label("Web", card.web), ...label("Sandbox", card.sandbox),
-			...card.warnings.flatMap((warning) => wrap(`${paint.fg("warning", paint.bold("Warning"))} ${paint.fg("text", warning)}`)), ""];
-		CHOICES.forEach((choice, index) => body.push(index === this.selected ? paint.fg("accent", `→ ${choice.label}`) : `  ${paint.fg("text", choice.label)}`));
-		body.push("", hints(paint, [["↑↓", "navigate"], ["enter", "select"], ["esc", "cancel"]]));
-		return this.frame(body, width);
-	}
-
-	private renderScript(width: number): string[] {
-		const { paint } = this;
-		const height = this.height();
-		const digits = String(this.lines.length).length;
-		const shown = this.lines.slice(this.scroll, this.scroll + height).map((line, index) => `${paint.fg("dim", String(this.scroll + index + 1).padStart(digits))}  ${paint.fg("text", line.replace(/\t/g, "  "))}`);
-		const position = `lines ${this.scroll + 1}-${Math.min(this.lines.length, this.scroll + height)} of ${this.lines.length}`;
-		return this.frame([paint.bold(`Script of ${this.card.title.replace(/^Run swarm (.*)\?$/, "$1")}`), "", ...shown, "", `${paint.fg("muted", position)}   ${hints(paint, [["↑↓ pgup pgdn", "scroll"], ["esc", "back to the card"]])}`], width);
-	}
-
-	private frame(body: string[], width: number): string[] {
-		return [rule(this.paint, width), ...body.map((line) => truncateToWidth(line ? ` ${line}` : "", width, "…")), rule(this.paint, width)];
-	}
-
-	private height(): number {
-		return Math.max(5, this.rows() - 8);
-	}
-
-	handleInput(data: string): void {
-		if (this.viewing) return this.scrollInput(data);
-		if (matchesKey(data, "up")) this.selected = Math.max(0, this.selected - 1);
-		else if (matchesKey(data, "down")) this.selected = Math.min(CHOICES.length - 1, this.selected + 1);
-		else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) this.finish("cancel");
-		else if (matchesKey(data, "enter")) {
-			const choice = CHOICES[this.selected]?.key ?? "cancel";
-			if (choice === "view") { this.viewing = true; this.scroll = 0; }
-			else this.finish(choice);
-		}
-	}
-
-	private scrollInput(data: string): void {
-		const last = Math.max(0, this.lines.length - this.height());
-		if (matchesKey(data, "up")) this.scroll = Math.max(0, this.scroll - 1);
-		else if (matchesKey(data, "down")) this.scroll = Math.min(last, this.scroll + 1);
-		else if (matchesKey(data, "pageUp")) this.scroll = Math.max(0, this.scroll - this.height());
-		else if (matchesKey(data, "pageDown")) this.scroll = Math.min(last, this.scroll + this.height());
-		else if (matchesKey(data, "escape") || matchesKey(data, "enter") || data === "q") this.viewing = false;
-		else if (matchesKey(data, "ctrl+c")) this.finish("cancel");
-	}
-
-	/** Also called when the tool call is aborted, so the card closes with a cancel. */
-	finish(answer: CardAnswer): void {
-		if (this.finished) return;
-		this.finished = true;
-		this.done(answer);
-	}
-
-	invalidate(): void {}
 }

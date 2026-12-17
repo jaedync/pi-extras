@@ -23,6 +23,7 @@ import { RunMeter } from "./meter.ts";
 import { type AgentEntry, agentCounts, addLog, addPhase, type RunState, type RunSummary, reportRecord, safeReport } from "./report.ts";
 import { MAX_CALLS, runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
 import { Scheduler } from "./scheduler.ts";
+import type { RunPlan } from "./plan.ts";
 import type { ParsedScript } from "./script.ts";
 import { drainAgents, newEntry, runWithRestarts, settleEntry, stopWorkers, wrapUpWorkers } from "./worker.ts";
 export { JOURNAL_MS, type Timers } from "./journal.ts";
@@ -58,8 +59,10 @@ export interface RunDeps {
 	readonly changed?: () => void;
 	readonly journalFile?: string;
 	readonly warn?: (message: string) => void;
-	/** The agent count the card showed, for the band's progress until the script asks for more. */
+	/** The agent count the plan expects, for the band's progress until the script asks for more. */
 	readonly expected?: number;
+	/** What the run will do, worked out at its start (plan.ts): data for the transcript row and /swarm. */
+	readonly plan?: RunPlan;
 	/** The machine's local slots, shared by every run and session (M2). */
 	readonly localSlots?: LocalSlots;
 	/** A resumed run's earlier journal, which answers the calls whose keys match (M3). */
@@ -174,9 +177,7 @@ export class SwarmRun {
 	}
 
 	/** Agents that ended, of all asked for so far. */
-	counts(): { done: number; total: number; live: number } {
-		return agentCounts(this.agents);
-	}
+	counts(): { done: number; total: number; live: number } { return agentCounts(this.agents); }
 
 	/** The agents the progress bar counts toward: the model's estimate while it runs, the ones that ran once it ended. */
 	total(): number {
@@ -184,12 +185,11 @@ export class SwarmRun {
 	}
 
 	/** Output tokens all its workers wrote so far. */
-	outputTokens(): number {
-		return this.agents.reduce((sum, entry) => sum + entry.usage.output, 0);
-	}
+	outputTokens(): number { return this.agents.reduce((sum, entry) => sum + entry.usage.output, 0); }
 
-	/** The script as proposed, meta block included: what "s" in the view saves (M3). */
+	/** The script as given, meta block included: what "s" in the view saves and /swarm script shows (M3). */
 	get source(): string { return this.deps.script.source; }
+	get plan(): RunPlan | undefined { return this.deps.plan; }
 
 	get journalFile(): string | undefined {
 		return this.deps.journalFile;
@@ -386,7 +386,7 @@ export class SwarmRun {
 			agents: this.agents, phases: this.phases, maxAgents: config.maxAgents, ...(this.caps.limits.goUnits !== undefined ? { goCap: this.caps.limits.goUnits } : {}),
 			windows, ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}), ...(this.extraNotRun > 0 ? { extraNotRun: this.extraNotRun } : {}),
 			...(this.caps.costCaps().length > 0 ? { costCaps: this.caps.costCaps() } : {}),
-			...(this.interrupted ? { interrupted: true } : {}), ...(this.deps.replay ? { resumedFrom: this.deps.replay.from } : {}),
+			...(this.interrupted ? { interrupted: true } : {}), ...(this.deps.replay ? { resumedFrom: this.deps.replay.from } : {}), ...(this.deps.plan ? { plan: this.deps.plan } : {}),
 		};
 	}
 

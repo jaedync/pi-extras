@@ -1,6 +1,6 @@
 /**
  * The swarm feature as the subagents extension installs it: the tool at
- * load, a run approved on the real card, the report through main's mail, and
+ * load, a run started at once (no approval card), the report through main's mail, and
  * a session end that stops live runs and still reports them.
  */
 import { test } from "node:test";
@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { journalPath, runId, swarmCommand } from "../lib/swarm/extension.ts";
 import { setup, until } from "./support/swarm-ext-harness.ts";
 
-test("the tool is registered at load; an approved run reports once through main's mail", async () => {
+test("the tool is registered at load; a started run reports once through main's mail", async () => {
 	const s = setup();
 	try {
 		assert.deepEqual(s.tools.map((tool) => tool.name), ["swarm"]);
@@ -19,8 +19,8 @@ test("the tool is registered at load; an approved run reports once through main'
 		const tool = s.tools[0];
 		assert.ok(tool);
 		const result = await tool.execute("c1", { script: 'export const meta = { name: "audit" }\nreturn await pipeline(args.files, (f) => agent("Audit " + f))', args: { files: ["a.ts", "b.ts"] }, agents: 2 }, undefined, undefined, s.ctx);
-		assert.match(s.cards[0] ?? "", /Run swarm audit\?/);
-		const id = /approved swarm (\S+)\./.exec(result.content[0]?.text ?? "")?.[1] ?? "";
+		assert.match(s.plans()[0] ?? "", /^Swarm audit\n/);
+		const id = /^Started swarm (\S+)\./.exec(result.content[0]?.text ?? "")?.[1] ?? "";
 		assert.match(id, /^audit-[0-9a-f]{4}$/);
 		await until(() => s.workers().length === 2, "two workers");
 		assert.equal(typeof s.widgets.at(-1), "function", "the band line shows");
@@ -33,7 +33,7 @@ test("the tool is registered at load; an approved run reports once through main'
 		await s.commands.get("swarm")?.handler("", { ...s.ctx, hasUI: false });
 		assert.match(s.notes.at(-1) ?? "", new RegExp(`^${id}: `));
 		await s.commands.get("swarm")?.handler("", s.ctx);
-		assert.match(s.cards.at(-1) ?? "", new RegExp(`swarm audit[\\s\\S]*start +✓ 2 +done`), "in a terminal, /swarm opens the view at the only run");
+		assert.match(s.screens.at(-1) ?? "", new RegExp(`swarm audit[\\s\\S]*start +✓ 2 +done`), "in a terminal, /swarm opens the view at the only run");
 	} finally { await s.cleanup(); }
 });
 
@@ -99,7 +99,7 @@ test("a report with no host to take it is told, and kept in the journal (review 
 	const s = setup();
 	try {
 		const result = await s.tools[0]?.execute("c1", { script: 'return await agent("one")' }, undefined, undefined, s.ctx);
-		const id = /approved swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
+		const id = /^Started swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
 		await until(() => s.workers().length === 1, "the worker");
 		const worker = s.workers()[0]?.name ?? "";
 		s.close();

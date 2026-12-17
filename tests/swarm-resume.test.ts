@@ -107,7 +107,7 @@ test("a run interrupted by a reload says so, keeps it in its journal, and offers
 	assert.equal(raw.interrupted, true);
 	assert.equal(raw.state, "stopped");
 	assert.match(report, /^Swarm test-run was interrupted after .*: Pi reloaded\./);
-	assert.match(report, /To go on, run \/swarm resume swarm-test: it shows its card again, and its 2 done agent results are reused where their calls are the same\./);
+	assert.match(report, /To go on, run \/swarm resume swarm-test, or call the swarm tool with action resume: it starts again, and its 2 done agent results are reused where their calls are the same\./);
 });
 
 test("a stopped run also offers /swarm resume; a run that ended well does not", async () => {

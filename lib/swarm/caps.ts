@@ -20,7 +20,7 @@ export interface CapLimits {
 	readonly maxConcurrent: number;
 	/** Epoch milliseconds after which no agent starts. */
 	readonly deadline: number;
-	/** Go allowance units the run may use; undefined: no Go cap known (the card says so). */
+	/** Go allowance units the run may use; undefined: no Go cap known (the plan says so). */
 	readonly goUnits?: number;
 	/** Points a window may rise during the run, and the percent at which no agent starts. */
 	readonly windowRise: number;

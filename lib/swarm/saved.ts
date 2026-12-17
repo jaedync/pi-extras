@@ -1,7 +1,7 @@
 /**
  * Saved swarm scripts (M3). The person's are in `<agent dir>/swarms/`, a
  * project's in `<project>/.pi/swarms/`, which load only when Pi trusts the
- * project. /swarm run <name> offers one on its card; "s" in the /swarm view
+ * project. /swarm run <name> starts one; "s" in the /swarm view
  * saves a run's script to the person's folder. A save never writes through
  * a symlink: a link at the target is refused, and the write renames a new
  * file into place, which replaces a link instead of following it.

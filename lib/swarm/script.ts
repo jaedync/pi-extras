@@ -1,5 +1,5 @@
 /**
- * Reads a swarm script before the approval card: its meta block, phases,
+ * Reads a swarm script before its run starts: its meta block, phases,
  * models and an agent estimate, and refuses what can't run (imports,
  * require, syntax errors, a meta block that is not a plain literal). The
  * sandbox (sandbox.ts) is the guard; this is the early, readable refusal.
@@ -85,7 +85,7 @@ function readMeta(source: string, stripped: string): MetaResult {
 	if (close < 0) return { ok: false, error: "meta must be a plain object literal: export const meta = { name, description, phases }." };
 	const end = stripped[close] === ";" ? close + 1 : close;
 	const body = source.slice(0, lead) + blank(source.slice(lead, end)) + source.slice(end);
-	// Read as data, never run: this is model text, read on Pi's main thread before the card.
+	// Read as data, never run: this is model text, read on Pi's main thread before the run starts.
 	const literal = parseLiteral(source.slice(open, close));
 	if (!literal.ok) return { ok: false, error: `meta must be a plain object literal with literal values (strings, numbers, true, false, null, lists, objects): ${literal.error}.` };
 	return checkMeta(literal.value, body);

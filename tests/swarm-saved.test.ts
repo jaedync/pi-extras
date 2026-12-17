@@ -1,7 +1,7 @@
 /**
  * Saved swarms (M3): "s" in the view saves a run's script to the person's
  * folder, never through a symlink; a trusted project's scripts load too;
- * /swarm run <name> [args as JSON] offers one on its card.
+ * /swarm run <name> [args as JSON] starts one at once.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -101,7 +101,7 @@ test("s in the view saves the selected run's script; another script of its name 
 	assert.deepEqual(calls, [["audit-1a2b", false], ["audit-1a2b", true]]);
 });
 
-test("/swarm run <name> [args as JSON] offers a saved script on its card, and refuses bad JSON or an unknown name", async () => {
+test("/swarm run <name> [args as JSON] starts a saved script, and refuses bad JSON or an unknown name", async () => {
 	const s = setup();
 	try {
 		s.swarm.attach(s.ctx as never);
@@ -114,7 +114,8 @@ test("/swarm run <name> [args as JSON] offers a saved script on its card, and re
 		await command.handler("run nothing", s.ctx);
 		assert.match(s.notes.at(-1) ?? "", /No saved swarm nothing in /);
 		await command.handler('run audit {"files": ["a.ts", "b.ts"]}', s.ctx);
-		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), new RegExp(`Script saved script ${join(s.dir, "swarms", "audit.js").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+		const file = join(s.dir, "swarms", "audit.js");
+		assert.ok((s.plans().at(-1) ?? "").includes(`Script: saved script ${file}\nArgs: {"files":["a.ts","b.ts"]}`), s.plans().at(-1));
 		assert.match(s.notes.at(-1) ?? "", /Swarm audit-[0-9a-f]{4} started/);
 		await until(() => s.workers().length === 2, "two workers");
 		for (const record of s.workers()) s.h.lastCall(record.name).finish(`ok ${record.task}`);
@@ -134,7 +135,7 @@ test("/swarm run reads the command's own project and trust: a project script run
 		await command?.handler("run proj", { ...s.ctx, cwd: repo, isProjectTrusted: () => false });
 		assert.match(s.notes.at(-1) ?? "", /No saved swarm proj in .*loads only in a trusted project/);
 		await command?.handler("run proj", { ...s.ctx, cwd: repo, isProjectTrusted: () => true });
-		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), /Script project script .*proj\.js/);
+		assert.match(s.plans().at(-1) ?? "", /Script: project script .*proj\.js/);
 		await until(() => s.workers().length === 1, "the project's worker");
 	} finally { await s.cleanup(); }
 });

@@ -1,7 +1,8 @@
 /**
  * Resume (M3) as a person and the model reach it: /swarm resume <id> and the
- * tool's action resume, both through the card; runs stopped at a session
- * end or a reload are interrupted and offer it.
+ * tool's action resume, both start at once with no approval card (owner
+ * decision, 2026-12-16); runs stopped at a session end or a reload are
+ * interrupted and offer it.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +16,7 @@ const text = (delivery: Setup["delivered"][number] | undefined): string => (deli
 async function stopped(s: Setup): Promise<string> {
 	s.swarm.attach(s.ctx as never);
 	const result = await s.tools[0]?.execute("c1", { script: FOUR, agents: 4 }, undefined, undefined, s.ctx);
-	const id = /approved swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
+	const id = /^Started swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
 	await until(() => s.workers().length === 4, "four workers");
 	for (const record of s.workers().slice(0, 2)) s.h.lastCall(record.name).finish(`clean: ${record.task}`);
 	await until(() => s.workers().length === 2, "two left");
@@ -33,15 +34,16 @@ async function finishResume(s: Setup): Promise<string> {
 	return text(s.delivered[1]);
 }
 
-test("/swarm resume <id> shows the card with what it reuses, then runs only the stopped agents", async () => {
+test("/swarm resume <id> starts at once, says in its plan what it reuses, and runs only the stopped agents", async () => {
 	const s = setup();
 	try {
 		const id = await stopped(s);
 		assert.match(text(s.delivered[0]), new RegExp(`To go on, run /swarm resume ${id}`));
 		await s.commands.get("swarm")?.handler(`resume ${id}`, s.ctx);
-		assert.match(s.cards.at(-1) ?? "", /Run swarm audit\?/);
-		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), new RegExp(`Agents about 4 \\(as many as ${id} asked for\\), cap 64`));
-		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), new RegExp(`Resume of ${id} \\(stopped\\): up to 2 saved agent results are reused where their calls are the same; 2 that stopped or failed run again`));
+		assert.match(s.plans().at(-1) ?? "", /^Swarm audit\n/);
+		assert.match(s.plans().at(-1) ?? "", new RegExp(`Agents: about 4 \\(as many as ${id} asked for\\), cap 64`));
+		assert.match(s.plans().at(-1) ?? "", new RegExp(`Resume: of ${id} \\(stopped\\): up to 2 saved agent results are reused where their calls are the same; 2 that stopped or failed run again`));
+		assert.match(s.notes.at(-1) ?? "", /^Swarm audit-[0-9a-f]{4} started\. .*\nSwarm audit\nResume: of /s, "the person sees the plan in the notice");
 		const report = await finishResume(s);
 		assert.match(report, new RegExp(`Resumed from ${id}: 2 agent results reused from its journal; 2 agents ran live`));
 		assert.match(report, /clean: Audit a/);
@@ -49,13 +51,13 @@ test("/swarm resume <id> shows the card with what it reuses, then runs only the 
 	} finally { await s.cleanup(); }
 });
 
-test("the tool's action resume goes through the card too", async () => {
+test("the tool's action resume starts at once too, and returns the plan", async () => {
 	const s = setup();
 	try {
 		const id = await stopped(s);
 		const result = await s.tools[0]?.execute("c2", { action: "resume", id }, undefined, undefined, s.ctx);
-		assert.match(result?.content[0]?.text ?? "", /The user approved swarm audit-[0-9a-f]{4}/);
-		assert.match(s.cards.at(-1) ?? "", /Resume +of/);
+		assert.match(result?.content[0]?.text ?? "", /^Started swarm audit-[0-9a-f]{4}\./);
+		assert.match(s.plans().at(-1) ?? "", /Resume: of/);
 		assert.match(await finishResume(s), /2 agent results reused/);
 	} finally { await s.cleanup(); }
 });
@@ -89,7 +91,7 @@ test("a session end or a reload interrupts a live run, and its report offers /sw
 		try {
 			s.swarm.attach(s.ctx as never);
 			const result = await s.tools[0]?.execute("c1", { script: 'return await agent("Wait for me")' }, undefined, undefined, s.ctx);
-			const id = /approved swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
+			const id = /^Started swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
 			await until(() => s.workers().length === 1, "the worker");
 			await s.swarm.close(reason);
 			const report = text(s.delivered[0]);

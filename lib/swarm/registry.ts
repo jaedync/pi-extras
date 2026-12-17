@@ -1,5 +1,5 @@
 /**
- * The session's swarm runs: started after approval, listed by the band line
+ * The session's swarm runs: started at once, listed by the band line
  * and /swarm, stopped one by one or all at once when the session ends or
  * Pi reloads, which marks them interrupted (M3: /swarm resume runs them again).
  */

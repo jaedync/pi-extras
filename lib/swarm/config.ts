@@ -1,6 +1,6 @@
 /**
  * The `swarm` section of pi-extras.json: which models swarm workers may use,
- * their short names, and each run's caps. Read when a swarm is proposed, so a
+ * their short names, and each run's caps. Read when a swarm starts, so a
  * change applies to the next run. Invalid values fall back to the defaults,
  * and every cap has a hard maximum that config can't pass.
  *

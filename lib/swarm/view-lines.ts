@@ -96,7 +96,7 @@ export function runLines(runs: readonly ViewRun[], selected: number, paint: View
 		lines.push(`    ${paint.fg("dim", truncateToWidth(run.description ?? run.id, Math.max(1, width - 4), "…"))}`);
 		items.push(index, index);
 	});
-	if (runs.length === 0) lines.push(paint.fg("dim", "  No swarm runs in this session. The model proposes one with the swarm tool; you approve its card."));
+	if (runs.length === 0) lines.push(paint.fg("dim", "  No swarm runs in this session. The model starts one with the swarm tool, or /swarm run <name> starts a saved one."));
 	return { lines, items, ...(focus ? { focus } : {}) };
 }
 

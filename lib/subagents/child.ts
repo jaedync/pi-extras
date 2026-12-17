@@ -48,7 +48,7 @@ export const CHILD_TOOL_EXCLUDE: readonly string[] = [
 	"shell_job_start", "shell_job", "computer_use", "windows_use", "usage", "codemode", "tool_search",
 	// Its hook hides tools behind codemode, which a child does not have (extensions/tool-loadout.ts).
 	"tool_loadout",
-	// A swarm starts only after a person approves its card in main's TUI (lib/swarm/gate.ts).
+	// Only the main session starts a swarm (lib/swarm/gate.ts): a child never gets the tool.
 	"swarm",
 ];
 /** The calls the edit guard checks; `bash` can change files too, but its targets can't be read from its input (bash-guard.ts checks after it). */

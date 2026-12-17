@@ -96,7 +96,7 @@ test("a question is required", async () => {
 	assert.match(outcome.ok ? "" : outcome.error, /needs a question/);
 });
 
-test("/swarm-research <question> offers the bundled script on its card with web on", async () => {
+test("/swarm-research <question> starts the bundled script at once with web on", async () => {
 	const s = setup();
 	try {
 		s.swarm.attach(s.ctx as never);
@@ -105,11 +105,11 @@ test("/swarm-research <question> offers the bundled script on its card with web 
 		await command.handler("   ", s.ctx);
 		assert.match(s.notes.at(-1) ?? "", /Usage: \/swarm-research <question>/);
 		await command.handler("Which flag turns the guard on?", s.ctx);
-		const card = (s.cards.at(-1) ?? "").replace(/\s+/g, " ");
-		assert.match(card, /Run swarm swarm-research\?/);
-		assert.match(card, /Script bundled \/swarm-research/);
-		assert.match(card, /Web on: workers may search and fetch web pages/);
-		assert.match(card, /Agents at most 54 \(what the script can start\), cap 64/);
+		const plan = s.plans().at(-1) ?? "";
+		assert.match(plan, /^Swarm swarm-research: /);
+		assert.match(plan, /Script: bundled \/swarm-research/);
+		assert.match(plan, /Web: on: workers may search and fetch web pages/);
+		assert.match(plan, /Agents: at most 54 \(what the script can start\), cap 64/);
 		await until(() => s.workers().length === 1, "the plan worker");
 		assert.match(s.workers()[0]?.task ?? "", /Which flag turns the guard on\?/);
 		await s.swarm.registry.stopAll("the test ended", 50);

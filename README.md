@@ -33,7 +33,7 @@ can still conflict.
 | Phase Spinner | Descriptive status with a per-mode spinner in the editor's top divider, with a per-step stopwatch, alongside tokens/sec, time to first token and total elapsed time; live thinking above queued messages and a π end line when a prompt finishes |
 | Tab Status | Pi's state in the terminal tab: an iTerm2 status dot and detail, and tab progress in iTerm2, Ghostty, WezTerm and Windows Terminal |
 | Shell Jobs | `shell_job_start`, `shell_job`, `/jobs`, bounded logs and completion notifications; jobs are named after their titles |
-| Subagents | `subagent`, `message` and `stop_subagent` tools, `/subagents`: background child agents on your scoped models that report back, talk to main and to each other, each with a live row above the editor; `swarm` tool and `/swarm`: a script fans one job out to many small workers after you approve its card |
+| Subagents | `subagent`, `message` and `stop_subagent` tools, `/subagents`: background child agents on your scoped models that report back, talk to main and to each other, each with a live row above the editor; `swarm` tool and `/swarm`: a script fans one job out to many small workers in the background, held by caps and a sandbox |
 | Tool Feedback | `tool_feedback` tool: an agent reports a tool problem (gap, bug, misleading error, slow call, wrong refusal) once, at the moment it hits it, as one JSON line in a local file; no network, credentials replaced |
 | Bash Default Timeout | Adds a 120-second timeout only when a bash or powershell call omitted one |
 | Idle GC | Once the agent has been idle for 30 seconds, one full garbage collection gives the memory of the last run back to the system |
@@ -3237,18 +3237,29 @@ skipped.
 ### Swarm
 
 The `swarm` tool runs one job as many small workers in the background, from a
-short JavaScript script. The model proposes a run. The run starts only after
-you approve its card in the terminal. A session with no terminal UI (print,
-JSON or RPC mode) and every subagent get a refusal instead. A child never gets
-the tool. The tool is registered once at load and its description does not
-change, so the prompt cache holds. It works from `codemode` scripts.
+short JavaScript script. The run starts at once: there is no approval prompt,
+so a session that runs overnight never waits on one. This works in every mode,
+also print, JSON and RPC. A subagent at any depth gets a refusal, and a child
+never gets the tool. The tool is registered once at load and its description
+does not change, so the prompt cache holds. It works from `codemode` scripts.
 
-The card shows the phases, the agent estimate, each model with its allowance
-estimate and cap, the run caps, and whether workers only read or some write.
-It removes terminal control codes from the model's text. Its options are Run, View script and
-Cancel. The cursor starts on Cancel, so a stray Enter starts nothing. After
-Run, the call returns the run id at once. The run's one report reaches main as
-a message when it ends. The workers' own reports never reach main.
+What holds a run is its limits, not a person:
+
+- the model allowlist (`swarm.models`);
+- the caps on agents, concurrent agents, wall time, turns and each provider's
+  allowance, and the local limit across the machine;
+- the sandbox of the script's process (no run starts where that process could
+  reach the network, unless `swarm.allowReducedSandbox` is true);
+- read-only workers by default, and writers only in their own worktrees.
+
+The call returns the run id and the run's plan at once. The plan holds the
+phases, the agent estimate, each model with its allowance estimate and cap,
+the run caps, the args, whether workers only read or some write, whether they
+have the web, and the sandbox level. It is plain text, with no terminal
+control codes. The run keeps the plan as data (`plan` in its summary and
+journal, and in the tool result's details). `/swarm script <id>` shows the
+script. The run's one report reaches main as a message when it ends. The
+workers' own reports never reach main.
 
 A script is the body of an async function, with top-level `await` and
 `return`. It may start with `export const meta = { name, description, phases }`.
@@ -3317,7 +3328,8 @@ no agent starts, live workers wrap up (their tools stop, then one final
 reply), and the rest resolve `null` as not run. The report says which cap.
 
 **Commands.** `/swarm` lists the session's runs. `/swarm stop <id>` or
-`stop all` stops runs, and `/swarm log <id>` shows a run's log lines. The tool
+`stop all` stops runs, `/swarm log <id>` shows a run's log lines, and
+`/swarm script <id>` shows its script. The tool
 takes `action: "status"`, `action: "stop"` and `action: "resume"` too. Each run's
 journal sits beside the session as `<session>.swarm-<id>.json`. A `/reload` or
 the end of the session interrupts running swarms; each still reports to main,
@@ -3325,8 +3337,8 @@ and the report names `/swarm resume <id>`. A worker that does not end within
 30 s after its run ends is marked failed, and the report goes without it.
 
 **Resume.** `/swarm resume <id>` (or the tool's `action: "resume"` with `id`)
-runs a stopped or interrupted run of this session again. It shows the card
-first, with a Resume line. The journal keeps a key for each call: its seq (its
+runs a stopped or interrupted run of this session again, at once. Its plan has
+a Resume line. The journal keeps a key for each call: its seq (its
 place in the script, counted inside each `parallel()` or `pipeline()` task, so
 workers that end in another order keep their seqs) and a hash of its prompt,
 options, model and web setting. The resumed run makes its calls again, and the
@@ -3342,10 +3354,10 @@ journal stays. With `script`, the tool resumes with an edited script.
 `s` replaces another script of the same name. Scripts in
 `<project>/.pi/swarms/` load only when Pi trusts the project, and a project
 script wins over yours of the same name. `/swarm run <name> [args as JSON]`
-offers a saved script on its card. Each saved name shows in the `/` list as
+starts a saved script. Each saved name shows in the `/` list as
 `/swarm run <name>`, and `/swarm run ` completes the names too.
 
-**Research.** `/swarm-research <question>` offers a bundled script (web on):
+**Research.** `/swarm-research <question>` starts a bundled script (web on):
 one flash worker plans up to 4 search angles, one flash worker researches each
 angle and returns claims with a URL and a quote for each, three flash voters
 check each claim against its cited pages (at most 16 claims), and `synth`
@@ -3357,7 +3369,7 @@ claim no voter could check is marked unverified.
 `defaultModel`, `maxAgents` (hard limit 256), `maxConcurrent` (32),
 `maxWallMinutes` (240), `allowanceShare`, `maxTurns` (100),
 `workerMaxMinutes` (60), `windowRisePct`, `windowMaxPct`,
-`local: { maxConcurrent, startHour, endHour, timeZone }` and `goWindowUnits`. A refused model in `models` is dropped, and the card says so. Any other value that is not valid falls back to its default.
+`local: { maxConcurrent, startHour, endHour, timeZone }` and `goWindowUnits`. A refused model in `models` is dropped, and the run's plan says so. Any other value that is not valid falls back to its default.
 
 ## Computer use
 

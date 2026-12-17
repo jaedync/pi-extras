@@ -2,7 +2,7 @@
  * Reads a JavaScript object literal as data, never as code: strings, numbers,
  * true, false, null, arrays and objects with plain keys, with comments and
  * trailing commas. The swarm script's meta block is model text read before
- * the approval card, so nothing in it may run (review H1: a tagged template
+ * the run starts, so nothing in it may run (review H1: a tagged template
  * ran code on the main thread when the block was evaluated).
  */
 

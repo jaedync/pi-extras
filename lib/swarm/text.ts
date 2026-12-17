@@ -2,7 +2,7 @@
  * Model and script text made safe to draw: no terminal escapes and no
  * control characters (review round 2, M-d), so text that a script or a
  * worker wrote can't move the cursor, recolor, link or write the clipboard
- * on the card, the band or the /swarm view.
+ * in the plan, the band or the /swarm view.
  */
 
 const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g;
