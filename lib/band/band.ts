@@ -314,22 +314,32 @@ function indicatorColor(theme: BandTheme, blend: number): string {
 	const [r,g,b] = mix(dim, accent, blend);
 	return foregroundAnsi(rgbColor(r,g,b), theme.getColorMode?.() ?? "truecolor");
 }
-function marginSeg(theme: BandTheme, phase: BandPhase, motion: Motion, toolName: string): Seg {
-	const mark = (glyph: string, color: string): Seg => ({ text: `${glyph}${" ".repeat(ROW_MARGIN - 1)}`, color });
+/**
+ * A call's state as one glyph: the pen while written, the tool's spinner
+ * while it runs, a still dot while it waits, then a dot in its outcome's hue.
+ * Transcript rows draw it in their margin and nested call lists before each
+ * call, so the two read the same.
+ */
+export function stateGlyph(theme: BandTheme, phase: BandPhase, motion: Motion, toolName: string): Seg {
 	switch (phase.kind) {
 		case "writing":
-			if (phase.elapsedMs === undefined || motion === "reduced") return mark(BULLET_GLYPH, "dim");
-			return mark(penGlyph(phase.elapsedMs, phase.flowing === true), phase.flowing ? "accent" : "dim");
+			if (phase.elapsedMs === undefined || motion === "reduced") return { text: BULLET_GLYPH, color: "dim" };
+			return { text: penGlyph(phase.elapsedMs, phase.flowing === true), color: phase.flowing ? "accent" : "dim" };
 		case "running": {
-			if (motion === "reduced") return mark(BULLET_GLYPH, "accent");
+			if (motion === "reduced") return { text: BULLET_GLYPH, color: "accent" };
 			const fraction = phase.timeoutMs ? phase.elapsedMs / phase.timeoutMs : undefined;
 			const indicator = toolIndicator(phase.elapsedMs, fraction, toolKind(toolName, fraction));
-			return mark(indicator.glyph, indicatorColor(theme, indicator.blend));
+			return { text: indicator.glyph, color: indicatorColor(theme, indicator.blend) };
 		}
-		case "queued": return mark(BULLET_GLYPH, "dim");
-		case "done": return mark(BULLET_GLYPH, phase.outcome === "ok" ? "success" : phase.outcome === "fail" ? "error" : phase.outcome === "timeout" ? "warning" : "muted");
-		default: return mark(BULLET_GLYPH, "dim");
+		case "queued": return { text: BULLET_GLYPH, color: "dim" };
+		case "done": return { text: BULLET_GLYPH, color: phase.outcome === "ok" ? "success" : phase.outcome === "fail" ? "error" : phase.outcome === "timeout" ? "warning" : "muted" };
+		default: return { text: BULLET_GLYPH, color: "dim" };
 	}
+}
+
+function marginSeg(theme: BandTheme, phase: BandPhase, motion: Motion, toolName: string): Seg {
+	const glyph = stateGlyph(theme, phase, motion, toolName);
+	return { text: `${glyph.text}${" ".repeat(ROW_MARGIN - 1)}`, color: glyph.color };
 }
 
 export function renderBand(theme: BandTheme, palette: Palette | undefined, spec: BandSpec): string {
