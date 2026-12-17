@@ -1,0 +1,167 @@
+## running at 80 columns, NO_COLOR
+● swarm audit-routes        30/52  12 live  4.9k tok/s  1.80/3.00 units   2m14s
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash×48 · opus×4
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 23/24 1 failed  ◆ Verify 7/20 ✓5 ✗2 ?0  ○ Synthesize
+
+    ● flash  scout files/upload                       failed  ━─────────   15.5s
+      ╰ the worker ended without a reply: provider 429 after 3 retries
+    ⠴ flash  verify admin/audit finding                       ─╺━━╸─────   1m15s
+    ⠴ flash  verify files/upload finding                      ──━━╸─────   1m13s
+    ⋯ 41 more · 30 ok, 10 running, 1 queued · slowes…         ━━━━╸─────   1m10s
+
+## running at 120 columns, NO_COLOR
+● swarm audit-routes                                                30/52  12 live  4.9k tok/s  1.80/3.00 units   2m14s
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash×48 · opus×4
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 23/24 1 failed  ◆ Verify 7/20 ✓5 ✗2 ?0  ○ Synthesize
+
+    ● flash  scout files/upload                                                     failed  ━╸──────────────────   15.5s
+      ╰ the worker ended without a reply: provider 429 after 3 retries
+    ⠴ flash  verify admin/audit finding                                                     ───╺━━━━━───────────   1m15s
+    ⠴ flash  verify files/upload finding                                                    ────━━━━━───────────   1m13s
+    ⋯ 41 more · 30 ok, 10 running, 1 queued · slowest flash verify files/:id findi…         ━━╺━━━━━━───────────   1m10s
+
+## running at 120 columns, theme slots
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                ‹text›30/52‹dim›  ‹accent›12 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›1.80/3.00 units‹dim›   ‹text›2m14s‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
+‹dim›    models   ‹›‹toolOutput›flash×48 · opus×4‹›
+‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
+    ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 23/24‹›‹error› 1 failed‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 7/20‹› ‹success›✓5‹› ‹error›✗2‹› ‹warning›?0‹›‹dim›  ‹›‹dim›○ Synthesize‹›
+
+    ‹error›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/upload‹›                                                     ‹error›failed‹›  ‹error›━╸‹›‹border›──────────────────‹›   ‹error›15.5s‹›
+      ‹dim›╰ ‹›‹error›the worker ended without a reply: provider 429 after 3 retries‹›
+    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify admin/audit finding‹›                                                     ‹border›───‹›‹accent›╺━━━━━‹›‹border›───────────‹›   ‹mdHeading›1m15s‹›
+    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify files/upload finding‹›                                                    ‹border›────‹›‹accent›━━━━━‹›‹border›───────────‹›   ‹mdHeading›1m13s‹›
+    ‹dim›⋯‹› ‹muted›41 more · 30 ok, 10 running, 1 queued · slowest flash verify files/:id findi…‹›         ‹accent›━━╺━━━━━━───────────‹›   ‹mdHeading›1m10s‹›
+
+## expanded at 80 columns, NO_COLOR
+● swarm audit-routes        30/52  12 live  4.9k tok/s  1.80/3.00 units   2m14s
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+             opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+    caps     60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent
+    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no
+             network; cgroup of 512 MB and 64 tasks)
+    window   Go window 41% full across sessions; pauses new Go agents past 85%
+    about    Check every route handler for a missing auth guard, then verify
+             each finding with two voters.
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 23/24 1 failed  ◆ Verify 7/20 ✓5 ✗2 ?0  ○ Synthesize
+
+    ● flash  scout auth/login                                 ╸─────────    8.7s
+    ● flash  scout auth/logout                                ╸─────────    9.5s
+    ● flash  scout users/:id                                  ╸─────────   10.4s
+    ● flash  scout users/:id/roles                            ╸─────────   11.2s
+    ● flash  scout billing/invoices                           ╸─────────   12.1s
+    ● flash  scout billing/webhook                            ╸─────────   13.0s
+    ● flash  scout admin/flags                                ╸─────────   13.8s
+    ● flash  scout admin/audit                                ━─────────   14.7s
+    ● flash  scout files/upload                       failed  ━─────────   15.5s
+      ╰ the worker ended without a reply: provider 429 after 3 retries
+    ● flash  scout files/:id                                  ━─────────   16.4s
+    ● flash  scout search                                     ━─────────   17.3s
+    ● flash  scout health                                     ━─────────   18.1s
+    ● flash  scout orgs/:id                                   ━─────────   19.0s
+    ● flash  scout orgs/:id/members                           ━─────────   19.8s
+    ● flash  scout tokens                                     ━─────────   20.7s
+    ● flash  scout tokens/:id                                 ━─────────   21.6s
+    ● flash  scout sessions                                   ━─────────   22.4s
+    ● flash  scout exports                                    ━─────────   23.3s
+    ● flash  scout imports                                    ━─────────   24.1s
+    ● flash  scout reports/:id                                ━─────────   25.0s
+    ● flash  scout webhooks                                   ━─────────   25.9s
+    ● flash  scout settings                                   ━─────────   26.7s
+    ● flash  scout teams                                      ━─────────   27.6s
+    ● flash  scout teams/:id                                  ━─────────   28.4s
+    ● opus   verify auth/login finding                        ─━╸───────   29.0s
+    ● flash  verify auth/logout finding                       ─━━───────   32.5s
+(18 more lines)
+
+## expanded at 120 columns, NO_COLOR
+● swarm audit-routes                                                30/52  12 live  4.9k tok/s  1.80/3.00 units   2m14s
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+             opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+    caps     60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent
+    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)
+    window   Go window 41% full across sessions; pauses new Go agents past 85%
+    about    Check every route handler for a missing auth guard, then verify each finding with two voters.
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 23/24 1 failed  ◆ Verify 7/20 ✓5 ✗2 ?0  ○ Synthesize
+
+    ● flash  scout auth/login                                                               ━───────────────────    8.7s
+    ● flash  scout auth/logout                                                              ━───────────────────    9.5s
+    ● flash  scout users/:id                                                                ━───────────────────   10.4s
+    ● flash  scout users/:id/roles                                                          ━───────────────────   11.2s
+    ● flash  scout billing/invoices                                                         ━───────────────────   12.1s
+    ● flash  scout billing/webhook                                                          ━───────────────────   13.0s
+    ● flash  scout admin/flags                                                              ━───────────────────   13.8s
+    ● flash  scout admin/audit                                                              ━╸──────────────────   14.7s
+    ● flash  scout files/upload                                                     failed  ━╸──────────────────   15.5s
+      ╰ the worker ended without a reply: provider 429 after 3 retries
+    ● flash  scout files/:id                                                                ━╸──────────────────   16.4s
+    ● flash  scout search                                                                   ━╸──────────────────   17.3s
+    ● flash  scout health                                                                   ━╸──────────────────   18.1s
+    ● flash  scout orgs/:id                                                                 ━╸──────────────────   19.0s
+    ● flash  scout orgs/:id/members                                                         ━╸──────────────────   19.8s
+    ● flash  scout tokens                                                                   ━╸──────────────────   20.7s
+    ● flash  scout tokens/:id                                                               ━╸──────────────────   21.6s
+    ● flash  scout sessions                                                                 ━━──────────────────   22.4s
+    ● flash  scout exports                                                                  ━━──────────────────   23.3s
+    ● flash  scout imports                                                                  ━━──────────────────   24.1s
+    ● flash  scout reports/:id                                                              ━━──────────────────   25.0s
+    ● flash  scout webhooks                                                                 ━━──────────────────   25.9s
+    ● flash  scout settings                                                                 ━━──────────────────   26.7s
+    ● flash  scout teams                                                                    ━━──────────────────   27.6s
+    ● flash  scout teams/:id                                                                ━━──────────────────   28.4s
+    ● opus   verify auth/login finding                                                      ──╺━━───────────────   29.0s
+    ● flash  verify auth/logout finding                                                     ──╺━━╸──────────────   32.5s
+    ● flash  verify users/:id finding                                                       ───━━╸──────────────   36.0s
+    ● flash  verify users/:id/roles finding                                                 ───━━━──────────────   39.5s
+(16 more lines)
+
+## expanded at 120 columns, theme slots
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                ‹text›30/52‹dim›  ‹accent›12 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›1.80/3.00 units‹dim›   ‹text›2m14s‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
+‹dim›    models   ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
+‹dim›             ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
+‹dim›    caps     ‹›‹toolOutput›60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent‹›
+‹dim›    sandbox  ‹›‹toolOutput›process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)‹›
+‹dim›    window   ‹›‹toolOutput›Go window 41% full across sessions; pauses new Go agents past 85%‹›
+‹dim›    about    ‹›‹toolOutput›Check every route handler for a missing auth guard, then verify each finding with two voters.‹›
+‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
+    ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 23/24‹›‹error› 1 failed‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 7/20‹› ‹success›✓5‹› ‹error›✗2‹› ‹warning›?0‹›‹dim›  ‹›‹dim›○ Synthesize‹›
+
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout auth/login‹›                                                               ‹muted›━‹›‹border›───────────────────‹›    ‹muted›8.7s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout auth/logout‹›                                                              ‹muted›━‹›‹border›───────────────────‹›    ‹muted›9.5s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id‹›                                                                ‹muted›━‹›‹border›───────────────────‹›   ‹muted›10.4s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                          ‹muted›━‹›‹border›───────────────────‹›   ‹muted›11.2s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹muted›━‹›‹border›───────────────────‹›   ‹muted›12.1s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹muted›━‹›‹border›───────────────────‹›   ‹muted›13.0s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout admin/flags‹›                                                              ‹muted›━‹›‹border›───────────────────‹›   ‹muted›13.8s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout admin/audit‹›                                                              ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›14.7s‹›
+    ‹error›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/upload‹›                                                     ‹error›failed‹›  ‹error›━╸‹›‹border›──────────────────‹›   ‹error›15.5s‹›
+      ‹dim›╰ ‹›‹error›the worker ended without a reply: provider 429 after 3 retries‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/:id‹›                                                                ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›16.4s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout search‹›                                                                   ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›17.3s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout health‹›                                                                   ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›18.1s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout orgs/:id‹›                                                                 ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›19.0s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout orgs/:id/members‹›                                                         ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›19.8s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout tokens‹›                                                                   ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›20.7s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout tokens/:id‹›                                                               ‹muted›━╸‹›‹border›──────────────────‹›   ‹muted›21.6s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout sessions‹›                                                                 ‹muted›━━‹›‹border›──────────────────‹›   ‹muted›22.4s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout exports‹›                                                                  ‹muted›━━‹›‹border›──────────────────‹›   ‹muted›23.3s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout imports‹›                                                                  ‹muted›━━‹›‹border›──────────────────‹›   ‹muted›24.1s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout reports/:id‹›                                                              ‹muted›━━‹›‹border›──────────────────‹›   ‹muted›25.0s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout webhooks‹›                                                                 ‹muted›━━‹›‹border›──────────────────‹›   ‹muted›25.9s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout settings‹›                                                                 ‹muted›━━‹›‹border›──────────────────‹›   ‹muted›26.7s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout teams‹›                                                                    ‹muted›━━‹›‹border›──────────────────‹›   ‹muted›27.6s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout teams/:id‹›                                                                ‹muted›━━‹›‹border›──────────────────‹›   ‹muted›28.4s‹›
+    ‹success›●‹› ‹muted›opus‹›   ‹toolOutput›verify auth/login finding‹›                                                      ‹border›──‹›‹muted›╺━━‹›‹border›───────────────‹›   ‹muted›29.0s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›──‹›‹muted›╺━━╸‹›‹border›──────────────‹›   ‹muted›32.5s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›───‹›‹muted›━━╸‹›‹border›──────────────‹›   ‹muted›36.0s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id/roles finding‹›                                                 ‹border›───‹›‹muted›━━━‹›‹border›──────────────‹›   ‹muted›39.5s‹›
+(16 more lines)

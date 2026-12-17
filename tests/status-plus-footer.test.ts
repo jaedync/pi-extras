@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { stripAnsi, visibleWidth } from "../lib/ansi.ts";
 import { formatIncrement } from "../lib/status-plus-spend.ts";
 import { OTHER_PROVIDER } from "../lib/status-plus-render.ts";
-import { footerLayout, renderFooter, statusKeyAt, statusRowsOf, type FooterModel, type FooterRow } from "../lib/status-plus-footer.ts";
+import { footerKey, footerLayout, renderFooter, statusKeyAt, type FooterModel, type FooterRow } from "../lib/status-plus-footer.ts";
 
 const paint = { fg: (_tone: string, text: string) => `\x1b[2m${text}\x1b[22m` };
 const NOON = Date.parse("2026-07-01T17:00:00Z"); // 12:00 Central
@@ -204,7 +204,8 @@ test("compact layout preserves literal middle dots supplied by other content", (
 	const lines = renderFooter(model({ cwd: "~/a·b", gitBranch: null, sessionName: "note·name", extensionStatuses: [{ key: "external", text: "external · status" }], rows: [] }), 110, paint).map(stripAnsi);
 	assert.ok(lines[0].includes("a·b"));
 	assert.ok(lines[0].includes("note·name"));
-	assert.equal(lines.at(-1), "external · status");
+	assert.ok(lines[1].includes("cache 92% 2m warm"), "existing tail cell is preserved");
+	assert.ok(lines.some((line) => line.includes("  external ·")), lines.join("\n"));
 });
 
 test("clock is the last completed call, never the wall clock", () => {
@@ -309,42 +310,55 @@ test("delta uses existing token-column padding before borrowing tail space", () 
 	assert.deepEqual(active.slice(1), idle.slice(1));
 });
 
-test("other extensions' statuses still get a line", () => {
-	const lines = renderFooter(model({ rows: [], extensionStatuses: [{ key: "subagents", text: "subagents: 2 running" }] }), 150, paint).map(stripAnsi);
-	assert.equal(lines.length, 3);
-	assert.equal(lines[2], "subagents: 2 running");
+test("other extensions' statuses stay inside the footer's rows, so its height never changes", () => {
+	for (const width of [80, 120]) {
+		for (const base of [model(), model({ rows: [] })]) {
+			const idle = renderFooter(base, width, paint);
+			for (const extensionStatuses of [
+				[{ key: "auto-update", text: "auto-update: downloading pi 1.11.0 42%" }],
+				[{ key: "voice", text: "voice: downloading the speech model 63% (412 MB)" }, { key: "subagents", text: "subagents: 2 running" }],
+			]) {
+				const busy = renderFooter({ ...base, extensionStatuses }, width, paint);
+				assert.equal(busy.length, idle.length, `${width} columns: ${busy.map(stripAnsi).join(" | ")}`);
+				assert.ok(busy.every((line) => visibleWidth(stripAnsi(line)) <= width), `${width}: a line is too wide`);
+				const text = busy.map(stripAnsi).join("\n");
+				assert.match(text, /42%|63%/, `${width}: the status shows:\n${text}`);
+			}
+		}
+	}
 });
 
-test("the layout names the status on each status row, so a click can say which one it hit", () => {
+test("a status that fits sits at the right of the row with the most room, and every other cell stays", () => {
+	const base = model();
+	const idle = renderFooter(base, 150, paint).map(stripAnsi);
+	const busy = renderFooter({ ...base, extensionStatuses: [{ key: "subagents", text: "subagents: 2 running" }] }, 150, paint).map(stripAnsi);
+	const at = busy.findIndex((line) => line.endsWith("subagents: 2 running"));
+	assert.ok(at >= 0, busy.join("\n"));
+	assert.equal(busy[at]!.length, 150, "right-aligned at the edge");
+	busy.forEach((line, index) => assert.ok(line.startsWith(idle[index]!.trimEnd()), `row ${index} keeps its cells`));
+});
+
+test("the layout names the status at each place it is drawn, so a click can say which one it hit", () => {
 	const extensionStatuses = [
-		{ key: "artifact", text: "⇡ 3 published │ ⇠ 1 form waits · Title" },
-		// An empty status draws no line, so it gets no row and the next one moves up.
+		{ key: "artifact", text: "⇡ 3 published │ ⇠ 1 form waits" },
+		// An empty status draws nothing and gets no place.
 		{ key: "blank", text: " \n " },
 		{ key: "subagents", text: "subagents: 2 running" },
 	];
-	const bare = footerLayout(model({ rows: [], extensionStatuses }), 150, paint);
-	assert.deepEqual(bare.statusRows, [{ y: 2, key: "artifact" }, { y: 3, key: "subagents" }]);
-	assert.equal(statusKeyAt(bare.statusRows, 2), "artifact");
-	assert.equal(statusKeyAt(bare.statusRows, 3), "subagents");
-	for (const y of [-1, 0, 1, 4]) assert.equal(statusKeyAt(bare.statusRows, y), undefined, `row ${y}`);
-	// Provider rows, a third grid line and a mesh line push the statuses down; each row still names the status it shows.
-	for (const width of [60, 100, 150]) {
+	for (const width of [80, 120, 150]) {
 		const layout = footerLayout(model({ extensionStatuses, mesh: { session: "backend", relay: "paired" } }), width, paint);
 		assert.deepEqual(layout.statusRows.map((row) => row.key), ["artifact", "subagents"]);
-		assert.equal(layout.statusRows[0].y, layout.lines.length - 2);
 		for (const row of layout.statusRows) {
+			const shown = stripAnsi(layout.lines[row.y]!).slice(row.x0, row.x1);
 			const text = extensionStatuses.find((status) => status.key === row.key)!.text;
-			assert.ok(text.startsWith(stripAnsi(layout.lines[row.y]).replace(/…$/, "")), `${width}: ${row.key} on ${row.y}`);
+			assert.ok(text.startsWith(shown.replace(/…$/, "")) && shown.length > 0, `${width}: ${row.key} at ${row.y}:${row.x0}-${row.x1} shows "${shown}"`);
+			assert.equal(statusKeyAt(layout.statusRows, row.y, row.x0), row.key);
+			assert.equal(statusKeyAt(layout.statusRows, row.y, row.x1 - 1), row.key);
 		}
+		const first = layout.statusRows[0]!;
+		assert.equal(statusKeyAt(layout.statusRows, first.y, first.x0 - 3), undefined, "a click left of the status is not on it");
 	}
 	assert.deepEqual(footerLayout(model(), 150, paint).statusRows, []);
-});
-
-test("a status drawn on two rows maps both rows to its key", () => {
-	const rows = statusRowsOf(4, [{ key: "artifact", lines: ["⇡ 3 published", "⇠ 1 form waits"] }, { key: "voice", lines: ["recording"] }]);
-	assert.deepEqual(rows, [{ y: 4, key: "artifact" }, { y: 5, key: "artifact" }, { y: 6, key: "voice" }]);
-	assert.equal(statusKeyAt(rows, 5), "artifact");
-	assert.equal(statusKeyAt(rows, 7), undefined);
 });
 
 test("context Pi cannot size yet reads as unknown, not empty", () => {
@@ -540,5 +554,198 @@ test("a narrow terminal keeps the Antigravity line within its width", () => {
 		assert.ok(agy, String(width));
 		// Too narrow to line up: the note and padding go first, so the full window stays on screen.
 		if (width === 80 || width === 60) assert.match(agy, /^Agy  gemini 5h 23% 7d 7% · claude-gpt 5h full/, agy);
+	}
+});
+
+test("footerKey: a model in the same second keeps its key, so a cached layout is the one footerLayout draws", () => {
+	const at = (ms: number, over: Partial<FooterModel> = {}) => model({ nowMs: ms, ...over });
+	for (let ms = 0; ms < 1_000; ms += 37) {
+		const later = at(NOON + 17_000 + ms);
+		assert.equal(footerKey(later), footerKey(at(NOON + 17_000)), `${ms} ms later in the same second`);
+		for (const width of [80, 120]) assert.deepEqual(footerLayout(later, width, paint).lines, footerLayout(at(NOON + 17_000), width, paint).lines, `${width}: ${ms} ms later draws the same`);
+	}
+	assert.notEqual(footerKey(at(NOON + 18_000)), footerKey(at(NOON + 17_000)), "a new second is a new key");
+	assert.notEqual(footerKey(at(NOON, { spend: { cost: 1, airtimeMs: 2, flash: 0.5 } })), footerKey(at(NOON)), "a spend tween frame is a new key");
+	assert.notEqual(footerKey(at(NOON, { extensionStatuses: [{ key: "x", text: "busy" }] })), footerKey(at(NOON)), "a status is a new key");
+});
+
+test("each status takes the row with the most room left, so statuses that do not fit one row all show in full", () => {
+	const extensionStatuses = [
+		{ key: "artifact", text: "⇡ 3 published │ ⇠ 1 form waits · Title" },
+		{ key: "subagents", text: "subagents: 2 running" },
+	];
+	for (const width of [100, 120, 150]) {
+		const base = model({ mesh: { session: "backend", relay: "paired" } });
+		const idle = renderFooter(base, width, paint);
+		const layout = footerLayout({ ...base, extensionStatuses }, width, paint);
+		const text = layout.lines.map(stripAnsi);
+		assert.equal(layout.lines.length, idle.length, `${width}: the height stays`);
+		for (const status of extensionStatuses) assert.ok(text.some((line) => line.includes(status.text)), `${width}: ${status.key} in full:\n${text.join("\n")}`);
+		assert.deepEqual(layout.statusRows.map((row) => row.key).toSorted(), ["artifact", "subagents"]);
+		for (const row of layout.statusRows) assert.equal(text[row.y]!.slice(row.x0, row.x1), extensionStatuses.find((status) => status.key === row.key)!.text);
+	}
+});
+
+test("statuses with no room to show in full each still show their start, in a row of their own", () => {
+	const extensionStatuses = [
+		{ key: "auto-update", text: "auto-update: downloading pi 1.11.0 40%" },
+		{ key: "voice", text: "voice: recording 0:05" },
+		{ key: "subagents", text: "subagents: 2 running" },
+	];
+	for (const width of [80, 100, 120]) {
+		for (const base of [model(), model({ rows: [] })]) {
+			for (const count of [2, 3]) {
+				const shown = extensionStatuses.slice(0, count);
+				const idle = renderFooter(base, width, paint);
+				const layout = footerLayout({ ...base, extensionStatuses: shown }, width, paint);
+				const text = layout.lines.map(stripAnsi);
+				assert.equal(layout.lines.length, idle.length, `${width}: the height stays`);
+				assert.deepEqual(layout.statusRows.map((row) => row.key), shown.map((status) => status.key), `${width}, ${count} statuses:\n${text.join("\n")}`);
+				for (const row of layout.statusRows) {
+					const rendered = text[row.y]!.slice(row.x0, row.x1);
+					assert.ok(rendered.length >= 6, `${width}, ${count} statuses: ${row.key} rendered "${rendered}":\n${text.join("\n")}`);
+				}
+				if (count <= layout.lines.length - 1) assert.equal(new Set(layout.statusRows.map((row) => row.y)).size, count, `${width}: one row each:\n${text.join("\n")}`);
+			}
+		}
+	}
+});
+
+test("a status cut to fit keeps its last word, where a download or a recorder puts its figure", () => {
+	const extensionStatuses = [
+		{ key: "auto-update", text: "auto-update: downloading pi 1.11.0 40%" },
+		{ key: "voice", text: "voice: recording 0:05" },
+	];
+	for (const width of [80, 120]) {
+		for (const base of [model(), model({ rows: [] })]) {
+			const layout = footerLayout({ ...base, extensionStatuses }, width, paint);
+			const text = layout.lines.map(stripAnsi);
+			for (const row of layout.statusRows) {
+				const shown = text[row.y]!.slice(row.x0, row.x1);
+				const status = extensionStatuses.find((entry) => entry.key === row.key)!;
+				if (shown === status.text) continue;
+				const last = status.text.split(" ").at(-1)!;
+				assert.ok(shown.endsWith(` ${last}`), `${width}: "${shown}" keeps "${last}"`);
+			}
+		}
+	}
+});
+
+test("extension statuses shorten cleanly and never cut existing footer info (out, warm) at 80 or 120 columns", () => {
+	const e2eModel = model({
+		cwd: "~/.cache/chat-tui/work",
+		gitBranch: null,
+		sessionName: null,
+		modelName: "deepseek-v4.1-flash",
+		thinkingLevel: "high",
+		context: { usedTokens: 4_000, limitTokens: 275_000, percent: 1.5 },
+		counters: { prompts: 1, turns: 1, toolCalls: 1 },
+		tokens: { input: 3_800, cacheWrite: 0, cacheRead: 0, output: 240 },
+		cacheHitPct: 0,
+		cache: { kind: "warm", tone: "dim", label: "0m warm" },
+		rows: [{
+			id: "opencode-go",
+			cost: 0.00071,
+			airtimeMs: 2_800,
+			tokens: { input: 3_800, output: 240 },
+			entries: [
+				{ label: "5h", usedPct: 0, resetMs: NOON + 3_600_000 },
+				{ label: "7d", usedPct: 5, resetMs: NOON + 86_400_000 },
+				{ label: "mo", usedPct: 2, resetMs: NOON + 10 * 86_400_000 },
+			],
+		}],
+	});
+	const extensionStatuses = [
+		{ key: "e2e-download", text: "auto-update: downloading pi 1.11.0 40%" },
+		{ key: "e2e-voice", text: "voice: recording 0:04" },
+	];
+	for (const width of [80, 120]) {
+		const idle = footerLayout(e2eModel, width, paint).lines.map(stripAnsi);
+		const busy = footerLayout({ ...e2eModel, extensionStatuses }, width, paint);
+		const lines = busy.lines.map(stripAnsi);
+		assert.equal(lines.length, idle.length, `${width}: height stays constant`);
+		// Every existing cell of every row stays completely intact.
+		idle.forEach((idleLine, y) => {
+			assert.ok(lines[y]!.startsWith(idleLine.trimEnd()), `${width} row ${y} cut existing info:\nidle: ${idleLine}\nbusy: ${lines[y]}`);
+		});
+		const all = lines.join("\n");
+		assert.ok(all.includes("240 out"), `${width}: keeps '240 out':\n${all}`);
+		if (width === 120) assert.ok(all.includes("0m warm"), `${width}: keeps '0m warm':\n${all}`);
+		assert.ok(all.includes("↓pi 1.11.0 40%"), `${width}: clean shortened update status:\n${all}`);
+		assert.ok(all.includes("rec 0:04"), `${width}: clean shortened voice status:\n${all}`);
+		assert.doesNotMatch(all, /recor…|downl…/, `${width}: no ugly mid-word status cutoff:\n${all}`);
+		assert.deepEqual(busy.statusRows.map((r) => r.key), ["e2e-download", "e2e-voice"]);
+	}
+});
+
+test("F5: placeStatuses shares roomy rows rather than cutting existing cells (out, warm, resets) when cacheWrite is present at 80 and 100 cols", () => {
+	const statuses = [
+		{ key: "auto-update", text: "auto-update: downloading pi 1.11.0 40%" },
+		{ key: "voice", text: "voice: recording 0:04" },
+		{ key: "subagents", text: "subagents: 2 running" },
+	];
+	// model() has cacheWrite: 310_000, making row 1 tight at 80 and 100 columns.
+	for (const width of [80, 100]) {
+		const base = model();
+		const idle = footerLayout(base, width, paint).lines.map(stripAnsi);
+		for (const count of [2, 3]) {
+			const busy = footerLayout({ ...base, extensionStatuses: statuses.slice(0, count) }, width, paint);
+			const lines = busy.lines.map(stripAnsi);
+			assert.equal(lines.length, idle.length, `${width} (${count}): constant height`);
+			idle.forEach((idleLine, y) => {
+				assert.ok(lines[y]!.startsWith(idleLine.trimEnd()), `${width} (${count}) row ${y} cut existing info:\nidle: ${idleLine}\nbusy: ${lines[y]}`);
+			});
+		}
+	}
+	// Also test with a single provider row (Go) + cacheWrite at 80 and 100 cols.
+	const oneRow = model({
+		rows: [{
+			id: "opencode-go",
+			cost: 0.002,
+			airtimeMs: 3_000,
+			tokens: { input: 3_800, output: 240 },
+			entries: [{ label: "5h", usedPct: 1, resetMs: NOON + 3_600_000 }, { label: "7d", usedPct: 5 }],
+		}],
+	});
+	for (const width of [80, 100]) {
+		const idle = footerLayout(oneRow, width, paint).lines.map(stripAnsi);
+		const busy = footerLayout({ ...oneRow, extensionStatuses: statuses.slice(0, 2) }, width, paint);
+		const lines = busy.lines.map(stripAnsi);
+		assert.equal(lines.length, idle.length, `oneRow ${width}: constant height`);
+		idle.forEach((idleLine, y) => {
+			assert.ok(lines[y]!.startsWith(idleLine.trimEnd()), `oneRow ${width} row ${y} cut existing info:\nidle: ${idleLine}\nbusy: ${lines[y]}`);
+		});
+	}
+});
+
+test("F13: statusRows x1 reflects actual rendered visibleWidth for wide CJK statuses cut to even/odd shares", () => {
+	// CJK status cut into an even share of 8 cols renders 3 wide chars (6) + "…" (1) = 7 cols, not 8.
+	const base = model({
+		rows: [{
+			id: "opencode-go",
+			cost: 0.002,
+			airtimeMs: 3_000,
+			tokens: { input: 3_800, output: 240 },
+			entries: [{ label: "5h", usedPct: 1 }],
+		}],
+	});
+	const extensionStatuses = [
+		{ key: "cjk1", text: "日本語テスト進行中" },
+		{ key: "cjk2", text: "別の長い日本語ステータス" },
+	];
+	const layout = footerLayout({ ...base, extensionStatuses }, 80, paint);
+	for (const row of layout.statusRows) {
+		const plain = stripAnsi(layout.lines[row.y]!);
+		assert.ok(row.x1 <= visibleWidth(plain), `x1 ${row.x1} exceeds rendered line width ${visibleWidth(plain)}: "${plain}"`);
+		// Count visible columns matching [row.x0, row.x1) and verify no trailing blank overhang inside span.
+		let col = 0;
+		let slice = "";
+		for (const ch of plain) {
+			const w = visibleWidth(ch);
+			if (col >= row.x0 && col < row.x1) slice += ch;
+			col += w;
+		}
+		assert.equal(visibleWidth(slice), row.x1 - row.x0, `span width matches slice "${slice}"`);
+		assert.ok(slice.trim().length > 0 && !slice.endsWith(" "), `x1 must not include trailing space: "${slice}"`);
 	}
 });

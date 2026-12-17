@@ -84,7 +84,10 @@ export interface RenderContext {
 export const titleSeg = (name: string): Seg => ({ text: name, color: "accent", bold: true });
 export const mutedSeg = (text: string): Seg => ({ text, color: "muted" });
 
-export const plural = (count: number, word: string, many = `${word}s`) => `${count.toLocaleString("en-US")} ${count === 1 ? word : many}`;
+const EN_US = new Intl.NumberFormat("en-US");
+/** A count in en-US digits; rows draw counts on every frame, and most are small, so they skip Intl. */
+const digits = (count: number) => (Number.isInteger(count) && Math.abs(count) < 1_000 ? String(count) : EN_US.format(count));
+export const plural = (count: number, word: string, many = `${word}s`) => `${digits(count)} ${count === 1 ? word : many}`;
 
 export function more(paint: Paint, kit: Kit, text: string): string {
 	return `${paint.fg("muted", `… ${text} (`)}${paint.fg("dim", kit.moreHint())}${paint.fg("muted", ")")}`;

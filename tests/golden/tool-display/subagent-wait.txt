@@ -1,0 +1,27 @@
+## live-31s at 80 columns, NO_COLOR
+● {} Starting 1 subagent                                                  31.0s
+    ⠧ subagent  review-diff · awaited · Review the diff on feat/chat-tui…  30.9s
+
+## live-31s at 120 columns, NO_COLOR
+● {} Starting 1 subagent                                                                                          31.0s
+    ⠧ subagent  review-diff · awaited · Review the diff on feat/chat-tui against origin/main. List critical and …  30.9s
+
+## live-31s at 120 columns, theme slots
+‹accent›‹/b›● ‹b›{} ‹text›Starting 1 subagent‹›‹/b›                                                                                          ‹text›31.0s‹›
+    ‹accent›⠧‹› ‹muted›subagent‹›  ‹toolOutput›review-diff · awaited · Review the diff on feat/chat-tui against origin/main. List critical and …‹›  ‹mdHeading›30.9s‹›
+
+## done at 80 columns, NO_COLOR
+● {} Started 1 subagent                                          32 tok   2m14s
+    ● subagent  review-diff · awaited · Review the diff on feat/chat-tui…  2m13s
+    review-diff reported: 0 critical, 1 high (row height changes when a call
+    ends).
+
+## done at 120 columns, NO_COLOR
+● {} Started 1 subagent                                                                                  32 tok   2m14s
+    ● subagent  review-diff · awaited · Review the diff on feat/chat-tui against origin/main. List critical and …  2m13s
+    review-diff reported: 0 critical, 1 high (row height changes when a call ends).
+
+## done at 120 columns, theme slots
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Started 1 subagent‹›‹/b›                                                                                  ‹dim›32 tok   ‹mdHeading›2m14s‹›
+    ‹success›●‹› ‹muted›subagent‹›  ‹toolOutput›review-diff · awaited · Review the diff on feat/chat-tui against origin/main. List critical and …‹›  ‹mdHeading›2m13s‹›
+    ‹toolOutput›review-diff reported: 0 critical, 1 high (row height changes when a call ends).‹›

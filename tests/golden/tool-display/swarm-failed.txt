@@ -1,0 +1,120 @@
+## failed at 80 columns, NO_COLOR
+● swarm audit-routes                       9/52  0.20/3.00 units  failed  12.3s
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash×48 · opus×4
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 9/10 1 failed  ○ Verify  ○ Synthesize
+
+    ● flash  scout billing/invoices                           ━━━━━━━━━━   11.5s
+    ● flash  scout billing/webhook                            ━━━━━━━━━━   11.5s
+    ● flash  scout files/upload                       failed  ╺━━━━━━━━━   11.3s
+      ╰ the worker ended without a reply: provider 429 after 3 retries
+    ⋯ 7 more · 7 ok · slowest flash scout admin/flags         ━━━━━━━━━━   11.4s
+    failed   script error: TypeError: findings.map is not a function (script
+             line 41) after 12.3s
+
+## failed at 120 columns, NO_COLOR
+● swarm audit-routes                                                               9/52  0.20/3.00 units  failed  12.3s
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash×48 · opus×4
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 9/10 1 failed  ○ Verify  ○ Synthesize
+
+    ● flash  scout billing/invoices                                                         ╺━━━━━━━━━━━━━━━━━━━   11.5s
+    ● flash  scout billing/webhook                                                          ╺━━━━━━━━━━━━━━━━━━━   11.5s
+    ● flash  scout files/upload                                                     failed  ─━━━━━━━━━━━━━━━━━━━   11.3s
+      ╰ the worker ended without a reply: provider 429 after 3 retries
+    ⋯ 7 more · 7 ok · slowest flash scout admin/flags                                       ╺━━━━━━━━━━━━━━━━━━━   11.4s
+    failed   script error: TypeError: findings.map is not a function (script line 41) after 12.3s
+
+## failed at 120 columns, theme slots
+‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                               ‹text›9/52‹dim›  ‹muted›0.20/3.00 units‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
+‹dim›    models   ‹›‹toolOutput›flash×48 · opus×4‹›
+‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
+    ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 9/10‹›‹error› 1 failed‹›‹dim›  ‹›‹dim›○ Verify‹›‹dim›  ‹›‹dim›○ Synthesize‹›
+
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.5s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.5s‹›
+    ‹error›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/upload‹›                                                     ‹error›failed‹›  ‹border›─‹›‹error›━━━━━━━━━━━━━━━━━━━‹›   ‹error›11.3s‹›
+      ‹dim›╰ ‹›‹error›the worker ended without a reply: provider 429 after 3 retries‹›
+    ‹dim›⋯‹› ‹muted›7 more · 7 ok · slowest flash scout admin/flags‹›                                       ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.4s‹›
+‹dim›    failed   ‹›‹error›script error: TypeError: findings.map is not a function (script line 41) after 12.3s‹›
+
+## expanded at 80 columns, NO_COLOR
+● swarm audit-routes                       9/52  0.20/3.00 units  failed  12.3s
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+             opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+    caps     60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent
+    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no
+             network; cgroup of 512 MB and 64 tasks)
+    window   Go window 41% full across sessions; pauses new Go agents past 85%
+    about    Check every route handler for a missing auth guard, then verify
+             each finding with two voters.
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 9/10 1 failed  ○ Verify  ○ Synthesize
+
+    ● flash  scout auth/login                                 ━━━━━━━━──    8.7s
+    ● flash  scout auth/logout                                ━━━━━━━━╸─    9.5s
+    ● flash  scout users/:id                                  ━━━━━━━━━─   10.4s
+    ● flash  scout users/:id/roles                            ━━━━━━━━━━   11.2s
+    ● flash  scout billing/invoices                           ━━━━━━━━━━   11.5s
+    ● flash  scout billing/webhook                            ━━━━━━━━━━   11.5s
+    ● flash  scout admin/flags                                ━━━━━━━━━━   11.4s
+    ● flash  scout admin/audit                                ━━━━━━━━━━   11.4s
+    ● flash  scout files/upload                       failed  ╺━━━━━━━━━   11.3s
+      ╰ the worker ended without a reply: provider 429 after 3 retries
+    ● flash  scout files/:id                                  ╺━━━━━━━━━   11.3s
+    failed   script error: TypeError: findings.map is not a function (script
+             line 41) after 12.3s
+
+## expanded at 120 columns, NO_COLOR
+● swarm audit-routes                                                               9/52  0.20/3.00 units  failed  12.3s
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+             opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+    caps     60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent
+    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)
+    window   Go window 41% full across sessions; pauses new Go agents past 85%
+    about    Check every route handler for a missing auth guard, then verify each finding with two voters.
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 9/10 1 failed  ○ Verify  ○ Synthesize
+
+    ● flash  scout auth/login                                                               ╺━━━━━━━━━━━━━━╸────    8.7s
+    ● flash  scout auth/logout                                                              ╺━━━━━━━━━━━━━━━╸───    9.5s
+    ● flash  scout users/:id                                                                ╺━━━━━━━━━━━━━━━━━──   10.4s
+    ● flash  scout users/:id/roles                                                          ╺━━━━━━━━━━━━━━━━━━╸   11.2s
+    ● flash  scout billing/invoices                                                         ╺━━━━━━━━━━━━━━━━━━━   11.5s
+    ● flash  scout billing/webhook                                                          ╺━━━━━━━━━━━━━━━━━━━   11.5s
+    ● flash  scout admin/flags                                                              ╺━━━━━━━━━━━━━━━━━━━   11.4s
+    ● flash  scout admin/audit                                                              ╺━━━━━━━━━━━━━━━━━━━   11.4s
+    ● flash  scout files/upload                                                     failed  ─━━━━━━━━━━━━━━━━━━━   11.3s
+      ╰ the worker ended without a reply: provider 429 after 3 retries
+    ● flash  scout files/:id                                                                ─━━━━━━━━━━━━━━━━━━━   11.3s
+    failed   script error: TypeError: findings.map is not a function (script line 41) after 12.3s
+
+## expanded at 120 columns, theme slots
+‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                               ‹text›9/52‹dim›  ‹muted›0.20/3.00 units‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
+‹dim›    models   ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
+‹dim›             ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
+‹dim›    caps     ‹›‹toolOutput›60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent‹›
+‹dim›    sandbox  ‹›‹toolOutput›process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)‹›
+‹dim›    window   ‹›‹toolOutput›Go window 41% full across sessions; pauses new Go agents past 85%‹›
+‹dim›    about    ‹›‹toolOutput›Check every route handler for a missing auth guard, then verify each finding with two voters.‹›
+‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
+    ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 9/10‹›‹error› 1 failed‹›‹dim›  ‹›‹dim›○ Verify‹›‹dim›  ‹›‹dim›○ Synthesize‹›
+
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout auth/login‹›                                                               ‹muted›╺━━━━━━━━━━━━━━╸‹›‹border›────‹›    ‹muted›8.7s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout auth/logout‹›                                                              ‹muted›╺━━━━━━━━━━━━━━━╸‹›‹border›───‹›    ‹muted›9.5s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id‹›                                                                ‹muted›╺━━━━━━━━━━━━━━━━━‹›‹border›──‹›   ‹muted›10.4s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                          ‹muted›╺━━━━━━━━━━━━━━━━━━╸‹›   ‹muted›11.2s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.5s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.5s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout admin/flags‹›                                                              ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.4s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout admin/audit‹›                                                              ‹muted›╺━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.4s‹›
+    ‹error›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/upload‹›                                                     ‹error›failed‹›  ‹border›─‹›‹error›━━━━━━━━━━━━━━━━━━━‹›   ‹error›11.3s‹›
+      ‹dim›╰ ‹›‹error›the worker ended without a reply: provider 429 after 3 retries‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/:id‹›                                                                ‹border›─‹›‹muted›━━━━━━━━━━━━━━━━━━━‹›   ‹muted›11.3s‹›
+‹dim›    failed   ‹›‹error›script error: TypeError: findings.map is not a function (script line 41) after 12.3s‹›

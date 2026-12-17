@@ -21,7 +21,7 @@ import { isOffline } from "../lib/offline.ts";
 import { errorText, operationalError, operationalLine } from "../lib/operational-log.ts";
 import { truncateToWidth, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { CHAIN_EVENT } from "../lib/chain/run.ts";
-import { footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterModel, type FooterRow, type Span, type StatusRow } from "../lib/status-plus-footer.ts";
+import { footerKey, footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterModel, type FooterRow, type Span, type StatusRow } from "../lib/status-plus-footer.ts";
 import { inRexPane, readOpenLinksInRex, rexLinkOpener, runRex } from "../lib/rex-open.ts";
 import { isRemoteSession, keepLinkCopy, linkCopier, linkOpener, readCopyLinks, readOpenLinksOn, runSsh, type LinkCopier } from "../lib/status-plus-links.ts";
 import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../lib/tool-count.ts";
@@ -33,6 +33,7 @@ import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRES
 import { limitKey } from "../lib/plan-billing.ts";
 import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, withPolledBalances, type LimitEntry, type PricedModel } from "../lib/status-plus-logic.ts";
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
+import { everyFrame } from "../lib/band/clock.ts";
 import { TWEEN_FRAME_MS, flashIntensity, incrementAt, isActive, retarget, valueAt, type Tween } from "../lib/status-plus-tween.ts";
 import { EMPTY_PROVIDER, cacheState, cacheTtl } from "../lib/status-plus-render.ts";
 import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
@@ -69,8 +70,6 @@ const CREDENTIAL_WAIT_MS = 1_000;
 /** Follow-up walks in a row: enough for 320 MB of children; a cache too small for them could otherwise keep going. */
 const MAX_CATCH_UPS = 4;
 const GO_BILLING_NOTE = "billing Zen";
-/** The Antigravity row: its windows bind agy jobs, never a Pi model. */
-const AGY_NOTE = "via agy";
 const FOOTER_FAILED = "status-plus: footer failed, see status-plus.log";
 /** Distinct readings remembered for the disagreement log; past this the memory starts again. */
 const LOGGED_READINGS_MAX = 200;
@@ -127,7 +126,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	let requestFooterRender: (() => void) | undefined;
 	/** Counter animation for the spend cell; a frame timer runs only while a tween is live. */
 	let costTween: Tween | undefined;
-	let frameTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Stops the one frame a live tween asked for (lib/band/clock.ts everyFrame). */
+	let frameTimer: (() => void) | undefined;
 	/** Latest limit snapshot per provider, shared with usage-guard through the process-wide store. */
 	const providerLimits = sharedLimitStore();
 	/** Providers with activity on this branch; gates which pollers may run. */
@@ -287,14 +287,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			...(id === GOOGLE_AI_ULTRA_PROVIDER ? { note: formatGoogleAiUltraFooterNote(ultraSummary) } : {}),
 			...(members.every((member) => free.has(member)) ? { free: true } : {}),
 			...(id === selectedFamily ? { selected: true } : {}),
-		})), ...antigravityRow()];
-	}
-
-	/** agy jobs spend Antigravity outside Pi, so its row comes from agy-quota's reading alone (lib/antigravity-quota.ts). */
-	function antigravityRow(): FooterRow[] {
-		const entries = providerLimits.get(ANTIGRAVITY_PROVIDER)?.entries ?? [];
-		if (!entries.length) return [];
-		return [{ id: ANTIGRAVITY_PROVIDER, cost: 0, airtimeMs: 0, tokens: { input: 0, output: 0 }, entries, external: AGY_NOTE }];
+		}))];
+		// Antigravity (agy jobs) is still polled for the usage tool and usage guard; the footer leaves it out (owner, 2026-12-16).
 	}
 
 	/**
@@ -308,10 +302,13 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		costTween = retarget(costTween, cost, now);
 		const live = isActive(costTween, now);
 		if (live && !frameTimer) {
-			frameTimer = setTimeout(() => {
-				frameTimer = undefined;
+			// On the shared frame grid, so the tween adds no redraws between the bands' own.
+			const stop = everyFrame(() => {
+				stop();
+				if (frameTimer === stop) frameTimer = undefined;
 				requestFooterRender?.();
 			}, TWEEN_FRAME_MS);
+			frameTimer = stop;
 		}
 		return { cost: valueAt(costTween, now), airtimeMs, flash: flashIntensity(costTween, now), delta: incrementAt(costTween, now) };
 	}
@@ -451,7 +448,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	/** A click on another extension's status line tells that extension (STATUS_CLICK_EVENT); it decides what the click does. */
 	function clickStatus(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (event.type !== "click" || event.button !== "left") return undefined;
-		const key = statusKeyAt(statusRows, event.y);
+		const key = statusKeyAt(statusRows, event.y, event.x);
 		if (key === undefined) return undefined;
 		pi.events?.emit(STATUS_CLICK_EVENT, { key });
 		return { handled: true };
@@ -519,17 +516,26 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		}
 	}
 
+	/** The last footer layout and what it was drawn from. */
+	let lastFooter: { key: string; width: number; theme: unknown; layout: ReturnType<typeof footerLayout> } | undefined;
+
 	/**
 	 * Pi's TUI does not catch a footer's render, and a throw there ends Pi. A
 	 * figure the footer cannot draw costs the grid for that frame, not the session.
 	 */
 	function renderFooter(ctx: ExtensionContext, footerData: FooterData, width: number, theme: Parameters<typeof footerLayout>[2]): string[] {
 		try {
-			const layout = footerLayout(footerModel(ctx, footerData), width, theme);
+			const model = footerModel(ctx, footerData);
+			const key = footerKey(model);
+			const kept = lastFooter;
+			// The bands animate at 8 frames a second; the grid changes far less often.
+			const layout = kept && kept.key === key && kept.width === width && kept.theme === theme ? kept.layout : footerLayout(model, width, theme);
+			lastFooter = { key, width, theme, layout };
 			toolsSpan = layout.tools;
 			statusRows = layout.statusRows;
-			return layout.lines;
+			return [...layout.lines];
 		} catch (error) {
+			lastFooter = undefined;
 			toolsSpan = undefined;
 			statusRows = [];
 			operationalError(LOG_FILE, "status-plus", `footer render failed: ${errorText(error)}`);
@@ -870,7 +876,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		// New or resumed session: its first total is the baseline, not a change to animate.
 		costTween = undefined;
 		stopCatchUp();
-		if (frameTimer) clearTimeout(frameTimer);
+		frameTimer?.();
 		frameTimer = undefined;
 		// Clear leftovers from previous versions of this extension; the grid
 		// footer carries everything the old status segment showed.
@@ -904,7 +910,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		latestCtx = undefined;
 		if (timer) clearInterval(timer);
 		timer = undefined;
-		if (frameTimer) clearTimeout(frameTimer);
+		frameTimer?.();
 		frameTimer = undefined;
 	});
 }

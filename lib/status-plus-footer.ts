@@ -189,20 +189,173 @@ export interface Span {
 	x1: number;
 }
 
-/** A footer row that shows (part of) the extension status set with `key`. */
+/** Where the extension status set with `key` is drawn: a row of the footer and its columns, end exclusive. */
 export interface StatusRow {
 	y: number;
+	x0: number;
+	x1: number;
 	key: string;
 }
 
-/** The rows of status blocks drawn one after another from row `first`; every row of a block maps to its key. */
-export function statusRowsOf(first: number, blocks: readonly { key: string; lines: readonly string[] }[]): StatusRow[] {
-	let y = first;
-	return blocks.flatMap(({ key, lines }) => lines.map(() => ({ y: y++, key })));
+export function statusKeyAt(rows: readonly StatusRow[], y: number, x: number): string | undefined {
+	return rows.find((row) => row.y === y && x >= row.x0 && x < row.x1)?.key;
 }
 
-export function statusKeyAt(rows: readonly StatusRow[], y: number): string | undefined {
-	return rows.find((row) => row.y === y)?.key;
+/** Blank columns between a row's own cells and a status at its right. */
+const STATUS_GAP = 2;
+const STATUS_JOIN = " · ";
+/** Minimum width a status keeps when every row is completely packed with no free space. */
+const STATUS_FALLBACK_MIN = 12;
+
+/** Shortens verbose plain-text statuses cleanly before ever truncating with "…" or cutting existing footer cells. */
+function shortenStatus(text: string): string {
+	if (text.includes("\x1b")) return text;
+	const autoUpdate = /^auto-update:\s*downloading\s+(.+)$/i.exec(text);
+	if (autoUpdate) return `↓${autoUpdate[1]}`;
+	const voiceRec = /^voice:\s*recording\s+(.+)$/i.exec(text);
+	if (voiceRec) return `rec ${voiceRec[1]}`;
+	const voiceDl = /^voice:\s*downloading\b.*?(\d+%.*)$/i.exec(text);
+	if (voiceDl) return `↓voice ${voiceDl[1]}`;
+	const anyDl = /^([a-z0-9_-]+):\s*downloading\s+(.+)$/i.exec(text);
+	if (anyDl) return `↓${anyDl[1]} ${anyDl[2]}`;
+	const anyRec = /^([a-z0-9_-]+):\s*recording\s+(.+)$/i.exec(text);
+	if (anyRec) return `rec ${anyRec[2]}`;
+	return text;
+}
+
+/** Candidate forms of a status from fullest to most compact. */
+function statusForms(text: string): string[] {
+	const forms = [text];
+	const short = shortenStatus(text);
+	if (short !== text) forms.push(short);
+	const noParen = short.replace(/\s*\([^)]*\)\s*$/, "").trim();
+	if (noParen && noParen !== short) forms.push(noParen);
+	return forms;
+}
+
+/**
+ * Other extensions' statuses (a download's progress, a recorder) at the right
+ * end of footer rows, never as a line of their own: a status that comes and
+ * goes must not move the screen. Statuses fit into existing free space first —
+ * shortening verbose phrases cleanly ("↓pi 1.11.0 40%", "rec 0:04") and
+ * sharing roomy rows before ever touching a tight row's cells. Existing cells
+ * (out, warm, resets) are never cut while any row has free space.
+ */
+function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: string; text: string }>, width: number, paint: Painter, providerRows: number): { lines: string[]; rows: StatusRow[] } {
+	if (statuses.length === 0 || lines.length === 0 || width <= 0) return { lines: [...lines], rows: [] };
+	const free = lines.map((line) => width - visibleWidth(line));
+	const availAt = (y: number) => Math.max(0, (free[y] ?? 0) - STATUS_GAP);
+	const all = lines.map((_, index) => index);
+	const victims = providerRows > 0 ? all.slice(-providerRows) : all.length > 1 ? all.slice(1) : all;
+	const MIN_CLEAN_SHARE = 8;
+
+	type Placed = { key: string; text: string; raw: string };
+	// Try fitting all statuses into free space only; tier 0 allows full forms, tier 1 prefers shortened forms, tier 2 uses compact forms.
+	const tryFitFree = (minFormIndex: number): Array<Placed[]> | undefined => {
+		const groups = lines.map((): Placed[] => []);
+		const used = lines.map(() => 0);
+		const roomAt = (y: number) => (free[y] ?? 0) - STATUS_GAP - (used[y] ?? 0) - ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+		const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
+		const unheld = (indices: readonly number[]) => indices.filter((y) => (groups[y]?.length ?? 0) === 0);
+		for (const status of statuses) {
+			const forms = statusForms(status.text);
+			const startAt = Math.min(minFormIndex, forms.length - 1);
+			let placed = false;
+			for (let f = startAt; f < forms.length; f++) {
+				const form = forms[f] ?? status.text;
+				const want = visibleWidth(form);
+				const open = unheld(all);
+				const candidate = open.length > 0 && roomAt(most(open)) >= want ? most(open) : most(all);
+				if (roomAt(candidate) >= want) {
+					used[candidate] = (used[candidate] ?? 0) + want + ((groups[candidate]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+					groups[candidate]?.push({ key: status.key, text: form, raw: status.text });
+					placed = true;
+					break;
+				}
+			}
+			if (!placed) return undefined;
+		}
+		return groups;
+	};
+
+	let groups = tryFitFree(0) ?? tryFitFree(1) ?? tryFitFree(2);
+	if (!groups) {
+		const placed = lines.map((): Placed[] => []);
+		const used = lines.map(() => 0);
+		const roomAt = (y: number) => (free[y] ?? 0) - STATUS_GAP - (used[y] ?? 0) - ((placed[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+		const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
+		const unheld = (indices: readonly number[]) => indices.filter((y) => (placed[y]?.length ?? 0) === 0);
+		const fallback = () => {
+			// Share rows that have enough free space for another readable status (>= 8 cols each) before cutting a tight row.
+			const canAbsorb = all.filter((y) => {
+				const nextCount = (placed[y]?.length ?? 0) + 1;
+				return availAt(y) >= MIN_CLEAN_SHARE * nextCount + STATUS_JOIN.length * (nextCount - 1);
+			});
+			if (canAbsorb.length > 0) {
+				const openAbsorb = unheld(canAbsorb);
+				return openAbsorb.length > 0 ? openAbsorb : canAbsorb;
+			}
+			return [unheld(victims), unheld(all.slice(1)), victims].find((indices) => indices.length > 0) ?? victims;
+		};
+		for (const status of statuses) {
+			const forms = statusForms(status.text);
+			let chosenText = forms.at(-1) ?? status.text;
+			let chosenY: number | undefined;
+			for (const form of forms) {
+				const want = visibleWidth(form);
+				const open = unheld(all);
+				const candidate = open.length > 0 && roomAt(most(open)) >= want ? most(open) : most(all);
+				if (roomAt(candidate) >= want) {
+					chosenText = form;
+					chosenY = candidate;
+					break;
+				}
+			}
+			const y = chosenY ?? most(fallback());
+			used[y] = (used[y] ?? 0) + visibleWidth(chosenText) + ((placed[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+			placed[y]?.push({ key: status.key, text: chosenText, raw: status.text });
+		}
+		groups = placed;
+	}
+
+	const out = [...lines];
+	const rows: StatusRow[] = [];
+	groups.forEach((group, y) => {
+		if (group.length === 0) return;
+		const joins = STATUS_JOIN.length * (group.length - 1);
+		const avail = availAt(y);
+		const groupUsed = group.reduce((sum, status) => sum + visibleWidth(status.text), 0) + joins;
+		// Keep existing cells untouched whenever the row has clean free space; only borrow when no row had enough free space.
+		const fitsCleanly = avail >= MIN_CLEAN_SHARE * group.length + joins;
+		const budget = fitsCleanly ? avail : Math.max(avail, STATUS_FALLBACK_MIN * group.length + joins);
+		const cell = Math.max(0, Math.min(groupUsed, width, budget));
+		const shares = fairShares(group.map((status) => visibleWidth(status.text)), cell - joins);
+		const parts: Array<{ key: string; rendered: string; width: number }> = [];
+		for (const [index, status] of group.entries()) {
+			const share = shares[index] ?? 0;
+			if (share <= 0) continue;
+			const forms = statusForms(status.raw);
+			const best = forms.find((form) => visibleWidth(form) <= share) ?? forms.at(-1) ?? status.text;
+			const rendered = cutStatus(best, share, paint);
+			parts.push({ key: status.key, rendered, width: visibleWidth(rendered) });
+		}
+		if (parts.length === 0) return;
+		const actualWidth = parts.reduce((sum, part) => sum + part.width, 0) + STATUS_JOIN.length * (parts.length - 1);
+		const x0 = Math.max(0, width - actualWidth);
+		let x = x0;
+		let shown = "";
+		for (const part of parts) {
+			const join = shown ? STATUS_JOIN : "";
+			const start = x + join.length;
+			rows.push({ y, x0: start, x1: start + part.width, key: part.key });
+			shown += paint.fg("dim", join) + part.rendered;
+			x = start + part.width;
+		}
+		const own = lines[y] ?? "";
+		const kept = visibleWidth(own) + STATUS_GAP <= x0 ? own : truncateVisible(own, Math.max(0, x0 - STATUS_GAP), paint.fg("dim", ELLIPSIS));
+		out[y] = padEndVisible(kept, x0) + shown;
+	});
+	return { lines: out, rows: rows.toSorted((a, b) => statuses.findIndex((status) => status.key === a.key) - statuses.findIndex((status) => status.key === b.key)) };
 }
 
 function placeText(model: FooterModel, compact: boolean): string {
@@ -451,6 +604,45 @@ function shown(row: FooterRow): boolean {
 }
 
 /** The footer's lines, where its tool figure landed and which rows show which status, so a click on them can be recognized. */
+/**
+ * What a layout depends on, as one string: the model with its clock cut to
+ * the second. The grid shows times in minutes and airtime from the rows, so
+ * two models with one key draw the same lines, and a footer can keep its last
+ * layout while the key stays (Pi draws the footer on every frame).
+ */
+export function footerKey(model: FooterModel): string {
+	return JSON.stringify({ ...model, nowMs: Math.floor(model.nowMs / 1_000) });
+}
+
+/**
+ * A status cut to `width`. Plain text keeps its last word (a download's
+ * `40%`, a recorder's `0:05`) and is cut before it; colored text, or a
+ * last word too long to keep, is cut at its end.
+ */
+function cutStatus(text: string, width: number, paint: Painter): string {
+	const mark = paint.fg("dim", ELLIPSIS);
+	if (visibleWidth(text) <= width || text.includes("\x1b")) return truncateVisible(text, width, mark);
+	const space = text.lastIndexOf(" ");
+	const last = space > 0 ? text.slice(space + 1) : "";
+	const lastWidth = visibleWidth(last);
+	const head = width - lastWidth - 1;
+	if (!last || lastWidth > Math.max(4, Math.floor(width / 3)) || head < 4) return truncateVisible(text, width, mark);
+	return `${truncateVisible(text.slice(0, space), head, mark)} ${last}`;
+}
+
+/** Columns for each width out of `room`: a narrow one takes what it needs, the rest share what is left evenly. */
+function fairShares(widths: readonly number[], room: number): number[] {
+	const shares = widths.map(() => 0);
+	let left = Math.max(0, room);
+	const order = widths.map((want, index) => ({ want, index })).toSorted((a, b) => a.want - b.want);
+	order.forEach(({ want, index }, at) => {
+		const share = Math.min(want, Math.floor(left / (order.length - at)));
+		shares[index] = share;
+		left -= share;
+	});
+	return shares;
+}
+
 export function footerLayout(model: FooterModel, width: number, paint: Painter): { lines: string[]; tools: Span; statusRows: StatusRow[] } {
 	const rows = model.rows
 		.filter(shown)
@@ -469,15 +661,13 @@ export function footerLayout(model: FooterModel, width: number, paint: Painter):
 		)
 		: [];
 	const meshLine = meshOverflow ? [truncateVisible(meshText(paint, model.mesh, compact), width, paint.fg("dim", ELLIPSIS))] : [];
-	// One line each, cut to the width: a status never wraps today, but its rows are counted as if it might.
 	const statuses = model.extensionStatuses
 		.map(({ key, text }) => ({ key, text: text.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim() }))
-		.filter(({ text }) => text)
-		.map(({ key, text }) => ({ key, lines: [truncateVisible(text, width, paint.fg("dim", ELLIPSIS))] }));
-	const above = [...grid, ...meshLine, ...rowBlock];
+		.filter(({ text }) => text);
+	const placed = placeStatuses([...grid, ...meshLine, ...rowBlock], statuses, width, paint, rowBlock.length);
 	// The cells above are sized to fit; this is the last guard, since Pi exits on a line wider than the terminal.
-	const lines = [...above, ...statuses.flatMap((status) => status.lines)].map((line) => (visibleWidth(line) <= width ? line : truncateToWidth(line, width, "")));
-	return { lines, tools, statusRows: statusRowsOf(above.length, statuses) };
+	const lines = placed.lines.map((line) => (visibleWidth(line) <= width ? line : truncateToWidth(line, width, "")));
+	return { lines, tools, statusRows: placed.rows };
 }
 
 export { _cacheState as cacheState };

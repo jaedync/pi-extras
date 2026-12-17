@@ -197,14 +197,25 @@ function wrappedTail(text: string, width: number, max: number): { lines: string[
 	const room = Math.max(1, width);
 	const budget = room * max * TAIL_CHARS_PER_LINE;
 	const long = flat.length > budget;
-	const boundary = flat.indexOf(" ", flat.length - budget);
-	const end = long ? flat.slice(boundary < 0 ? flat.length - budget : boundary + 1) : flat;
+	// The wrap starts at an anchor that moves one screen of text at a time, not with every token: from the
+	// same start, the lines already drawn keep their words, and new text only grows the last line or scrolls.
+	const screen = room * max;
+	const anchor = Math.floor(Math.max(0, flat.length - budget) / screen) * screen;
+	// Cap the ASCII space search so CJK or spaceless thoughts do not skip past the anchor and collapse the tail.
+	const maxSkip = Math.min(room, 40);
+	const boundary = flat.indexOf(" ", anchor);
+	let start = boundary >= 0 && boundary - anchor <= maxSkip ? boundary + 1 : anchor;
+	if (start > 0 && start < flat.length && flat.charCodeAt(start) >= 0xdc00 && flat.charCodeAt(start) <= 0xdfff) start++;
+	const end = long ? flat.slice(start) : flat;
 	if (!long) {
 		const whole = wrapTextWithAnsi(end, room);
 		if (whole.length <= max) return { lines: whole, cut: false };
 	}
 	const narrow = wrapTextWithAnsi(end, Math.max(1, room - TAIL_MARK.length));
-	return { lines: narrow.slice(-max), cut: true };
+	const lines = narrow.slice(-max);
+	// Drop stray leading separator or list-number fragments (e.g. `14: ` or `· `) on the first cut line without reflowing later lines.
+	if (lines[0]) lines[0] = lines[0].replace(/^(?:·\s*|\d+[:.)]\s+|[,;:)\]]+\s+)/, "");
+	return { lines, cut: true };
 }
 
 /** New characters of a streamed text, and the time to draw them at. */
@@ -246,7 +257,7 @@ export interface ViewOptions {
 
 /** A block's last drawing and what it was drawn at. */
 export interface ViewMemo {
-	drawing?: { key: string; theme: ThinkingTheme | undefined; lines: readonly string[] };
+	drawing?: { width: number; view: ThinkingMode; label: string; theme: ThinkingTheme | undefined; lines: readonly string[] };
 }
 
 /**
@@ -269,11 +280,12 @@ export class ThinkingView implements Component {
 		if (width <= 0) return [];
 		const view = this.options.view();
 		const theme = this.options.host.theme();
-		const key = `${width}|${view}|${view === "collapsed" ? this.options.label() : ""}`;
+		// Compared field by field: Pi asks every block of the transcript on every frame, and a key string a block would be garbage each time.
+		const label = view === "collapsed" ? this.options.label() : "";
 		const kept = this.memo.drawing;
-		if (kept?.key === key && kept.theme === theme) return kept.lines;
+		if (kept && kept.width === width && kept.view === view && kept.label === label && kept.theme === theme) return kept.lines;
 		const lines = this.draw(width, view, theme).map((line) => truncateToWidth(line, width, ""));
-		this.memo.drawing = { key, theme, lines };
+		this.memo.drawing = { width, view, label, theme, lines };
 		return lines;
 	}
 

@@ -1,0 +1,138 @@
+## live-2s at 80 columns, NO_COLOR
+● {} Reading 2 files, running 3 commands, editing 2 files                  2.0s
+    ● read  lib/a0.ts                                                      250ms
+    ⠴ edit  lib/a6.ts                                                      200ms
+    ⋯ 5 more · 5 ok · slowest bash npm run lint -- lib/a1.ts               250ms
+
+## live-2s at 120 columns, NO_COLOR
+● {} Reading 2 files, running 3 commands, editing 2 files                                                          2.0s
+    ● read  lib/a0.ts                                                                                              250ms
+    ⠴ edit  lib/a6.ts                                                                                              200ms
+    ⋯ 5 more · 5 ok · slowest bash npm run lint -- lib/a1.ts                                                       250ms
+
+## live-2s at 120 columns, theme slots
+‹accent›‹/b›● ‹b›{} ‹text›Reading 2 files, running 3 commands, editing 2 files‹›‹/b›                                                          ‹text›2.0s‹›
+    ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/a0.ts‹›                                                                                              ‹muted›250ms‹›
+    ‹accent›⠴‹› ‹muted›edit‹›  ‹toolOutput›lib/a6.ts‹›                                                                                              ‹text›200ms‹›
+    ‹dim›⋯‹› ‹muted›5 more · 5 ok · slowest bash npm run lint -- lib/a1.ts‹›                                                       ‹muted›250ms‹›
+
+## done at 80 columns, NO_COLOR
+● {} Read 3 files, ran 6 commands, 3 more calls         1 failed  14 tok   3.7s
+    ● read  lib/a0.ts                                                      250ms
+    ● bash  npm run lint -- lib/a1.ts                                      250ms
+    ● edit  lib/a6.ts                                             failed   250ms
+      ╰ Found 2 occurrences of edits[0] in lib/a6.ts. Each oldText must be uni…
+    ⋯ 9 more · 9 ok · slowest edit lib/a2.ts                               250ms
+    12 steps
+
+## done at 120 columns, NO_COLOR
+● {} Read 3 files, ran 6 commands, edited 2 files, 1 edit failed                                1 failed  14 tok   3.7s
+    ● read  lib/a0.ts                                                                                              250ms
+    ● bash  npm run lint -- lib/a1.ts                                                                              250ms
+    ● edit  lib/a6.ts                                                                                     failed   250ms
+      ╰ Found 2 occurrences of edits[0] in lib/a6.ts. Each oldText must be unique.
+    ⋯ 9 more · 9 ok · slowest edit lib/a2.ts                                                                       250ms
+    12 steps
+
+## done at 120 columns, theme slots
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 6 commands, edited 2 files, 1 edit failed‹›‹/b›                                ‹error›1 failed‹dim›  14 tok   ‹muted›3.7s‹›
+    ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/a0.ts‹›                                                                                              ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›npm run lint -- lib/a1.ts‹›                                                                              ‹muted›250ms‹›
+    ‹error›●‹› ‹muted›edit‹›  ‹toolOutput›lib/a6.ts‹›                                                                                     ‹error›failed‹›   ‹error›250ms‹›
+      ‹dim›╰ ‹›‹error›Found 2 occurrences of edits[0] in lib/a6.ts. Each oldText must be unique.‹›
+    ‹dim›⋯‹› ‹muted›9 more · 9 ok · slowest edit lib/a2.ts‹›                                                                       ‹muted›250ms‹›
+    ‹toolOutput›12 steps‹›
+
+## done-expanded at 80 columns, NO_COLOR
+● {} Read 3 files, ran 6 commands, 3 more calls         1 failed  14 tok   3.7s
+     1  const r0 = await tools.read({ path: "lib/a${i}.ts" });
+     2  const r1 = await tools.bash({ command: "npm run lint -- lib/a${i}.ts"
+        });
+     3  const r2 = await tools.edit({ path: "lib/a${i}.ts", edits: [] });
+     4  const r3 = await tools.bash({ command: "git diff --stat" });
+     5  const r4 = await tools.read({ path: "lib/a${i}.ts" });
+     6  const r5 = await tools.bash({ command: "npm run lint -- lib/a${i}.ts"
+        });
+     7  const r6 = await tools.edit({ path: "lib/a${i}.ts", edits: [] });
+     8  const r7 = await tools.bash({ command: "git diff --stat" });
+     9  const r8 = await tools.read({ path: "lib/a${i}.ts" });
+    10  const r9 = await tools.bash({ command: "npm run lint -- lib/a${i}.ts"
+        });
+    11  const r10 = await tools.edit({ path: "lib/a${i}.ts", edits: [] });
+    12  const r11 = await tools.bash({ command: "git diff --stat" });
+
+    ● read  lib/a0.ts                                                      250ms
+    ● bash  npm run lint -- lib/a1.ts                                      250ms
+    ● edit  lib/a2.ts                                                      250ms
+    ● bash  git diff --stat                                                250ms
+    ● read  lib/a4.ts                                                      250ms
+    ● bash  npm run lint -- lib/a5.ts                                      250ms
+    ● edit  lib/a6.ts                                             failed   250ms
+      ╰ Found 2 occurrences of edits[0] in lib/a6.ts. Each oldText must be
+        unique.
+    ● bash  git diff --stat                                                250ms
+    ● read  lib/a8.ts                                                      250ms
+    ● bash  npm run lint -- lib/a9.ts                                      250ms
+    ● edit  lib/a10.ts                                                     250ms
+    ● bash  git diff --stat                                                250ms
+    12 steps
+
+## done-expanded at 120 columns, NO_COLOR
+● {} Read 3 files, ran 6 commands, edited 2 files, 1 edit failed                                1 failed  14 tok   3.7s
+     1  const r0 = await tools.read({ path: "lib/a${i}.ts" });
+     2  const r1 = await tools.bash({ command: "npm run lint -- lib/a${i}.ts" });
+     3  const r2 = await tools.edit({ path: "lib/a${i}.ts", edits: [] });
+     4  const r3 = await tools.bash({ command: "git diff --stat" });
+     5  const r4 = await tools.read({ path: "lib/a${i}.ts" });
+     6  const r5 = await tools.bash({ command: "npm run lint -- lib/a${i}.ts" });
+     7  const r6 = await tools.edit({ path: "lib/a${i}.ts", edits: [] });
+     8  const r7 = await tools.bash({ command: "git diff --stat" });
+     9  const r8 = await tools.read({ path: "lib/a${i}.ts" });
+    10  const r9 = await tools.bash({ command: "npm run lint -- lib/a${i}.ts" });
+    11  const r10 = await tools.edit({ path: "lib/a${i}.ts", edits: [] });
+    12  const r11 = await tools.bash({ command: "git diff --stat" });
+
+    ● read  lib/a0.ts                                                                                              250ms
+    ● bash  npm run lint -- lib/a1.ts                                                                              250ms
+    ● edit  lib/a2.ts                                                                                              250ms
+    ● bash  git diff --stat                                                                                        250ms
+    ● read  lib/a4.ts                                                                                              250ms
+    ● bash  npm run lint -- lib/a5.ts                                                                              250ms
+    ● edit  lib/a6.ts                                                                                     failed   250ms
+      ╰ Found 2 occurrences of edits[0] in lib/a6.ts. Each oldText must be unique.
+    ● bash  git diff --stat                                                                                        250ms
+    ● read  lib/a8.ts                                                                                              250ms
+    ● bash  npm run lint -- lib/a9.ts                                                                              250ms
+    ● edit  lib/a10.ts                                                                                             250ms
+    ● bash  git diff --stat                                                                                        250ms
+    12 steps
+
+## done-expanded at 120 columns, theme slots
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 6 commands, edited 2 files, 1 edit failed‹›‹/b›                                ‹error›1 failed‹dim›  14 tok   ‹muted›3.7s‹›
+    ‹dim› 1‹›  ‹syntaxKeyword›const‹›‹text› r0 = ‹›‹syntaxKeyword›await‹›‹text› tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/a${i}.ts"‹›‹text› });‹›
+    ‹dim› 2‹›  ‹syntaxKeyword›const‹›‹text› r1 = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"npm run lint -- lib/a${i}.ts"‹›‹text› });‹›
+    ‹dim› 3‹›  ‹syntaxKeyword›const‹›‹text› r2 = ‹›‹syntaxKeyword›await‹›‹text› tools.edit({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/a${i}.ts"‹›‹text›, ‹›‹text›edits‹›‹text›: [] });‹›
+    ‹dim› 4‹›  ‹syntaxKeyword›const‹›‹text› r3 = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"git diff --stat"‹›‹text› });‹›
+    ‹dim› 5‹›  ‹syntaxKeyword›const‹›‹text› r4 = ‹›‹syntaxKeyword›await‹›‹text› tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/a${i}.ts"‹›‹text› });‹›
+    ‹dim› 6‹›  ‹syntaxKeyword›const‹›‹text› r5 = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"npm run lint -- lib/a${i}.ts"‹›‹text› });‹›
+    ‹dim› 7‹›  ‹syntaxKeyword›const‹›‹text› r6 = ‹›‹syntaxKeyword›await‹›‹text› tools.edit({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/a${i}.ts"‹›‹text›, ‹›‹text›edits‹›‹text›: [] });‹›
+    ‹dim› 8‹›  ‹syntaxKeyword›const‹›‹text› r7 = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"git diff --stat"‹›‹text› });‹›
+    ‹dim› 9‹›  ‹syntaxKeyword›const‹›‹text› r8 = ‹›‹syntaxKeyword›await‹›‹text› tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/a${i}.ts"‹›‹text› });‹›
+    ‹dim›10‹›  ‹syntaxKeyword›const‹›‹text› r9 = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"npm run lint -- lib/a${i}.ts"‹›‹text› });‹›
+    ‹dim›11‹›  ‹syntaxKeyword›const‹›‹text› r10 = ‹›‹syntaxKeyword›await‹›‹text› tools.edit({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/a${i}.ts"‹›‹text›, ‹›‹text›edits‹›‹text›: [] });‹›
+    ‹dim›12‹›  ‹syntaxKeyword›const‹›‹text› r11 = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"git diff --stat"‹›‹text› });‹›
+
+    ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/a0.ts‹›                                                                                              ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›npm run lint -- lib/a1.ts‹›                                                                              ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›edit‹›  ‹toolOutput›lib/a2.ts‹›                                                                                              ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›git diff --stat‹›                                                                                        ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/a4.ts‹›                                                                                              ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›npm run lint -- lib/a5.ts‹›                                                                              ‹muted›250ms‹›
+    ‹error›●‹› ‹muted›edit‹›  ‹toolOutput›lib/a6.ts‹›                                                                                     ‹error›failed‹›   ‹error›250ms‹›
+      ‹dim›╰ ‹›‹error›Found 2 occurrences of edits[0] in lib/a6.ts. Each oldText must be unique.‹›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›git diff --stat‹›                                                                                        ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/a8.ts‹›                                                                                              ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›npm run lint -- lib/a9.ts‹›                                                                              ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›edit‹›  ‹toolOutput›lib/a10.ts‹›                                                                                             ‹muted›250ms‹›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›git diff --stat‹›                                                                                        ‹muted›250ms‹›
+    ‹toolOutput›12 steps‹›

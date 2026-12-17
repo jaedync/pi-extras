@@ -55,23 +55,25 @@ function app({ screen = new AltScreen(), statuses = new Map([["artifact", ARTIFA
 	};
 }
 
-test("a left click on a status line announces its key; other clicks and other rows do not", async () => {
+test("a left click on a status announces its key; other clicks and other places do not", async () => {
 	remote(false);
 	const footer = app();
 	await footer.start();
 	try {
 		const artifact = footer.row("published");
 		const subagents = footer.row("subagents: 2");
-		assert.ok(artifact > 0 && subagents > artifact, footer.lines().join("\n"));
-		assert.deepEqual(footer.click(artifact, 30), { handled: true });
+		assert.ok(artifact >= 0 && subagents >= 0, footer.lines().join("\n"));
+		const artifactX = footer.lines()[artifact].indexOf("published");
+		const subagentsX = footer.lines()[subagents].indexOf("subagents: 2");
+		assert.deepEqual(footer.click(artifact, artifactX), { handled: true });
 		assert.deepEqual(footer.emitted, [[STATUS_CLICK_EVENT, { key: "artifact" }]]);
 		assert.equal(STATUS_CLICK_EVENT, "status-plus:click");
-		assert.deepEqual(footer.click(subagents), { handled: true });
+		assert.deepEqual(footer.click(subagents, subagentsX), { handled: true });
 		assert.deepEqual(footer.emitted.at(-1), [STATUS_CLICK_EVENT, { key: "subagents" }]);
 		footer.emitted.length = 0;
-		assert.equal(footer.click(artifact, 0, "right"), undefined);
-		assert.equal(footer.click(artifact, 0, "left", "press"), undefined);
-		assert.equal(footer.click(0), undefined, "the grid is not a status");
+		assert.equal(footer.click(artifact, artifactX, "right"), undefined);
+		assert.equal(footer.click(artifact, artifactX, "left", "press"), undefined);
+		assert.equal(footer.click(artifact, 0), undefined, "the row's own cells are not a status");
 		// The tool count keeps its own click.
 		const tools = footer.row(" tools");
 		const x = footer.lines()[tools].indexOf("0 tools");

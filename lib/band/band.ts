@@ -10,7 +10,7 @@
  */
 import { foregroundAnsi, rgbColor, visibleWidth } from "@earendil-works/pi-tui";
 import { minutesAndUp } from "../duration.ts";
-import { bgSgr, fgSgr, mix, parseAnsiColor, type Rgb } from "./color.ts";
+import { bgSgr, fgSgr, mix, parseAnsiColor, type ColorMode, type Rgb } from "./color.ts";
 import type { BandTheme, Palette } from "./palette.ts";
 import { BULLET_GLYPH, penGlyph, toolIndicator, toolKind } from "./glyph.ts";
 
@@ -214,6 +214,22 @@ function railThatFits(rail: readonly Seg[], room: number): readonly Seg[] {
 	return segs;
 }
 
+const BLANK: Glyph = { text: " ", width: 1, color: "", bold: false };
+
+/** Background escapes by color and mode: a sweep repeats the same few shades on every frame. */
+const bgCodes = new Map<number, string>();
+function bgSgrCached(rgb: Rgb, mode: ColorMode): string {
+	const key = (rgb[0] << 17) | (rgb[1] << 9) | (rgb[2] << 1) | (mode === "truecolor" ? 1 : 0);
+	let code = bgCodes.get(key);
+	if (code === undefined) {
+		code = bgSgr(rgb, mode);
+		// Bounded: a theme has a few hundred shades between its colors at most.
+		if (bgCodes.size >= 4_096) bgCodes.clear();
+		bgCodes.set(key, code);
+	}
+	return code;
+}
+
 /** Lays out one line: the left segments cut to fit, then the rail at the right edge. */
 export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: LineSpec): string {
 	const width = Math.max(1, spec.width);
@@ -238,7 +254,9 @@ export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: 
 
 	const withPalette = palette !== undefined;
 	let out = "";
-	let runKey = "";
+	let runBg: string | undefined;
+	let runFg = "";
+	let runBold = false;
 	let runText = "";
 	let runLink: string | undefined;
 	let runColor = "";
@@ -248,20 +266,28 @@ export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: 
 		out += withPalette ? text : runColor ? paintFg(theme, runColor, text) : text;
 		runText = "";
 	};
+	// A band is drawn on every animation frame: a column that looks like the one before joins its run, with no new string.
 	for (let x = 0; x < width; x++) {
 		const cell = cols[x];
 		if (cell === null) continue;
-		const glyph = cell ?? { text: " ", width: 1, color: "", bold: false };
-		const bg = withPalette && spec.bgAt ? spec.bgAt(x) : undefined;
-		const bgCode = bg ? bgSgr(bg, palette!.mode) : "\x1b[49m";
+		const glyph = cell ?? BLANK;
+		const bg = palette && spec.bgAt ? spec.bgAt(x) : undefined;
+		const bgCode = bg && palette ? bgSgrCached(bg, palette.mode) : "\x1b[49m";
 		const fg = glyph.color ? (withPalette ? fgCode(theme, glyph.color) : glyph.color) : withPalette ? "\x1b[39m" : "";
-		const key = `${bgCode}|${fg}|${glyph.bold}|${glyph.link ?? ""}`;
-		if (key !== runKey) {
+		if (bgCode !== runBg || fg !== runFg || glyph.bold !== runBold || glyph.link !== runLink) {
 			flush();
-			runKey = key;
+			// Only what changed is written: in a sweep the background changes on every column and the text color does not.
+			if (withPalette) {
+				const first = runBg === undefined;
+				if (first || bgCode !== runBg) out += bgCode;
+				if (first || fg !== runFg) out += fg;
+				if (first || glyph.bold !== runBold) out += glyph.bold ? "\x1b[1m" : "\x1b[22m";
+			}
+			runBg = bgCode;
+			runFg = fg;
+			runBold = glyph.bold;
 			runLink = glyph.link;
 			runColor = glyph.color;
-			if (withPalette) out += `${bgCode}${fg}${glyph.bold ? "\x1b[1m" : "\x1b[22m"}`;
 		}
 		runText += glyph.text;
 	}
@@ -314,22 +340,32 @@ function indicatorColor(theme: BandTheme, blend: number): string {
 	const [r,g,b] = mix(dim, accent, blend);
 	return foregroundAnsi(rgbColor(r,g,b), theme.getColorMode?.() ?? "truecolor");
 }
-function marginSeg(theme: BandTheme, phase: BandPhase, motion: Motion, toolName: string): Seg {
-	const mark = (glyph: string, color: string): Seg => ({ text: `${glyph}${" ".repeat(ROW_MARGIN - 1)}`, color });
+/**
+ * A call's state as one glyph: the pen while written, the tool's spinner
+ * while it runs, a still dot while it waits, then a dot in its outcome's hue.
+ * Transcript rows draw it in their margin and nested call lists before each
+ * call, so the two read the same.
+ */
+export function stateGlyph(theme: BandTheme, phase: BandPhase, motion: Motion, toolName: string): Seg {
 	switch (phase.kind) {
 		case "writing":
-			if (phase.elapsedMs === undefined || motion === "reduced") return mark(BULLET_GLYPH, "dim");
-			return mark(penGlyph(phase.elapsedMs, phase.flowing === true), phase.flowing ? "accent" : "dim");
+			if (phase.elapsedMs === undefined || motion === "reduced") return { text: BULLET_GLYPH, color: "dim" };
+			return { text: penGlyph(phase.elapsedMs, phase.flowing === true), color: phase.flowing ? "accent" : "dim" };
 		case "running": {
-			if (motion === "reduced") return mark(BULLET_GLYPH, "accent");
+			if (motion === "reduced") return { text: BULLET_GLYPH, color: "accent" };
 			const fraction = phase.timeoutMs ? phase.elapsedMs / phase.timeoutMs : undefined;
 			const indicator = toolIndicator(phase.elapsedMs, fraction, toolKind(toolName, fraction));
-			return mark(indicator.glyph, indicatorColor(theme, indicator.blend));
+			return { text: indicator.glyph, color: indicatorColor(theme, indicator.blend) };
 		}
-		case "queued": return mark(BULLET_GLYPH, "dim");
-		case "done": return mark(BULLET_GLYPH, phase.outcome === "ok" ? "success" : phase.outcome === "fail" ? "error" : phase.outcome === "timeout" ? "warning" : "muted");
-		default: return mark(BULLET_GLYPH, "dim");
+		case "queued": return { text: BULLET_GLYPH, color: "dim" };
+		case "done": return { text: BULLET_GLYPH, color: phase.outcome === "ok" ? "success" : phase.outcome === "fail" ? "error" : phase.outcome === "timeout" ? "warning" : "muted" };
+		default: return { text: BULLET_GLYPH, color: "dim" };
 	}
+}
+
+function marginSeg(theme: BandTheme, phase: BandPhase, motion: Motion, toolName: string): Seg {
+	const glyph = stateGlyph(theme, phase, motion, toolName);
+	return { text: `${glyph.text}${" ".repeat(ROW_MARGIN - 1)}`, color: glyph.color };
 }
 
 export function renderBand(theme: BandTheme, palette: Palette | undefined, spec: BandSpec): string {

@@ -34,10 +34,17 @@ export interface ToolSpec {
 	readonly name?: string;
 	/** The popup's title, e.g. `bash, 3 commands`. */
 	label(view: View): string;
-	title(view: View): Seg[];
+	/** `width`: the band's, when known, so a title can choose words that fit rather than be cut. */
+	title(view: View, width?: number): Seg[];
 	timeoutMs?(view: View): number | undefined;
 	/** How far a running call has got, when that is known (a sleep): the band fills linearly and the rail says what is left. */
 	progress?(view: View): Progress | undefined;
+	/**
+	 * Work that outlives its call (a swarm run goes on after the tool returns):
+	 * its own time, and whether it still runs. The band then runs and times
+	 * with the work, not with the call.
+	 */
+	ownClock?(view: View): { readonly elapsedMs: number; readonly live: boolean } | undefined;
 	/** Rail text before the time, e.g. `2 of 3`. */
 	lead?(view: View, phase: BandPhase): Seg[];
 	/** How a failure reads in the rail, e.g. `exit 1`; the default is `failed`. */
@@ -66,14 +73,25 @@ function viewOf(kit: Kit, row: RowState): View | undefined {
 	return { kit, context: row.context, row, theme: row.theme, paint: painter(row.theme), result: row.result as ResultInput | undefined, now: kit.now() };
 }
 
-export function bandOf(spec: ToolSpec, view: View): { segs: Seg[]; rail: Seg[]; phase: BandPhase; marginPhase?: BandPhase; toolName: string } {
-	const base = phaseOf(view.row, view.context, view.now, spec.timeoutMs?.(view), view.kit.written?.(view.context.toolCallId) === true);
+export function bandOf(spec: ToolSpec, view: View, width?: number): { segs: Seg[]; rail: Seg[]; phase: BandPhase; marginPhase?: BandPhase; toolName: string } {
+	const clock = spec.ownClock?.(view);
+	const called = phaseOf(view.row, view.context, view.now, spec.timeoutMs?.(view), view.kit.written?.(view.context.toolCallId) === true);
+	let base: BandPhase;
+	if (clock?.live && called.kind === "done") {
+		base = { kind: "running", elapsedMs: clock.elapsedMs };
+	} else if (clock && !clock.live && called.kind === "done") {
+		// Background work (e.g. a swarm) can fail or stop after its tool call already returned ok.
+		const outcome = spec.outcome?.(view);
+		base = outcome ? { ...called, outcome } : called;
+	} else {
+		base = called;
+	}
 	const progress = base.kind === "running" ? spec.progress?.(view) : undefined;
 	const phase: BandPhase = progress?.share !== undefined ? { kind: "progress", share: progress.share } : base;
 	const failure = spec.failure?.(view);
-	const segs = spec.title(view);
+	const segs = spec.title(view, width);
 	const parts = phase.kind === "progress" ? progress!.parts.map((text): Seg => ({ text, color: "text" })) : [];
-	const railSegs = rail(phase, tookMs(view.row, view.now), { lead: spec.lead?.(view, phase) ?? [], parts, ...(failure ? { failure } : {}) });
+	const railSegs = rail(phase, clock ? clock.elapsedMs : tookMs(view.row, view.now), { lead: spec.lead?.(view, phase) ?? [], parts, ...(failure ? { failure } : {}) });
 	// The margin keeps the running spinner while the band shows progress.
 	return { segs, rail: railSegs, phase, ...(phase !== base ? { marginPhase: base } : {}), toolName: spec.name ?? "" };
 }
@@ -95,7 +113,7 @@ export function popupSource(kit: Kit, spec: ToolSpec, row: RowState): PopupSourc
 		label: () => spec.label(view()),
 		band: (theme, width) => {
 			const current = { ...view(), theme };
-			return band(theme, kit, bandOf(spec, current), width);
+			return band(theme, kit, bandOf(spec, current, width), width);
 		},
 		details: () => spec.details?.(view()) ?? "",
 		head: (theme, width, selected) => spec.head?.({ ...view(), theme, paint: painter(theme) }, width, selected) ?? [],
@@ -125,11 +143,14 @@ export function toolRenderers(kit: Kit, spec: ToolSpec) {
 			track(row, context, kit.now());
 			return slotFor(context).onClick(open(row)).set((width) => {
 				const view = viewOf(kit, row)!;
-				const drawn = bandOf(spec, view);
+				const drawn = bandOf(spec, view, width);
 				const margin = rowMargin(kit, row, drawn.phase);
 				// A call no longer written now (its message ended) keeps no clock.
 				const input = margin === "blank" ? { ...drawn, phase: { kind: "writing" } as const, rail: [] } : drawn;
-				animate(row, kit, input.phase, spec.moving?.(view) ?? false, margin === true);
+				const keepAlive = !view.context.isPartial && spec.ownClock?.(view)?.live === true
+					? () => { const current = viewOf(kit, row); return current !== undefined && spec.ownClock?.(current)?.live === true; }
+					: undefined;
+				animate(row, kit, input.phase, spec.moving?.(view) ?? false, margin === true, keepAlive);
 				const own = spec.below?.(view, width) ?? [];
 				// A row that draws nothing of its own while written shows the newest lines of what the model writes.
 				const draft = own.length === 0 && input.phase.kind === "writing" && margin === true && row.draft

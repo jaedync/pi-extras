@@ -1,0 +1,59 @@
+## done at 80 columns, NO_COLOR
+● {} Ran 1 command                                                 failed  70ms
+    ● bash  ls ~/.cache/chat-tui                                            45ms
+    TypeError: Cannot read properties of undefined (reading 'toFixed')
+    at codemode.js:3:57
+    3  return names.map((n) => n.trim()).filter(Boolean).lenght.toFixed(0);
+                                                               ^
+
+## done at 120 columns, NO_COLOR
+● {} Ran 1 command                                                                                         failed  70ms
+    ● bash  ls ~/.cache/chat-tui                                                                                    45ms
+    TypeError: Cannot read properties of undefined (reading 'toFixed')
+    at codemode.js:3:57
+    3  return names.map((n) => n.trim()).filter(Boolean).lenght.toFixed(0);
+                                                               ^
+
+## done at 120 columns, theme slots
+‹error›‹/b›● ‹accent›‹b›{} ‹text›Ran 1 command‹›‹/b›                                                                                         ‹error›failed‹dim›  ‹muted›70ms‹›
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›ls ~/.cache/chat-tui‹›                                                                                    ‹muted›45ms‹›
+    ‹error›TypeError: Cannot read properties of undefined (reading 'toFixed')‹›
+    ‹muted›at codemode.js:3:57‹›
+    ‹dim›3‹›  ‹syntaxKeyword›return‹›‹text› names.map(‹›‹syntaxFunction›(‹›‹text›n‹›‹syntaxFunction›) =>‹›‹text› n.trim()).filter(‹›‹accent›Boolean‹›‹text›).lenght.toFixed(‹›‹syntaxNumber›0‹›‹text›);‹›
+                                                               ‹error›^‹›
+
+## done-expanded at 80 columns, NO_COLOR
+● {} Ran 1 command                                                 failed  70ms
+    1  const r = await tools.bash({ command: "ls ~/.cache/chat-tui" });
+    2  const names = r.output.split("\n");
+    3  return names.map((n) => n.trim()).filter(Boolean).lenght.toFixed(0);
+                                                               ^
+
+    ● bash  ls ~/.cache/chat-tui                                            45ms
+    TypeError: Cannot read properties of undefined (reading 'toFixed')
+    at codemode.js:3:57
+    Tool calls made before the failure (they are not undone): bash (ok)
+
+## done-expanded at 120 columns, NO_COLOR
+● {} Ran 1 command                                                                                         failed  70ms
+    1  const r = await tools.bash({ command: "ls ~/.cache/chat-tui" });
+    2  const names = r.output.split("\n");
+    3  return names.map((n) => n.trim()).filter(Boolean).lenght.toFixed(0);
+                                                               ^
+
+    ● bash  ls ~/.cache/chat-tui                                                                                    45ms
+    TypeError: Cannot read properties of undefined (reading 'toFixed')
+    at codemode.js:3:57
+    Tool calls made before the failure (they are not undone): bash (ok)
+
+## done-expanded at 120 columns, theme slots
+‹error›‹/b›● ‹accent›‹b›{} ‹text›Ran 1 command‹›‹/b›                                                                                         ‹error›failed‹dim›  ‹muted›70ms‹›
+    ‹dim›1‹›  ‹syntaxKeyword›const‹›‹text› r = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"ls ~/.cache/chat-tui"‹›‹text› });‹›
+    ‹dim›2‹›  ‹syntaxKeyword›const‹›‹text› names = r.output.split(‹›‹syntaxString›"\n"‹›‹text›);‹›
+    ‹dim›3‹›  ‹syntaxKeyword›return‹›‹text› names.map(‹›‹syntaxFunction›(‹›‹text›n‹›‹syntaxFunction›) =>‹›‹text› n.trim()).filter(‹›‹accent›Boolean‹›‹text›).lenght.toFixed(‹›‹syntaxNumber›0‹›‹text›);‹›
+                                                               ‹error›^‹›
+
+    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›ls ~/.cache/chat-tui‹›                                                                                    ‹muted›45ms‹›
+    ‹error›TypeError: Cannot read properties of undefined (reading 'toFixed')‹›
+    ‹muted›at codemode.js:3:57‹›
+    ‹warning›Tool calls made before the failure (they are not undone): bash (ok)‹›
