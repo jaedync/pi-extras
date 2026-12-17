@@ -129,17 +129,6 @@ function callLine(view: View, call: NestedCall, index: number, width: number, in
 /** Columns a header keeps for its margin, the `{}` mark, the gaps and the rail's time. */
 const TITLE_RESERVE = 16;
 
-/** The words cut at a whole kind, with a count for the rest: `Read 3 files, ran 2 commands, 3 more`, never `fet…`. */
-export function wholeKinds(said: string, room: number): string {
-	if (visibleWidth(said) <= room) return said;
-	const parts = said.split(", ");
-	for (let keep = parts.length - 1; keep >= 1; keep--) {
-		const text = `${parts.slice(0, keep).join(", ")}, ${parts.length - keep} more`;
-		if (visibleWidth(text) <= room) return text;
-	}
-	return said;
-}
-
 /** When the script started, on the calls' clock: the row's own start, else its first call's. */
 function scriptStart(view: View, calls: readonly NestedCall[]): number | undefined {
 	if (view.row.startedAt !== undefined) return view.row.startedAt;
@@ -162,17 +151,29 @@ function callList(view: View, width: number): string[] {
 }
 
 /**
+ * Visual column (0-based) of a 1-based UTF-16 `column` from a JS stack trace
+ * on `lineIndex` (0-based), accounting for tab expansion (`sanitize`) and wide
+ * characters (`visibleWidth`).
+ */
+function visualColumnOf(view: View, lineIndex: number, column: number): number {
+	const rawLines = (rawCodeOf(view) ?? "").replace(/\r\n?/g, "\n").split("\n");
+	const sourceLine = rawLines[lineIndex] ?? codeOf(view).split("\n")[lineIndex] ?? "";
+	const before = sourceLine.slice(0, Math.max(0, column - 1));
+	return visibleWidth(sanitize(before));
+}
+
+/**
  * The script, numbered and highlighted: long lines soft-wrap with a hanging
  * indent behind the line-number gutter so no script text is ever lost. When
  * `error` names a source line, its caret sits directly under that line here.
  */
 function sourceLines(view: View, width: number, error?: ScriptError): string[] {
 	const code = codeOf(view);
-	if (!code) return [];
+	if (!code || width <= 0) return [];
 	const raw = code.split("\n");
 	const digits = digitsOf(raw.length);
 	const prefixWidth = BODY_INDENT + digits + 2;
-	const room = Math.max(8, width - prefixWidth);
+	const room = Math.max(1, width - prefixWidth);
 	const hanging = " ".repeat(prefixWidth);
 	const highlighted = codeLines(view.paint, view.kit, raw, "javascript");
 	const out: string[] = [];
@@ -181,25 +182,26 @@ function sourceLines(view: View, width: number, error?: ScriptError): string[] {
 		const number = view.paint.fg("dim", String(lineNo).padStart(digits));
 		const wrapped = wrapTextWithAnsi(line, room);
 		const segments = wrapped.length > 0 ? wrapped : [""];
-		const targetCol = error?.line === lineNo ? Math.max(1, error.column ?? 1) - 1 : -1;
-		const rawLine = raw[index] ?? "";
+		const targetVisualCol = error?.line === lineNo ? visualColumnOf(view, index, error.column ?? 1) : -1;
+		const sanitizedLine = raw[index] ?? "";
 		let rawPos = 0;
 		let caretDrawn = false;
 		segments.forEach((seg, segIndex) => {
 			const prefix = segIndex === 0 ? `${" ".repeat(BODY_INDENT)}${number}  ` : hanging;
 			out.push(truncateToWidth(`${prefix}${seg}`, width, ""));
-			if (targetCol >= 0 && !caretDrawn) {
+			if (targetVisualCol >= 0 && !caretDrawn) {
 				const plainSeg = stripTerminalSequences(seg);
-				const foundAt = plainSeg ? rawLine.indexOf(plainSeg, rawPos) : rawPos;
+				const foundAt = plainSeg ? sanitizedLine.indexOf(plainSeg, rawPos) : rawPos;
 				const segStart = foundAt >= 0 ? foundAt : rawPos;
-				const segEnd = segStart + plainSeg.length;
-				if (targetCol < segEnd || segIndex === segments.length - 1) {
-					const offset = Math.max(0, Math.min(targetCol - segStart, Math.max(0, room - 1)));
+				const segStartVisual = visibleWidth(sanitizedLine.slice(0, segStart));
+				const segEndVisual = segStartVisual + visibleWidth(plainSeg);
+				if (targetVisualCol < segEndVisual || segIndex === segments.length - 1) {
+					const offset = Math.max(0, Math.min(targetVisualCol - segStartVisual, Math.max(0, room - 1)));
 					const caretCol = prefixWidth + offset;
 					if (caretCol < width) out.push(" ".repeat(caretCol) + view.paint.fg("error", "^"));
 					caretDrawn = true;
 				}
-				rawPos = segEnd;
+				rawPos = segStart + plainSeg.length;
 			}
 		});
 	});
@@ -214,19 +216,36 @@ function hasErrorSourceLine(view: View, error: ScriptError | undefined): boolean
 	return error.line >= 1 && error.line <= code.split("\n").length;
 }
 
+/** Slices `text` starting at or after `skipCols` visual columns without splitting wide characters or surrogate pairs. */
+function dropVisualCols(text: string, skipCols: number): { kept: string; skipped: number } {
+	let skipped = 0;
+	let index = 0;
+	for (const ch of text) {
+		if (skipped >= skipCols) break;
+		skipped += visibleWidth(ch);
+		index += ch.length;
+	}
+	return { kept: text.slice(index), skipped };
+}
+
 /** The script line an error points at, numbered and highlighted, with a caret under its column; a long line is shown around the column. */
 function errorAt(view: View, error: ScriptError, width: number): string[] {
 	const raw = codeOf(view).split("\n");
 	const line = error.line !== undefined ? raw[error.line - 1] : undefined;
-	if (line === undefined || error.line === undefined) return [];
+	if (line === undefined || error.line === undefined || width <= 0) return [];
 	const number = String(error.line);
-	const room = Math.max(8, width - number.length - 2);
-	const column = Math.max(1, error.column ?? 1);
-	// Columns before the caret that the cut line drops, so the caret still points at the column.
-	const skip = column > room - 4 ? column - Math.floor(room / 2) : 0;
-	const visible = (skip > 0 ? "…" : "") + line.slice(skip + (skip > 0 ? 1 : 0));
+	const room = Math.max(1, width - number.length - 2);
+	const targetVisualCol = visualColumnOf(view, error.line - 1, error.column ?? 1);
+	let visible = line;
+	let caretOffset = targetVisualCol;
+	if (targetVisualCol > room - 4 && room >= 8) {
+		const wantSkip = targetVisualCol - Math.floor(room / 2);
+		const dropped = dropVisualCols(line, wantSkip + 1);
+		visible = `…${dropped.kept}`;
+		caretOffset = 1 + Math.max(0, targetVisualCol - dropped.skipped);
+	}
 	const [highlighted = visible] = codeLines(view.paint, view.kit, [visible], "javascript");
-	const caret = number.length + 2 + (column - 1 - skip);
+	const caret = number.length + 2 + caretOffset;
 	return [
 		truncateToWidth(`${view.paint.fg("dim", number)}  ${highlighted}`, width, view.paint.fg("dim", "…")),
 		...(caret < width ? [" ".repeat(caret) + view.paint.fg("error", "^")] : []),
@@ -283,23 +302,27 @@ function wrapLineSmart(rawLine: string, width: number): string[] {
 
 /** What the script returned, without codemode's envelope: folded allows short 1-2 line results in full; expanded wraps cleanly. */
 function outputLines(view: View, output: string, width: number): string[] {
+	if (width <= 0) return [];
 	const raw = textLines(output);
-	if (view.context.expanded) return raw.flatMap((line) => wrapLineSmart(line, width).map((part) => view.paint.fg("toolOutput", part)));
+	if (view.context.expanded) return raw.flatMap((line) => wrapLineSmart(line, width).map((part) => truncateToWidth(view.paint.fg("toolOutput", part), width, "")));
 	const first = raw.findIndex((line) => line.trim() !== "");
 	if (first < 0) return [];
 	const remaining = raw.slice(first);
 	// A short output (like a subagent report) that fits in 2 wrapped lines shows in full without truncation.
 	if (remaining.length <= 2) {
 		const wrapped = remaining.flatMap((line) => wrapLineSmart(line, width));
-		if (wrapped.length <= 2) return wrapped.map((part) => view.paint.fg("toolOutput", part));
+		if (wrapped.length <= 2) return wrapped.map((part) => truncateToWidth(view.paint.fg("toolOutput", part), width, ""));
 	}
 	const rest = raw.length - first - 1;
 	const full = rest > 0 ? `  ${more(view.paint, view.kit, plural(rest, "more line"))}` : "";
 	// On a narrow screen the key hint gives way, so the output keeps at least half the line.
-	const hint = visibleWidth(full) > width / 2 ? `  ${view.paint.fg("muted", `… ${plural(rest, "more line")}`)}` : full;
+	const compactHint = rest > 0 ? `  ${view.paint.fg("muted", `… ${plural(rest, "more line")}`)}` : "";
+	const candidateHint = visibleWidth(full) > width / 2 ? compactHint : full;
+	const hint = visibleWidth(candidateHint) < width ? candidateHint : "";
 	const room = Math.max(1, width - visibleWidth(hint));
 	const line = (raw[first] ?? "").replace(/\t/g, "  ");
-	return [truncateToWidth(view.paint.fg("toolOutput", line), room, view.paint.fg("dim", "…")) + hint];
+	const cutMark = room > 1 ? view.paint.fg("dim", "…") : "";
+	return [truncateToWidth(truncateToWidth(view.paint.fg("toolOutput", line), room, cutMark) + hint, width, "")];
 }
 
 /** What the script's result costs the context, in tokens. */
@@ -378,18 +401,26 @@ function popupCopies(view: View, selected: number): readonly SheetCopy[] {
 	}];
 }
 
-const unlistedDetails = new WeakMap<object, object>();
+const unlistedDetails = new WeakMap<object, { clone: object; keys: readonly string[]; values: readonly unknown[] }>();
 
 /**
- * The details without their calls, the same object for the same details: the
- * borrowed renderer's drawing is kept while its details stay the same object,
- * and a new copy on every frame would draw it again on every frame.
+ * The details without their calls, reusing the cached clone while the object's
+ * other shallow fields stay unchanged (so live frames do not re-render borrowed
+ * components), and refreshing if a foreign tool mutates `details` in place.
  */
 function withoutCalls(details: unknown): unknown {
 	if (!details || typeof details !== "object") return details;
-	let kept = unlistedDetails.get(details);
-	if (!kept) unlistedDetails.set(details, kept = { ...details, calls: [] });
-	return kept;
+	const record = details as Record<string, unknown>;
+	if (!Array.isArray(record.calls) || record.calls.length === 0) return details;
+	const keys = Object.keys(record).filter((key) => key !== "calls");
+	const values = keys.map((key) => record[key]);
+	const kept = unlistedDetails.get(details);
+	if (kept && kept.keys.length === keys.length && kept.keys.every((key, i) => key === keys[i] && Object.is(kept.values[i], values[i]))) {
+		return kept.clone;
+	}
+	const clone = { ...record, calls: [] };
+	unlistedDetails.set(details, { clone, keys, values });
+	return clone;
 }
 
 export function codemodeSpec(tool: ForeignTool): ToolSpec {
@@ -432,7 +463,7 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			if (!callsOf(view)) return fallback.body(view, width);
 			const parsed = scriptResult(resultText(view.result));
 			// The list above is the record of the calls; Pi's renderer would list them again from the details.
-			const unlisted = { ...view, result: { ...view.result, details: withoutCalls(view.result?.details) } };
+			const unlisted = view.result === undefined ? view : { ...view, result: { ...view.result, details: withoutCalls(view.result.details) } };
 			const own = !parsed ? fallback.body(unlisted, width)
 				: parsed.error ? errorLines(view, parsed.error, parsed.after, width) : outputLines(view, parsed.output, width);
 			// Done, the result's lines fill what the live row held, so the row never shrinks as it finishes.

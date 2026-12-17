@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { listLines, type ListItem } from "../lib/tool-display/calls-view.ts";
+import * as codemodeMod from "../lib/tool-display/codemode.ts";
+import { codemodeRenderers } from "../lib/tool-display/codemode.ts";
 import { argGist, failureOf, itemOf, targetOf } from "../lib/tool-display/codemode-view.ts";
+import { NestedCalls, type NestedCall } from "../lib/tool-display/nested.ts";
 import { swarmSpec } from "../lib/tool-display/swarm.ts";
 import { swarmLines, swarmTitle, type SwarmRunState, type SwarmRunView } from "../lib/tool-display/swarm-view.ts";
 import { bandOf, toolRenderers } from "../lib/tool-display/tool.ts";
-import type { NestedCall } from "../lib/tool-display/nested.ts";
 import { harness, row, text, theme } from "./support/tool-rows.ts";
 
 const hasControl = (text: string) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
@@ -254,4 +256,109 @@ test("F4: background swarm that later fails or stops updates its band outcome fr
 	assert.deepEqual(bandOf(spec, view, 80).phase, { kind: "done", outcome: "fail", sinceMs: 4_960 });
 	state = "stopped";
 	assert.deepEqual(bandOf(spec, view, 80).phase, { kind: "done", outcome: "aborted", sinceMs: 4_960 });
+});
+
+test("F8: script error caret aligns under tabs and wide CJK characters, and narrow sourceLines does not drop characters", () => {
+	const checkCaret = (code: string, col: number, expectedChar: string) => {
+		const h = harness();
+		const calls = new NestedCalls(h.now);
+		const kit = { ...h.kit, nestedCalls: (id: string) => calls.get(id) };
+		const script = row(codemodeRenderers(kit, { name: "codemode" }), { code }, "s");
+		calls.observe({ type: "tool_execution_start", toolCallId: "s/1", parentToolCallId: "s", toolName: "bash", args: { command: "true" } });
+		calls.observe({ type: "tool_execution_end", toolCallId: "s/1", parentToolCallId: "s", toolName: "bash", result: text("ok"), isError: false });
+		const errText = `Script failed\nWall time 0.1 seconds\nOutput:\nScript error:\nTypeError: boom\n    at <anonymous> (codemode.js:1:${col})`;
+		for (const expanded of [false, true]) {
+			script.update({ executionStarted: true, isPartial: false, expanded, isError: true, result: text(errText) });
+			const lines = script.lines(80);
+			const caretIdx = lines.findIndex((line) => /^\s+\^$/.test(line));
+			assert.ok(caretIdx > 0, `expanded=${expanded}:\n${lines.join("\n")}`);
+			const srcLine = lines[caretIdx - 1]!;
+			const caretVisualCol = lines[caretIdx]!.indexOf("^");
+			// Walk srcLine by visual width to find the character directly above the caret.
+			let visual = 0;
+			let charAt = "";
+			for (const ch of srcLine) {
+				if (visual === caretVisualCol) { charAt = ch; break; }
+				visual += visibleWidth(ch);
+			}
+			assert.equal(charAt, expectedChar, `expanded=${expanded}: caret at ${caretVisualCol} landed on "${charAt}" instead of "${expectedChar}"\n${srcLine}\n${lines[caretIdx]}`);
+		}
+	};
+	// Tab before return: \t (1 char -> 2 spaces), "return a." (9 chars), "b" is raw col 11.
+	checkCaret("\treturn a.bad;", 11, "b");
+	// CJK wide chars: "const 名前 = a." is 13 UTF-16 code units, "b" is raw col 14.
+	checkCaret("const 名前 = a.bad;", 14, "b");
+
+	// Narrow width (< prefixWidth + 8) must still preserve all source characters across wrapped lines.
+	const h = harness();
+	const calls = new NestedCalls(h.now);
+	const kit = { ...h.kit, nestedCalls: (id: string) => calls.get(id) };
+	const script = row(codemodeRenderers(kit, { name: "codemode" }), { code: "const xyz = 98765;" }, "s");
+	calls.observe({ type: "tool_execution_start", toolCallId: "s/1", parentToolCallId: "s", toolName: "bash", args: { command: "true" } });
+	calls.observe({ type: "tool_execution_end", toolCallId: "s/1", parentToolCallId: "s", toolName: "bash", result: text("ok"), isError: false });
+	script.update({ executionStarted: true, isPartial: false, expanded: true, result: text("Script completed\nWall time 0.1 seconds\nOutput:\nok") });
+	const narrow = script.lines(12);
+	assert.ok(script.raw(12).every((line) => visibleWidth(line) <= 12));
+	const srcBlock = narrow.slice(1, narrow.indexOf("")).map((line) => line.slice(7)).join("");
+	assert.ok(srcBlock.includes("98765;"), `narrow sourceLines dropped characters: "${srcBlock}"\n${narrow.join("\n")}`);
+});
+
+test("F11: codemode body does not fabricate result when undefined and refreshes cloned details if mutated", () => {
+	const h = harness();
+	const calls = new NestedCalls(h.now);
+	const kit = { ...h.kit, nestedCalls: (id: string) => calls.get(id) };
+	const seen: unknown[] = [];
+	const builtin = (...args: unknown[]) => {
+		seen.push(args[0]);
+		const r = args[0] as { details?: { note?: string } } | undefined;
+		return { render: () => [r?.details?.note ?? "none"], invalidate() {} };
+	};
+	const spec = codemodeMod.codemodeSpec({ name: "codemode", renderResult: builtin });
+	calls.observe({ type: "tool_execution_start", toolCallId: "s/1", parentToolCallId: "s", toolName: "bash", args: { command: "ls" } });
+	const baseView = {
+		kit,
+		context: { args: { code: "x" }, toolCallId: "s", state: {}, lastComponent: undefined, cwd: "/tmp", executionStarted: true, argsComplete: true, isPartial: true, expanded: false, isError: false, invalidate() {} },
+		row: {},
+		theme,
+		paint: { fg: (_k: string, s: string) => s, bold: (s: string) => s },
+		result: undefined,
+		now: 100,
+	};
+	// When view.result is undefined, foreign fallback must not receive a fabricated { details: undefined } object.
+	spec.body(baseView, 80);
+	assert.equal(seen.length, 0, "undefined result must not invoke foreign renderResult with fabricated object");
+
+	// When a foreign tool mutates details in place, withoutCalls must reflect the mutation.
+	const details: { calls: unknown[]; note: string } = { calls: [{ id: "s/1", name: "bash", status: "running" }], note: "first" };
+	const resView = { ...baseView, result: { content: [], details } };
+	assert.deepEqual(spec.body(resView, 80), ["first"]);
+	details.note = "second";
+	assert.deepEqual(spec.body(resView, 80), ["second"]);
+});
+
+test("F14: unused wholeKinds dead code is removed from codemode.ts", () => {
+	assert.equal("wholeKinds" in codemodeMod, false);
+});
+
+test("F15: codemode outputLines stays within width even at ultra-narrow widths (1..16)", () => {
+	const h = harness();
+	const calls = new NestedCalls(h.now);
+	const kit = { ...h.kit, nestedCalls: (id: string) => calls.get(id) };
+	const spec = codemodeMod.codemodeSpec({ name: "codemode" });
+	calls.observe({ type: "tool_execution_start", toolCallId: "s/1", parentToolCallId: "s", toolName: "bash", args: { command: "ls" } });
+	calls.observe({ type: "tool_execution_end", toolCallId: "s/1", parentToolCallId: "s", toolName: "bash", result: text("ok"), isError: false });
+	const output = "hello world line one\nline two\nline three\nline four\nline five";
+	const view = {
+		kit,
+		context: { args: { code: "return 'a';" }, toolCallId: "s", state: {}, lastComponent: undefined, cwd: "/tmp", executionStarted: true, argsComplete: true, isPartial: false, expanded: false, isError: false, invalidate() {} },
+		row: {},
+		theme,
+		paint: { fg: (_k: string, s: string) => s, bold: (s: string) => s },
+		result: text(`Script completed\nWall time 0.1 seconds\nOutput:\n${output}`),
+		now: 100,
+	};
+	for (const width of [0, 1, 2, 5, 8, 12, 16]) {
+		const body = spec.body(view, width);
+		assert.ok(body.every((line) => visibleWidth(line) <= Math.max(0, width)), `width ${width} overflowed:\n${body.map(stripTerminalSequences).join("\n")}`);
+	}
 });
