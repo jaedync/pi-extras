@@ -3251,15 +3251,17 @@ prompt cache holds. It works from `codemode` scripts.
 What holds a run is its limits, not a person:
 
 - the model allowlist (`swarm.models`): `flash`
-  (`opencode-go/deepseek-v4.1-flash`, the default), `local`
-  (`fw01/qwen3.8-flash-next`), `haiku` (`anthropic/claude-haiku-5-5`) and
-  `synth` (main's model); `deepseek-v4.1-flash-fast` is always refused;
+  (`opencode-go/deepseek-v4.1-flash`, the default), `haiku`
+  (`anthropic/claude-haiku-5-5`), the models that you add, and `synth`
+  (main's model); `deepseek-v4.1-flash-fast` is always refused;
 - the caps for each run: 64 agents, 12 at once, 60 minutes, 12 turns and
   10 minutes for each worker, and half of one 5-hour window of each provider
   it uses (Go in allowance units from each DeepSeek response);
 - the Go window guard: no Go agent starts once the OpenCode Go 5-hour window,
   counted across every run and session on the machine, would pass 90%;
-- the local-model limit: 2 at once on the machine, 09:00 to 17:00 US Central;
+- local models: only the models that you list in `swarm.localModels` (for
+  example `local/my-model`), each with its own limit on the machine and its
+  hours; there is none by default;
 - the sandbox of the script's process (no run starts where that process could
   reach the network, unless `swarm.allowReducedSandbox` is true);
 - read-only workers by default, and writers only in their own git worktrees.

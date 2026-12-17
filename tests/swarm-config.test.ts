@@ -5,16 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HARD_MAX, SWARM_DEFAULTS, loadSwarmConfig, parseSwarmConfig, lowerCaps } from "../lib/swarm/config.ts";
 
-test("swarm config defaults to the owner's three worker models and caps", () => {
+test("swarm config defaults to two public worker models, no local model, and the caps", () => {
 	const config = parseSwarmConfig({});
-	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash", "fw01/qwen3.8-flash-next", "anthropic/claude-haiku-5-5"]);
-	assert.deepEqual(config.aliases, { flash: "opencode-go/deepseek-v4.1-flash", local: "fw01/qwen3.8-flash-next", haiku: "anthropic/claude-haiku-5-5" });
+	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash", "anthropic/claude-haiku-5-5"]);
+	assert.deepEqual(config.aliases, { flash: "opencode-go/deepseek-v4.1-flash", haiku: "anthropic/claude-haiku-5-5" });
+	assert.deepEqual(config.localModels, {});
 	assert.equal(config.maxAgents, 64);
 	assert.equal(config.maxConcurrent, 12);
 	assert.equal(config.maxWallMinutes, 60);
 	assert.equal(config.allowanceShare, 0.5);
 	assert.equal(config.maxTurns, 12);
-	assert.deepEqual(config.local, { maxConcurrent: 2, startHour: 9, endHour: 17, timeZone: "America/Chicago" });
 	assert.deepEqual(config, SWARM_DEFAULTS);
 });
 
@@ -47,12 +47,49 @@ test("the fast DeepSeek model is never allowed, even when configured", () => {
 	assert.match(config.warnings.join("\n"), /deepseek-v4\.1-flash-fast/);
 });
 
-test("local hours and Go window units parse with their bounds", () => {
-	const config = parseSwarmConfig({ local: { maxConcurrent: 9, startHour: 8, endHour: 18, timeZone: "UTC" }, goWindowUnits: 10 });
-	assert.deepEqual(config.local, { maxConcurrent: HARD_MAX.local, startHour: 8, endHour: 18, timeZone: "UTC" });
-	assert.equal(config.goWindowUnits, 10);
-	assert.deepEqual(parseSwarmConfig({ local: { startHour: 20, endHour: 4 } }).local, SWARM_DEFAULTS.local);
+test("Go window units parse with their bounds", () => {
+	assert.equal(parseSwarmConfig({ goWindowUnits: 10 }).goWindowUnits, 10);
 	assert.equal(parseSwarmConfig({ goWindowUnits: -1 }).goWindowUnits, undefined);
+});
+
+const MINE = "local/my-model";
+
+test("swarm.localModels names the local models, each with its limit on the machine, its hours and its time zone", () => {
+	const config = parseSwarmConfig({
+		models: ["opencode-go/deepseek-v4.1-flash", MINE, "night/model", "any/model"], aliases: { local: MINE },
+		localModels: { [MINE]: { maxConcurrent: 99, hours: "08:30-18:00", timeZone: "America/Chicago" }, "night/model": { maxConcurrent: 2, hours: "22:00-06:00" }, "any/model": {} },
+	});
+	assert.deepEqual(config.localModels, {
+		[MINE]: { maxConcurrent: HARD_MAX.local, hours: { start: 510, end: 1080 }, timeZone: "America/Chicago" },
+		"night/model": { maxConcurrent: 2, hours: { start: 1320, end: 360 }, timeZone: "UTC" },
+		"any/model": { maxConcurrent: 1, timeZone: "UTC" },
+	});
+	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash", MINE, "night/model", "any/model"]);
+	assert.equal(config.aliases.local, MINE);
+	assert.deepEqual(config.warnings, []);
+});
+
+test("a local model with hours or a time zone that can't be read is left out of the worker models, so no agent runs on it at the wrong time", () => {
+	const bad = { "a/one": { hours: "9-17" }, "b/two": { hours: "25:00-26:00" }, "c/three": { hours: "09:00-09:00" }, "d/four": { timeZone: "Mars/Base" }, "e/five": "fast" };
+	const config = parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash", ...Object.keys(bad)], localModels: bad });
+	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash"]);
+	assert.deepEqual(config.localModels, {});
+	for (const ref of Object.keys(bad)) assert.match(config.warnings.join("\n"), new RegExp(`swarm\\.localModels: ${ref.replace("/", "\\/")} .*left out of swarm\\.models`), ref);
+	assert.equal(parseSwarmConfig({ models: ["x/y"], localModels: { "x/y": { hours: "00:00-24:00" } } }).localModels["x/y"]?.hours?.end, 1440);
+});
+
+test("a Go model is never a local model, and a local model that is not a worker model is told", () => {
+	const config = parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash"], localModels: { "opencode-go/deepseek-v4.1-flash": {}, "local/unused": {} } });
+	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash"]);
+	assert.deepEqual(Object.keys(config.localModels), ["local/unused"]);
+	assert.match(config.warnings.join("\n"), /swarm\.localModels: opencode-go\/deepseek-v4\.1-flash is a Go model/);
+	assert.match(config.warnings.join("\n"), /swarm\.localModels: local\/unused is not in swarm\.models/);
+	assert.deepEqual(parseSwarmConfig({ localModels: [1] }).localModels, {});
+});
+
+test("no code default names a local provider or model (owner, 2026-12-17)", () => {
+	const source = readFileSync(join(import.meta.dirname, "..", "lib", "swarm", "config.ts"), "utf8") + readFileSync(join(import.meta.dirname, "..", "lib", "swarm", "models.ts"), "utf8");
+	assert.doesNotMatch(source, /fw01|qwen|America\/Chicago/);
 });
 
 test("the fallback list-dollar cap and the reduced sandbox switch parse with their bounds (M2)", () => {

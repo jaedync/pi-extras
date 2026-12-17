@@ -8,7 +8,7 @@
  */
 import { estimateUnits, type GoWindow, peakText, unitDecimals } from "./allowance.ts";
 import { goCapUnits } from "./caps.ts";
-import { HARD_MAX, type SwarmConfig } from "./config.ts";
+import { localModelOf, type SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
 import type { SandboxLevel } from "./sandbox-level.ts";
 import { type ParsedScript, stripCode } from "./script.ts";
@@ -125,9 +125,10 @@ function modelLine(model: WorkerModel, input: PlanInput): string {
 		const why = cap < share ? `the script's meta.caps; ${of}, is ${share.toFixed(2)}` : of;
 		return `${name}: Go allowance up to about ${units.toFixed(2)} units; cap ${cap.toFixed(unitDecimals(cap))} units (${why})`;
 	}
-	if (model.kind === "local") {
-		const open = localOpen(input.now, config.local) ? "open now" : "closed now: local agents are refused";
-		return `${name}: free, at most ${config.local.maxConcurrent} at a time, and ${HARD_MAX.local} on this machine across all runs and sessions, ${localHoursText(config.local)} (${open})`;
+	const local = model.kind === "local" ? localModelOf(config, model.ref) : undefined;
+	if (local) {
+		const open = localOpen(input.now, local) ? "open now" : "closed now: local agents are refused";
+		return `${name}: free, at most ${local.maxConcurrent} at a time on this machine across all runs and sessions, ${localHoursText(local)} (${open})`;
 	}
 	const pct = input.windowPct(model.provider);
 	if (pct === undefined) return `${name}: ${model.provider} 5-hour window: no reading now, so the run may spend up to $${config.fallbackCostUsd.toFixed(2)} list on it (swarm.fallbackCostUsd)`;

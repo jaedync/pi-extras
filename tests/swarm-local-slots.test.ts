@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ClaimId, claimId, LocalSlots, ownerAlive, protocol, type SlotOp } from "../lib/swarm/local-slots.ts";
+import { type ClaimId, claimId, LocalSlots, machineSlots, ownerAlive, protocol, type SlotOp } from "../lib/swarm/local-slots.ts";
 
 function random(seed: number): () => number {
 	let state = seed >>> 0;
@@ -272,4 +272,30 @@ test("real processes contending for the folder never hold more than two slots at
 		assert.ok(most <= 2, `${most} held a slot at once`);
 		assert.deepEqual(readdirSync(f.dir), []);
 	} finally { f.done(); }
+});
+
+test("a run's machine slots take each local model's own line and limit, free a job's claim in its line, and give up the rest at the run's end (owner, 2026-12-17)", () => {
+	const dir = mkdtempSync(join(tmpdir(), "swarm-lines-"));
+	try {
+		const lines = new Map<string, LocalSlots>();
+		const asked: string[] = [];
+		const slotsFor = (model: string, slots: number) => {
+			asked.push(`${model}:${slots}`);
+			if (!lines.has(model)) lines.set(model, new LocalSlots(join(dir, encodeURIComponent(model)), slots));
+			return lines.get(model) as LocalSlots;
+		};
+		const run = machineSlots(slotsFor, "r1");
+		assert.equal(run.ask(1, "local/a", 1), true);
+		assert.equal(run.ask(2, "local/a", 1), false, "local/a holds one at a time");
+		assert.equal(run.ask(3, "local/b", 2), true, "local/b has its own line");
+		assert.deepEqual(asked, ["local/a:1", "local/a:1", "local/b:2"]);
+		const files = (model: string) => readdirSync(join(dir, encodeURIComponent(model)));
+		run.release(3);
+		assert.deepEqual(files("local/b"), [], "the job's claim went from its own line");
+		assert.ok(files("local/a").length > 0);
+		run.end();
+		assert.deepEqual(files("local/a"), [], "the run's end gives up its held and waiting claims");
+		const broken = machineSlots(() => { throw new Error("no folder"); }, "r2");
+		assert.match(String(broken.ask(1, "local/c", 1)), /local slot folder for local\/c can't be used: no folder/);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
 });

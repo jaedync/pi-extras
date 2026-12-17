@@ -49,9 +49,12 @@ test("the plan says when workers write, and holds no terminal control codes from
 test("the plan warns about peak hours, a closed local window and models off the list", () => {
 	const parsed = parseScript('await agent("a", { model: "local" })\nreturn agent("b", { model: "gpt-6-luna" })');
 	assert.ok(parsed.ok);
-	const text = planText(buildPlan(input({ script: parsed.script, goWindow: { units: 12, source: "default", multiplier: 2 }, now: Date.UTC(2026, 11, 16, 3) })));
+	const local = parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash", "local/my-model"], aliases: { local: "local/my-model" }, localModels: { "local/my-model": { maxConcurrent: 2, hours: "09:00-17:00", timeZone: "America/Chicago" } } });
+	const text = planText(buildPlan(input({ script: parsed.script, config: local, goWindow: { units: 12, source: "default", multiplier: 2 }, now: Date.UTC(2026, 11, 16, 3) })));
 	assert.match(text, /Agents: 2, cap 64/);
-	assert.match(text, /local \(fw01\/qwen3\.8-flash-next\): free, at most 2 at a time, and 2 on this machine across all runs and sessions, .*closed now: local agents are refused/);
+	assert.match(text, /local \(local\/my-model\): free, at most 2 at a time on this machine across all runs and sessions, 09:00 to 17:00 America\/Chicago \(closed now: local agents are refused\)/);
+	const open = planText(buildPlan(input({ script: parsed.script, config: local, now: Date.UTC(2026, 11, 16, 18) })));
+	assert.match(open, /local \(local\/my-model\): .*\(open now\)/);
 	assert.match(text, /Warning: Model "gpt-6-luna" is not a swarm worker model\. Allowed: .* That call fails\./);
 	assert.match(text, /Warning: OpenCode peak hours now: Go counts each token 2 times\./);
 	const dropped = planText(buildPlan(input({ config: parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash-fast", "opencode-go/deepseek-v4.1-flash"] }) })));

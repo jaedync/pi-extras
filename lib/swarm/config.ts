@@ -4,18 +4,19 @@
  * change applies to the next run. Invalid values fall back to the defaults,
  * and every cap has a hard maximum that config can't pass.
  *
- * The owner chose the three default worker models (answer 1351). The fast
- * DeepSeek model is refused even when configured: it costs ten times the Go
- * allowance per token.
+ * The defaults are two public worker models. A local model is config only
+ * (`swarm.localModels`, owner 2026-12-17): its limit on the machine and its
+ * hours are one machine's rules, not code. The fast DeepSeek model is refused
+ * even when configured: it costs ten times the Go allowance per token.
  */
 import { readSection } from "../extras-config.ts";
 
-export interface LocalHours {
-	/** Local agents at once, at most `HARD_MAX.local`. */
+/** A local model (swarm.localModels): free, held to a limit on the machine, and run only in its hours. */
+export interface LocalModel {
+	/** Its agents at once on this machine, across runs and sessions; at most `HARD_MAX.local`. */
 	readonly maxConcurrent: number;
-	/** The hours (in `timeZone`) when the local model runs: from startHour to endHour. */
-	readonly startHour: number;
-	readonly endHour: number;
+	/** Minutes after midnight in `timeZone`; an end before the start passes midnight. None: any hour. */
+	readonly hours?: { readonly start: number; readonly end: number };
 	readonly timeZone: string;
 }
 
@@ -40,7 +41,8 @@ export interface SwarmConfig {
 	/** Points a window may rise during a run, and the percent at which no agent starts (Anthropic and other windowed providers). */
 	readonly windowRisePct: number;
 	readonly windowMaxPct: number;
-	readonly local: LocalHours;
+	/** The local models, by reference: the machine's slot lock and the hours check apply to each (owner, 2026-12-17). */
+	readonly localModels: Readonly<Record<string, LocalModel>>;
 	/** List dollars a run may spend on a windowed provider that had no 5-hour reading when the run started. */
 	readonly fallbackCostUsd: number;
 	/** Run scripts even below Node 25.3, where nothing keeps the network and local sockets from the script's process. */
@@ -54,19 +56,20 @@ export interface SwarmConfig {
 }
 
 export const FLASH = "opencode-go/deepseek-v4.1-flash";
-export const LOCAL = "fw01/qwen3.8-flash-next";
 export const HAIKU = "anthropic/claude-haiku-5-5";
 /** Never a worker model (answer 1351). */
 export const REFUSED_MODELS: ReadonlySet<string> = new Set(["opencode-go/deepseek-v4.1-flash-fast"]);
 
-export const HARD_MAX = { agents: 256, concurrent: 32, wallMinutes: 240, turns: 100, workerMinutes: 60, local: 2, fallbackCostUsd: 100 } as const;
+export const HARD_MAX = { agents: 256, concurrent: 32, wallMinutes: 240, turns: 100, workerMinutes: 60, local: 8, fallbackCostUsd: 100 } as const;
 
-const DEFAULT_ALIASES: Readonly<Record<string, string>> = { flash: FLASH, local: LOCAL, haiku: HAIKU };
+const DEFAULT_ALIASES: Readonly<Record<string, string>> = { flash: FLASH, haiku: HAIKU };
+const GO_PREFIX = "opencode-go/";
+const HOURS = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/;
 const ALIAS = /^[a-z][a-z0-9-]{0,23}$/;
 const REF = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:/-]+$/;
 
 export const SWARM_DEFAULTS: SwarmConfig = {
-	models: [FLASH, LOCAL, HAIKU],
+	models: [FLASH, HAIKU],
 	aliases: DEFAULT_ALIASES,
 	defaultModel: "flash",
 	maxAgents: 64,
@@ -77,7 +80,7 @@ export const SWARM_DEFAULTS: SwarmConfig = {
 	workerMaxMinutes: 10,
 	windowRisePct: 50,
 	windowMaxPct: 90,
-	local: { maxConcurrent: 2, startHour: 9, endHour: 17, timeZone: "America/Chicago" },
+	localModels: {},
 	fallbackCostUsd: 2,
 	allowReducedSandbox: false,
 	warnings: [],
@@ -87,7 +90,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> => !!value &
 const positiveInt = (value: unknown, fallback: number, max: number): number =>
 	typeof value === "number" && Number.isInteger(value) && value >= 1 ? Math.min(value, max) : fallback;
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
-const hour = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 24;
 
 /** The configured models, without repeats, junk or refused ones; the defaults when none is left. */
 function parseModels(value: unknown, warnings: string[]): readonly string[] {
@@ -105,14 +107,44 @@ function parseAliases(value: unknown, models: readonly string[]): Readonly<Recor
 	return Object.fromEntries(all.filter(([name, ref]) => name !== "synth" && models.includes(ref)));
 }
 
-function parseLocal(value: unknown): LocalHours {
-	if (!isRecord(value)) return SWARM_DEFAULTS.local;
-	const base = SWARM_DEFAULTS.local;
-	const start = hour(value.startHour) ? value.startHour : base.startHour;
-	const end = hour(value.endHour) ? value.endHour : base.endHour;
-	const zone = typeof value.timeZone === "string" && validZone(value.timeZone) ? value.timeZone : base.timeZone;
-	const hours = start < end ? { startHour: start, endHour: end } : { startHour: base.startHour, endHour: base.endHour };
-	return { maxConcurrent: positiveInt(value.maxConcurrent, base.maxConcurrent, HARD_MAX.local), ...hours, timeZone: zone };
+/** "HH:MM-HH:MM" as minutes after midnight; 24:00 only as an end; undefined when it can't be read or is empty. */
+function parseHours(text: unknown): LocalModel["hours"] {
+	const match = typeof text === "string" ? HOURS.exec(text.trim()) : null;
+	if (!match) return undefined;
+	const [start, end] = [[match[1], match[2]], [match[3], match[4]]].map(([hh, mm]) => (Number(mm) < 60 ? Number(hh) * 60 + Number(mm) : Number.NaN));
+	if (start === undefined || end === undefined || !(start < 1440) || !(end <= 1440) || start === end) return undefined;
+	return { start, end };
+}
+
+/** One swarm.localModels entry, or why it can't be used. */
+function localModel(entry: unknown): LocalModel | string {
+	if (!isRecord(entry)) return "is not an object of maxConcurrent, hours and timeZone";
+	const hours = parseHours(entry.hours);
+	if (entry.hours !== undefined && !hours) return `has the hours ${JSON.stringify(entry.hours)}; give them as "HH:MM-HH:MM"`;
+	const zone = entry.timeZone ?? "UTC";
+	if (typeof zone !== "string" || !validZone(zone)) return `has the time zone ${JSON.stringify(entry.timeZone)}, which this runtime does not know`;
+	return { maxConcurrent: positiveInt(entry.maxConcurrent, 1, HARD_MAX.local), ...(hours ? { hours } : {}), timeZone: zone };
+}
+
+/** The local models; `bad` lists those whose hours or zone can't be read, which leave the worker models: wrong hours fail closed. */
+function parseLocalModels(value: unknown, warnings: string[]): { localModels: Record<string, LocalModel>; bad: readonly string[] } {
+	const localModels: Record<string, LocalModel> = {};
+	const bad: string[] = [];
+	for (const [ref, entry] of isRecord(value) ? Object.entries(value) : []) {
+		if (ref.startsWith(GO_PREFIX)) { warnings.push(`swarm.localModels: ${ref} is a Go model; Go counts allowance units, so it is never a local model.`); continue; }
+		const parsed = localModel(entry);
+		if (typeof parsed !== "string") localModels[ref] = parsed;
+		else {
+			bad.push(ref);
+			warnings.push(`swarm.localModels: ${ref} ${parsed}. It is left out of swarm.models until this is fixed.`);
+		}
+	}
+	return { localModels, bad };
+}
+
+/** A local model's entry, when `ref` is one. */
+export function localModelOf(config: Pick<SwarmConfig, "localModels">, ref: string | undefined): LocalModel | undefined {
+	return ref !== undefined && Object.hasOwn(config.localModels, ref) ? config.localModels[ref] : undefined;
 }
 
 /** IANA zones this runtime knows, and UTC, which some runtimes list only as an alias. */
@@ -121,7 +153,10 @@ const validZone = (zone: string): boolean => zone === "UTC" || Intl.supportedVal
 /** Invalid values fall back to defaults rather than failing the call. */
 export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig {
 	const warnings: string[] = [];
-	const models = parseModels(section.models, warnings);
+	const { localModels, bad } = parseLocalModels(section.localModels, warnings);
+	const listed = parseModels(section.models, warnings).filter((ref) => !bad.includes(ref));
+	const models = listed.length > 0 ? listed : SWARM_DEFAULTS.models;
+	for (const ref of Object.keys(localModels).filter((key) => !models.includes(key))) warnings.push(`swarm.localModels: ${ref} is not in swarm.models, so no agent runs on it.`);
 	const aliases = parseAliases(section.aliases, models);
 	const defaultModel = typeof section.defaultModel === "string" && section.defaultModel.trim() ? section.defaultModel.trim() : SWARM_DEFAULTS.defaultModel;
 	const share = positive(section.allowanceShare) ? Math.min(section.allowanceShare, 1) : SWARM_DEFAULTS.allowanceShare;
@@ -137,7 +172,7 @@ export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig 
 		...(positive(section.goWindowUnits) ? { goWindowUnits: section.goWindowUnits } : {}),
 		windowRisePct: pct(section.windowRisePct, SWARM_DEFAULTS.windowRisePct),
 		windowMaxPct: pct(section.windowMaxPct, SWARM_DEFAULTS.windowMaxPct),
-		local: parseLocal(section.local),
+		localModels,
 		fallbackCostUsd: positive(section.fallbackCostUsd) ? Math.min(section.fallbackCostUsd, HARD_MAX.fallbackCostUsd) : SWARM_DEFAULTS.fallbackCostUsd,
 		allowReducedSandbox: section.allowReducedSandbox === true,
 		warnings,

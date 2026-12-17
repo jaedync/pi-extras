@@ -22,11 +22,11 @@ import { journalIds, journalPath, loadJournal } from "./journals.ts";
 import type { Launch, StartDeps } from "./start.ts";
 import { registerResearch } from "./research.ts";
 import { type SavedPlaces, saveScript } from "./saved.ts";
-import { FLASH, HARD_MAX, loadSwarmConfig, type SwarmConfig } from "./config.ts";
+import { FLASH, loadSwarmConfig, type SwarmConfig } from "./config.ts";
 import { providerKind } from "./models.ts";
 import { STOP_GRACE_MS, SwarmRegistry } from "./registry.ts";
 import { SwarmRun } from "./run.ts";
-import { LocalSlots, localSlotsDir } from "./local-slots.ts";
+import { LocalSlots, localSlotsDir, type SlotsFor } from "./local-slots.ts";
 import { scriptIsolation } from "./sandbox.ts";
 import { type SandboxLevel, sandboxLevel } from "./sandbox-level.ts";
 import { swarmTool } from "./tool.ts";
@@ -44,7 +44,7 @@ export interface SwarmAccess {
 	readonly windowPct?: (provider: string) => number | undefined;
 	readonly sandbox?: () => SandboxLevel;
 	/** The machine's local slots; tests give a folder of their own. */
-	readonly localSlots?: () => LocalSlots;
+	readonly localSlots?: SlotsFor;
 	/** The machine's Go ledger and the freshest OpenCode Go reading (M4); tests give their own. */
 	readonly goLedger?: () => GoLedger;
 	readonly goReading?: () => GoReading | undefined;
@@ -71,9 +71,14 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		return goWindow(config, goModel(config), { plan: "go", caps: {}, now, models: config.models });
 	}));
 	const team = () => access.host()?.team ?? null;
-	// One for this Pi: its claims are keyed by run, and the folder is the machine's (the owner's limit of 2 on the GPU host).
-	let slots: LocalSlots | undefined;
-	const localSlots = access.localSlots ?? (() => (slots ??= new LocalSlots(localSlotsDir(), HARD_MAX.local)));
+	// One line on the machine for each local model and limit (swarm.localModels); this Pi's claims are keyed by run.
+	const lines = new Map<string, LocalSlots>();
+	const localSlots: SlotsFor = access.localSlots ?? ((model, max) => {
+		const key = `${model}\n${max}`;
+		const line = lines.get(key) ?? new LocalSlots(join(localSlotsDir(), encodeURIComponent(model)), max);
+		lines.set(key, line);
+		return line;
+	});
 	const guard = goGuard(access, warn);
 	// Set once close() gave the runs their grace: the host may still be there, but its mail takes nothing more.
 	let closed = false;
@@ -93,7 +98,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		const goGate = new RunGoGate({ run: id, ledger: guard.ledger(), reading: guard.reading, ...bounds, perAgentAt, now: Date.now, warn });
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, plan: input.plan, ...(input.replay ? { replay: input.replay } : {}),
-			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots: localSlots(), goGate,
+			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots, goGate,
 			deliver: ({ record, text }) => {
 				const host = access.host();
 				// The run wrote its journal, report included, before this (review M4). A closed session's mail drops it without a word (review M4 round 3, L5).

@@ -92,9 +92,9 @@ export class RunControls {
 	}
 
 	/** Why a restart can't start now, apart from the caps: a pause holds it, and a local agent waits for the local hours (review M2 round 1, L2). */
-	restartRefusal(entry: Pick<AgentEntry, "kind">): string | undefined {
+	restartRefusal(entry: Pick<AgentEntry, "kind" | "model">): string | undefined {
 		if (this.paused) return "the run holds new starts, and a restart is a new start; resume the run first";
-		if (entry.kind === "local" && !this.deps.caps.limits.localOpen(this.deps.now())) return "the local model runs only in its hours";
+		if (entry.kind === "local" && !this.deps.caps.limits.local(entry.model).open(this.deps.now())) return `${entry.model} runs only in its hours`;
 		// Asked before the worker stops, so a restart that the Go window guard would refuse leaves the agent running (M4).
 		const window = entry.kind === "go" ? this.deps.caps.limits.goGate?.refusal(this.deps.now()) : undefined;
 		return window === undefined ? undefined : `no Go agent starts now: ${window}`;

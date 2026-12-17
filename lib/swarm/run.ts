@@ -14,7 +14,7 @@ import { type AgentPlan, planAgent, runVote } from "./calls.ts";
 import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
 import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
 import { RunControls } from "./controls.ts";
-import { type LocalSlots, machineSlots } from "./local-slots.ts";
+import { machineSlots, type SlotsFor } from "./local-slots.ts";
 import { capLimits, type GoGate, RunCaps } from "./caps.ts";
 import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
@@ -63,7 +63,7 @@ export interface RunDeps {
 	/** What the run will do, worked out at its start (plan.ts): data for the transcript row and /swarm. */
 	readonly plan?: RunPlan;
 	/** The machine's local slots, shared by every run and session (M2). */
-	readonly localSlots?: LocalSlots;
+	readonly localSlots?: SlotsFor;
 	/** A resumed run's earlier journal, which answers the calls whose keys match (M3). */
 	readonly replay?: Replay;
 	/** The Go window guard across runs and sessions (M4, go-guard.ts); at the run's end it holds back nothing, and its spend stays for 5 hours. */
@@ -231,7 +231,7 @@ export class SwarmRun {
 		}
 		const entry = this.entry(plan, call.vote === true, prompt, key);
 		if (saved) replayedEntry(entry, saved.why, this.deps.replay?.from ?? "", (text) => this.log(text));
-		const { id, result: job } = this.scheduler.submitJob({ kind: plan.model.kind, provider: plan.model.provider }, () => this.work(entry, prompt, plan));
+		const { id, result: job } = this.scheduler.submitJob({ kind: plan.model.kind, provider: plan.model.provider, model: plan.model.ref }, () => this.work(entry, prompt, plan));
 		this.controls.queued(entry.seq, id);
 		this.track(job);
 		this.armIdle();
@@ -363,7 +363,7 @@ export class SwarmRun {
 		this.state = this.halting ? "stopped" : outcome.ok ? "done" : "failed";
 		for (const handle of [...this.handles, this.idleTimer]) if (handle !== undefined) this.timers.clear(handle);
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
-		this.deps.localSlots?.releaseWhere(`${this.id}:`);
+		this.caps.limits.machine?.end?.();
 		const { summary, text } = safeReport(() => this.summary(), (error) => {
 			this.result = undefined;
 			this.error = `its report could not be built: ${error}`;

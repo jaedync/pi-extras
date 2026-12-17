@@ -150,13 +150,28 @@ export interface SlotOwner {
 	readonly apply?: (dir: string, op: SlotOp, real: ApplyOp) => unknown;
 }
 
-/** A run's view of the machine's slots, by job (caps.ts `MachineSlots`): a folder that can't be used refuses the agent, with why. */
-export function machineSlots(slots: LocalSlots, run: string, warn: (message: string) => void = () => undefined): { ask(job: number): boolean | string; release(job: number): void } {
+/** The machine's slots of one local model, with that model's limit (swarm.localModels): one folder for each model. */
+export type SlotsFor = (model: string, slots: number) => LocalSlots;
+
+/** A run's view of the machine's slots, by job and model (caps.ts `MachineSlots`): a folder that can't be used refuses the agent, with why. */
+export function machineSlots(slotsFor: SlotsFor, run: string, warn: (message: string) => void = () => undefined): { ask(job: number, model?: string, max?: number): boolean | string; release(job: number): void; end(): void } {
+	const held = new Map<number, LocalSlots>();
+	const used = new Set<LocalSlots>();
 	return {
-		ask: (job) => {
-			try { return slots.ask(`${run}:${job}`); } catch (error) { return `the machine's local slot folder ${slots.dir} can't be used: ${error instanceof Error ? error.message : String(error)}`; }
+		ask: (job, model = "", max = 1) => {
+			let slots: LocalSlots | undefined;
+			try {
+				slots = slotsFor(model, max);
+				used.add(slots);
+				held.set(job, slots);
+				return slots.ask(`${run}:${job}`);
+			} catch (error) { return `the machine's local slot folder ${slots?.dir ?? `for ${model}`} can't be used: ${error instanceof Error ? error.message : String(error)}`; }
 		},
+		end: () => { for (const slots of used) slots.releaseWhere(`${run}:`); },
 		release: (job) => {
+			const slots = held.get(job);
+			if (!slots) return;
+			held.delete(job);
 			try { slots.release(`${run}:${job}`); } catch (error) {
 				// The claim stays until this Pi ends; then the next check finds its owner gone and frees it.
 				warn(`swarm ${run}: could not free a local slot in ${slots.dir} (${error instanceof Error ? error.message : String(error)}); it frees when this Pi ends.`);

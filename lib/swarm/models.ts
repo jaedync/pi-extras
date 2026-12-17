@@ -4,11 +4,11 @@
  * chose main's model as the synthesizer). Every other model is refused, with
  * the allowed list in the error.
  *
- * A model's provider decides which cap watches it (caps.ts): Go counts
- * allowance units, the local model is free but runs only in its hours and
- * two at a time, and every other provider has a usage window.
+ * A model's kind decides which cap watches it (caps.ts): Go counts allowance
+ * units; a model in swarm.localModels is free but runs only in its hours and
+ * up to its limit on the machine; every other provider has a usage window.
  */
-import { type LocalHours, REFUSED_MODELS, type SwarmConfig } from "./config.ts";
+import { type LocalModel, REFUSED_MODELS, type SwarmConfig } from "./config.ts";
 
 export type ProviderKind = "go" | "local" | "window";
 
@@ -24,21 +24,20 @@ export type ModelResult = { ok: true; model: WorkerModel } | { ok: false; error:
 
 export const SYNTH = "synth";
 const GO_PROVIDER = "opencode-go";
-const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["fw01"]);
 
 const providerOf = (ref: string): string => ref.slice(0, Math.max(0, ref.indexOf("/")));
 
-export function providerKind(ref: string): ProviderKind {
-	const provider = providerOf(ref);
-	if (provider === GO_PROVIDER) return "go";
-	return LOCAL_PROVIDERS.has(provider) ? "local" : "window";
+/** Go, a local model (one that `localModels` lists), or a provider with a usage window. */
+export function providerKind(ref: string, localModels: Readonly<Record<string, LocalModel>> = {}): ProviderKind {
+	if (providerOf(ref) === GO_PROVIDER) return "go";
+	return Object.hasOwn(localModels, ref) ? "local" : "window";
 }
 
 function labelFor(ref: string, config: SwarmConfig): string {
 	return Object.entries(config.aliases).find(([, target]) => target === ref)?.[0] ?? ref;
 }
 
-const workerModel = (ref: string, label: string): WorkerModel => ({ ref, provider: providerOf(ref), kind: providerKind(ref), label });
+const workerModel = (ref: string, label: string, config: SwarmConfig): WorkerModel => ({ ref, provider: providerOf(ref), kind: providerKind(ref, config.localModels), label });
 
 /** The allowed models, each by its alias, then synth. */
 export function modelList(config: SwarmConfig, mainModel: string | undefined): string {
@@ -64,10 +63,10 @@ export function resolveWorkerModel(query: string | undefined, config: SwarmConfi
 		if (!mainModel) return { ok: false, error: "synth is the main session's model, and there is none now. Choose a worker model." };
 		// The refusal holds for main's model too (review M2).
 		if (REFUSED_MODELS.has(mainModel)) return { ok: false, error: `synth is the main session's model, ${mainModel}, which is never a swarm model: it costs ten times the Go allowance per token. Choose a worker model, or switch main's model.` };
-		return { ok: true, model: workerModel(mainModel, SYNTH) };
+		return { ok: true, model: workerModel(mainModel, SYNTH, config) };
 	}
 	const ref = allowedRef(wanted, config);
-	if (ref) return { ok: true, model: workerModel(ref, labelFor(ref, config)) };
+	if (ref) return { ok: true, model: workerModel(ref, labelFor(ref, config), config) };
 	return { ok: false, error: `Model "${wanted}" is not a swarm worker model. Allowed: ${modelList(config, mainModel)}. Set swarm.models in pi-extras.json to change the list.` };
 }
 
@@ -78,14 +77,16 @@ function minutesIn(now: number, timeZone: string): number {
 	return value("hour") * 60 + value("minute");
 }
 
-/** Whether the local model runs at `now`. */
-export function localOpen(now: number, hours: LocalHours): boolean {
-	const minutes = minutesIn(now, hours.timeZone);
-	return minutes >= hours.startHour * 60 && minutes < hours.endHour * 60;
+/** Whether a local model runs at `now`: inside its hours, which may pass midnight, or at any hour when it has none. */
+export function localOpen(now: number, model: LocalModel): boolean {
+	if (!model.hours) return true;
+	const { start, end } = model.hours;
+	const minutes = minutesIn(now, model.timeZone);
+	return start < end ? minutes >= start && minutes < end : minutes >= start || minutes < end;
 }
 
-const twoDigits = (value: number): string => String(value).padStart(2, "0");
+const clockText = (minutes: number): string => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
-export function localHoursText(hours: LocalHours): string {
-	return `${twoDigits(hours.startHour)}:00 to ${twoDigits(hours.endHour)}:00 ${hours.timeZone}`;
+export function localHoursText(model: LocalModel): string {
+	return model.hours ? `${clockText(model.hours.start)} to ${clockText(model.hours.end)} ${model.timeZone}` : "at any hour";
 }

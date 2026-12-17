@@ -29,7 +29,7 @@ With no person in the loop, these hold a run (the trust root):
 - the model allowlist (`swarm.models`);
 - the caps: agents, agents at once, wall time, turns and minutes for each
   worker, each provider's allowance, the Go window guard across runs and
-  sessions, and the local-model limit across the machine;
+  sessions, and each local model's limit across the machine;
 - the sandbox of the script's process: no run starts where that process could
   reach the network, unless `swarm.allowReducedSandbox` is true;
 - read-only workers by default, and writers only in their own git worktrees.
@@ -164,9 +164,37 @@ Each worker is a subagent of main with one narrow task, a short preamble, the
 | Alias | Model | Cap |
 |---|---|---|
 | `flash` (default) | `opencode-go/deepseek-v4.1-flash` | Go allowance units |
-| `local` | `fw01/qwen3.8-flash-next` | free; 2 at once on the machine; 09:00 to 17:00 US Central |
 | `haiku` | `anthropic/claude-haiku-5-5` | Anthropic 5-hour window |
 | `synth` | main's own model, for a final synthesis | its provider's window |
+
+A local model is one that you add to `swarm.models` and also list in
+`swarm.localModels`. Pi-extras has no local model by default. This example
+adds `local/my-model` with the alias `local`: at most 2 at once on the
+machine, from 09:00 to 17:00 in Chicago.
+
+```json
+{
+  "swarm": {
+    "models": ["opencode-go/deepseek-v4.1-flash", "local/my-model", "anthropic/claude-haiku-5-5"],
+    "aliases": { "local": "local/my-model" },
+    "localModels": {
+      "local/my-model": { "maxConcurrent": 2, "hours": "09:00-17:00", "timeZone": "America/Chicago" }
+    }
+  }
+}
+```
+
+Each `swarm.localModels` entry has three optional keys:
+
+- `maxConcurrent`: the model's agents at once on the machine, across every run
+  and session (default 1, at most 8);
+- `hours`: `"HH:MM-HH:MM"`, when the model runs; an end before the start
+  passes midnight (`"22:00-06:00"`); with no `hours`, it runs at any hour;
+- `timeZone`: the IANA zone of `hours` (default `UTC`).
+
+If Pi can't read the hours or the zone of an entry, it leaves that model out
+of `swarm.models` and the plan says why. A wrong entry never lets a local
+model run at the wrong time. A Go model is never a local model.
 
 Every other model is refused with the allowed list.
 `deepseek-v4.1-flash-fast` is always refused, also when config lists it: it
@@ -186,7 +214,7 @@ it.
 | Go window across runs and sessions | 90% | 100% | `windowMaxPct` |
 | Other windowed providers | a rise of 50 points, or 90% | 100 | `windowRisePct`, `windowMaxPct` |
 | List dollars on a provider with no window reading | $2 | $100 | `fallbackCostUsd` |
-| Local agents | 2 at once on the machine | 2 | `local.maxConcurrent` |
+| Agents of each local model | 1 at once on the machine | 8 | `localModels.<model>.maxConcurrent` |
 
 A script's `meta.caps` can lower `maxAgents`, `maxConcurrent`,
 `maxWallMinutes` and the run's Go units (`goUnits`) for its own run. It can
@@ -276,15 +304,16 @@ until when), or when peak hours start inside the run's wall-time cap. The
 warning is in the plan's warnings, so it is also in the tool result and the
 journal.
 
-### Other providers and the local model
+### Other providers and local models
 
 - Anthropic and other windowed providers: no agent starts after the provider's
   5-hour window rose 50 points during the run, or reached 90%. The readings
   come from Status Plus. A provider with no reading when its first agent asks
   to start gets a list-dollar cap instead (`swarm.fallbackCostUsd`).
-- The local model is free. It runs at most 2 at once on the machine, across
-  every run and session (the owner's rule for the GPU host), and only from
-  09:00 to 17:00 US Central. Outside its hours, local agents are refused.
+- A local model (`swarm.localModels`) is free. It runs at most its
+  `maxConcurrent` at once on the machine, across every run and session, and
+  only in its `hours`. Each local model has its own line of slots. Outside
+  its hours, its agents are refused.
 
 ## Print and JSON sessions
 
@@ -428,15 +457,15 @@ dropped.
 
 | Key | Default |
 |---|---|
-| `models` | the three models above |
-| `aliases` | `flash`, `local`, `haiku` |
+| `models` | the two models above |
+| `aliases` | `flash`, `haiku` |
 | `defaultModel` | `"flash"` |
 | `maxAgents`, `maxConcurrent`, `maxWallMinutes` | 64, 12, 60 |
 | `maxTurns`, `workerMaxMinutes` | 12, 10 |
 | `allowanceShare` | 0.5 |
 | `goWindowUnits` | derived from the Go model list |
 | `windowRisePct`, `windowMaxPct` | 50, 90 (`windowMaxPct` also sets the Go window guard) |
-| `local` | `{ maxConcurrent: 2, startHour: 9, endHour: 17, timeZone: "America/Chicago" }` |
+| `localModels` | `{}` (no local model) |
 | `fallbackCostUsd` | 2 |
 | `allowReducedSandbox` | `false` |
 
@@ -447,5 +476,5 @@ dropped.
 | `<session>.swarm-<id>.json` | Each run's journal (0600) |
 | `~/.pi/agent/swarms/<name>.js` | Your saved scripts |
 | `<project>/.pi/swarms/<name>.js` | A project's scripts (trusted projects only) |
-| `~/.local/state/pi-extras/swarm/local-slots/` | The machine's local-model slots |
+| `~/.local/state/pi-extras/swarm/local-slots/<model>/` | The machine's slots of each local model |
 | `~/.local/state/pi-extras/swarm/go-ledger/` | The machine's Go ledger |

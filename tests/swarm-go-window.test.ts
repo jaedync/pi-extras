@@ -36,7 +36,7 @@ function fakeGate(refuse: () => string | undefined) {
 	return { gate, calls };
 }
 
-const limits = (goGate: GoGate, more: Partial<CapLimits> = {}): CapLimits => ({ maxAgents: 10, maxConcurrent: 2, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true, goGate, ...more });
+const limits = (goGate: GoGate, more: Partial<CapLimits> = {}): CapLimits => ({ maxAgents: 10, maxConcurrent: 2, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }), goGate, ...more });
 
 test("a Go start that the gate refuses stops the run with the gate's words; other kinds never ask it", () => {
 	let why: string | undefined;

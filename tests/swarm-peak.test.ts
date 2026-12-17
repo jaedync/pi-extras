@@ -60,7 +60,7 @@ test("the factor at a time follows the rules, and falls back to the factor at th
 test("a worker's estimated units use the peak factor at the time its usage came in", () => {
 	let now = at(5, 50);
 	const window = goWindow(config, FLASH, { plan: "go", caps: {}, now });
-	const caps = new RunCaps({ maxAgents: 4, maxConcurrent: 2, deadline: Number.POSITIVE_INFINITY, goUnits: 10, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	const caps = new RunCaps({ maxAgents: 4, maxConcurrent: 2, deadline: Number.POSITIVE_INFINITY, goUnits: 10, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }) });
 	const meter = new RunMeter({ caps, goWindow: window, windowPct: () => undefined, now: () => now });
 	const entry = { seq: 1, label: "a", phase: undefined, model: FLASH, kind: "go", provider: "opencode-go", vote: false, state: "live", units: 0, measured: false, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, toolCalls: 0 } as AgentEntry;
 	const record = (cost: number, allowance?: number) => ({ name: "w", model: FLASH, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost }, toolCalls: 0, ...(allowance ? { allowance } : {}) }) as never;
@@ -100,7 +100,7 @@ test("a DeepSeek worker's estimate counts its peak hours when the run's first Go
 	const GLM = "opencode-go/glm-5.1";
 	const now = at(7);
 	const window = goWindow(config, GLM, { plan: "go", caps: {}, now, models: [GLM, FLASH] });
-	const caps = new RunCaps({ maxAgents: 4, maxConcurrent: 2, deadline: Number.POSITIVE_INFINITY, goUnits: 10, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	const caps = new RunCaps({ maxAgents: 4, maxConcurrent: 2, deadline: Number.POSITIVE_INFINITY, goUnits: 10, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }) });
 	const meter = new RunMeter({ caps, goWindow: window, windowPct: () => undefined, now: () => now });
 	const entry = { seq: 1, label: "a", phase: undefined, model: FLASH, kind: "go", provider: "opencode-go", vote: false, state: "live", units: 0, measured: false, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, toolCalls: 0 } as AgentEntry;
 	meter.usage(entry, { name: "w", model: FLASH, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 1 }, toolCalls: 0 } as never, [entry]);

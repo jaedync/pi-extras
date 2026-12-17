@@ -177,8 +177,8 @@ test("a local agent waits while other sessions hold the machine's two local slot
 	const mine = new LocalSlots(dir, 2);
 	assert.equal(other.ask("x:1"), true);
 	assert.equal(other.ask("x:2"), true);
-	const always = { local: { startHour: 0, endHour: 24, timeZone: "UTC" } };
-	const s = setup("return await agent('task', { model: 'local' })", { config: always, deps: { localSlots: mine } });
+	const always = { models: ["opencode-go/deepseek-v4.1-flash", "local/my-model"], aliases: { local: "local/my-model" }, localModels: { "local/my-model": { maxConcurrent: 2 } } };
+	const s = setup("return await agent('task', { model: 'local' })", { config: always, deps: { localSlots: (model, slots) => (assert.deepEqual([model, slots], ["local/my-model", 2]), mine) } });
 	try {
 		const done = s.run.start();
 		await until(() => s.run.agents.length === 1, "the agent");
@@ -189,7 +189,7 @@ test("a local agent waits while other sessions hold the machine's two local slot
 		other.release("x:1");
 		s.timers.fire(LOCAL_RETRY_MS);
 		await until(() => s.running().length === 1, "the local worker");
-		assert.equal(s.running()[0]?.model, "fw01/qwen3.8-flash-next");
+		assert.equal(s.running()[0]?.model, "local/my-model");
 		s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
 		await done;
 		assert.deepEqual(readdirSync(dir).filter((name) => !name.includes(`-${process.ppid}.`)), [], "the run's claim is gone");
@@ -206,8 +206,8 @@ test("a paused run gives back the machine claims of its waiting local agents, an
 	const mine = new LocalSlots(dir, 2);
 	assert.equal(other.ask("x:1"), true);
 	assert.equal(other.ask("x:2"), true);
-	const always = { local: { startHour: 0, endHour: 24, timeZone: "UTC" } };
-	const s = setup("return await parallel([1, 2].map((n) => () => agent('task ' + n, { model: 'local' })))", { config: always, deps: { localSlots: mine } });
+	const always = { models: ["opencode-go/deepseek-v4.1-flash", "local/my-model"], aliases: { local: "local/my-model" }, localModels: { "local/my-model": { maxConcurrent: 2 } } };
+	const s = setup("return await parallel([1, 2].map((n) => () => agent('task ' + n, { model: 'local' })))", { config: always, deps: { localSlots: (model, slots) => (assert.deepEqual([model, slots], ["local/my-model", 2]), mine) } });
 	const mineFiles = () => readdirSync(dir).filter((name) => !name.includes(`-${process.ppid}.`));
 	try {
 		const done = s.run.start();
@@ -288,4 +288,30 @@ test("a restart that the Go window guard would refuse leaves the agent running, 
 		await done;
 		assert.equal(gate.closed, 1);
 	} finally { await s.cleanup(); }
+});
+
+test("each local model waits in its own machine line, with its own limit (owner, 2026-12-17)", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "swarm-machine-"));
+	const lines = new Map<string, LocalSlots>();
+	const slotsFor = (model: string, slots: number): LocalSlots => {
+		const key = `${model}:${slots}`;
+		if (!lines.has(key)) lines.set(key, new LocalSlots(join(dir, encodeURIComponent(model)), slots));
+		return lines.get(key) as LocalSlots;
+	};
+	const config = { models: ["local/a", "local/b"], defaultModel: "local/a", localModels: { "local/a": { maxConcurrent: 1 }, "local/b": { maxConcurrent: 1 } } };
+	const s = setup("return await parallel([() => agent('a1'), () => agent('a2'), () => agent('b1', { model: 'local/b' })])", { config, deps: { localSlots: slotsFor } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 2 && s.run.agents.length === 3, "one agent of each model");
+		assert.deepEqual(s.running().map((record) => record.model).sort(), ["local/a", "local/b"]);
+		assert.deepEqual([...lines.keys()].sort(), ["local/a:1", "local/b:1"]);
+		for (const record of s.running()) s.h.lastCall(record.name).finish("ok");
+		await until(() => s.running().length === 1, "the second local/a agent");
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
+		await done;
+		for (const model of ["local/a", "local/b"]) assert.deepEqual(readdirSync(join(dir, encodeURIComponent(model))), [], `${model}: the run's claims are gone`);
+	} finally {
+		await s.cleanup();
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

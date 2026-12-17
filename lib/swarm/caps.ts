@@ -9,10 +9,10 @@
  * Caps, from answer 1351: agents per run, agents at once, wall minutes, and
  * for each provider the run uses, half of one 5-hour window: Go by allowance
  * units, every other windowed provider by how far its window percent rose
- * since the run started, or the percent it reached. The local model is free,
- * runs two at a time, and only in its hours.
+ * since the run started, or the percent it reached. A local model is free,
+ * runs up to its own limit on the machine, and only in its hours.
  */
-import type { SwarmConfig } from "./config.ts";
+import { localModelOf, type SwarmConfig } from "./config.ts";
 import { localOpen, type ProviderKind } from "./models.ts";
 import { unitDecimals } from "./allowance.ts";
 
@@ -26,8 +26,8 @@ export interface CapLimits {
 	/** Points a window may rise during the run, and the percent at which no agent starts. */
 	readonly windowRise: number;
 	readonly windowMax: number;
-	readonly localMax: number;
-	localOpen(now: number): boolean;
+	/** A local model's limit at once on the machine and its hours (swarm.localModels); a model with none never runs. */
+	local(model: string | undefined): LocalLimit;
 	/** List dollars the run may spend on a windowed provider that had no reading when its first agent asked to start (M2). */
 	readonly fallbackCostUsd?: number;
 	/** The machine's local slots, which every run and session shares (local-slots.ts); none in tests that leave them out. */
@@ -36,6 +36,13 @@ export interface CapLimits {
 	readonly goGate?: GoGate;
 }
 
+export interface LocalLimit {
+	readonly max: number;
+	open(now: number): boolean;
+}
+
+const CLOSED: LocalLimit = { max: 0, open: () => false };
+
 /** The Go units a run may use: its share of the window, or the lower cap its script set (M4). */
 export const goCapUnits = (config: Pick<SwarmConfig, "allowanceShare" | "maxGoUnits">, windowUnits: number): number => Math.min(windowUnits * config.allowanceShare, config.maxGoUnits ?? Number.POSITIVE_INFINITY);
 
@@ -43,8 +50,12 @@ export const goCapUnits = (config: Pick<SwarmConfig, "allowanceShare" | "maxGoUn
 export function capLimits(config: SwarmConfig, startedAt: number, windowUnits: number, machine?: MachineSlots, goGate?: GoGate): CapLimits {
 	return {
 		maxAgents: config.maxAgents, maxConcurrent: config.maxConcurrent, deadline: startedAt + config.maxWallMinutes * 60_000,
-		goUnits: goCapUnits(config, windowUnits), windowRise: config.windowRisePct, windowMax: config.windowMaxPct, localMax: config.local.maxConcurrent,
-		localOpen: (now) => localOpen(now, config.local), fallbackCostUsd: config.fallbackCostUsd, ...(machine ? { machine } : {}), ...(goGate ? { goGate } : {}),
+		goUnits: goCapUnits(config, windowUnits), windowRise: config.windowRisePct, windowMax: config.windowMaxPct,
+		local: (model) => {
+			const listed = localModelOf(config, model);
+			return listed ? { max: listed.maxConcurrent, open: (now) => localOpen(now, listed) } : CLOSED;
+		},
+		fallbackCostUsd: config.fallbackCostUsd, ...(machine ? { machine } : {}), ...(goGate ? { goGate } : {}),
 	};
 }
 
@@ -61,10 +72,12 @@ export interface GoGate {
 	spent(units: number): void;
 }
 
-/** This run's view of the machine's local slots, by job id: true once the job holds one, or why it can't use them. */
+/** This run's view of the machine's local slots, by job id and model: true once the job holds one, or why it can't use them. */
 export interface MachineSlots {
-	ask(job: number): boolean | string;
+	ask(job: number, model?: string, max?: number): boolean | string;
 	release(job: number): void;
+	/** Gives up every claim of the run, at its end. */
+	end?(): void;
 }
 
 export type Admission =
@@ -79,6 +92,8 @@ export type Admission =
 export interface AgentSlot {
 	readonly kind: ProviderKind;
 	readonly provider: string;
+	/** The model's reference: a local model's limit and hours are its own. */
+	readonly model?: string;
 }
 
 interface Window { start?: number; now?: number }
@@ -96,7 +111,7 @@ export class RunCaps {
 	private readonly costCapped = new Set<string>();
 	private readonly costs = new Map<string, number>();
 	/** Local jobs with a claim on a machine slot that have not started: at most the local limit, so a run does not fill the machine's line. */
-	private readonly claiming = new Set<number>();
+	private readonly claiming = new Map<number, string | undefined>();
 	private stopReason: string | undefined;
 	private stopAt: number | undefined;
 
@@ -136,10 +151,10 @@ export class RunCaps {
 		if (slot.kind === "window" && this.windows.get(slot.provider)?.start === undefined && this.limits.fallbackCostUsd !== undefined) this.costCapped.add(slot.provider);
 		const reason = this.stopReason ?? this.crossed(now, true);
 		if (reason) return { verdict: "stopped", reason };
-		if (slot.kind === "local" && !this.limits.localOpen(now)) return { verdict: "refuse", reason: "the local model runs only in its hours" };
+		if (slot.kind === "local" && !this.limits.local(slot.model).open(now)) return { verdict: "refuse", reason: `${slot.model ?? "the local model"} runs only in its hours` };
 		if (this.live.size >= this.limits.maxConcurrent) return { verdict: "wait" };
 		if (slot.kind === "go") return this.admitGo(now);
-		return slot.kind === "local" ? this.admitLocal(job) : { verdict: "start" };
+		return slot.kind === "local" ? this.admitLocal(job, slot.model) : { verdict: "start" };
 	}
 
 	/** A Go agent, if the window across runs and sessions has room for it (M4); a refusal stops the run, as a spend cap does. */
@@ -151,14 +166,16 @@ export class RunCaps {
 		return { verdict: "stopped", reason };
 	}
 
-	/** A local agent within this run's local limit, then within the machine's (M2). */
-	private admitLocal(job: number): Admission {
-		const others = this.claiming.size - (this.claiming.has(job) ? 1 : 0);
-		if (this.liveOf("local") + others >= this.limits.localMax) return { verdict: "wait" };
+	/** A local agent within its model's limit in this run, then on the machine (M2): each local model has its own. */
+	private admitLocal(job: number, model: string | undefined): Admission {
+		const { max } = this.limits.local(model);
+		const live = [...this.live.values()].filter((slot) => slot.kind === "local" && slot.model === model).length;
+		const others = [...this.claiming].filter(([id, claimed]) => id !== job && claimed === model).length;
+		if (live + others >= max) return { verdict: "wait" };
 		const { machine } = this.limits;
 		if (!machine) return { verdict: "start" };
-		this.claiming.add(job);
-		const asked = machine.ask(job);
+		this.claiming.set(job, model);
+		const asked = machine.ask(job, model, max);
 		if (asked === true) return { verdict: "start" };
 		if (asked === false) return { verdict: "wait", retry: true };
 		this.drop(job);

@@ -23,10 +23,11 @@ function random(seed: number): () => number {
 	};
 }
 
-const SLOTS: Record<ProviderKind, { kind: ProviderKind; provider: string }> = {
-	go: { kind: "go", provider: "opencode-go" },
-	window: { kind: "window", provider: "anthropic" },
-	local: { kind: "local", provider: "fw01" },
+const LOCAL_MODEL = "local/one";
+const SLOTS: Record<ProviderKind, { kind: ProviderKind; provider: string; model: string }> = {
+	go: { kind: "go", provider: "opencode-go", model: "opencode-go/deepseek-v4.1-flash" },
+	window: { kind: "window", provider: "anthropic", model: "anthropic/claude-haiku-5-5" },
+	local: { kind: "local", provider: "local", model: LOCAL_MODEL },
 };
 
 interface Live { id: number; kind: ProviderKind; settle(ok: boolean): void }
@@ -43,12 +44,12 @@ function machine(size = 2) {
 	};
 }
 
-function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number } = {}) {
+function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number; localMax?: number } = {}) {
 	let now = 0;
-	const { openFrom = 0, openTo = Number.POSITIVE_INFINITY, ...rest } = limits;
+	const { openFrom = 0, openTo = Number.POSITIVE_INFINITY, localMax = 2, ...rest } = limits;
 	const slots = machine();
-	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 1, windowRise: 50, windowMax: 90, localMax: 2,
-		localOpen: (at) => at >= openFrom && at < openTo, machine: slots, ...rest });
+	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 1, windowRise: 50, windowMax: 90,
+		local: () => ({ max: localMax, open: (at) => at >= openFrom && at < openTo }), machine: slots, ...rest });
 	const live: Live[] = [];
 	const results: Array<JobResult<string> | "pending"> = [];
 	let stopped = 0;
@@ -63,16 +64,16 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 		onStop: () => { stopped++; stoppedAt ??= launches; },
 		retry: () => { retries++; },
 	});
-	const launch = (slot: { kind: ProviderKind; provider: string }) => (id: number): Promise<string> => {
+	const launch = (slot: { kind: ProviderKind; provider: string; model: string }) => (id: number): Promise<string> => {
 		{
 			launches++;
 			// At each start: the caps that a start must respect hold, counting this one.
 			if (caps.startedCount > caps.limits.maxAgents) violations.push(`start ${id}: ${caps.startedCount} agents started`);
 			if (caps.liveCount > caps.limits.maxConcurrent) violations.push(`start ${id}: ${caps.liveCount} live`);
-			if (caps.liveOf("local") > caps.limits.localMax) violations.push(`start ${id}: ${caps.liveOf("local")} local live`);
+			if (caps.liveOf("local") > caps.limits.local(LOCAL_MODEL).max) violations.push(`start ${id}: ${caps.liveOf("local")} local live`);
 			if (caps.limits.goUnits !== undefined && caps.units >= caps.limits.goUnits) violations.push(`start ${id}: units ${caps.units} at cap`);
 			if (now >= caps.limits.deadline) violations.push(`start ${id}: after the deadline`);
-			if (slot.kind === "local" && !caps.limits.localOpen(now)) violations.push(`start ${id}: local outside its hours`);
+			if (slot.kind === "local" && !caps.limits.local(slot.model).open(now)) violations.push(`start ${id}: local outside its hours`);
 			if (slot.kind === "local" && !slots.held.has(id)) violations.push(`start ${id}: local without a machine slot`);
 			if (slots.held.size + slots.taken > slots.size) violations.push(`start ${id}: ${slots.held.size + slots.taken} machine slots held`);
 			if (stoppedAt !== undefined) violations.push(`start ${id}: after the run stopped`);
@@ -118,7 +119,7 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 		invariants() {
 			if (caps.startedCount > caps.limits.maxAgents) violations.push(`${caps.startedCount} started`);
 			if (caps.liveCount > caps.limits.maxConcurrent) violations.push(`${caps.liveCount} live`);
-			if (caps.liveOf("local") > caps.limits.localMax) violations.push(`${caps.liveOf("local")} local live`);
+			if (caps.liveOf("local") > caps.limits.local(LOCAL_MODEL).max) violations.push(`${caps.liveOf("local")} local live`);
 			if (live.length !== caps.liveCount) violations.push(`${live.length} running but caps count ${caps.liveCount}`);
 			if (stopped > 1) violations.push(`onStop called ${stopped} times`);
 			if (caps.stopped && scheduler.queued > 0) violations.push(`${scheduler.queued} still queued after the stop`);
@@ -280,7 +281,7 @@ test("a local agent outside its hours is refused, and the run goes on", async ()
 	w.submit("local");
 	w.submit("go");
 	await flush();
-	assert.deepEqual(w.results[0], { status: "not-run", reason: "the local model runs only in its hours" });
+	assert.deepEqual(w.results[0], { status: "not-run", reason: "local/one runs only in its hours" });
 	assert.equal(w.live.length, 1);
 	assert.equal(w.caps.stopped, undefined);
 });
@@ -309,21 +310,45 @@ test("the wall deadline stops the run at the next check", async () => {
 });
 
 test("a small Go cap names its units with four decimals (M4)", () => {
-	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }) });
 	assert.equal(caps.addUnits(0.0051, 0), "it used 0.0051 of its 0.0050 Go allowance units");
-	const big = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 6, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	const big = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 6, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }) });
 	assert.equal(big.addUnits(6.2, 0), "it used 6.20 of its 6.00 Go allowance units");
 });
 
 test("the caps keep the time the run stopped starting agents, for the report and the journal (M4)", () => {
-	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }) });
 	assert.equal(caps.stoppedAt, undefined);
 	caps.addUnits(0.004, 100);
 	assert.equal(caps.stoppedAt, undefined);
 	caps.addUnits(0.002, 250);
 	caps.addUnits(0.002, 400);
 	assert.equal(caps.stoppedAt, 250);
-	const guarded = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true, goGate: { refusal: () => "full", live: () => undefined, spent: () => undefined } });
+	const guarded = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }), goGate: { refusal: () => "full", live: () => undefined, spent: () => undefined } });
 	guarded.admit({ kind: "go", provider: "opencode-go" }, 70);
 	assert.equal(guarded.stoppedAt, 70);
+});
+
+test("each local model has its own limit and hours: a full or closed model holds back only its own agents (owner, 2026-12-17)", () => {
+	const limits: Record<string, { max: number; open: (now: number) => boolean }> = { "local/a": { max: 1, open: () => true }, "local/b": { max: 1, open: () => true }, "local/night": { max: 2, open: () => false } };
+	const asked: Array<[number, string | undefined, number | undefined]> = [];
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90,
+		local: (model) => limits[model ?? ""] ?? { max: 0, open: () => false }, machine: { ask: (job, model, max) => { asked.push([job, model, max]); return true; }, release: () => undefined } });
+	const slot = (model: string) => ({ kind: "local" as const, provider: "local", model });
+	assert.deepEqual(caps.admit(slot("local/a"), 0, 1), { verdict: "start" });
+	caps.start(1, slot("local/a"));
+	assert.deepEqual(caps.admit(slot("local/a"), 0, 2), { verdict: "wait" }, "local/a is at its limit of 1");
+	assert.deepEqual(caps.admit(slot("local/b"), 0, 3), { verdict: "start" }, "local/b has its own limit");
+	assert.deepEqual(caps.admit(slot("local/night"), 0, 4), { verdict: "refuse", reason: "local/night runs only in its hours" });
+	assert.deepEqual(asked, [[1, "local/a", 1], [3, "local/b", 1]], "the machine's slots are asked for by model, with the model's limit");
+	assert.equal(caps.restart(0), undefined);
+});
+
+test("a local agent that waits in its model's machine line holds back no agent of another local model (owner, 2026-12-17)", () => {
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90,
+		local: () => ({ max: 1, open: () => true }), machine: { ask: (_job, model) => model !== "local/a", release: () => undefined } });
+	const slot = (model: string) => ({ kind: "local" as const, provider: "local", model });
+	assert.deepEqual(caps.admit(slot("local/a"), 0, 1), { verdict: "wait", retry: true }, "another session holds local/a's line");
+	assert.deepEqual(caps.admit(slot("local/b"), 0, 2), { verdict: "start" });
+	assert.deepEqual(caps.admit(slot("local/a"), 0, 3), { verdict: "wait" }, "job 1 already claims local/a's one slot for this run");
 });
