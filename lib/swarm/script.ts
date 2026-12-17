@@ -127,7 +127,8 @@ function checkMeta(value: unknown, body: string): MetaResult {
 	if (web !== undefined && typeof web !== "boolean") return { ok: false, error: "meta.web must be true or false: true gives workers the web tools." };
 	const lowered = caps === undefined ? undefined : checkCaps(caps);
 	if (lowered && !lowered.ok) return lowered;
-	return { ok: true, meta: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(phases ? { phases: phases as string[] } : {}), ...(web ? { web } : {}), ...(lowered ? { caps: lowered.caps } : {}) }, body };
+	const capped = lowered && Object.keys(lowered.caps).length > 0 ? { caps: lowered.caps } : {};
+	return { ok: true, meta: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(phases ? { phases: phases as string[] } : {}), ...(web ? { web } : {}), ...capped }, body };
 }
 
 /** Why the script's code can't run in the sandbox, read from stripped code; undefined when nothing stands out. */

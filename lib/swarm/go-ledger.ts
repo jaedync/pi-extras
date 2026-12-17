@@ -121,6 +121,7 @@ export class GoLedger {
 	/** Every run on the machine: units used at or after `since`, and what live runs hold back. Removes files that no window needs. */
 	totals(since: number, now: number): LedgerTotals {
 		let units = 0, reserved = 0, runs = 0;
+		this.forget(now);
 		const mine = new Set([...this.runs.values()].map((state) => state.file));
 		for (const state of this.runs.values()) {
 			units += sumSince(state.buckets, since);
@@ -137,6 +138,15 @@ export class GoLedger {
 			runs++;
 		}
 		return { units, reserved, runs };
+	}
+
+	/** Own runs that ended and that no window needs any more: out of memory, and their files out of the folder. */
+	private forget(now: number): void {
+		for (const [run, state] of this.runs) {
+			if (!state.closed || now - state.updatedAt <= STALE_MS) continue;
+			this.runs.delete(run);
+			removeQuietly(join(this.dir, state.file));
+		}
 	}
 
 	private state(run: string): RunState {

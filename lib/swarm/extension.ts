@@ -133,11 +133,13 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
  */
 function goGuard(access: SwarmAccess, warn: (message: string) => void) {
 	let ledger: GoLedger | undefined;
+	let warned = false;
 	const mine = access.goLedger ?? (() => (ledger ??= new GoLedger(goLedgerDir())));
 	const fromFile = (): GoReading | undefined => {
 		try { return fileReading(join(access.agentDir(), "usage-dollars", "window-readings.json")); } catch (error) {
-			// The ledger still counts swarm units; only the measured part is missing.
-			warn(`swarm: could not read the usage tool's window readings (${error instanceof Error ? error.message : String(error)}); the Go guard counts swarm runs only.`);
+			// The ledger still counts swarm units; only the measured part is missing. Each start reads it, so say so once.
+			if (!warned) warn(`swarm: could not read the usage tool's window readings (${error instanceof Error ? error.message : String(error)}); the Go guard counts swarm runs only.`);
+			warned = true;
 			return undefined;
 		}
 	};

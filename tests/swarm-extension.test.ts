@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { journalPath, runId, swarmCommand } from "../lib/swarm/extension.ts";
 import { setup, until } from "./support/swarm-ext-harness.ts";
@@ -152,5 +152,18 @@ test("a Go agent that the guard refuses mid-run stops the run, and the report sa
 		assert.match(text, /Agents: 1 ran \(1 done, 0 failed\), 1 not run/);
 		const journal = JSON.parse(readFileSync(/Journal: (\S+)/.exec(text)?.[1] ?? "", "utf8")) as { cappedAt?: number; startedAt: number };
 		assert.ok(typeof journal.cappedAt === "number" && journal.cappedAt >= journal.startedAt, "the journal keeps when the guard stopped the run");
+	} finally { await s.cleanup(); }
+});
+
+test("a usage file that can't be read is told once, and the guard goes on with the ledger (M4)", async () => {
+	const s = setup({ goReading: undefined });
+	try {
+		mkdirSync(join(s.dir, "usage-dollars", "window-readings.json"), { recursive: true });
+		s.swarm.attach(s.ctx as never);
+		const tool = s.tools[0];
+		assert.ok(tool);
+		for (const call of ["c1", "c2"]) await tool.execute(call, { script: 'export const meta = { name: "w" }\nreturn await agent("a")' }, undefined, undefined, s.ctx);
+		await until(() => s.workers().length === 2, "the workers");
+		assert.equal(s.warnings.filter((text) => /usage tool's window readings/.test(text)).length, 1);
 	} finally { await s.cleanup(); }
 });

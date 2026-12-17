@@ -126,3 +126,15 @@ test("own runs count from memory, and buckets that left the window are dropped o
 		assert.equal(new GoLedger(f.dir, { pid: 202, alive: () => true }).totals(0, now).units, 2);
 	} finally { f.done(); }
 });
+
+test("a long-lived Pi forgets its own closed runs once no window needs them", () => {
+	const f = folder();
+	try {
+		const a = new GoLedger(f.dir, { pid: 101, alive: () => true });
+		a.spend("r1", 1, T0);
+		a.close("r1", T0 + MIN);
+		const later = T0 + LEDGER_WINDOW_MS + 20 * MIN;
+		assert.deepEqual(a.totals(later - LEDGER_WINDOW_MS, later), { units: 0, reserved: 0, runs: 0 });
+		assert.equal(readdirSync(f.dir).filter((name) => name.endsWith(".json")).length, 0, "its file went too");
+	} finally { f.done(); }
+});

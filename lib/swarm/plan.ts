@@ -142,6 +142,12 @@ function resumeText(note: ResumeNote): string {
 /** Model text in the plan has no terminal escapes or control characters (review round 2, M-d). */
 export { plainText };
 
+/** Which caps the script's meta.caps lowered (M4); goUnits only when it is below the window share. */
+function loweredText(config: SwarmConfig, windowUnits: number): string {
+	const names = (config.lowered ?? []).filter((name) => name !== "goUnits" || goCapUnits(config, windowUnits) < windowUnits * config.allowanceShare);
+	return names.length > 0 ? `; lowered by the script's meta.caps (${names.join(", ")})` : "";
+}
+
 const WRITES = /\breadOnly\s*:\s*false\b/;
 
 export function buildPlan(input: PlanInput): RunPlan {
@@ -161,7 +167,7 @@ export function buildPlan(input: PlanInput): RunPlan {
 		phases: script.phases.map(plainText),
 		agents: agentsText(input),
 		models: models.map((model) => plainText(modelLine(model, input))),
-		caps: `${config.maxAgents} agents, ${config.maxConcurrent} at once, ${config.maxWallMinutes} min; each agent at most ${config.maxTurns} turns and ${config.workerMaxMinutes} min${script.caps ? "; lowered by the script's meta.caps" : ""}`,
+		caps: `${config.maxAgents} agents, ${config.maxConcurrent} at once, ${config.maxWallMinutes} min; each agent at most ${config.maxTurns} turns and ${config.workerMaxMinutes} min${loweredText(config, input.goWindow.units)}`,
 		files: writes ? "some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step" : "read-only",
 		web: script.web ? "on: workers may search and fetch web pages (meta web: true); a URL can carry data out" : "off: workers get no web tools",
 		sandbox: `${input.sandbox.text} (${input.sandbox.detail})`,

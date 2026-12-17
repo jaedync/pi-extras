@@ -114,3 +114,15 @@ test("a script's meta.caps lowers the run's caps, and the plan says so (M4)", ()
 	assert.match(text, /Caps: 6 agents, 3 at once, 10 min; each agent at most 12 turns and 10 min; lowered by the script's meta\.caps/);
 	assert.match(text, /cap 0\.0050 units \(the script's meta\.caps; 50% of the 12\.0-unit 5-hour window, from the model list, is 6\.00\)/);
 });
+
+test("the plan names only the caps that meta.caps really lowered (M4)", () => {
+	const higher = parseScript('export const meta = { name: "big", caps: { maxAgents: 100 } }\nreturn agent("a")');
+	assert.ok(higher.ok);
+	assert.doesNotMatch(planText(buildPlan(input({ script: higher.script, config: lowerCaps(parseSwarmConfig({}), higher.script.caps) }))), /lowered/);
+	const some = parseScript('export const meta = { name: "some", caps: { maxAgents: 100, maxConcurrent: 2 } }\nreturn agent("a")');
+	assert.ok(some.ok);
+	assert.match(planText(buildPlan(input({ script: some.script, config: lowerCaps(parseSwarmConfig({}), some.script.caps) }))), /Caps: 64 agents, 2 at once, .*; lowered by the script's meta\.caps \(maxConcurrent\)/);
+	const empty = parseScript('export const meta = { name: "none", caps: {} }\nreturn agent("a")');
+	assert.ok(empty.ok);
+	assert.equal(empty.script.caps, undefined);
+});
