@@ -34,6 +34,17 @@ test("each missing part is named; only Node 25's permission model closes the net
 	assert.match(mac.gaps.join("\n"), /no namespaces/);
 });
 
+test("a missing setpriv, sh or env is named on the card, not passed over in silence (review M2 round 1, L4)", () => {
+	const bare = sandboxLevel({ unshare: "/usr/bin/unshare", systemdRun: "/usr/bin/systemd-run", runtimeDir: "/run/user/1000" }, "linux", "26.13.1", 256);
+	const gaps = bare.gaps.join("\n");
+	assert.match(gaps, /no setpriv: the script's process may outlive Pi when Pi is killed/);
+	assert.match(gaps, /no \/bin\/sh: a script that runs out of memory may write a core file/);
+	assert.match(gaps, /no env: the script's process keeps Pi's runtime folder in its environment/);
+	assert.equal(bare.network, true, "these do not open the network");
+	const mac = sandboxLevel({ sh: "/bin/sh", env: "/usr/bin/env" }, "darwin", "26.1.0", 256);
+	assert.doesNotMatch(mac.gaps.join("\n"), /setpriv/, "setpriv is Linux only");
+});
+
 test("a host below Node 25 leaves the network open, and the run is refused unless config allows it", () => {
 	const level = sandboxLevel({ sh: "/bin/sh" }, "darwin", "24.4.0", 256);
 	assert.equal(level.network, false);

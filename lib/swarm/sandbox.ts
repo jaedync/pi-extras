@@ -64,6 +64,8 @@ export interface HostPrograms {
 }
 const found = (paths: readonly string[]): string | undefined => paths.find((path) => existsSync(path));
 const NAMESPACES = ["--user", "--net", "--pid", "--fork", "--kill-child"];
+/** The longest each one-time host probe may take on Pi's main thread; a probe that takes longer counts as a missing part. */
+const PROBE_MS = 5_000;
 let hostPrograms: HostPrograms | undefined;
 
 /** The systemd-run arguments that put the command after them in a new cgroup scope of the user's systemd, with limits. */
@@ -83,7 +85,7 @@ function runtimeDir(): string | undefined {
 /** Whether systemd-run makes a scope here whose memory limit the kernel enforces: the memory controller must be delegated to the user. */
 function cgroupWorks(systemdRun: string, sh: string, dir: string): boolean {
 	const probe = 'test "$(cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max")" = 67108864';
-	return spawnSync(systemdRun, [...scopeArgs(64, 16), sh, "-c", probe], { env: { XDG_RUNTIME_DIR: dir }, stdio: "ignore", timeout: 10_000 }).status === 0;
+	return spawnSync(systemdRun, [...scopeArgs(64, 16), sh, "-c", probe], { env: { XDG_RUNTIME_DIR: dir }, stdio: "ignore", timeout: PROBE_MS }).status === 0;
 }
 
 /** The wrappers this host has, checked once: unprivileged user namespaces can be off (for example by an AppArmor rule), and a host may have no user systemd. */
@@ -91,7 +93,8 @@ export function scriptIsolation(platform: string = process.platform): HostProgra
 	if (hostPrograms) return hostPrograms;
 	const linux = platform === "linux";
 	const unshare = linux ? found(["/usr/bin/unshare", "/bin/unshare"]) : undefined;
-	const works = unshare !== undefined && spawnSync(unshare, [...NAMESPACES, "--", process.execPath, "-e", "0"], { env: {}, stdio: "ignore" }).status === 0;
+	// A bound wait (review M2 round 1, L6): unshare's --kill-child ends the node it forked when the timeout kills unshare, and stdio holds no pipe.
+	const works = unshare !== undefined && spawnSync(unshare, [...NAMESPACES, "--", process.execPath, "-e", "0"], { env: {}, stdio: "ignore", timeout: PROBE_MS }).status === 0;
 	const sh = found(["/bin/sh"]);
 	const systemdRun = linux ? found(["/usr/bin/systemd-run", "/bin/systemd-run"]) : undefined;
 	const dir = systemdRun && sh ? runtimeDir() : undefined;
@@ -283,8 +286,18 @@ export function lineReader(max: number, onLine: (line: string) => void, onTooLon
 interface Counts { calls: number; live: number; logs: number; phases: number }
 const newCounts = (): Counts => ({ calls: 0, live: 0, logs: 0, phases: 0 });
 
-/** Counts one message; past a limit, says which (review round 4). */
+/** The kinds of line the prelude writes; any other line came from escaped code. */
+const KINDS: ReadonlySet<string> = new Set(["agent", "vote", "phase", "log", "done", "error"]);
+
+/**
+ * Counts one message; past a limit, says which (review round 4). A line of
+ * a kind the prelude never writes ends the run at once, so escaped code
+ * can't keep Pi's main thread busy with lines that no limit counts (review
+ * M2 round 1, M2).
+ */
 function overLimit(counts: Counts, kind: string): string | undefined {
+	if (kind === "bad") return "a line that is not a message";
+	if (!KINDS.has(kind)) return `a line of unknown kind ${JSON.stringify(kind.slice(0, 20))}`;
 	if (kind === "agent" || kind === "vote") {
 		counts.calls++;
 		counts.live++;

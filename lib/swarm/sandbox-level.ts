@@ -45,8 +45,19 @@ export function sandboxLevel(programs: HostPrograms, platform: string = process.
 		...(namespaces ? [] : ["no namespaces: code that escaped the script's context shares this host's process list"]),
 		...(cgroup ? [] : ["no cgroup: memory outside the script's heap has no limit"]),
 		...(nodeNet ? [] : [`Node ${node}'s permission model does not cover the network or local sockets (such as the user's D-Bus)`]),
+		...wrapperGaps(programs, platform, cgroup),
 	];
 	return { text: ["process", ...(namespaces ? ["namespaces"] : []), ...(cgroup ? ["cgroup"] : [])].join(" + "), detail: detail.join("; "), network: nodeNet, gaps, node };
+}
+
+/** The small wrappers this host lacks (review M2 round 1, L4): each takes away one guard, none opens the network. */
+function wrapperGaps(programs: HostPrograms, platform: string, cgroup: boolean): string[] {
+	if (platform === "win32") return [];
+	return [
+		...(platform === "linux" && !programs.setpriv ? ["no setpriv: the script's process may outlive Pi when Pi is killed"] : []),
+		...(programs.sh ? [] : ["no /bin/sh: a script that runs out of memory may write a core file"]),
+		...(programs.env || !cgroup ? [] : ["no env: the script's process keeps Pi's runtime folder in its environment"]),
+	];
 }
 
 /** Why a run may not start on this host, or undefined when it may. */

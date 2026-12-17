@@ -367,7 +367,7 @@
 			}
 		},
 		"ts-exec-timeout-kills-child-only": {
-			"count": 44,
+			"count": 45,
 			"files": {
 				"extensions/herdr-tab-name.ts": 1,
 				"lib/auto-update/leases.ts": 1,
@@ -384,7 +384,7 @@
 				"lib/subagents/sandbox.ts": 1,
 				"lib/subagents/work-trees.ts": 1,
 				"lib/subagents/worktree.ts": 3,
-				"lib/swarm/sandbox.ts": 1,
+				"lib/swarm/sandbox.ts": 2,
 				"lib/voice/audio-input.ts": 1,
 				"lib/voice/provision.ts": 1,
 				"scripts/audit-package.mjs": 1,
@@ -747,7 +747,7 @@
 			}
 		},
 		"ts-swallowed-catch": {
-			"count": 102,
+			"count": 101,
 			"files": {
 				"extensions/auto-update.ts": 1,
 				"extensions/cache-compaction.ts": 5,
@@ -798,7 +798,6 @@
 				"lib/subagents/restore.ts": 1,
 				"lib/subagents/serve.ts": 3,
 				"lib/subagents/widget.ts": 1,
-				"lib/swarm/local-slots.ts": 1,
 				"lib/tail-row.ts": 1,
 				"lib/tool-display/artifact-message.ts": 1,
 				"lib/tool-display/compaction.ts": 2,

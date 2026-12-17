@@ -395,4 +395,9 @@ test("Pi holds the bridge's limits itself, for lines that escaped code writes (r
 	assert.match(logs.ok ? "" : logs.error, /broke the bridge's limits: more than 1001 log lines/);
 	const phases = await runScript("", undefined, value, { source: forge('phase 0 "p"', 300) }).done;
 	assert.match(phases.ok ? "" : phases.error, /broke the bridge's limits: more than 200 phases/);
+	// The prelude never writes another kind or a line without its parts: one is enough to end the run (review M2 round 1, M2).
+	const unknown = await runScript("", undefined, value, { source: forge("x 0 ", 100_000) }).done;
+	assert.match(unknown.ok ? "" : unknown.error, /broke the bridge's limits: a line of unknown kind "x"/);
+	const bare = await runScript("", undefined, value, { source: forge("", 100_000) }).done;
+	assert.match(bare.ok ? "" : bare.error, /broke the bridge's limits: a line that is not a message/);
 });
