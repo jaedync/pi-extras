@@ -155,10 +155,13 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		},
 		/** Interrupts every run (a /reload too) and gives their reports to main, before the host parks or closes; each offers /swarm resume (M3). */
 		async close(reason: string): Promise<void> {
-			await registry.stopAll(reason === "reload" ? "Pi reloaded" : "the session ended", STOP_GRACE_MS, true);
-			closed = true;
-			band.detach();
-			clearSwarmSource(rowSource);
+			try {
+				await registry.stopAll(reason === "reload" ? "Pi reloaded" : "the session ended", STOP_GRACE_MS, true);
+			} finally {
+				closed = true;
+				band.detach();
+				clearSwarmSource(rowSource);
+			}
 		},
 	};
 }

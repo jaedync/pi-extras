@@ -198,6 +198,8 @@ export class SwarmRun {
 	get resumedFrom(): string | undefined { return this.deps.replay?.from; }
 
 	get journalFile(): string | undefined { return this.deps.journalFile; }
+	/** Script error text when the run failed without a stop reason, for the transcript row. */
+	get scriptError(): string | undefined { return this.error; }
 
 	/** The Go units the run used, and its cap. */
 	goUse(): { units: number; cap: number | undefined } { return { units: this.meter.units, cap: this.caps.limits.goUnits }; }

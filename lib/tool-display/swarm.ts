@@ -17,7 +17,10 @@ export interface SwarmSource {
 }
 
 const runIdOf = (view: View): string | undefined => {
-	const details = view.result?.details as { id?: unknown } | undefined;
+	const action = (view.context.args as { action?: unknown } | undefined)?.action;
+	if (action === "stop" || action === "status") return undefined;
+	const details = view.result?.details as { id?: unknown; stopped?: unknown } | undefined;
+	if (details?.stopped !== undefined) return undefined;
 	return typeof details?.id === "string" ? details.id : undefined;
 };
 

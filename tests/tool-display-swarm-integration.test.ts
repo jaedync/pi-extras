@@ -67,3 +67,64 @@ test("installSwarm marks the swarm tool and shares a live SwarmRun source for to
 		await env.cleanup();
 	}
 });
+
+test("action stop falls back to foreign text instead of rendering a duplicate swarm run", async () => {
+	const env = setup({ runSuffix: () => "st01" });
+	try {
+		const def = env.tools.find((t) => t.name === "swarm")!;
+		const script = "export const meta = { name: 'demo-stop', phases: ['Scan'] }; phase('Scan'); await agent('work', { label: 'worker-1' }); return 'ok';";
+		const started = await def.execute("tc-run", { script, agents: 1 }, new AbortController().signal, undefined, env.ctx) as { details?: { id?: string } };
+		const id = started.details!.id!;
+		await until(() => env.workers().length === 1, "worker live");
+
+		const stopRes = await def.execute("tc-stop", { action: "stop", id }, new AbortController().signal, undefined, env.ctx) as { content: Array<{ text: string }>; details?: Record<string, unknown> };
+		const h = harness();
+		const spec = swarmSpec(def as never, { runOf: (runId) => swarmSource()?.runOf(runId), rateOf: (runId) => swarmSource()?.rateOf?.(runId) ?? 0 });
+		const r = row(toolRenderers(h.kit, spec), { action: "stop", id }, "tc-stop");
+		r.update({ executionStarted: true });
+		r.update({ executionStarted: true, isPartial: false, isError: false, result: stopRes });
+		const rendered = r.lines(100).join("\n");
+		assert.match(rendered, /Stopped swarm demo-stop-st01/, `stop row must show its own output:\n${rendered}`);
+		assert.doesNotMatch(rendered, /worker-1/, `stop row must not duplicate live run agents:\n${rendered}`);
+	} finally {
+		await env.cleanup();
+	}
+});
+
+test("a real failed SwarmRun shows its script error below the swarm row", async () => {
+	const env = setup({ runSuffix: () => "err1" });
+	try {
+		const def = env.tools.find((t) => t.name === "swarm")!;
+		const script = "export const meta = { name: 'boom', phases: ['Check'] }; phase('Check'); throw new TypeError('findings.map is not a function');";
+		const started = await def.execute("tc-err", { script, agents: 1 }, new AbortController().signal, undefined, env.ctx) as { content: Array<{ text: string }>; details?: { id?: string } };
+		const id = started.details!.id!;
+		await until(() => env.swarm.registry.get(id)?.state === "failed", "run failed");
+
+		const h = harness();
+		const spec = swarmSpec(def as never, { runOf: (runId) => swarmSource()?.runOf(runId), rateOf: (runId) => swarmSource()?.rateOf?.(runId) ?? 0 });
+		const r = row(toolRenderers(h.kit, spec), { script, agents: 1 }, "tc-err");
+		r.update({ executionStarted: true });
+		r.update({ executionStarted: true, isPartial: false, isError: false, result: started });
+		const rendered = r.lines(100).join("\n");
+		assert.match(rendered, /findings\.map is not a function/, `failed SwarmRun must show script error:\n${rendered}`);
+	} finally {
+		await env.cleanup();
+	}
+});
+
+test("swarm.close still clears swarmSource even if registry.stopAll rejects", async () => {
+	const env = setup({ runSuffix: () => "cl01" });
+	try {
+		assert.ok(swarmSource());
+		const orig = env.swarm.registry.stopAll.bind(env.swarm.registry);
+		env.swarm.registry.stopAll = async () => { throw new Error("stopAll failed"); };
+		try {
+			await assert.rejects(() => env.swarm.close("shutdown"), /stopAll failed/);
+			assert.equal(swarmSource(), undefined, "swarmSource must be cleared in finally");
+		} finally {
+			env.swarm.registry.stopAll = orig;
+		}
+	} finally {
+		await env.cleanup();
+	}
+});

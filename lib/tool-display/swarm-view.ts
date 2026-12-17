@@ -68,6 +68,7 @@ export interface SwarmRunView {
 	readonly startedAt: number;
 	readonly endedAt?: number;
 	readonly stopReason?: string;
+	readonly scriptError?: string;
 	readonly interrupted?: boolean;
 	readonly agents: readonly SwarmAgentView[];
 	readonly plan?: SwarmPlanView;
@@ -301,8 +302,9 @@ export function swarmLines(theme: BandTheme, run: SwarmRunView, options: SwarmLi
 	});
 	const findings = findingsText(run);
 	const findingsRow = findings ? field(theme, "findings", findings, options, "toolOutput", 2) : [];
-	const ended = !isLive(run) && run.stopReason
-		? field(theme, run.state === "done" ? "ended" : run.interrupted ? "stopped" : run.state, `${flat(run.stopReason)}${run.endedAt ? ` after ${formatTime(run.endedAt - run.startedAt)}` : ""}`, options, run.state === "failed" ? "error" : "muted", 2)
+	const endReason = run.stopReason ?? run.scriptError;
+	const ended = !isLive(run) && endReason
+		? field(theme, run.state === "done" ? "ended" : run.interrupted ? "stopped" : run.state, `${flat(endReason)}${run.endedAt ? ` after ${formatTime(run.endedAt - run.startedAt)}` : ""}`, options, run.state === "failed" ? "error" : "muted", 2)
 		: [];
 	return [...plan, ...phases, ...(agents.length > 0 ? ["", ...agents] : []), ...findingsRow, ...ended];
 }
