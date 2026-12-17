@@ -139,3 +139,12 @@ test("no Fast model entry: only the refusal names deepseek-v4.1-flash-fast in th
 	assert.ok(!configured.models.includes("opencode-go/deepseek-v4.1-flash-fast"));
 	assert.equal(configured.aliases.fast, undefined);
 });
+
+test("a swarm.localModels key that is not a provider/id reference is dropped with a warning, and can't change the object's prototype", () => {
+	const section = JSON.parse('{"models": ["opencode-go/deepseek-v4.1-flash", "local/ok"], "localModels": {"__proto__": {"maxConcurrent": 2}, "no slash": {}, "local/ok": {}}}');
+	const config = parseSwarmConfig(section);
+	assert.deepEqual(Object.keys(config.localModels), ["local/ok"]);
+	assert.equal(Object.getPrototypeOf(config.localModels), Object.prototype);
+	assert.match(config.warnings.join("\n"), /swarm\.localModels: "__proto__" is not a provider\/id reference/);
+	assert.match(config.warnings.join("\n"), /swarm\.localModels: "no slash" is not a provider\/id reference/);
+});

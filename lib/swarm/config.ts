@@ -131,6 +131,8 @@ function parseLocalModels(value: unknown, warnings: string[]): { localModels: Re
 	const localModels: Record<string, LocalModel> = {};
 	const bad: string[] = [];
 	for (const [ref, entry] of isRecord(value) ? Object.entries(value) : []) {
+		// A key must be a model reference: "__proto__" or junk never becomes a local model (nor the object's prototype).
+		if (!REF.test(ref)) { warnings.push(`swarm.localModels: ${JSON.stringify(ref)} is not a provider/id reference.`); continue; }
 		if (ref.startsWith(GO_PREFIX)) { warnings.push(`swarm.localModels: ${ref} is a Go model; Go counts allowance units, so it is never a local model.`); continue; }
 		const parsed = localModel(entry);
 		if (typeof parsed !== "string") localModels[ref] = parsed;
