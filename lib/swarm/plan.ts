@@ -126,6 +126,7 @@ function modelLine(model: WorkerModel, input: PlanInput): string {
 		return `${name}: Go allowance up to about ${units.toFixed(2)} units; cap ${cap.toFixed(unitDecimals(cap))} units (${why})`;
 	}
 	const local = model.kind === "local" ? localModelOf(config, model.ref) : undefined;
+	if (local?.bad !== undefined) return `${name}: refused: its swarm.localModels entry ${local.bad}`;
 	if (local) {
 		const open = localOpen(input.now, local) ? "open now" : "closed now: local agents are refused";
 		return `${name}: free, at most ${local.maxConcurrent} at a time on this machine across all runs and sessions, ${localHoursText(local)} (${open})`;

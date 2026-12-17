@@ -7,7 +7,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { type CapLimits, RunCaps } from "../lib/swarm/caps.ts";
+import { capLimits, type CapLimits, RunCaps } from "../lib/swarm/caps.ts";
+import { parseSwarmConfig } from "../lib/swarm/config.ts";
+import { resolveWorkerModel } from "../lib/swarm/models.ts";
 import type { ProviderKind } from "../lib/swarm/models.ts";
 import { type JobResult, Scheduler } from "../lib/swarm/scheduler.ts";
 
@@ -351,4 +353,16 @@ test("a local agent that waits in its model's machine line holds back no agent o
 	assert.deepEqual(caps.admit(slot("local/a"), 0, 1), { verdict: "wait", retry: true }, "another session holds local/a's line");
 	assert.deepEqual(caps.admit(slot("local/b"), 0, 2), { verdict: "start" });
 	assert.deepEqual(caps.admit(slot("local/a"), 0, 3), { verdict: "wait" }, "job 1 already claims local/a's one slot for this run");
+});
+
+test("main's model with a swarm.localModels entry that can't be read never runs as synth: no hours check, no limit, no start (review local, 1)", () => {
+	const config = parseSwarmConfig({ localModels: { "local/m": { hours: "9:00-17:00", timeZone: "America/Chicago" } } });
+	const synth = resolveWorkerModel("synth", config, "local/m");
+	assert.ok(synth.ok);
+	assert.equal(synth.model.kind, "local");
+	const now = Date.parse("2026-12-16T18:00:00Z");
+	const caps = new RunCaps(capLimits(config, now, 12));
+	const slot = { kind: synth.model.kind, provider: synth.model.provider, model: synth.model.ref };
+	for (const job of [1, 2, 3]) assert.deepEqual(caps.admit(slot, now, job), { verdict: "refuse", reason: "local/m never runs: its swarm.localModels entry has the hours \"9:00-17:00\"; give them as \"HH:MM-HH:MM\"" });
+	assert.equal(caps.startedCount, 0);
 });

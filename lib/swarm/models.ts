@@ -79,6 +79,7 @@ function minutesIn(now: number, timeZone: string): number {
 
 /** Whether a local model runs at `now`: inside its hours, which may pass midnight, or at any hour when it has none. */
 export function localOpen(now: number, model: LocalModel): boolean {
+	if (model.bad !== undefined) return false;
 	if (!model.hours) return true;
 	const { start, end } = model.hours;
 	const minutes = minutesIn(now, model.timeZone);

@@ -57,7 +57,7 @@ const MINE = "local/my-model";
 test("swarm.localModels names the local models, each with its limit on the machine, its hours and its time zone", () => {
 	const config = parseSwarmConfig({
 		models: ["opencode-go/deepseek-v4.1-flash", MINE, "night/model", "any/model"], aliases: { local: MINE },
-		localModels: { [MINE]: { maxConcurrent: 99, hours: "08:30-18:00", timeZone: "America/Chicago" }, "night/model": { maxConcurrent: 2, hours: "22:00-06:00" }, "any/model": {} },
+		localModels: { [MINE]: { maxConcurrent: 99, hours: "08:30-18:00", timeZone: "America/Chicago" }, "night/model": { maxConcurrent: 2, hours: "22:00-06:00", timeZone: "UTC" }, "any/model": {} },
 	});
 	assert.deepEqual(config.localModels, {
 		[MINE]: { maxConcurrent: HARD_MAX.local, hours: { start: 510, end: 1080 }, timeZone: "America/Chicago" },
@@ -66,16 +66,23 @@ test("swarm.localModels names the local models, each with its limit on the machi
 	});
 	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash", MINE, "night/model", "any/model"]);
 	assert.equal(config.aliases.local, MINE);
-	assert.deepEqual(config.warnings, []);
+	assert.deepEqual(config.warnings, ["swarm.localModels: local/my-model has maxConcurrent 99, above the hard limit of 8; 8 is used."], "a clamped limit is told (review local, 2)");
 });
 
-test("a local model with hours or a time zone that can't be read is left out of the worker models, so no agent runs on it at the wrong time", () => {
-	const bad = { "a/one": { hours: "9-17" }, "b/two": { hours: "25:00-26:00" }, "c/three": { hours: "09:00-09:00" }, "d/four": { timeZone: "Mars/Base" }, "e/five": "fast" };
+test("a local model entry that can't be read leaves the worker models and stays a local model that never runs, so no agent runs on it at the wrong time (review local, 1 and 2)", () => {
+	const bad = { "a/one": { hours: "9-17", timeZone: "UTC" }, "b/two": { hours: "25:00-26:00", timeZone: "UTC" }, "c/three": { hours: "09:00-09:00", timeZone: "UTC" }, "d/four": { timeZone: "Mars/Base" }, "e/five": "fast",
+		"f/six": { hour: "09:00-17:00" }, "g/seven": { hours: "09:00-17:00" }, "h/eight": { maxConcurrent: 0 }, "i/nine": { maxConcurrent: "2" }, "j/ten": { maxConcurrent: 2.5 } };
 	const config = parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash", ...Object.keys(bad)], localModels: bad });
 	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash"]);
-	assert.deepEqual(config.localModels, {});
+	assert.deepEqual(Object.keys(config.localModels), Object.keys(bad));
+	for (const entry of Object.values(config.localModels)) assert.ok(entry.bad && entry.maxConcurrent === 0, JSON.stringify(entry));
+	const text = config.warnings.join("\n");
+	assert.match(text, /f\/six has the unknown key "hour"; it may hold only maxConcurrent, hours and timeZone/);
+	assert.match(text, /g\/seven has hours but no timeZone/);
+	assert.match(text, /h\/eight has maxConcurrent 0, which is not a whole number of 1 or more/);
+	assert.doesNotMatch(text, /is not in swarm\.models/, "a bad entry is told once, as bad");
 	for (const ref of Object.keys(bad)) assert.match(config.warnings.join("\n"), new RegExp(`swarm\\.localModels: ${ref.replace("/", "\\/")} .*left out of swarm\\.models`), ref);
-	assert.equal(parseSwarmConfig({ models: ["x/y"], localModels: { "x/y": { hours: "00:00-24:00" } } }).localModels["x/y"]?.hours?.end, 1440);
+	assert.equal(parseSwarmConfig({ models: ["x/y"], localModels: { "x/y": { hours: "00:00-24:00", timeZone: "UTC" } } }).localModels["x/y"]?.hours?.end, 1440);
 });
 
 test("a Go model is never a local model, and a local model that is not a worker model is told", () => {
@@ -140,11 +147,26 @@ test("no Fast model entry: only the refusal names deepseek-v4.1-flash-fast in th
 	assert.equal(configured.aliases.fast, undefined);
 });
 
-test("a swarm.localModels key that is not a provider/id reference is dropped with a warning, and can't change the object's prototype", () => {
+test("a swarm.localModels key that is not a provider/id reference is a closed local model with a warning, and can't change the object's prototype", () => {
 	const section = JSON.parse('{"models": ["opencode-go/deepseek-v4.1-flash", "local/ok"], "localModels": {"__proto__": {"maxConcurrent": 2}, "no slash": {}, "local/ok": {}}}');
 	const config = parseSwarmConfig(section);
-	assert.deepEqual(Object.keys(config.localModels), ["local/ok"]);
+	assert.deepEqual(Object.keys(config.localModels), ["__proto__", "no slash", "local/ok"]);
+	assert.ok(Object.hasOwn(config.localModels, "__proto__") && config.localModels["no slash"]?.bad);
+	assert.equal(config.localModels["local/ok"]?.bad, undefined);
 	assert.equal(Object.getPrototypeOf(config.localModels), Object.prototype);
 	assert.match(config.warnings.join("\n"), /swarm\.localModels: "__proto__" is not a provider\/id reference/);
 	assert.match(config.warnings.join("\n"), /swarm\.localModels: "no slash" is not a provider\/id reference/);
+});
+
+test("time zones that this runtime knows by any name are valid (review local, 3)", () => {
+	for (const zone of ["Asia/Kolkata", "Europe/Kyiv", "US/Central", "Etc/UTC", "UTC", "America/Chicago"]) {
+		const config = parseSwarmConfig({ models: ["x/y"], localModels: { "x/y": { hours: "09:00-17:00", timeZone: zone } } });
+		assert.deepEqual(config.localModels["x/y"], { maxConcurrent: 1, hours: { start: 540, end: 1020 }, timeZone: zone }, `${zone}: ${config.warnings.join("; ")}`);
+		assert.deepEqual(config.models, ["x/y"]);
+	}
+});
+
+test("the old swarm.local key is told: it is no longer read (review local, 5)", () => {
+	assert.match(parseSwarmConfig({ local: { maxConcurrent: 2 } }).warnings.join("\n"), /swarm\.local is no longer read; list each local model in swarm\.localModels/);
+	assert.deepEqual(parseSwarmConfig({}).warnings, []);
 });

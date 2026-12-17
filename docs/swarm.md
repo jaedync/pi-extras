@@ -184,17 +184,30 @@ machine, from 09:00 to 17:00 in Chicago.
 }
 ```
 
-Each `swarm.localModels` entry has three optional keys:
+A `swarm.localModels` entry can have only these keys:
 
 - `maxConcurrent`: the model's agents at once on the machine, across every run
-  and session (default 1, at most 8);
-- `hours`: `"HH:MM-HH:MM"`, when the model runs; an end before the start
-  passes midnight (`"22:00-06:00"`); with no `hours`, it runs at any hour;
-- `timeZone`: the IANA zone of `hours` (default `UTC`).
+  and session. The default is 1. A value above 8 is cut to 8, and the plan
+  warns.
+- `hours`: `"HH:MM-HH:MM"`, when the model runs. An end before the start
+  passes midnight (`"22:00-06:00"`). With no `hours`, the model runs at any
+  hour.
+- `timeZone`: the IANA zone of `hours`, by any name that Node knows (for
+  example `Asia/Kolkata` or `Asia/Calcutta`). An entry with `hours` must
+  have it.
 
-If Pi can't read the hours or the zone of an entry, it leaves that model out
-of `swarm.models` and the plan says why. A wrong entry never lets a local
-model run at the wrong time. A Go model is never a local model.
+Pi can't use an entry that has another key, hours or a zone that it can't
+read, hours with no zone, or a `maxConcurrent` that is not a whole number of
+1 or more. Such a model goes out of `swarm.models`, and it never runs, also
+as main's model through `synth`. The plan says why. A wrong entry never lets
+a local model run at the wrong time or past its limit. A Go model is never a
+local model. The old key `swarm.local` is no longer read, and the plan warns
+when it is there.
+
+Each model reference has its own line of slots on the machine. If two
+references (for example two provider names) point to one server, each gets
+its own limit, so that server can run both limits at once. List one reference
+for each server.
 
 Every other model is refused with the allowed list.
 `deepseek-v4.1-flash-fast` is always refused, also when config lists it: it
@@ -314,6 +327,12 @@ journal.
   `maxConcurrent` at once on the machine, across every run and session, and
   only in its `hours`. Each local model has its own line of slots. Outside
   its hours, its agents are refused.
+- Pi checks the hours when an agent starts. An agent that is live when the
+  hours close finishes its task, for at most `workerMaxMinutes` (10 by
+  default).
+- A run that lowers a model's `maxConcurrent` lowers it at once for each
+  run on the machine: each check uses the lowest limit that a waiting or
+  live agent of that model declared. Agents that are live already finish.
 
 ## Print and JSON sessions
 

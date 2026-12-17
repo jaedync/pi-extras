@@ -1,7 +1,7 @@
 /**
- * The local model's limit across the machine (M2): at most two local agents
- * live at once on the GPU host, whatever run or Pi session starts them (the
- * owner's standing rule). Every claim is a file in one shared folder:
+ * A local model's limit across the machine (M2): at most `slots` of its
+ * agents live at once, whatever run or Pi session starts them. Each local
+ * model has its own folder (swarm.localModels). Every claim is a file in it:
  *
  *   choosing-<id>        while the claim picks its ticket
  *   ticket-<n>-<id>      its place in line, n one more than the highest seen
@@ -12,6 +12,10 @@
  * atomic (a name added or removed during it may be missed), so each check
  * lists twice and uses both: a claim that went from choosing to a ticket
  * during the first listing shows its ticket in the second.
+ *
+ * Each claim's id also holds the limit its run declared, and each check uses
+ * the lowest limit of the live claims it sees, so a lowered limit applies at
+ * once, also to runs that started before the change (review local, 4).
  *
  * The id holds the owner's pid and process start time, and a nonce, so each
  * claim has a name of its own: removing the files of a dead owner can never
@@ -30,17 +34,18 @@ type Steps<T> = Generator<SlotOp, T, unknown>;
 /** A failed system call's code, such as ENOENT; undefined for anything else thrown. */
 const codeOf = (error: unknown): unknown => (typeof error === "object" && error !== null && "code" in error ? error.code : undefined);
 
-export interface ClaimId { readonly pid: number; readonly start: string; readonly nonce: string; readonly text: string }
+export interface ClaimId { readonly pid: number; readonly start: string; readonly nonce: string; readonly text: string; readonly limit?: number }
 
 const CHOOSING = "choosing-";
 const TICKET = /^ticket-(\d+)-(.+)$/;
-const ID = /^(\d+)\.([^.]+)\.([^.]+)$/;
+const ID = /^(\d+)\.([^.]+)\.([^.]+)(?:\.(\d+))?$/;
 
-export const claimId = (pid: number, start: string, nonce: string): ClaimId => ({ pid, start, nonce, text: `${pid}.${start}.${nonce}` });
+export const claimId = (pid: number, start: string, nonce: string, limit?: number): ClaimId =>
+	({ pid, start, nonce, text: `${pid}.${start}.${nonce}${limit === undefined ? "" : `.${limit}`}`, ...(limit === undefined ? {} : { limit }) });
 
 function parseId(text: string): ClaimId | undefined {
 	const match = ID.exec(text);
-	return match ? claimId(Number(match[1]), match[2] ?? "", match[3] ?? "") : undefined;
+	return match ? claimId(Number(match[1]), match[2] ?? "", match[3] ?? "", match[4] === undefined ? undefined : Number(match[4])) : undefined;
 }
 
 /** The claim a file belongs to, and its ticket number if it is a ticket. */
@@ -65,21 +70,23 @@ export const protocol = {
 		yield { kind: "remove", name: `${CHOOSING}${id}` };
 		return top + 1;
 	},
-	/** True when the claim holds a slot now; removes the files of dead owners it sees. */
+	/** True when the claim holds a slot now: within `slots` and the lowest limit a live claim declared. Removes the files of dead owners it sees. */
 	*check(id: string, ticket: number, slots: number, alive: (owner: ClaimId) => boolean): Steps<boolean> {
 		const first = (yield { kind: "list" }) as string[];
 		const second = (yield { kind: "list" }) as string[];
 		let before = 0;
 		let choosing = false;
+		let limit = slots;
 		for (const name of new Set([...first, ...second])) {
 			const file = fileOf(name);
 			if (!file || file.id === id) continue;
 			const owner = parseId(file.id);
 			if (!owner || !alive(owner)) { yield { kind: "remove", name }; continue; }
+			if (owner.limit !== undefined) limit = Math.min(limit, owner.limit);
 			if (file.ticket === undefined) choosing = true;
 			else if (ahead(file.ticket, file.id, ticket, id)) before++;
 		}
-		return !choosing && before < slots;
+		return !choosing && before < limit;
 	},
 	release(id: string, ticket: number | undefined): SlotOp[] {
 		return [{ kind: "remove", name: `${CHOOSING}${id}` }, ...(ticket === undefined ? [] : [{ kind: "remove" as const, name: ticketName(ticket, id) }])];
@@ -207,7 +214,7 @@ export class LocalSlots {
 		if (claim?.held) return true;
 		if (!claim) {
 			mkdirSync(this.dir, { recursive: true });
-			const id = claimId(this.pid, this.start, randomBytes(4).toString("hex")).text;
+			const id = claimId(this.pid, this.start, randomBytes(4).toString("hex"), this.slots).text;
 			claim = { id, ticket: this.begin(id), held: false };
 			this.claims.set(key, claim);
 			this.hookExit();

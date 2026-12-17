@@ -81,3 +81,9 @@ test("synth on a refused model is refused too (review M2)", () => {
 	assert.equal(synth.ok, false);
 	assert.match(synth.ok ? "" : synth.error, /deepseek-v4\.1-flash-fast/);
 });
+
+test("a local model whose entry can't be used is never open, whatever its hours say (review local, 1)", () => {
+	const bad = { maxConcurrent: 0, timeZone: "UTC", bad: "has the unknown key \"hour\"" };
+	assert.equal(localOpen(Date.parse("2026-12-16T12:00:00Z"), bad), false);
+	assert.equal(localOpen(Date.parse("2026-12-16T12:00:00Z"), { ...bad, hours: { start: 0, end: 1440 } }), false);
+});

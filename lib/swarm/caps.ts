@@ -39,9 +39,18 @@ export interface CapLimits {
 export interface LocalLimit {
 	readonly max: number;
 	open(now: number): boolean;
+	/** Why the model never runs: its swarm.localModels entry can't be used (review local, 1). */
+	readonly never?: string;
 }
 
-const CLOSED: LocalLimit = { max: 0, open: () => false };
+const CLOSED: LocalLimit = { max: 0, open: () => false, never: "it is not in swarm.localModels" };
+
+/** Why a local agent on `model` may not start now, or undefined when its hours are open. */
+export function localRefusal(limit: LocalLimit, model: string | undefined, now: number): string | undefined {
+	const name = model ?? "the local model";
+	if (limit.never !== undefined) return `${name} never runs: ${limit.never}`;
+	return limit.open(now) ? undefined : `${name} runs only in its hours`;
+}
 
 /** The Go units a run may use: its share of the window, or the lower cap its script set (M4). */
 export const goCapUnits = (config: Pick<SwarmConfig, "allowanceShare" | "maxGoUnits">, windowUnits: number): number => Math.min(windowUnits * config.allowanceShare, config.maxGoUnits ?? Number.POSITIVE_INFINITY);
@@ -53,7 +62,8 @@ export function capLimits(config: SwarmConfig, startedAt: number, windowUnits: n
 		goUnits: goCapUnits(config, windowUnits), windowRise: config.windowRisePct, windowMax: config.windowMaxPct,
 		local: (model) => {
 			const listed = localModelOf(config, model);
-			return listed ? { max: listed.maxConcurrent, open: (now) => localOpen(now, listed) } : CLOSED;
+			if (!listed) return CLOSED;
+			return listed.bad === undefined ? { max: listed.maxConcurrent, open: (now) => localOpen(now, listed) } : { max: 0, open: () => false, never: `its swarm.localModels entry ${listed.bad}` };
 		},
 		fallbackCostUsd: config.fallbackCostUsd, ...(machine ? { machine } : {}), ...(goGate ? { goGate } : {}),
 	};
@@ -151,7 +161,8 @@ export class RunCaps {
 		if (slot.kind === "window" && this.windows.get(slot.provider)?.start === undefined && this.limits.fallbackCostUsd !== undefined) this.costCapped.add(slot.provider);
 		const reason = this.stopReason ?? this.crossed(now, true);
 		if (reason) return { verdict: "stopped", reason };
-		if (slot.kind === "local" && !this.limits.local(slot.model).open(now)) return { verdict: "refuse", reason: `${slot.model ?? "the local model"} runs only in its hours` };
+		const closed = slot.kind === "local" ? localRefusal(this.limits.local(slot.model), slot.model, now) : undefined;
+		if (closed) return { verdict: "refuse", reason: closed };
 		if (this.live.size >= this.limits.maxConcurrent) return { verdict: "wait" };
 		if (slot.kind === "go") return this.admitGo(now);
 		return slot.kind === "local" ? this.admitLocal(job, slot.model) : { verdict: "start" };

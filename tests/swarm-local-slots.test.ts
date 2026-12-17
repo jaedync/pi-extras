@@ -299,3 +299,24 @@ test("a run's machine slots take each local model's own line and limit, free a j
 		assert.match(String(broken.ask(1, "local/c", 1)), /local slot folder for local\/c can't be used: no folder/);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("each check uses the lowest limit that a live claim in the folder declared, so a lowered limit applies at once (review local, 4)", () => {
+	const f = folder();
+	try {
+		const alive = () => true;
+		const wide = new LocalSlots(f.dir, 4, { pid: 201, start: "1", alive });
+		const narrow = new LocalSlots(f.dir, 2, { pid: 202, start: "1", alive });
+		for (const job of [1, 2, 3]) assert.equal(wide.ask(`b:${job}`), true, "3 of 4 while no claim declares less");
+		assert.equal(narrow.ask("a:1"), false, "3 ahead of a limit of 2");
+		assert.equal(wide.ask("b:4"), false, "a live claim declared 2, so the wide run gets no fourth slot");
+		for (const job of [1, 2, 3]) wide.release(`b:${job}`);
+		wide.release("b:4");
+		assert.equal(narrow.ask("a:1"), true);
+		assert.equal(wide.ask("b:5"), true, "2 of 2: one ahead");
+		assert.equal(wide.ask("b:6"), false, "the narrow claim still holds the limit at 2");
+		narrow.releaseAll();
+		assert.equal(wide.ask("b:6"), true, "with the narrow claim gone, the wide limit is back");
+		wide.releaseAll();
+		assert.deepEqual(readdirSync(f.dir), []);
+	} finally { f.done(); }
+});

@@ -22,7 +22,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
     writers only in their own worktrees.
   - `swarm.localModels` makes a model local: free, with its own limit at once
     on the machine across runs and sessions, and its own hours and time zone.
-    There is no local model by default.
+    An entry that Pi can't read never runs, also as main's model. There is no
+    local model by default.
   - A guard across runs and sessions starts no Go agent once the OpenCode Go
     5-hour window would pass 90% (`swarm.windowMaxPct`). It counts OpenCode's
     usage reading and a ledger that every Pi on the machine shares.

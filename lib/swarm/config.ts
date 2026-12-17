@@ -18,6 +18,8 @@ export interface LocalModel {
 	/** Minutes after midnight in `timeZone`; an end before the start passes midnight. None: any hour. */
 	readonly hours?: { readonly start: number; readonly end: number };
 	readonly timeZone: string;
+	/** Why its entry can't be used: then it never runs, also as main's model through synth (review local, 1). */
+	readonly bad?: string;
 }
 
 export interface SwarmConfig {
@@ -116,30 +118,41 @@ function parseHours(text: unknown): LocalModel["hours"] {
 	return { start, end };
 }
 
-/** One swarm.localModels entry, or why it can't be used. */
-function localModel(entry: unknown): LocalModel | string {
+const LOCAL_KEYS: ReadonlySet<string> = new Set(["maxConcurrent", "hours", "timeZone"]);
+
+/** One swarm.localModels entry, or why it can't be used: a typo or a missing zone never means "any hour" or "UTC" (review local, 2). */
+function localModel(entry: unknown, ref: string, warnings: string[]): LocalModel | string {
 	if (!isRecord(entry)) return "is not an object of maxConcurrent, hours and timeZone";
+	const unknown = Object.keys(entry).filter((key) => !LOCAL_KEYS.has(key));
+	if (unknown.length > 0) return `has the unknown key ${unknown.map((key) => JSON.stringify(key)).join(", ")}; it may hold only maxConcurrent, hours and timeZone`;
 	const hours = parseHours(entry.hours);
 	if (entry.hours !== undefined && !hours) return `has the hours ${JSON.stringify(entry.hours)}; give them as "HH:MM-HH:MM"`;
+	if (hours && entry.timeZone === undefined) return `has hours but no timeZone; give the IANA zone of its hours, for example "Europe/Berlin"`;
 	const zone = entry.timeZone ?? "UTC";
 	if (typeof zone !== "string" || !validZone(zone)) return `has the time zone ${JSON.stringify(entry.timeZone)}, which this runtime does not know`;
-	return { maxConcurrent: positiveInt(entry.maxConcurrent, 1, HARD_MAX.local), ...(hours ? { hours } : {}), timeZone: zone };
+	const wanted = entry.maxConcurrent ?? 1;
+	if (typeof wanted !== "number" || !Number.isInteger(wanted) || wanted < 1) return `has maxConcurrent ${JSON.stringify(entry.maxConcurrent)}, which is not a whole number of 1 or more`;
+	if (wanted > HARD_MAX.local) warnings.push(`swarm.localModels: ${ref} has maxConcurrent ${wanted}, above the hard limit of ${HARD_MAX.local}; ${HARD_MAX.local} is used.`);
+	return { maxConcurrent: Math.min(wanted, HARD_MAX.local), ...(hours ? { hours } : {}), timeZone: zone };
 }
 
-/** The local models; `bad` lists those whose hours or zone can't be read, which leave the worker models: wrong hours fail closed. */
+/** Sets an own property, even one named "__proto__", which plain assignment would turn into the object's prototype. */
+const setOwn = <T>(target: Record<string, T>, key: string, value: T): void => { Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true }); };
+
+/**
+ * The local models. An entry that can't be used stays a local model that never runs (`bad`, limit 0), so main's model
+ * through synth can't escape its hours or limit either (review local, 1); `bad` also lists those refs, which leave the worker models.
+ */
 function parseLocalModels(value: unknown, warnings: string[]): { localModels: Record<string, LocalModel>; bad: readonly string[] } {
 	const localModels: Record<string, LocalModel> = {};
 	const bad: string[] = [];
 	for (const [ref, entry] of isRecord(value) ? Object.entries(value) : []) {
-		// A key must be a model reference: "__proto__" or junk never becomes a local model (nor the object's prototype).
-		if (!REF.test(ref)) { warnings.push(`swarm.localModels: ${JSON.stringify(ref)} is not a provider/id reference.`); continue; }
 		if (ref.startsWith(GO_PREFIX)) { warnings.push(`swarm.localModels: ${ref} is a Go model; Go counts allowance units, so it is never a local model.`); continue; }
-		const parsed = localModel(entry);
-		if (typeof parsed !== "string") localModels[ref] = parsed;
-		else {
-			bad.push(ref);
-			warnings.push(`swarm.localModels: ${ref} ${parsed}. It is left out of swarm.models until this is fixed.`);
-		}
+		const parsed = REF.test(ref) ? localModel(entry, ref, warnings) : "is not a provider/id reference";
+		if (typeof parsed !== "string") { setOwn(localModels, ref, parsed); continue; }
+		bad.push(ref);
+		setOwn(localModels, ref, { maxConcurrent: 0, timeZone: "UTC", bad: parsed });
+		warnings.push(`swarm.localModels: ${REF.test(ref) ? ref : JSON.stringify(ref)} ${parsed}. It is left out of swarm.models, and never runs, until this is fixed.`);
 	}
 	return { localModels, bad };
 }
@@ -149,8 +162,15 @@ export function localModelOf(config: Pick<SwarmConfig, "localModels">, ref: stri
 	return ref !== undefined && Object.hasOwn(config.localModels, ref) ? config.localModels[ref] : undefined;
 }
 
-/** IANA zones this runtime knows, and UTC, which some runtimes list only as an alias. */
-const validZone = (zone: string): boolean => zone === "UTC" || Intl.supportedValuesOf("timeZone").includes(zone);
+/** A zone this runtime can format in, by any of its names: Intl.supportedValuesOf lists only one name of each (review local, 3). */
+function validZone(zone: string): boolean {
+	try {
+		return new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone !== "";
+	} catch (error) {
+		if (error instanceof RangeError) return false;
+		throw error;
+	}
+}
 
 /** Invalid values fall back to defaults rather than failing the call. */
 export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig {
@@ -158,7 +178,8 @@ export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig 
 	const { localModels, bad } = parseLocalModels(section.localModels, warnings);
 	const listed = parseModels(section.models, warnings).filter((ref) => !bad.includes(ref));
 	const models = listed.length > 0 ? listed : SWARM_DEFAULTS.models;
-	for (const ref of Object.keys(localModels).filter((key) => !models.includes(key))) warnings.push(`swarm.localModels: ${ref} is not in swarm.models, so no agent runs on it.`);
+	for (const ref of Object.keys(localModels).filter((key) => !models.includes(key) && !bad.includes(key))) warnings.push(`swarm.localModels: ${ref} is not in swarm.models, so no agent runs on it.`);
+	if (section.local !== undefined) warnings.push("swarm.local is no longer read; list each local model in swarm.localModels, with its maxConcurrent, hours and timeZone.");
 	const aliases = parseAliases(section.aliases, models);
 	const defaultModel = typeof section.defaultModel === "string" && section.defaultModel.trim() ? section.defaultModel.trim() : SWARM_DEFAULTS.defaultModel;
 	const share = positive(section.allowanceShare) ? Math.min(section.allowanceShare, 1) : SWARM_DEFAULTS.allowanceShare;
