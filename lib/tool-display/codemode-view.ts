@@ -4,6 +4,7 @@
  * failure, the line that says why; the script's own result without
  * codemode's envelope; and a script error's message and source position.
  */
+import { visibleWidth } from "@earendil-works/pi-tui";
 import type { Seg } from "../band/band.ts";
 import type { ListItem } from "./calls-view.ts";
 import { keyArg } from "./foreign.ts";
@@ -67,7 +68,7 @@ export function targetOf(name: string, args: string | undefined): { text?: strin
 	const said = (SAID_KEYS[tool] ?? []).map((key) => text(parsed[key])).find((value) => value !== undefined);
 	if (tool === "subagent") {
 		const action = typeof parsed.action === "string" && parsed.action !== "start" ? `${parsed.action} ` : "";
-		const waits = parsed.wait === true ? " · waits" : "";
+		const waits = parsed.wait === true ? " · awaited" : "";
 		const words = `${action}${found ?? ""}${waits}`.trim();
 		return { text: [words, said].filter(Boolean).join(" · ") || undefined, cutStart: false };
 	}
@@ -101,10 +102,10 @@ export function failureOf(call: NestedCall): { tag?: Seg; note?: Seg } {
 	const lines = raw.split("\n").map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("… nested output truncated"));
 	const last = lines.at(-1) ?? "";
 	const exit = /^Command exited with code (\d+)$/.exec(last);
-	if (exit) return { tag: { text: `exit ${exit[1]}`, color: "error" }, ...optional("note", telling(lines.slice(0, -1))) };
+	if (exit) return { tag: { text: `failed · exit ${exit[1]}`, color: "error" }, ...optional("note", telling(lines.slice(0, -1))) };
 	const timeout = /^Command timed out after ([\d.]+) seconds?$/.exec(last);
-	if (timeout) return { tag: { text: "timed out", color: "warning" }, ...optional("note", telling(lines.slice(0, -1))) };
-	if (/^(?:Command|Operation) aborted$/.test(last)) return { tag: { text: "aborted", color: "muted" }, ...optional("note", telling(lines.slice(0, -1))) };
+	if (timeout) return { tag: { text: "failed · timed out", color: "warning" }, ...optional("note", telling(lines.slice(0, -1))) };
+	if (/^(?:Command|Operation) aborted$/.test(last)) return { tag: { text: "stopped", color: "muted" }, ...optional("note", telling(lines.slice(0, -1))) };
 	return optional("note", lines[0] ? { text: lines[0], color: "error" } : undefined);
 }
 
@@ -177,4 +178,188 @@ export function scriptResult(raw: string): ScriptResult | undefined {
 		},
 		...(after.length > 0 ? { after: after.join("\n\n").trim() } : {}),
 	};
+}
+
+interface SummaryKind {
+	readonly id: string;
+	readonly past: string;
+	readonly live: string;
+	readonly one: string;
+	readonly many: string;
+	readonly failOne: string;
+	readonly failMany: string;
+	readonly say?: (count: number, live: boolean) => string;
+}
+
+const summaryKind = (
+	id: string,
+	past: string,
+	live: string,
+	one: string,
+	failOne = one,
+	many = `${one}s`,
+	failMany = `${failOne}s`,
+): SummaryKind => ({ id, past, live, one, many, failOne, failMany });
+
+const READ_KIND = summaryKind("read", "read", "reading", "file", "read");
+const SEARCH_KIND = summaryKind("search", "searched", "searching", "pattern", "search", "patterns", "searches");
+const WEB_SEARCH_KIND: SummaryKind = {
+	id: "web_search",
+	past: "searched",
+	live: "searching",
+	one: "web search",
+	many: "web searches",
+	failOne: "web search",
+	failMany: "web searches",
+	say: (count, live) => count === 1 ? (live ? "searching the web" : "searched the web") : `${live ? "running" : "ran"} ${count} web searches`,
+};
+const FETCH_KIND = summaryKind("fetch", "fetched", "fetching", "page", "fetch", "pages", "fetches");
+const MSG_KIND = summaryKind("message", "sent", "sending", "message", "message");
+const PUBLISH_KIND = summaryKind("publish", "published", "publishing", "page", "publish", "pages", "publishes");
+const INBOX_KIND = summaryKind("inbox", "checked", "checking", "inbox", "inbox check", "inboxes", "inbox checks");
+
+const SUMMARY_KINDS: Readonly<Record<string, SummaryKind>> = {
+	read: READ_KIND,
+	edit: summaryKind("edit", "edited", "editing", "file", "edit"),
+	write: summaryKind("write", "wrote", "writing", "file", "write"),
+	bash: summaryKind("bash", "ran", "running", "command", "command"),
+	shell: summaryKind("bash", "ran", "running", "command", "command"),
+	grep: SEARCH_KIND,
+	find: SEARCH_KIND,
+	ls: summaryKind("ls", "listed", "listing", "folder", "list"),
+	shell_job_start: summaryKind("job_start", "started", "starting", "background job", "job"),
+	shell_job: summaryKind("job_check", "checked", "checking", "background job", "job check"),
+	subagent: summaryKind("subagent", "started", "starting", "subagent", "subagent"),
+	message: summaryKind("agent_msg", "messaged", "messaging", "agent", "message"),
+	intercom: MSG_KIND,
+	postbox_send: MSG_KIND,
+	postbox_ask: MSG_KIND,
+	agent_send: MSG_KIND,
+	web_search: WEB_SEARCH_KIND,
+	kagi_search: WEB_SEARCH_KIND,
+	gov_search: WEB_SEARCH_KIND,
+	fetch_content: FETCH_KIND,
+	pull_link: FETCH_KIND,
+	artifact_publish: PUBLISH_KIND,
+	artifact_new: PUBLISH_KIND,
+	artifact_ask: summaryKind("artifact_ask", "asked", "asking", "form", "form"),
+	artifact_check: summaryKind("artifact_check", "checked", "checking", "page", "check"),
+	artifact_find: {
+		id: "artifact_find",
+		past: "searched",
+		live: "searching",
+		one: "artifact search",
+		many: "artifact searches",
+		failOne: "artifact search",
+		failMany: "artifact searches",
+		say: (count, live) => count === 1 ? (live ? "searching artifacts" : "searched artifacts") : `${live ? "running" : "ran"} ${count} artifact searches`,
+	},
+	artifact_feedback: INBOX_KIND,
+	artifact_answers: INBOX_KIND,
+	artifact_comments: INBOX_KIND,
+};
+
+const UNKNOWN_NAME_MAX = 20;
+
+interface SummaryBucket {
+	readonly key: string;
+	readonly kind: SummaryKind | undefined;
+	readonly name: string;
+	ok: number;
+	failed: number;
+}
+
+interface SummaryPart {
+	readonly text: string;
+	readonly calls: number;
+}
+
+function classifyCall(name: string): { key: string; kind: SummaryKind | undefined; clean: string } {
+	const clean = shortName(name).replace(/^[^a-zA-Z0-9_.-]+/, "") || "tool";
+	const tail = clean.split(".").at(-1) ?? clean;
+	const kind = SUMMARY_KINDS[clean] ?? SUMMARY_KINDS[tail];
+	return { key: kind ? kind.id : `other:${clean}`, kind, clean };
+}
+
+function bucketParts(bucket: SummaryBucket, live: boolean, lumpedCount: number, hasKnown: boolean): SummaryPart[] {
+	const parts: SummaryPart[] = [];
+	if (bucket.ok > 0) {
+		if (bucket.kind) {
+			const text = bucket.kind.say
+				? bucket.kind.say(bucket.ok, live)
+				: `${live ? bucket.kind.live : bucket.kind.past} ${bucket.ok} ${bucket.ok === 1 ? bucket.kind.one : bucket.kind.many}`;
+			parts.push({ text, calls: bucket.ok });
+		} else if (lumpedCount > 1 || bucket.name.length > UNKNOWN_NAME_MAX) {
+			const noun = hasKnown ? (bucket.ok === 1 ? "other tool" : "other tools") : (bucket.ok === 1 ? "tool" : "tools");
+			parts.push({ text: `${live ? "using" : "used"} ${bucket.ok} ${noun}`, calls: bucket.ok });
+		} else {
+			const text = bucket.ok === 1
+				? `${live ? "calling" : "called"} ${bucket.name}`
+				: `${live ? "calling" : "called"} ${bucket.name} ${bucket.ok} times`;
+			parts.push({ text, calls: bucket.ok });
+		}
+	}
+	if (bucket.failed > 0) {
+		if (bucket.kind) {
+			const noun = bucket.failed === 1 ? bucket.kind.failOne : bucket.kind.failMany;
+			parts.push({ text: `${bucket.failed} ${noun} failed`, calls: bucket.failed });
+		} else if (lumpedCount > 1 || bucket.name.length > UNKNOWN_NAME_MAX) {
+			parts.push({ text: `${bucket.failed} ${bucket.failed === 1 ? "call" : "calls"} failed`, calls: bucket.failed });
+		} else {
+			parts.push({ text: `${bucket.failed} ${bucket.name} failed`, calls: bucket.failed });
+		}
+	}
+	return parts;
+}
+
+/**
+ * Codemode header words: counts tool calls (never shell &&/; sub-commands),
+ * states failures explicitly ("edited 2 files, 1 edit failed"), uses present
+ * tense while live ("Running 1 command") and past tense when done, and fits
+ * `room` by collapsing trailing kinds into ", N more calls".
+ */
+export function codemodeSummary(calls: readonly NestedCall[], live: boolean, room?: number): string {
+	if (calls.length === 0) return "codemode";
+	const buckets = new Map<string, SummaryBucket>();
+	for (const call of calls) {
+		const { key, kind, clean } = classifyCall(call.name);
+		let bucket = buckets.get(key);
+		if (!bucket) {
+			bucket = { key, kind, name: clean, ok: 0, failed: 0 };
+			buckets.set(key, bucket);
+		}
+		if (call.status === "error" || call.status === "cancelled" || call.status === "unfinished") bucket.failed++;
+		else bucket.ok++;
+	}
+	const list = [...buckets.values()];
+	const unknown = list.filter((bucket) => !bucket.kind);
+	const hasKnown = list.some((bucket) => bucket.kind !== undefined);
+	const merged: SummaryBucket[] = [];
+	let lumpedDone = false;
+	const shouldLump = unknown.length > 1 || unknown.some((bucket) => bucket.name.length > UNKNOWN_NAME_MAX);
+	for (const bucket of list) {
+		if (bucket.kind || !shouldLump) {
+			merged.push(bucket);
+		} else if (!lumpedDone) {
+			lumpedDone = true;
+			merged.push({
+				key: "other:*",
+				kind: undefined,
+				name: "tool",
+				ok: unknown.reduce((sum, entry) => sum + entry.ok, 0),
+				failed: unknown.reduce((sum, entry) => sum + entry.failed, 0),
+			});
+		}
+	}
+	const parts = merged.flatMap((bucket) => bucketParts(bucket, live, shouldLump ? 2 : 1, hasKnown));
+	if (parts.length === 0) return "codemode";
+	const capitalize = (text: string) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : text);
+	const full = capitalize(parts.map((part) => part.text).join(", "));
+	if (room === undefined || visibleWidth(full) <= room) return full;
+	for (let keep = parts.length - 1; keep >= 1; keep--) {
+		const droppedCalls = parts.slice(keep).reduce((sum, part) => sum + part.calls, 0);
+		const candidate = capitalize(`${parts.slice(0, keep).map((part) => part.text).join(", ")}, ${droppedCalls} more ${droppedCalls === 1 ? "call" : "calls"}`);
+		if (visibleWidth(candidate) <= room) return candidate;
+	}
+	return full;
 }

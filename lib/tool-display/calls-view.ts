@@ -113,8 +113,9 @@ const durationOf = (item: ListItem, nowMs: number): number | undefined => {
 	return item.durationMs;
 };
 
-/** True when at least two timed calls ran at the same time (overlap > 0ms). */
+/** True when at least two timed calls ran at the same time (overlap > 0ms, or 2+ running now). */
 export function hasOverlap(items: readonly ListItem[], nowMs: number): boolean {
+	if (items.filter((item) => item.state === "running" && item.startMs !== undefined).length >= 2) return true;
 	const spans = items
 		.flatMap((item) => (item.startMs === undefined ? [] : [{ start: item.startMs, end: endOf(item, nowMs) ?? item.startMs }]))
 		.sort((a, b) => a.start - b.start || a.end - b.end);

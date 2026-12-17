@@ -14,11 +14,9 @@
  */
 import { SEP, CHARS_PER_TOKEN } from "../cc-phase.ts";
 import { stripVTControlCharacters } from "node:util";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { Seg } from "../band/band.ts";
 import type { SheetCopy } from "../band/sheet.ts";
-import { factsOfCall } from "../fold/transcript.ts";
-import { foldPhrase } from "../fold/summary.ts";
 import { formatTokens } from "../status-plus-render.ts";
 import { listLines } from "./calls-view.ts";
 import { foreignSpec, type ForeignTool } from "./foreign.ts";
@@ -27,7 +25,7 @@ import { NESTED_CALL_LIMIT, OMITTED_OUTPUT, readCalls, type CallSnapshot, type N
 import { BODY_INDENT, type RowState } from "./row.ts";
 import { digitsOf, numberedLine, numberLabel, type ShownState } from "./steps.ts";
 import { toolRenderers, type ToolSpec, type View } from "./tool.ts";
-import { argGist, itemOf, needsEye, scriptResult, type ScriptError } from "./codemode-view.ts";
+import { argGist, codemodeSummary, itemOf, needsEye, scriptResult, type ScriptError } from "./codemode-view.ts";
 import { sanitize } from "./format.ts";
 import { timeSeg } from "../band/band.ts";
 
@@ -157,25 +155,63 @@ function callList(view: View, width: number): string[] {
 	const items = snapshot.calls.map((call) => itemOf(call, base));
 	const lines = listLines(view.theme, items, {
 		width, indent: BODY_INDENT, nowMs: base === undefined ? 0 : view.now - base, motion: view.kit.motion(),
-		...(view.context.expanded ? {} : { compactAt: COMPACT_AT }), noun: ["call", "calls"],
+		...(view.context.expanded ? { wrapNotes: true } : { compactAt: COMPACT_AT }), noun: ["call", "calls"],
 	});
 	const incomplete = snapshot.complete ? [] : [truncateToWidth(" ".repeat(BODY_INDENT) + view.paint.fg("dim", "nested call record incomplete"), width, "…")];
 	return [...lines, ...incomplete];
 }
 
-/** The script, numbered and highlighted, one line each: a long line is cut, so the numbers stay with their lines. */
-function sourceLines(view: View, width: number): string[] {
+/**
+ * The script, numbered and highlighted: long lines soft-wrap with a hanging
+ * indent behind the line-number gutter so no script text is ever lost. When
+ * `error` names a source line, its caret sits directly under that line here.
+ */
+function sourceLines(view: View, width: number, error?: ScriptError): string[] {
 	const code = codeOf(view);
 	if (!code) return [];
 	const raw = code.split("\n");
 	const digits = digitsOf(raw.length);
-	const room = Math.max(1, width - BODY_INDENT - digits - 2);
-	const cut = view.paint.fg("dim", "…");
-	return codeLines(view.paint, view.kit, raw, "javascript").map((line, index) => {
-		const number = view.paint.fg("dim", String(index + 1).padStart(digits));
-		const shown = visibleWidth(line) > room ? truncateToWidth(line, room - 1, "") + cut : line;
-		return truncateToWidth(`${" ".repeat(BODY_INDENT)}${number}  ${shown}`, width, "");
+	const prefixWidth = BODY_INDENT + digits + 2;
+	const room = Math.max(8, width - prefixWidth);
+	const hanging = " ".repeat(prefixWidth);
+	const highlighted = codeLines(view.paint, view.kit, raw, "javascript");
+	const out: string[] = [];
+	highlighted.forEach((line, index) => {
+		const lineNo = index + 1;
+		const number = view.paint.fg("dim", String(lineNo).padStart(digits));
+		const wrapped = wrapTextWithAnsi(line, room);
+		const segments = wrapped.length > 0 ? wrapped : [""];
+		const targetCol = error?.line === lineNo ? Math.max(1, error.column ?? 1) - 1 : -1;
+		const rawLine = raw[index] ?? "";
+		let rawPos = 0;
+		let caretDrawn = false;
+		segments.forEach((seg, segIndex) => {
+			const prefix = segIndex === 0 ? `${" ".repeat(BODY_INDENT)}${number}  ` : hanging;
+			out.push(truncateToWidth(`${prefix}${seg}`, width, ""));
+			if (targetCol >= 0 && !caretDrawn) {
+				const plainSeg = stripTerminalSequences(seg);
+				const foundAt = plainSeg ? rawLine.indexOf(plainSeg, rawPos) : rawPos;
+				const segStart = foundAt >= 0 ? foundAt : rawPos;
+				const segEnd = segStart + plainSeg.length;
+				if (targetCol < segEnd || segIndex === segments.length - 1) {
+					const offset = Math.max(0, Math.min(targetCol - segStart, Math.max(0, room - 1)));
+					const caretCol = prefixWidth + offset;
+					if (caretCol < width) out.push(" ".repeat(caretCol) + view.paint.fg("error", "^"));
+					caretDrawn = true;
+				}
+				rawPos = segEnd;
+			}
+		});
 	});
+	return out;
+}
+
+/** True when `error` points to an actual line in the row's script source. */
+function hasErrorSourceLine(view: View, error: ScriptError | undefined): boolean {
+	if (!error || error.line === undefined) return false;
+	const code = codeOf(view);
+	if (!code) return false;
+	return error.line >= 1 && error.line <= code.split("\n").length;
 }
 
 /** The script line an error points at, numbered and highlighted, with a caret under its column; a long line is shown around the column. */
@@ -197,24 +233,66 @@ function errorAt(view: View, error: ScriptError, width: number): string[] {
 	];
 }
 
-/** A script error: its message, the script line it points at, and when expanded the rest of what codemode said. */
+/** A script error: its message, its `codemode.js:LINE:COL` location, the script line when folded, and the warning about prior calls. */
 function errorLines(view: View, error: ScriptError, after: string | undefined, width: number): string[] {
 	const expanded = view.context.expanded;
 	const message = wrapAll([view.paint.fg("error", error.message)], width);
+	const locText = error.line !== undefined ? `at codemode.js:${error.line}${error.column !== undefined ? `:${error.column}` : ""}` : undefined;
+	const loc = locText ? [truncateToWidth(view.paint.fg("muted", locText), width, "…")] : [];
 	const detail = error.detail.map((line) => view.paint.fg("error", line));
-	const tail = after ? [view.paint.fg("dim", after)] : [];
-	if (expanded) return [...message, ...wrapAll(detail, width), ...errorAt(view, error, width), ...wrapAll(tail, width)];
-	const shown = [...message.slice(0, 2), ...errorAt(view, error, width)];
-	const hidden = message.length - 2 + detail.length;
+	// "Tool calls made before the failure (they are not undone)" is a warning, not dimmest text.
+	const tail = after ? [view.paint.fg("warning", after)] : [];
+	if (expanded) {
+		// Expanded view already shows the full source with the caret directly under the failing line.
+		const snippet = hasErrorSourceLine(view, error) ? [] : errorAt(view, error, width);
+		return [...message, ...loc, ...wrapAll(detail, width), ...snippet, ...wrapAll(tail, width)];
+	}
+	const shown = [...message.slice(0, 2), ...loc, ...errorAt(view, error, width)];
+	const hidden = Math.max(0, message.length - 2) + detail.length;
 	return hidden > 0 ? [...shown, truncateToWidth(more(view.paint, view.kit, plural(hidden, "more line")), width, "…")] : shown;
 }
 
-/** What the script returned, without codemode's envelope: collapsed, its first line and how many more; expanded, all of it. */
+const SOFT_BREAK = /[,;/:)\]}]/;
+
+/** Wraps plain text at spaces, or after punctuation for long spaceless tokens (like JSON arrays) rather than splitting mid-word. */
+function wrapLineSmart(rawLine: string, width: number): string[] {
+	const clean = rawLine.replace(/\t/g, "  ");
+	if (width <= 1 || visibleWidth(clean) <= width) return [clean];
+	const out: string[] = [];
+	let rest = clean;
+	while (visibleWidth(rest) > width) {
+		const slice = truncateToWidth(rest, width, "");
+		const lastSpace = slice.lastIndexOf(" ");
+		const minBreak = Math.floor(slice.length * 0.4);
+		if (lastSpace >= minBreak) {
+			out.push(rest.slice(0, lastSpace));
+			rest = rest.slice(lastSpace + 1);
+			continue;
+		}
+		let punct = -1;
+		for (let i = slice.length - 1; i >= minBreak; i--) {
+			if (SOFT_BREAK.test(slice[i] ?? "")) { punct = i + 1; break; }
+		}
+		const cut = punct > 0 ? punct : Math.max(1, slice.length);
+		out.push(rest.slice(0, cut));
+		rest = rest.slice(cut);
+	}
+	if (rest.length > 0 || out.length === 0) out.push(rest);
+	return out;
+}
+
+/** What the script returned, without codemode's envelope: folded allows short 1-2 line results in full; expanded wraps cleanly. */
 function outputLines(view: View, output: string, width: number): string[] {
 	const raw = textLines(output);
-	if (view.context.expanded) return wrapAll(raw.map((line) => view.paint.fg("toolOutput", line)), width);
+	if (view.context.expanded) return raw.flatMap((line) => wrapLineSmart(line, width).map((part) => view.paint.fg("toolOutput", part)));
 	const first = raw.findIndex((line) => line.trim() !== "");
 	if (first < 0) return [];
+	const remaining = raw.slice(first);
+	// A short output (like a subagent report) that fits in 2 wrapped lines shows in full without truncation.
+	if (remaining.length <= 2) {
+		const wrapped = remaining.flatMap((line) => wrapLineSmart(line, width));
+		if (wrapped.length <= 2) return wrapped.map((part) => view.paint.fg("toolOutput", part));
+	}
 	const rest = raw.length - first - 1;
 	const full = rest > 0 ? `  ${more(view.paint, view.kit, plural(rest, "more line"))}` : "";
 	// On a narrow screen the key hint gives way, so the output keeps at least half the line.
@@ -323,16 +401,10 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			const calls = callsOf(view)?.calls ?? [];
 			const mark: Seg = { text: "{} ", color: "accent", bold: true };
 			if (calls.length === 0) return [mark, { text: "codemode", color: "text", bold: true }];
-			// The script is counted through its calls; its own failure is the rail's to say.
-			const facts = factsOfCall("codemode", view.context.args, false, calls.map((call) => ({ name: call.name, status: call.status, ...(call.args ? { args: call.args } : {}) })));
-			const said = foldPhrase({ tools: facts, live: view.context.isPartial, tokens: 0 }).said;
-			if (width === undefined) return [mark, { text: said, color: "text", bold: true }];
-			// The rail is drawn in full; the words keep what is left of the line: a changed file counted rather than named, then whole kinds.
+			if (width === undefined) return [mark, { text: codemodeSummary(calls, view.context.isPartial), color: "text", bold: true }];
 			const rail = (this.lead?.(view, { kind: "queued" }) ?? []).reduce((sum, seg) => sum + visibleWidth(seg.text), 0);
-			const room = width - TITLE_RESERVE - rail;
-			const counted = visibleWidth(said) <= room ? said
-				: foldPhrase({ tools: facts.map(({ file: _file, ...fact }) => fact), live: view.context.isPartial, tokens: 0 }).said;
-			return [mark, { text: wholeKinds(counted, room), color: "text", bold: true }];
+			const room = Math.max(8, width - TITLE_RESERVE - rail);
+			return [mark, { text: codemodeSummary(calls, view.context.isPartial, room), color: "text", bold: true }];
 		},
 		lead(view) {
 			const calls = callsOf(view)?.calls ?? [];
@@ -346,9 +418,10 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 		below(view, width) {
 			const height = heightOf(view.row, view.context.expanded);
 			const live = view.context.isPartial;
+			const error = view.context.expanded && !live ? scriptResult(resultText(view.result))?.error : undefined;
 			// A nested call means the script runs, whatever the argument flags say.
 			const own = writingSource(view) && !callsOf(view)?.calls.length ? scriptPreview(view, width)
-				: [...(view.context.expanded ? [...sourceLines(view, width), ...(callsOf(view)?.calls.length ? [""] : [])] : []), ...callList(view, width)];
+				: [...(view.context.expanded ? [...sourceLines(view, width, error), ...(callsOf(view)?.calls.length ? [""] : [])] : []), ...callList(view, width)];
 			const lines = live ? [...own, ...blankLines(height.tallest - own.length)] : own;
 			if (live) height.tallest = Math.max(height.tallest, lines.length);
 			height.below = lines.length;

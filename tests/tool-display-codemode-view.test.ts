@@ -45,8 +45,8 @@ test("a 12-call parallel script with one failure shows the failure, 2 longest ca
 		const lines = h.script.lines(width);
 		const where = `${width}:\n${lines.join("\n")}`;
 		assert.ok(lines.length <= 7, where);
-		// A shell chain counts its commands, as a folded line counts them: `sleep 1; echo` is two.
-		assert.match(lines[0]!, /\{\} Ran 24 commands/, where);
+		// Counts tool calls (12 calls: 11 succeeded, 1 failed), never shell &&/; sub-commands.
+		assert.match(lines[0]!, width < 60 ? /\{\} Ran 11 commands/ : /\{\} Ran 11 commands, 1 command failed/, where);
 		const failed = lines.findIndex((line) => /● bash.*failed/.test(line));
 		assert.ok(failed > 0, where);
 		assert.match(lines[failed]!, width < 60 ? /bash +sleep 1; echo/ : /bash +sleep 1; echo script\/9/, `${where}: the command, not its JSON`);
@@ -169,8 +169,8 @@ test("narrow lists give the bar's room to the target; a path keeps its file name
 
 test("failures: a shell call's exit code or timeout before the bar, and the line that names the error under it", () => {
 	const call = (error: string, status: NestedCall["status"] = "error") => ({ id: "1", name: "bash", status, error }) as NestedCall;
-	assert.deepEqual(failureOf(call("src/a.ts(3,1): error TS2304: Cannot find name 'x'.\nFound 1 error.\n\nCommand exited with code 2")), { tag: { text: "exit 2", color: "error" }, note: { text: "Found 1 error.", color: "error" } });
-	assert.deepEqual(failureOf(call("building…\nstill building\nCommand timed out after 30 seconds")).tag, { text: "timed out", color: "warning" });
+	assert.deepEqual(failureOf(call("src/a.ts(3,1): error TS2304: Cannot find name 'x'.\nFound 1 error.\n\nCommand exited with code 2")), { tag: { text: "failed · exit 2", color: "error" }, note: { text: "Found 1 error.", color: "error" } });
+	assert.deepEqual(failureOf(call("building…\nstill building\nCommand timed out after 30 seconds")).tag, { text: "failed · timed out", color: "warning" });
 	assert.deepEqual(failureOf(call("ENOENT: no such file\nat read")).note, { text: "ENOENT: no such file", color: "error" });
 	assert.deepEqual(failureOf(call(OMITTED_OUTPUT)), {}, "the live cache's note says nothing about the failure");
 	assert.deepEqual(failureOf(call("x", "ok")), {});
@@ -180,10 +180,10 @@ test("targets: what each tool worked on, in words", () => {
 	assert.deepEqual(targetOf("read", JSON.stringify({ path: "lib/a.ts" })), { text: "lib/a.ts", cutStart: true });
 	assert.deepEqual(targetOf("bash", JSON.stringify({ command: "ls   -la" })), { text: "ls -la", cutStart: false });
 	assert.equal(targetOf("grep", JSON.stringify({ pattern: "TODO", path: "lib" })).text, "TODO in lib");
-	assert.equal(targetOf("subagent", JSON.stringify({ action: "start", name: "scout", wait: true })).text, "scout · waits");
+	assert.equal(targetOf("subagent", JSON.stringify({ action: "start", name: "scout", wait: true })).text, "scout · awaited");
 	assert.equal(targetOf("subagent", JSON.stringify({ action: "status", id: "a1" })).text, "status a1");
 	assert.equal(targetOf("message", JSON.stringify({ to: "main", text: "hi  there" })).text, "main · hi there", "who, then what: the words stay on the line, cut at its end");
-	assert.equal(targetOf("subagent", JSON.stringify({ name: "review-diff", task: "Review the diff", wait: true })).text, "review-diff · waits · Review the diff");
+	assert.equal(targetOf("subagent", JSON.stringify({ name: "review-diff", task: "Review the diff", wait: true })).text, "review-diff · awaited · Review the diff");
 	assert.equal(targetOf("message", JSON.stringify({ to: "main" })).text, "main");
 	assert.equal(targetOf("fetch_content", JSON.stringify({ urls: ["https://a", "https://b"] })).text, "https://a +1");
 	assert.equal(targetOf("mcp__playwright__browser_navigate", JSON.stringify({ url: "https://x" })).text, "https://x");
@@ -209,8 +209,9 @@ test("a script error shows its message, the script line it points at, numbered, 
 	const lines = h.script.lines(80);
 	const at = lines.findIndex((line) => line.includes("TypeError"));
 	assert.ok(at > 0, lines.join("\n"));
-	assert.match(lines[at + 1]!, /^ {4}3  return b\.length;$/);
-	assert.equal(lines[at + 2]!.indexOf("^"), "    3  ".length + 9, "the caret is under column 10");
+	assert.match(lines[at + 1]!, /^ {4}at codemode\.js:3:10$/);
+	assert.match(lines[at + 2]!, /^ {4}3  return b\.length;$/);
+	assert.equal(lines[at + 3]!.indexOf("^"), "    3  ".length + 9, "the caret is under column 10");
 });
 
 test("argument gists: the command or path of a call, and odd shapes as given", () => {
@@ -272,7 +273,7 @@ test("live, Pi's renderer is asked again only when the result changes or its ref
 	assert.ok(asked - first <= 1, `asked ${asked} times in 6 frames over 240ms`);
 });
 
-test("a header too narrow for a file's name counts the files before it leaves kinds out", () => {
+test("a codemode header states failures explicitly and stays consistent across widths", () => {
 	const h = setup();
 	const call = (id: string, toolName: string, args: object) => h.calls.observe({ type: "tool_execution_start", toolCallId: id, parentToolCallId: "script", toolName, args });
 	const done = (id: string, toolName: string, isError = false) => h.calls.observe({ type: "tool_execution_end", toolCallId: id, parentToolCallId: "script", toolName, result: text(isError ? "Could not find edits[0]" : "ok"), isError });
@@ -284,6 +285,6 @@ test("a header too narrow for a file's name counts the files before it leaves ki
 	done("script/3", "bash");
 	h.advance(6_400);
 	h.script.update({ executionStarted: true, isPartial: false, isError: false, result: text("Script completed\nWall time 6.4 seconds\nOutput:\n{}") });
-	assert.match(plain(h.script.lines(120))[0]!, /Read 1 file, edited status-plus-footer\.ts, ran 1 command/, "wide: the edited file by name");
-	assert.match(plain(h.script.lines(80))[0]!, /Read 1 file, edited 1 file, ran 1 command /, `narrow: counted, every kind kept:\n${plain(h.script.lines(80))[0]}`);
+	assert.match(plain(h.script.lines(120))[0]!, /Read 1 file, 1 edit failed, ran 1 command/, "wide: states failed edit explicitly");
+	assert.match(plain(h.script.lines(80))[0]!, /Read 1 file, 1 edit failed, ran 1 command /, `narrow: same truthful wording:\n${plain(h.script.lines(80))[0]}`);
 });
