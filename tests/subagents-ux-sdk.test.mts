@@ -122,15 +122,15 @@ test("a check that fails goes back to the child once, passes, and main is woken 
 	} finally { await t.close(); }
 });
 
-test("an after chain: B starts only when A has ended, with A's report path, and main wakes once", { timeout: 30_000 }, async () => {
+test("an after chain: B starts only when A has ended, with A's report path, and each report wakes main", { timeout: 30_000 }, async () => {
 	const flag = join(scratch, "release-a");
+	// B waits too, so A's report goes out on its own before B's, as with real agents that take minutes.
+	const flagB = join(scratch, "release-b");
 	const t = await setup((context) => {
 		const name = agentOf(context);
-		if (name === "a") {
-			return context.messages.at(-1)?.role === "toolResult" ? ai.fauxAssistantMessage("A's plan: three steps.")
-				: ai.fauxAssistantMessage(ai.fauxToolCall("bash", { command: `until [ -f ${flag} ]; do sleep 0.05; done; echo released` }));
-		}
-		return ai.fauxAssistantMessage("B followed A's plan.");
+		const gate = name === "a" ? flag : flagB;
+		if (context.messages.at(-1)?.role === "toolResult") return ai.fauxAssistantMessage(name === "a" ? "A's plan: three steps." : "B followed A's plan.");
+		return ai.fauxAssistantMessage(ai.fauxToolCall("bash", { command: `until [ -f ${gate} ]; do sleep 0.05; done; echo released` }));
 	});
 	try {
 		t.spawn("a", "Plan the work");
@@ -140,6 +140,9 @@ test("an after chain: B starts only when A has ended, with A's report path, and 
 		assert.equal(t.team.get("b")?.activity, "after a");
 		assert.equal(t.team.get("b")?.startedAt, undefined);
 		writeFileSync(flag, "");
+		await until(() => t.wakes.length === 1, "A's report wakes main");
+		assert.match(t.wakes[0]!, /A's plan: three steps\.[\s\S]*Still working: b started after a/, "A's report says which agent it started");
+		writeFileSync(flagB, "");
 		const b = await t.team.whenDone("b");
 		const a = t.team.get("a")!;
 		assert.equal(b.state, "idle", b.error);
@@ -150,15 +153,21 @@ test("an after chain: B starts only when A has ended, with A's report path, and 
 		assert.equal(readFileSync(a.reportFile!, "utf8"), "A's plan: three steps.");
 		assert.ok(!prompt.includes("three steps"), "the report text stays out of the prompt");
 		await sleep(30);
-		assert.deepEqual(t.delivered.map((d) => d.kind === "report" ? [d.record.name, d.quiet === true] : d.kind), [["a", true], ["b", false]]);
-		assert.equal(t.wakes.length, 1);
+		assert.deepEqual(t.delivered.map((d) => d.kind === "report" ? [d.record.name, d.quiet === true] : d.kind), [["a", false], ["b", false]]);
+		assert.equal(t.wakes.length, 2);
+		assert.match(t.wakes[1]!, /B followed A's plan\./);
 	} finally { await t.close(); }
 });
 
-test("a reviewer and an implementer loop two rounds by message; main wakes once and never sees their notes", { timeout: 30_000 }, async () => {
+test("a reviewer and an implementer loop two rounds by message; main wakes for impl's report and review's, and never sees their notes", { timeout: 30_000 }, async () => {
+	// review waits before its first finding, so impl's report goes out on its own, as with real agents that take minutes.
+	const flag = join(scratch, "release-review");
 	const t = await setup((context) => {
 		const name = agentOf(context);
 		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && name === "review" && last.toolName === "bash") {
+			return ai.fauxAssistantMessage(ai.fauxToolCall("message", { to: "impl", text: "Finding 1: fix it.", expectReply: true }));
+		}
 		if (last?.role === "toolResult") return ai.fauxAssistantMessage(name === "impl" ? "Answered review." : "Sent a finding; waiting for impl.");
 		const text = said(last);
 		if (name === "impl") {
@@ -167,12 +176,15 @@ test("a reviewer and an implementer loop two rounds by message; main wakes once 
 				: ai.fauxAssistantMessage("Implemented the parser.");
 		}
 		if (text.includes("Fixed finding 2")) return ai.fauxAssistantMessage("Approved: the parser is right after two rounds.");
-		const round = text.includes("Fixed finding 1") ? 2 : 1;
-		return ai.fauxAssistantMessage(ai.fauxToolCall("message", { to: "impl", text: `Finding ${round}: fix it.`, expectReply: true }));
+		if (text.includes("Fixed finding 1")) return ai.fauxAssistantMessage(ai.fauxToolCall("message", { to: "impl", text: "Finding 2: fix it.", expectReply: true }));
+		return ai.fauxAssistantMessage(ai.fauxToolCall("bash", { command: `until [ -f ${flag} ]; do sleep 0.05; done; echo released` }));
 	});
 	try {
 		t.spawn("impl", "Implement the parser");
 		t.spawn("review", "Review impl's parser. Iterate with impl directly, then report.", { after: ["impl"] });
+		await until(() => t.wakes.length === 1, "impl's report wakes main");
+		assert.match(t.wakes[0]!, /Implemented the parser\.[\s\S]*Still working: review started after impl/);
+		writeFileSync(flag, "");
 		await until(() => t.team.get("review")?.state === "idle" && t.team.get("impl")?.state === "idle", "review approves and impl ends");
 		await sleep(50);
 		const reviewSaw = t.team.messages("review").filter((message: any) => message.role === "user").map(said).join("\n");
@@ -182,8 +194,10 @@ test("a reviewer and an implementer loop two rounds by message; main wakes once 
 		// and its last report may land after review's.
 		const reports = t.delivered.map((d) => d.kind === "report" ? `${d.record.name}${d.quiet ? " (quiet)" : ""}` : d.kind);
 		assert.deepEqual(reports.filter((report) => report.startsWith("review")), ["review"]);
-		assert.ok(reports.length >= 3 && reports.filter((report) => report.startsWith("impl")).every((report) => report === "impl (quiet)"), reports.join(", "));
-		assert.equal(t.wakes.length, 1, "one turn for main");
-		assert.match(t.wakes[0]!, /Approved: the parser is right after two rounds\./);
+		// impl's first report starts review and wakes main; the runs that review's messages start stay quiet.
+		assert.equal(reports[0], "impl", reports.join(", "));
+		assert.ok(reports.length >= 3 && reports.slice(1).filter((report) => report.startsWith("impl")).every((report) => report === "impl (quiet)"), reports.join(", "));
+		assert.equal(t.wakes.length, 2, "a turn for impl's report and one for review's");
+		assert.match(t.wakes[1]!, /Approved: the parser is right after two rounds\./);
 	} finally { await t.close(); }
 });
