@@ -197,8 +197,12 @@ function wrappedTail(text: string, width: number, max: number): { lines: string[
 	const room = Math.max(1, width);
 	const budget = room * max * TAIL_CHARS_PER_LINE;
 	const long = flat.length > budget;
-	const boundary = flat.indexOf(" ", flat.length - budget);
-	const end = long ? flat.slice(boundary < 0 ? flat.length - budget : boundary + 1) : flat;
+	// The wrap starts at an anchor that moves one screen of text at a time, not with every token: from the
+	// same start, the lines already drawn keep their words, and new text only grows the last line or scrolls.
+	const screen = room * max;
+	const anchor = Math.floor(Math.max(0, flat.length - budget) / screen) * screen;
+	const boundary = flat.indexOf(" ", anchor);
+	const end = long ? flat.slice(boundary < 0 ? anchor : boundary + 1) : flat;
 	if (!long) {
 		const whole = wrapTextWithAnsi(end, room);
 		if (whole.length <= max) return { lines: whole, cut: false };

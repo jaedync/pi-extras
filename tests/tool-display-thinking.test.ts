@@ -221,3 +221,25 @@ test("in folded mode a reply leaves out its thinking and the spacing around it",
 		undo();
 	}
 });
+
+test("a streamed thought scrolls calmly: lines already drawn keep their words, and the tail reflows at most once a screen of text", () => {
+	const words = Array.from({ length: 900 }, (_, index) => ["check", "the", "nested", "list", "folds", "past", "eight", "calls", "while", "failures", "stay"][index % 11]!);
+	for (const width of [40, 76, 116]) {
+		let text = "";
+		let before: string[] | undefined;
+		let reflows = 0;
+		for (const word of words) {
+			text += (text ? " " : "") + word;
+			const now = tailLines(text, width).lines;
+			if (before) {
+				// Every line but the last (which grows) stays, either where it was or one line up.
+				const kept = before.slice(0, -1);
+				const stays = kept.every((line, index) => now[index] === line) || kept.slice(1).every((line, index) => now[index] === line);
+				if (!stays) reflows++;
+			}
+			before = now;
+		}
+		const screens = Math.ceil(text.length / (width * 3));
+		assert.ok(reflows <= screens + 1, `${width}: ${reflows} reflows for ${text.length} characters (${screens} screens)`);
+	}
+});
