@@ -13,8 +13,8 @@ import { stripTerminalSequences, truncateToWidth, visibleWidth, type Component }
 import type { Seg } from "../band/band.ts";
 import { renderPurpleBand } from "../band/purple.ts";
 import { sanitize } from "./format.ts";
-import { errorLines, head, more, plural, resultText, textLines, titleSeg, wrapAll } from "./kit.ts";
-import { bandOf, rowMargin, toolRenderers, type ResultInput, type ToolSpec, type View } from "./tool.ts";
+import { errorLines, hasImage, head, more, plural, resultText, stringArg, textLines, titleSeg, wrapAll } from "./kit.ts";
+import { bandOf, resultImages, rowMargin, toolRenderers, type ResultInput, type ToolSpec, type View } from "./tool.ts";
 import { rowState } from "./row.ts";
 import { painter, type Kit } from "./kit.ts";
 
@@ -212,7 +212,18 @@ export function foreignSpec(tool: ForeignTool): ToolSpec {
 		output(view, width) {
 			const lines = resultLines(tool, view, width, true);
 			if (lines.length > 0) return lines;
+			if (view.result && hasImage(view.result)) return [];
 			return [view.paint.fg("dim", view.context.isPartial ? "(no output yet)" : "(no output)")];
+		},
+		popupImages(view, width) {
+			if (failed(view) || !view.result) return undefined;
+			const anchorLine = resultLines(tool, view, width, true).length;
+			const filePath = stringArg(view.context.args, "path", "file_path");
+			const images = resultImages(view.result, anchorLine, {
+				...(filePath ? { filename: filePath } : {}),
+				idPrefix: flat(tool.name) || "foreign",
+			});
+			return images.length > 0 ? images : undefined;
 		},
 	};
 }

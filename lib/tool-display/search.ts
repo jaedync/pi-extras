@@ -23,7 +23,7 @@ function describe(view: View, tool: Tool): Seg[] {
 	const limitSeg: Seg[] = limit !== undefined ? [{ text: ` limit ${limit}`, color: "toolOutput" }] : [];
 	if (tool === "ls") return [titleSeg("ls"), pathSeg(view.kit, path, view.context.cwd, "."), ...limitSeg];
 	const pattern = stringArg(args, "pattern") ?? "";
-	const where: Seg = { text: ` in ${flat(path || ".")}`, color: "toolOutput" };
+	const where: Seg = { text: ` in ${path ? shownPath(path) : "."}`, color: "toolOutput" };
 	if (tool === "find") return [titleSeg("find"), { text: ` ${flat(pattern)}`, color: "accent" }, where, ...limitSeg];
 	const glob = stringArg(args, "glob");
 	return [titleSeg("grep"), { text: ` /${flat(pattern)}/`, color: "accent" }, where, ...(glob ? [{ text: ` (${flat(glob)})`, color: "toolOutput" }] : []), ...limitSeg];

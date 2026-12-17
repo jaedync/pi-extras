@@ -10,7 +10,7 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { Outcome, Seg } from "../band/band.ts";
 import { plainText, UNWRAPPED, type PopupSource } from "../band/popup.ts";
 import { draftPreview } from "../band/draft.ts";
-import type { SheetCopy } from "../band/sheet.ts";
+import type { SheetCopy, SheetImage, SheetKey, SheetTab } from "../band/sheet.ts";
 import { bodyBackground, onBackground } from "../band/surface.ts";
 import { painter, type Kit, type Paint, type RenderContext, type ThemeLike } from "./kit.ts";
 import { animate, band, BODY_INDENT, indent, phaseOf, rail, rowState, slotFor, tookMs, track, type RowState } from "./row.ts";
@@ -66,6 +66,42 @@ export interface ToolSpec {
 	output(view: View, width: number, selected: number): string[];
 	/** Copies raw data instead of formatted output, which may contain layout padding. */
 	copies?(view: View, selected: number): readonly SheetCopy[];
+	/** Optional 1-line horizontal tabs for the fullscreen popup. */
+	popupTabs?(view: View, selected: number): readonly SheetTab[] | undefined;
+	/** Optional inline images anchored at body line indices in the fullscreen popup. */
+	popupImages?(view: View, width: number, viewportRows: number, selected: number): readonly SheetImage[] | undefined;
+	/** Custom key handler for the fullscreen popup body. */
+	popupKey?(view: View, data: string, selected: number): boolean;
+	/** Extra or overridden footer key hints for the fullscreen popup. */
+	popupKeys?(view: View, selected: number): readonly SheetKey[];
+	/** Custom click handler for body lines in the fullscreen popup. */
+	popupPickBody?(view: View, line: number, selected: number): boolean;
+}
+
+/** Extracts image content blocks from a tool result as SheetImage items anchored at `anchorLine`. */
+export function resultImages(
+	result: ResultInput | undefined,
+	anchorLine = 0,
+	meta: { readonly filename?: string; readonly label?: string; readonly idPrefix?: string } = {},
+): SheetImage[] {
+	if (!result || !Array.isArray(result.content)) return [];
+	const images: SheetImage[] = [];
+	const prefix = meta.idPrefix ?? "img";
+	for (const block of result.content) {
+		if (!block || typeof block !== "object") continue;
+		const candidate = block as { type?: unknown; data?: unknown; mimeType?: unknown };
+		if (candidate.type !== "image" || typeof candidate.data !== "string" || candidate.data.length === 0) continue;
+		if (typeof candidate.mimeType !== "string" || candidate.mimeType.length === 0) continue;
+		images.push({
+			id: `${prefix}-${images.length}`,
+			line: anchorLine,
+			data: candidate.data,
+			mimeType: candidate.mimeType,
+			...(meta.filename ? { filename: meta.filename } : {}),
+			...(meta.label ? { label: meta.label } : {}),
+		});
+	}
+	return images;
 }
 
 function viewOf(kit: Kit, row: RowState): View | undefined {
@@ -108,6 +144,7 @@ function copiesOf(spec: ToolSpec, view: () => View, selected: number): readonly 
 
 export function popupSource(kit: Kit, spec: ToolSpec, row: RowState): PopupSource {
 	const view = () => viewOf(kit, row)!;
+	const { stepKeys, popupTabs, popupImages, popupKey, popupKeys, popupPickBody } = spec;
 	return {
 		copies: (selected) => copiesOf(spec, view, selected),
 		label: () => spec.label(view()),
@@ -119,7 +156,12 @@ export function popupSource(kit: Kit, spec: ToolSpec, row: RowState): PopupSourc
 		head: (theme, width, selected) => spec.head?.({ ...view(), theme, paint: painter(theme) }, width, selected) ?? [],
 		stepCount: () => spec.steps?.(view()) ?? 0,
 		firstStep: () => spec.firstStep?.(view()) ?? 0,
-		...(spec.stepKeys ? { stepKeys: () => spec.stepKeys!(view()) } : {}),
+		...(stepKeys ? { stepKeys: () => stepKeys(view()) } : {}),
+		...(popupTabs ? { tabs: (selected) => popupTabs(view(), selected) } : {}),
+		...(popupImages ? { images: (theme, width, viewportRows, selected) => popupImages({ ...view(), theme, paint: painter(theme) }, width, viewportRows, selected) } : {}),
+		...(popupKey ? { key: (data, selected) => popupKey(view(), data, selected) } : {}),
+		...(popupKeys ? { keys: (selected) => popupKeys(view(), selected) } : {}),
+		...(popupPickBody ? { pickBody: (line, selected) => popupPickBody(view(), line, selected) } : {}),
 		outputLabel: (selected) => spec.outputLabel?.(view(), selected) ?? "output",
 		output: (theme, width, selected) => spec.output({ ...view(), theme, paint: painter(theme) }, width, selected),
 		live: () => (row.context?.isPartial ?? false) || (spec.moving?.(view()) ?? false),

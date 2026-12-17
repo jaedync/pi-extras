@@ -11,7 +11,7 @@ import type { Seg } from "../band/band.ts";
 import { diffStats, readSummary, sanitize, type ReadSummary } from "./format.ts";
 import { absolutePath, codeLines, errorLines, hasImage, more, mutedSeg, numberArg, pathSeg, plural, resultText, shownPath, stringArg, tailed, head, textLines, titleSeg, wrapAll, type Kit } from "./kit.ts";
 import { BODY_INDENT, indent } from "./row.ts";
-import { toolRenderers, type ToolSpec, type View } from "./tool.ts";
+import { resultImages, toolRenderers, type ToolSpec, type View } from "./tool.ts";
 
 /** Diff lines shown collapsed. Most edits fit; a rewrite does not. */
 export const DIFF_PREVIEW_LINES = 20;
@@ -84,6 +84,16 @@ export const readSpec: ToolSpec = {
 	},
 	details: (view) => fileDetails(view),
 	output: (view, width) => (failed(view) ? errorBody(view, width) : wrapAll(readContent(view), width)),
+	popupImages(view, width) {
+		if (failed(view) || !view.result) return undefined;
+		const path = pathOf(view);
+		const anchorLine = wrapAll(readContent(view), width).length;
+		const images = resultImages(view.result, anchorLine, {
+			...(path ? { filename: absolutePath(path, view.context.cwd) } : {}),
+			idPrefix: "read",
+		});
+		return images.length > 0 ? images : undefined;
+	},
 };
 
 // ── edit ──
