@@ -97,6 +97,10 @@ test("one run opens at its phases: each with its step, counts, tally, state and 
 	assert.match(shown[verify + 1]!, /◆/, "a refuted vote has its own cell");
 	assert.match(text, /live {3}· queued {3}✓ done {3}◆ refuted {3}✗ failed {3}■ stopped/);
 	assert.match(shown.at(-1)!, /enter\/→ agents.*←\/esc back.*p pause.*x x stop run/);
+	const raw = open([fakeRun()]).raw();
+	const scout = raw.findIndex((line) => stripTerminalSequences(line).includes("› Scout"));
+	const lit = (line: string | undefined) => (line ?? "").includes("\x1b[48;2;45;45;49m");
+	assert.deepEqual([lit(raw[scout]), lit(raw[scout + 1]), lit(raw[scout + 2])], [true, true, false], "the highlight covers the phase and its grid only");
 });
 
 test("a narrow phase line leaves out a tally count of zero before it cuts the line", () => {

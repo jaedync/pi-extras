@@ -137,9 +137,11 @@ export function phaseLines(run: ViewRun, selected: number, paint: ViewPaint, wid
 		const start = lines.length;
 		lines.push(`${cut}${" ".repeat(Math.max(2, width - visibleWidth(cut) - visibleWidth(state.word)))}${paint.fg(state.color, state.word)}`);
 		for (const row of hiveRows(entries.map((entry) => cell(paint, entry, now, rates)), width, 4)) lines.push(row);
-		lines.push("");
 		for (let line = start; line < lines.length; line++) items.push(index);
+		// The highlight covers the phase and its grid, not the blank line between phases.
 		if (index === selected) focus = { line: start, rows: lines.length - start };
+		lines.push("");
+		items.push(undefined);
 	});
 	const present = new Set<CellState>(run.agents.map((entry) => cellState(entry)));
 	if (present.size > 0) { lines.push(`  ${legend(paint, present, Math.max(1, width - 2))}`); items.push(undefined); }
