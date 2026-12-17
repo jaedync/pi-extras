@@ -785,7 +785,7 @@ two ways out of it), so the process is the boundary:
 
 - Node's permission model with no grant: the process can't read or write
   files, start processes or workers, load addons, use the inspector or, on
-  Node 25 and later, open the network.
+  Node 25.3 and later, open the network or a Unix socket.
 - No code from strings (`--disallow-code-generation-from-strings`), and a
   256 MB heap.
 - No environment, the file system root as its folder, and no `process.kill`,
@@ -793,7 +793,7 @@ two ways out of it), so the process is the boundary:
 - On Linux where unprivileged user namespaces work, new user, network and
   process namespaces: no IP or abstract sockets, and no other process to
   signal. A network namespace does not close a Unix socket with a path (the
-  user's D-Bus, for example), so a run needs Node 25 or later, whose
+  user's D-Bus, for example), so a run needs Node 25.3 or later, whose
   permission model refuses those too, unless `swarm.allowReducedSandbox` is
   true.
   `setpriv --pdeathsig` ends it when Pi ends, also when Pi is killed.

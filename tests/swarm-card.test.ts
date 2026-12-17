@@ -68,14 +68,14 @@ test("the card warns about peak hours, a closed local window and models off the 
 
 test("the card names the sandbox level and whether workers have the web (M2)", () => {
 	const text = cardText(buildCard(input()));
-	assert.match(text, /Sandbox: process \+ namespaces \+ cgroup \(Node 26 permission model with no network; user, network and process namespaces; cgroup of 512 MB and 64 tasks\)/);
+	assert.match(text, /Sandbox: process \+ namespaces \+ cgroup \(Node 26.13 permission model with no network; user, network and process namespaces; cgroup of 512 MB and 64 tasks\)/);
 	assert.match(text, /Web: off: workers get no web tools/);
 	const web = parseScript('export const meta = { name: "research", web: true }\nreturn agent("Find the docs")');
 	assert.ok(web.ok);
 	assert.match(cardText(buildCard(input({ script: web.script }))), /Web: on: workers may search and fetch web pages \(meta web: true\); a URL can carry data out/);
 	const reduced = cardText(buildCard(input({ sandbox: sandboxLevel({ sh: "/bin/sh" }, "darwin", "24.4.0"), config: parseSwarmConfig({ allowReducedSandbox: true }) })));
-	assert.match(reduced, /Sandbox: process \(Node 24 permission model\)/);
-	assert.match(reduced, /Warning: reduced sandbox \(swarm\.allowReducedSandbox\): no namespaces: .*; Node 24's permission model does not cover the network/);
+	assert.match(reduced, /Sandbox: process \(Node 24.4 permission model\)/);
+	assert.match(reduced, /Warning: reduced sandbox \(swarm\.allowReducedSandbox\): no namespaces: .*; Node 24\.4's permission model does not cover the network/);
 	assert.doesNotMatch(text, /reduced sandbox/);
 });
 

@@ -43,7 +43,7 @@ export interface SwarmConfig {
 	readonly local: LocalHours;
 	/** List dollars a run may spend on a windowed provider that had no 5-hour reading when the run started. */
 	readonly fallbackCostUsd: number;
-	/** Run scripts even below Node 25, where nothing keeps the network and local sockets from the script's process. */
+	/** Run scripts even below Node 25.3, where nothing keeps the network and local sockets from the script's process. */
 	readonly allowReducedSandbox: boolean;
 	/** What parsing dropped, for a notice. */
 	readonly warnings: readonly string[];

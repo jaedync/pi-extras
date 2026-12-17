@@ -92,7 +92,7 @@ test("a cancelled card returns a plain answer, and args that are too big or not 
 
 test("a host whose sandbox leaves the network open gets no card, unless config allows a reduced sandbox (M2, fail closed)", async () => {
 	const closed = deps("run", true, OPEN);
-	await assert.rejects(call(closed.d, { script: VALID }, context(true, "tui", false)), /runs Node 24.*Node 25 or later.*swarm\.allowReducedSandbox/s);
+	await assert.rejects(call(closed.d, { script: VALID }, context(true, "tui", false)), /runs Node 24\.4.*Node 25\.3 or later.*swarm\.allowReducedSandbox/s);
 	assert.equal(closed.cards.length, 0);
 	assert.equal(closed.launched.length, 0);
 	const allowed = deps("run", true, OPEN, { allowReducedSandbox: true });

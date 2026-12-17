@@ -111,7 +111,7 @@ export interface ScriptCommand { readonly command: string; readonly args: string
 
 /**
  * The command for the script's process: Node's permission model with no grant
- * (Node 25 and later also refuse the network), no code from strings, and a
+ * (Node 25.3 and later also refuse the network), no code from strings, and a
  * heap limit. On Linux, new user, network and process namespaces leave it no
  * network and no other process to signal, setpriv makes it die with Pi, also
  * when Pi is killed while the script loops, and a cgroup scope of the user's

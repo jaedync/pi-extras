@@ -5,16 +5,21 @@
  * with unprivileged user namespaces and a user systemd (sandbox.ts).
  *
  * The network is the one part that must be closed for a run to start, and
- * only the permission model of Node 25 and later closes it. A network
+ * only the permission model of Node 25.3 and later closes it. A network
  * namespace closes IP and abstract sockets, but not a Unix socket with a path,
  * such as the user's D-Bus, through which escaped code could ask systemd to
- * start any command (review M2 round 1, H1). Below Node 25 the run is refused
+ * start any command (review M2 round 1, H1). Below Node 25.3 the run is refused
  * unless `swarm.allowReducedSandbox` says otherwise (M2, fail closed).
  */
 import { cgroupMemoryMb, DEFAULT_MEMORY_MB, type HostPrograms, SCRIPT_TASKS_MAX } from "./sandbox.ts";
 
-/** The first Node release whose permission model refuses the network. */
-export const NODE_NETWORK_PERMISSION = 25;
+/**
+ * The first Node release whose permission model refuses the network, Unix
+ * sockets included: 25.0 let a Unix socket connect pass until the security
+ * release 25.3.0 (CVE-2026-21636; review M2 round 2).
+ */
+export const NODE_NETWORK_PERMISSION = { major: 25, minor: 3 } as const;
+const NETWORK_TEXT = `${NODE_NETWORK_PERMISSION.major}.${NODE_NETWORK_PERMISSION.minor}`;
 
 export interface SandboxLevel {
 	/** The parts, for the card: "process + namespaces + cgroup". */
@@ -25,15 +30,19 @@ export interface SandboxLevel {
 	readonly network: boolean;
 	/** What this host's sandbox lacks, for card warnings. */
 	readonly gaps: readonly string[];
-	/** The Node major version the script's process runs. */
-	readonly node: number;
+	/** The Node version the script's process runs, as major.minor. */
+	readonly node: string;
 }
 
-const major = (version: string): number => Number(version.split(".")[0]) || 0;
+/** Whether `version` is at least NODE_NETWORK_PERMISSION; and the version as major.minor. */
+function nodeVersion(version: string): { text: string; network: boolean } {
+	const [major = 0, minor = 0] = version.split(".").map((part) => Number(part) || 0);
+	const { major: needMajor, minor: needMinor } = NODE_NETWORK_PERMISSION;
+	return { text: `${major}.${minor}`, network: major > needMajor || (major === needMajor && minor >= needMinor) };
+}
 
-export function sandboxLevel(programs: HostPrograms, platform: string = process.platform, nodeVersion: string = process.versions.node, memoryMb = DEFAULT_MEMORY_MB): SandboxLevel {
-	const node = major(nodeVersion);
-	const nodeNet = node >= NODE_NETWORK_PERMISSION;
+export function sandboxLevel(programs: HostPrograms, platform: string = process.platform, version: string = process.versions.node, memoryMb = DEFAULT_MEMORY_MB): SandboxLevel {
+	const { text: node, network: nodeNet } = nodeVersion(version);
 	const namespaces = platform === "linux" && programs.unshare !== undefined;
 	const cgroup = platform === "linux" && programs.systemdRun !== undefined && programs.runtimeDir !== undefined;
 	const detail = [
@@ -63,5 +72,5 @@ function wrapperGaps(programs: HostPrograms, platform: string, cgroup: boolean):
 /** Why a run may not start on this host, or undefined when it may. */
 export function reducedSandboxRefusal(level: SandboxLevel, allowReduced: boolean): string | undefined {
 	if (level.network || allowReduced) return undefined;
-	return `This Pi runs Node ${level.node}, so the swarm script's process could reach the network and local sockets such as the user's D-Bus (sandbox: ${level.text}). Run Pi on Node ${NODE_NETWORK_PERMISSION} or later. To run anyway, set swarm.allowReducedSandbox to true in pi-extras.json.`;
+	return `This Pi runs Node ${level.node}, so the swarm script's process could reach the network and local sockets such as the user's D-Bus (sandbox: ${level.text}). Run Pi on Node ${NETWORK_TEXT} or later. To run anyway, set swarm.allowReducedSandbox to true in pi-extras.json.`;
 }
