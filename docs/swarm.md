@@ -141,7 +141,8 @@ Limits of the bridge between the script and Pi:
 ## Workers
 
 Each worker is a subagent of main with one narrow task, a short preamble, the
-`clock` tool and at most `maxTurns` replies (12 by default).
+`clock` tool and at most `maxTurns` replies (12 by default). A script's
+`maxTurns` option can lower this cap for one agent, but not raise it.
 
 - It has no `message`, `subagent` or `stop_subagent` tool, and no artifact,
   Postbox or intercom tool. Only its run can message it.
@@ -241,8 +242,8 @@ What the window holds now is the higher of two counts:
 - The swarm units of every run on the machine in the last 5 hours.
 
 A new Go agent then adds one agent's estimate for each live swarm agent on the
-machine, and one for itself (12 turns of about 0.0008 units, times the peak
-factor). When the sum would pass the limit, the run stops starting agents, as
+machine, and one for itself (12 turns of about 0.0008 units, times the
+highest peak factor of the run's Go models at that time). When the sum would pass the limit, the run stops starting agents, as
 at a spend cap. No person is asked, and nothing holds the run open. The report
 says when the window resets, and `/swarm resume <id>` then runs the rest.
 A run whose models are all Go models does not start at all while the guard

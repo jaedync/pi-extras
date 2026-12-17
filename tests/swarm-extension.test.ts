@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { journalPath, runId, swarmCommand } from "../lib/swarm/extension.ts";
 import { setup, until } from "./support/swarm-ext-harness.ts";
@@ -165,5 +165,23 @@ test("a usage file that can't be read is told once, and the guard goes on with t
 		for (const call of ["c1", "c2"]) await tool.execute(call, { script: 'export const meta = { name: "w" }\nreturn await agent("a")' }, undefined, undefined, s.ctx);
 		await until(() => s.workers().length === 2, "the workers");
 		assert.equal(s.warnings.filter((text) => /usage tool's window readings/.test(text)).length, 1);
+	} finally { await s.cleanup(); }
+});
+
+test("a new run never takes the id of a run that this Pi still holds or that has a journal (review M4 round 1, L2)", async () => {
+	const suffixes = ["aaaa", "aaaa", "bbbb", "cccc", "dddd"];
+	const s = setup({ runSuffix: () => suffixes.shift() ?? "ffff" });
+	try {
+		s.swarm.attach(s.ctx as never);
+		const tool = s.tools[0];
+		assert.ok(tool);
+		writeFileSync(join(s.dir, "main.swarm-same-cccc.json"), "{}");
+		const source = 'export const meta = { name: "same" }\nreturn await agent("a")';
+		const ids: string[] = [];
+		for (const call of ["c1", "c2", "c3"]) {
+			const result = await tool.execute(call, { script: source }, undefined, undefined, s.ctx) as unknown as { details: { id: string } };
+			ids.push(result.details.id);
+		}
+		assert.deepEqual(ids, ["same-aaaa", "same-bbbb", "same-dddd"]);
 	} finally { await s.cleanup(); }
 });

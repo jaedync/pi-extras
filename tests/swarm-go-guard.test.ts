@@ -145,3 +145,22 @@ test("a gate with room says nothing; one past the limit says why", () => {
 		assert.match(gate.refusal(T0) ?? "", /would pass 90%/);
 	} finally { f.done(); }
 });
+
+test("the gate holds back one agent's estimate at the peak factor of the time it asks or writes (review M4 round 1, L3)", () => {
+	const f = folder();
+	try {
+		let now = T0;
+		const ledger = new GoLedger(f.dir, { pid: 1, alive: () => true });
+		const factor = () => (now >= T0 + 10 * MIN ? 2 : 1);
+		const reading = () => ({ pct: 85, atMs: T0 - MIN, resetMs: T0 + 3_600_000, source: "OpenCode's usage reading" });
+		const gate = new RunGoGate({ run: "r1", ledger, reading, ...GUARD, perAgentAt: (at) => 0.12 * (at >= T0 + 10 * MIN ? 2 : 1), now: () => now, warn: () => undefined });
+		gate.live(3);
+		assert.ok(Math.abs(ledger.totals(now - LEDGER_WINDOW_MS, now).reserved - 0.36) < 1e-9);
+		assert.equal(gate.refusal(now), undefined, "85% + 4% is under 90%");
+		now = T0 + 10 * MIN;
+		assert.equal(factor(), 2);
+		gate.live(3);
+		assert.ok(Math.abs(ledger.totals(now - LEDGER_WINDOW_MS, now).reserved - 0.72) < 1e-9);
+		assert.match(gate.refusal(now) ?? "", /0\.72 units held for live swarm agents, and 0\.24 for the next agent/, "85% + 8% passes 90%");
+	} finally { f.done(); }
+});

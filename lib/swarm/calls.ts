@@ -59,7 +59,8 @@ function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
 	const writer = readOnly === false;
 	if (writer && isolation !== "worktree") return { ok: false, error: 'agent(): a worker that writes needs isolation: "worktree"; workers are read-only by default.' };
 	if (writer && shell === true) return { ok: false, error: "agent(): shell is the read-only sandbox's bash; a writer in its worktree has its own shell." };
-	return { ok: true, plan: { ...(label ? { label } : {}), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", maxTurns: turns } };
+	// The owner's swarm.maxTurns is a cap that the script can lower, never raise: the Go guard holds back that many turns for each live agent (review M4 round 1, M1).
+	return { ok: true, plan: { ...(label ? { label } : {}), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", maxTurns: Math.min(turns, config.maxTurns) } };
 }
 
 /** The worker's task: the prompt, and with a schema, the reply's required shape. */

@@ -4,7 +4,7 @@
  * the rise cap counts from.
  */
 import type { AgentRecord, Usage } from "../subagents/types.ts";
-import { type GoWindow, multiplierAt, ratioFor } from "./allowance.ts";
+import { type GoWindow, ratioFor, workerMultiplier } from "./allowance.ts";
 import type { RunCaps } from "./caps.ts";
 import type { SwarmConfig } from "./config.ts";
 import { resolveWorkerModel } from "./models.ts";
@@ -76,7 +76,7 @@ export class RunMeter {
 		const last = this.estimates.get(record.name);
 		// A lower cost is a new record under the same name: it starts again from nothing.
 		const base = last && record.usage.cost >= last.cost ? last : { cost: 0, units: 0 };
-		const units = base.units + (record.usage.cost - base.cost) * ratioFor(record.model) * multiplierAt(this.deps.goWindow, this.deps.now());
+		const units = base.units + (record.usage.cost - base.cost) * ratioFor(record.model) * workerMultiplier(this.deps.goWindow, record.model, this.deps.now());
 		this.estimates.set(record.name, { cost: record.usage.cost, units });
 		return { units, measured: false };
 	}

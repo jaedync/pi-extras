@@ -10,7 +10,8 @@ import { randomBytes } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { HostState } from "../subagents/contract.ts";
 import { join } from "node:path";
-import { estimateUnits, goWindow, type GoWindow, readGoWindow, windowPct } from "./allowance.ts";
+import { existsSync } from "node:fs";
+import { estimateUnits, goWindow, type GoWindow, peakFactor, readGoWindow, windowPct } from "./allowance.ts";
 import { sharedLimitStore } from "../limit-store.ts";
 import { GoLedger, goLedgerDir } from "./go-ledger.ts";
 import { fileReading, freshest, type GoReading, goUse, guardRefusal, type GuardLimits, RunGoGate, storeReading, useText } from "./go-guard.ts";
@@ -46,6 +47,8 @@ export interface SwarmAccess {
 	/** The machine's Go ledger and the freshest OpenCode Go reading (M4); tests give their own. */
 	readonly goLedger?: () => GoLedger;
 	readonly goReading?: () => GoReading | undefined;
+	/** A run id's random part; tests give their own. */
+	readonly runSuffix?: () => string;
 }
 
 export { journalPath } from "./journals.ts";
@@ -62,17 +65,27 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	const readPct = access.windowPct ?? ((provider: string) => windowPct(provider, Date.now()));
 	const readWindow = access.goWindow ?? ((config: SwarmConfig, now: number): Promise<GoWindow> => readGoWindow(access.agentDir(), config, goModel(config), now).then((window) => window, (error: unknown) => {
 		warn(`swarm: could not read the OpenCode Go model list (${error instanceof Error ? error.message : String(error)}); the run's plan uses the built-in window size.`);
-		return goWindow(config, goModel(config), { plan: "go", caps: {}, now });
+		return goWindow(config, goModel(config), { plan: "go", caps: {}, now, models: config.models });
 	}));
 	const team = () => access.host()?.team ?? null;
 	// One for this Pi: its claims are keyed by run, and the folder is the machine's (the owner's limit of 2 on the GPU host).
 	let slots: LocalSlots | undefined;
 	const localSlots = access.localSlots ?? (() => (slots ??= new LocalSlots(localSlotsDir(), HARD_MAX.local)));
 	const guard = goGuard(access, warn);
+	// Two runs with one id would share a journal, a registry entry and a ledger record (review M4 round 1, L2).
+	const freshId = (name: string, sessionFile: string | undefined): string => {
+		for (let attempt = 0; attempt < 64; attempt++) {
+			const id = runId(name, access.runSuffix?.());
+			if (!registry.get(id) && !existsSync(journalPath(sessionFile, access.agentDir(), id))) return id;
+		}
+		throw new Error(`No swarm started: no free run id for ${name} after 64 tries.`);
+	};
 	const launch = (input: Launch): string => {
-		const id = runId(input.script.name);
+		const id = freshId(input.script.name, input.sessionFile);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
-		const goGate = new RunGoGate({ run: id, ledger: guard.ledger(), reading: guard.reading, ...guard.limits(input.config, input.goWindow), now: Date.now, warn });
+		const bounds = guard.limits(input.config, input.goWindow, Date.now());
+		const perAgentAt = (now: number): number => guard.limits(input.config, input.goWindow, now).perAgent;
+		const goGate = new RunGoGate({ run: id, ledger: guard.ledger(), reading: guard.reading, ...bounds, perAgentAt, now: Date.now, warn });
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, plan: input.plan, ...(input.replay ? { replay: input.replay } : {}),
 			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots: localSlots(), goGate,
@@ -144,9 +157,10 @@ function goGuard(access: SwarmAccess, warn: (message: string) => void) {
 		}
 	};
 	const reading = access.goReading ?? (() => freshest(Date.now(), [storeReading(sharedLimitStore().get("opencode-go")), fromFile()]));
-	const limits = (config: SwarmConfig, window: GoWindow): GuardLimits => ({ windowUnits: window.units, maxPct: config.windowMaxPct, perAgent: estimateUnits(1, config.maxTurns, window.multiplier) });
+	// One agent's estimate: the owner's turn cap at the highest peak factor of the run's Go models at that time.
+	const limits = (config: SwarmConfig, window: GoWindow, now: number): GuardLimits => ({ windowUnits: window.units, maxPct: config.windowMaxPct, perAgent: estimateUnits(1, config.maxTurns, peakFactor(window, now)) });
 	const view = (config: SwarmConfig, window: GoWindow, now: number): { text: string; refusal?: string } => {
-		const bounds = limits(config, window);
+		const bounds = limits(config, window, now);
 		try {
 			const use = goUse(mine(), reading(), window.units, now);
 			const refusal = guardRefusal(use, bounds, now);

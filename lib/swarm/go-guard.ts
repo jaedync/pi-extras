@@ -133,6 +133,8 @@ export function useText(use: GoUse, limits: GuardLimits, now: number): string {
 
 export interface RunGateDeps extends GuardLimits {
 	readonly run: string;
+	/** One agent's estimate at `now`, when it changes with the peak hours (review M4 round 1, L3); else `perAgent`. */
+	readonly perAgentAt?: (now: number) => number;
 	readonly ledger: Pick<GoLedger, "totals" | "spend" | "reserve" | "close" | "dir">;
 	/** The freshest OpenCode reading now, or undefined. */
 	readonly reading: () => GoReading | undefined;
@@ -154,14 +156,19 @@ export class RunGoGate implements GoGate {
 	/** Why no Go agent may start now; a ledger that can't be read refuses, as a full local slot folder does (local-slots.ts). */
 	refusal(now: number): string | undefined {
 		try {
-			return guardRefusal(goUse(this.deps.ledger, this.deps.reading(), this.deps.windowUnits, now), this.deps, now);
+			return guardRefusal(goUse(this.deps.ledger, this.deps.reading(), this.deps.windowUnits, now), { ...this.deps, perAgent: this.perAgent(now) }, now);
 		} catch (error) {
 			return `the Go ledger in ${this.deps.ledger.dir} can't be read, so the OpenCode Go 5-hour window is unknown: ${message(error)}`;
 		}
 	}
 
 	live(count: number): void {
-		this.write(() => this.deps.ledger.reserve(this.deps.run, count * this.deps.perAgent, this.deps.now()));
+		const now = this.deps.now();
+		this.write(() => this.deps.ledger.reserve(this.deps.run, count * this.perAgent(now), now));
+	}
+
+	private perAgent(now: number): number {
+		return this.deps.perAgentAt?.(now) ?? this.deps.perAgent;
 	}
 
 	spent(units: number): void {

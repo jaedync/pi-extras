@@ -26,6 +26,7 @@ import { OPENCODE_GO_WINDOW_SHARE, openCodeGoMonthlyCap } from "../usage-dollars
 import { normalizeDollarsConfig } from "../usage-dollars/sources.ts";
 import type { LimitEntry } from "../status-plus-logic.ts";
 import type { SwarmConfig } from "./config.ts";
+import { providerKind } from "./models.ts";
 
 /** Go allowance units per list dollar, measured from allowance/list-cost ratios. */
 export const ALLOWANCE_PER_LIST_DOLLAR: Readonly<Record<string, number>> = { "deepseek-v4.1-flash": 0.6 };
@@ -45,6 +46,8 @@ export interface GoWindow {
 	readonly multiplier: number;
 	/** The price-factor rules in the model list's grammar, when known (M4): the factor at another time, and the plan's warning. */
 	readonly rules?: readonly unknown[];
+	/** The rules of each Go model that the run may use, by id, for those that have them (review M4 round 1, L4): each worker's own factor. */
+	readonly models?: Readonly<Record<string, readonly unknown[]>>;
 }
 
 /** OpenCode's peak hours for DeepSeek, as its model list gave them on 2026-12-16: weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC, 2x. */
@@ -61,6 +64,20 @@ const rulesFor = (id: string, listed: unknown[] | undefined): readonly unknown[]
 /** The price factor at `now`: from the rules when known, else the factor at the run's start. */
 export function multiplierAt(window: GoWindow, now: number): number {
 	return window.rules ? activeMultiplier([...window.rules], now) ?? window.multiplier : window.multiplier;
+}
+
+/** A Go worker's price factor at `now`: its own model's rules when the window knows the run's models, else the window's factor. */
+export function workerMultiplier(window: GoWindow, ref: string, now: number): number {
+	if (!window.models) return multiplierAt(window, now);
+	const id = modelId(ref);
+	const rules = window.models[id] ?? rulesFor(id, undefined);
+	return rules ? activeMultiplier([...rules], now) ?? 1 : 1;
+}
+
+/** The highest price factor at `now` of the run's Go models: what the Go guard holds back for one agent (review M4 round 1, L3 and L4). */
+export function peakFactor(window: GoWindow, now: number): number {
+	const factors = Object.values(window.models ?? {}).map((rules) => activeMultiplier([...rules], now) ?? 1);
+	return Math.max(multiplierAt(window, now), ...factors);
 }
 
 const clock = (ms: number): string => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
@@ -89,12 +106,12 @@ const modelId = (ref: string): string => ref.slice(ref.indexOf("/") + 1);
 export const ratioFor = (ref: string): number => ALLOWANCE_PER_LIST_DOLLAR[modelId(ref)] ?? DEFAULT_RATIO;
 
 /** The window size for `model` from what is known now. */
-export function goWindow(config: Pick<SwarmConfig, "goWindowUnits">, model: string, known: { catalog?: GoCatalog; plan: string; caps: Record<string, number>; now: number }): GoWindow {
+export function goWindow(config: Pick<SwarmConfig, "goWindowUnits">, model: string, known: { catalog?: GoCatalog; plan: string; caps: Record<string, number>; now: number; models?: readonly string[] }): GoWindow {
 	const id = modelId(model);
 	const listed = known.catalog?.models[id];
 	const rules = rulesFor(id, listed?.multipliers);
 	const multiplier = activeMultiplier(rules ? [...rules] : undefined, known.now) ?? 1;
-	const peak = { multiplier, ...(rules ? { rules } : {}) };
+	const peak = { multiplier, ...(rules ? { rules } : {}), ...(known.models ? { models: modelRules(known.models, known.catalog) } : {}) };
 	if (config.goWindowUnits !== undefined) return { units: config.goWindowUnits, source: "config", ...peak };
 	const fromList = known.caps[id] ?? listed?.monthly[known.plan];
 	const table = fromList === undefined ? openCodeGoMonthlyCap(id, known.plan === "go-plus" ? "go-plus" : "go", known.caps) : undefined;
@@ -103,12 +120,23 @@ export function goWindow(config: Pick<SwarmConfig, "goWindowUnits">, model: stri
 	return { units: monthly * ratioFor(model) * WINDOW_SHARE, source: fromList !== undefined ? "model list" : "built-in table", ...peak };
 }
 
+/** The peak rules of each Go model in `refs` that has them, by id. */
+function modelRules(refs: readonly string[], catalog: GoCatalog | undefined): Record<string, readonly unknown[]> {
+	const out: Record<string, readonly unknown[]> = {};
+	for (const ref of refs.filter((candidate) => providerKind(candidate) === "go")) {
+		const id = modelId(ref);
+		const rules = rulesFor(id, catalog?.models[id]?.multipliers);
+		if (rules) out[id] = rules;
+	}
+	return out;
+}
+
 /** The window for `model` as this machine knows it: the plan from usageDollars, the model list from its daily file. */
 export async function readGoWindow(agentDir: string, config: SwarmConfig, model: string, now: number, fetchImpl: typeof fetch = fetch): Promise<GoWindow> {
 	const { openCodeGo } = normalizeDollarsConfig(readSection("usageDollars"));
 	const source = createGoCatalogSource({ file: join(agentDir, "usage-dollars", "opencode-go-models.json"), fetch: fetchImpl });
 	const loaded = await source.load(now);
-	return goWindow(config, model, { ...(loaded.catalog ? { catalog: loaded.catalog } : {}), plan: openCodeGo.plan, caps: openCodeGo.caps, now });
+	return goWindow(config, model, { ...(loaded.catalog ? { catalog: loaded.catalog } : {}), plan: openCodeGo.plan, caps: openCodeGo.caps, now, models: config.models });
 }
 
 /** Decimals that show units beside their cap: two, or four when the cap is under 0.1 units (a script's small cap, M4). */

@@ -17,8 +17,8 @@ test("an agent call is read-only on the default model with the default turn limi
 });
 
 test("a writer needs a worktree, and every option is checked", () => {
-	const writer = planAgent("Fix a.ts", { readOnly: false, isolation: "worktree", label: "fix a", maxTurns: 20 }, config, MAIN);
-	assert.ok(writer.ok && !writer.plan.readOnly && writer.plan.worktree && writer.plan.label === "fix a" && writer.plan.maxTurns === 20);
+	const writer = planAgent("Fix a.ts", { readOnly: false, isolation: "worktree", label: "fix a", maxTurns: 8 }, config, MAIN);
+	assert.ok(writer.ok && !writer.plan.readOnly && writer.plan.worktree && writer.plan.label === "fix a" && writer.plan.maxTurns === 8);
 	for (const [options, why] of [
 		[{ readOnly: false }, /needs isolation: "worktree"/],
 		[{ readOnly: false, isolation: "worktree", shell: true }, /read-only sandbox/],
@@ -68,5 +68,13 @@ test("runVote checks n itself: a forged n starts no voter (review M3 round 1, H1
 		let voters = 0;
 		await assert.rejects(runVote(n, "claim", {}, { config: parseSwarmConfig({}), mainModel: undefined, agent: async () => { voters++; return null; }, log: () => undefined }), /vote\(\): n must be a whole number from 1 to 9/, String(n));
 		assert.equal(voters, 0);
+	}
+});
+
+test("a script's maxTurns can only lower the owner's swarm.maxTurns cap, which the Go guard's reserve assumes (review M4 round 1, M1)", () => {
+	for (const [cap, asked, got] of [[12, 100, 12], [12, 13, 12], [12, 4, 4], [30, 20, 20], [100, 100, 100]] as const) {
+		const planned = planAgent("x", { maxTurns: asked }, parseSwarmConfig({ maxTurns: cap }), MAIN);
+		assert.ok(planned.ok, `${cap} ${asked}`);
+		assert.equal(planned.plan.maxTurns, got, `cap ${cap}, asked ${asked}`);
 	}
 });

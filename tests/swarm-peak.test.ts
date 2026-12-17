@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { goWindow, multiplierAt, PEAK_RULES, peakText } from "../lib/swarm/allowance.ts";
+import { goWindow, multiplierAt, PEAK_RULES, peakFactor, peakText, workerMultiplier } from "../lib/swarm/allowance.ts";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { RunCaps } from "../lib/swarm/caps.ts";
 import { RunMeter } from "../lib/swarm/meter.ts";
@@ -76,4 +76,33 @@ test("a worker's estimated units use the peak factor at the time its usage came 
 	meter.usage(entry, record(2, 0.004), [entry]);
 	assert.deepEqual([entry.units, entry.measured], [0.004, true]);
 	assert.ok(Math.abs(caps.units - 1.8) < 1e-9);
+});
+
+test("each Go worker gets its own model's peak factor, and the guard's reserve the highest of the run's Go models (review M4 round 1, L3 and L4)", () => {
+	const GLM = "opencode-go/glm-5.1";
+	const window = goWindow(config, GLM, { plan: "go", caps: {}, now: at(7), models: [GLM, FLASH, "local/qwen"] });
+	assert.equal(window.multiplier, 1, "the first Go model has no peak hours");
+	assert.equal(workerMultiplier(window, FLASH, at(7)), 2);
+	assert.equal(workerMultiplier(window, GLM, at(7)), 1);
+	assert.equal(workerMultiplier(window, FLASH, at(5)), 1);
+	assert.equal(peakFactor(window, at(7)), 2);
+	assert.equal(peakFactor(window, at(5)), 1);
+	const listed = { readAtMs: at(0), models: { "glm-5.1": { monthly: { go: 100 }, multipliers: [{ when: { utc_hours: { gte: "12:00", lt: "13:00" } }, factor: 3 }] } } };
+	const fromList = goWindow(config, FLASH, { catalog: listed, plan: "go", caps: {}, now: at(12, 30), models: [FLASH, GLM] });
+	assert.equal(workerMultiplier(fromList, GLM, at(12, 30)), 3);
+	assert.equal(peakFactor(fromList, at(12, 30)), 3);
+	// A window with no model rules (a test's or an old one) keeps its own factor.
+	assert.equal(workerMultiplier({ units: 12, source: "default", multiplier: 2 }, GLM, at(5)), 2);
+	assert.equal(peakFactor({ units: 12, source: "default", multiplier: 2 }, at(5)), 2);
+});
+
+test("a DeepSeek worker's estimate counts its peak hours when the run's first Go model has none (review M4 round 1, L4)", () => {
+	const GLM = "opencode-go/glm-5.1";
+	const now = at(7);
+	const window = goWindow(config, GLM, { plan: "go", caps: {}, now, models: [GLM, FLASH] });
+	const caps = new RunCaps({ maxAgents: 4, maxConcurrent: 2, deadline: Number.POSITIVE_INFINITY, goUnits: 10, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	const meter = new RunMeter({ caps, goWindow: window, windowPct: () => undefined, now: () => now });
+	const entry = { seq: 1, label: "a", phase: undefined, model: FLASH, kind: "go", provider: "opencode-go", vote: false, state: "live", units: 0, measured: false, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, toolCalls: 0 } as AgentEntry;
+	meter.usage(entry, { name: "w", model: FLASH, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 1 }, toolCalls: 0 } as never, [entry]);
+	assert.ok(Math.abs(entry.units - 1.2) < 1e-9, String(entry.units));
 });
