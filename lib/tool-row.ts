@@ -8,10 +8,12 @@
  * module, and it lives on the definition because Pi keeps that object (or a
  * spread of it, which copies the mark) for the rows it builds.
  */
+import type { SwarmSource } from "./tool-display/swarm.ts";
+
 export const TOOL_ROW = Symbol.for("pi-extras.tool-row.v1");
 
 // "windows-use" is for the windows_use tool of the separate pi-windows-use package.
-export const ROW_KINDS = ["band", "kagi", "gov", "computer-use", "windows-use", "usage", "link"] as const;
+export const ROW_KINDS = ["band", "kagi", "gov", "computer-use", "windows-use", "usage", "link", "swarm"] as const;
 export type RowKind = (typeof ROW_KINDS)[number];
 
 /** A copy of `definition` carrying the mark. */
@@ -40,6 +42,28 @@ export function drawnTool(name: string): object | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+const SWARM = Symbol.for("pi-extras.tool-row.swarm.v1");
+
+/**
+ * The subagents extension shares the active swarm registry and rate tracker so
+ * Tool Display draws live swarm tool rows in the transcript.
+ */
+export function shareSwarmSource(source: SwarmSource): void {
+	(globalThis as Record<symbol, unknown>)[SWARM] = source;
+}
+
+/** Withdraws source only when it is still the active one (keeps a newer reload source intact). */
+export function clearSwarmSource(source: SwarmSource): void {
+	const holder = globalThis as Record<symbol, unknown>;
+	if (holder[SWARM] === source) holder[SWARM] = undefined;
+}
+
+/** The active swarm source shared by the subagents extension, if any. */
+export function swarmSource(): SwarmSource | undefined {
+	const source = (globalThis as Record<symbol, unknown>)[SWARM];
+	return source && typeof (source as Partial<SwarmSource>).runOf === "function" ? (source as SwarmSource) : undefined;
 }
 
 export function rowKind(definition: unknown): RowKind | undefined {

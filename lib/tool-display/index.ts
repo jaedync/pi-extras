@@ -42,7 +42,7 @@ import { CHAIN_ENTRY, CHAIN_EVENT, ChainRun, type SavedChain } from "../chain/ru
 import { splitChain } from "../chain/split.ts";
 import { TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../tool-count.ts";
 import { forgetLate, lateRows, offeredRows, redrawLateMessages } from "../late-rows.ts";
-import { markRow, rowKind, shareDrawnTools, type RowKind } from "../tool-row.ts";
+import { markRow, rowKind, shareDrawnTools, swarmSource, type RowKind } from "../tool-row.ts";
 import { canAdopt, installAdoption, prepareAdoption, rebuildRow, type RowRenderers } from "./adopt.ts";
 import { ARTIFACT_SPECS, isArtifactTool } from "./artifact.ts";
 import { ARTIFACT_FEEDBACK_TYPE, createArtifactFeedbackRenderer } from "./artifact-message.ts";
@@ -59,6 +59,7 @@ import type { Kit } from "./kit.ts";
 import { searchRenderers } from "./search.ts";
 import { DEFAULT_SETTINGS, readSettings, writeSettings, type DisplaySettings } from "./settings.ts";
 import { bashRenderers } from "./shell.ts";
+import { swarmSpec } from "./swarm.ts";
 import { toolRenderers, type ToolSpec } from "./tool.ts";
 import { usageSpec } from "./usage.ts";
 import { govSearchSpec, webSearchSpec } from "./web.ts";
@@ -338,13 +339,17 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 		const tool = definition as ForeignTool;
 		const kind = rowKind(definition);
 		const own = kind ? OWN_SPECS[kind] : undefined;
+		const isSwarm = kind === "swarm";
 		if (!settings.enabled || kind === "band" || typeof tool.name !== "string") return undefined;
-		if (!own && !settings.others) return undefined;
+		if (!own && !isSwarm && !settings.others) return undefined;
 		let renderers = adopted.get(definition);
 		if (!renderers) {
 			const artifact = Object.hasOwn(ARTIFACT_SPECS, tool.name) ? ARTIFACT_SPECS[tool.name] : undefined;
-			renderers = (own ? toolRenderers(kit, own(tool.name)) : artifact ? toolRenderers(kit, artifact)
-				: tool.name === "codemode" ? codemodeRenderers(kit, tool) : foreignRenderers(kit, tool)) as unknown as RowRenderers;
+			renderers = (own ? toolRenderers(kit, own(tool.name))
+				: isSwarm ? toolRenderers(kit, swarmSpec(tool, { runOf: (id) => swarmSource()?.runOf(id), rateOf: (id) => swarmSource()?.rateOf?.(id) ?? 0 }))
+				: artifact ? toolRenderers(kit, artifact)
+				: tool.name === "codemode" ? codemodeRenderers(kit, tool)
+				: foreignRenderers(kit, tool)) as unknown as RowRenderers;
 			if (isArtifactTool(tool.name)) renderers = { ...renderers, hidesImages: true };
 			adopted.set(definition, renderers);
 		}

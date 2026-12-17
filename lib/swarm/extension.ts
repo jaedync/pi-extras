@@ -32,6 +32,7 @@ import { type SandboxLevel, sandboxLevel } from "./sandbox-level.ts";
 import { swarmTool } from "./tool.ts";
 import type { ShownOverlay } from "../band/modal.ts";
 import { openSwarmView, type ViewHost } from "./view.ts";
+import { clearSwarmSource, markRow, shareSwarmSource } from "../tool-row.ts";
 
 export interface SwarmAccess {
 	/** The session's subagent host now, or null while it is not open. */
@@ -119,7 +120,9 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch, goGuard: guard.view, settle,
 	};
 	const journal = (id: string, sessionFile: string | undefined) => loadJournal(sessionFile, access.agentDir(), id);
-	pi.registerTool(swarmTool({ ...start, registry, journal }));
+	const rowSource = { runOf: (id: string) => registry.get(id), rateOf: (id: string) => band.rates(id)?.rate() ?? 0 };
+	shareSwarmSource(rowSource);
+	pi.registerTool(markRow(swarmTool({ ...start, registry, journal }), "swarm"));
 	// The session the extension last attached to: completions get no context of their own.
 	let session: { file?: string; cwd?: string; trusted?: boolean } = {};
 	const places = (ctx?: PlaceContext): SavedPlaces => {
@@ -142,6 +145,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		busy: (): boolean => registry.live().length > 0,
 		attach(ctx: ExtensionContext): void {
 			closed = false;
+			shareSwarmSource(rowSource);
 			const trust = (ctx as Partial<Pick<ExtensionContext, "isProjectTrusted">>).isProjectTrusted;
 			session = { ...(ctx.sessionManager?.getSessionFile?.() ? { file: ctx.sessionManager.getSessionFile() } : {}), cwd: ctx.cwd, ...(typeof trust === "function" ? { trusted: trust.call(ctx) } : {}) };
 			if (ctx.hasUI && ctx.mode === "tui") {
@@ -154,6 +158,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 			await registry.stopAll(reason === "reload" ? "Pi reloaded" : "the session ended", STOP_GRACE_MS, true);
 			closed = true;
 			band.detach();
+			clearSwarmSource(rowSource);
 		},
 	};
 }
