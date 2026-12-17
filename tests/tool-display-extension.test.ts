@@ -166,7 +166,7 @@ test("a resumed session shows the saved steps of a chained command", () => {
 test("Tool Display publishes live-thinking ownership on start, settings changes, and shutdown", async () => {
  const h = harness();
  h.start();
- assert.deepEqual(h.emitted.at(-1), [DISPLAY_SETTINGS_EVENT, { ...DEFAULT_SETTINGS, hidesLiveThinking: true, folds: false, thinkingToggled: false, liveOpen: false }]);
+ assert.deepEqual(h.emitted.at(-1), [DISPLAY_SETTINGS_EVENT, { ...DEFAULT_SETTINGS, hidesLiveThinking: true, folds: false, thinkingVisible: true, liveOpen: false }]);
  await h.run("off");
  assert.equal((h.emitted.at(-1)![1] as any).hidesLiveThinking, false);
  await h.run("on");
@@ -184,17 +184,17 @@ test("Tool Display publishes live-thinking ownership on start, settings changes,
  assert.equal((print.emitted.at(-1)![1] as any).hidesLiveThinking, false);
 });
 
-test("Tool Display tells the phase spinner when Pi's thinking toggle (ctrl+t) moves away from the session's start and back", () => {
+test("Tool Display tells the phase spinner when Pi's thinking toggle (ctrl+t) flips thinking visibility", () => {
 	const h = harness();
 	h.start();
 	const reply = new AssistantMessageComponent({ role: "assistant", content: [{ type: "thinking", thinking: "Plan." }], stopReason: "stop" } as never, false);
-	const toggled = () => h.emitted.filter(([channel]) => channel === DISPLAY_SETTINGS_EVENT).map(([, data]) => (data as any).thinkingToggled);
-	const before = toggled().length;
+	const visible = () => h.emitted.filter(([channel]) => channel === DISPLAY_SETTINGS_EVENT).map(([, data]) => (data as any).thinkingVisible);
+	const before = visible().length;
 	reply.setHideThinkingBlock(true);
-	assert.deepEqual(toggled().slice(before), [true], "the session started with thinking shown");
+	assert.deepEqual(visible().slice(before), [false], "ctrl+t hides thinking");
 	reply.setHideThinkingBlock(true);
 	reply.setHideThinkingBlock(false);
-	assert.deepEqual(toggled().slice(before), [true, false], "told once per change");
+	assert.deepEqual(visible().slice(before), [false, true], "told once per change");
 	h.fire("session_shutdown");
 });
 
@@ -495,11 +495,11 @@ test("rows a reload builds before session start are rebuilt once it runs, tools 
 	const job = new ToolExecutionComponent("shell_job_start", "call-2", { command: "make" }, {}, undefined, ui as never, "/work") as unknown as PiRow;
 	const theirs = piRow({ name: "fetch_content", renderCall: () => new Text("fetch_content theirs", 0, 0) } as never);
 	const steps = Array.from({ length: 12 }, (_, index) => `step ${index + 1}`).join("\n\n");
-	const reply = new AssistantMessageComponent({ role: "assistant", content: [{ type: "thinking", thinking: steps }, { type: "text", text: "done" }], stopReason: "stop" } as never, false);
+	const reply = new AssistantMessageComponent({ role: "assistant", content: [{ type: "thinking", thinking: steps }, { type: "text", text: "done" }], stopReason: "stop" } as never, true);
 	assert.match(drawn(bash), /pi's own bash row/);
 	assert.match(drawn(job), /"command": "make"/, "no definition yet: Pi's plain fallback");
 	assert.equal(theirs.getRenderShell(), "default");
-	assert.match(drawn(reply), /step 1 *\n/, "thinking in full, a line per step");
+	assert.match(drawn(reply), /Thinking\.\.\./, "before session_start: Pi's own hidden thinking label");
 	assert.equal(lateRows("tool").length, 3);
 	assert.equal(lateRows("message").length, 1);
 	// Shell Jobs registers its tools in session_start, before Tool Display's handler runs.
@@ -511,7 +511,7 @@ test("rows a reload builds before session start are rebuilt once it runs, tools 
 		assert.doesNotMatch(drawn(bash), /pi's own bash row/);
 		assert.match(drawn(job), /\u21b3 make {2}in background/);
 		assert.equal(theirs.getRenderShell(), "self");
-				assert.match(drawn(reply), /∴ Thought/, "finished thinking as a display-only summary");
+		assert.match(drawn(reply), /∴ Thought/, "finished thinking as a display-only summary");
 		piRow({ name: "fetch_content" });
 		assert.equal(lateRows("tool").length, 3, "a row built with the host in place isn't noted");
 	} finally {
@@ -540,12 +540,14 @@ test("a new session does not keep the old one's open live group in the published
 	const h = harness({ settings: { ...DEFAULT_SETTINGS, folded: true }, ui });
 	h.start();
 	try {
+		const tool = new ToolExecutionComponent("read", "t1", { path: "a.ts" }, {}, undefined, { requestRender() {} } as never, "/tmp");
 		const reply = new AssistantMessageComponent(undefined, true);
 		reply.updateContent({ role: "assistant", content: [{ type: "thinking", thinking: "Mull it over." }] } as never, true);
+		chat.addChild(tool);
 		chat.addChild(reply);
 		chat.render(80);
 		const live = () => (h.emitted.filter(([channel]) => channel === DISPLAY_SETTINGS_EVENT).at(-1)![1] as { liveOpen: boolean }).liveOpen;
-		assert.equal(live(), true, "ctrl+o opened the group of the reply that streams");
+		assert.equal(live(), true, "ctrl+o opened the tool group containing the reply that streams");
 		expanded = false;
 		chat.clear();
 		h.start();

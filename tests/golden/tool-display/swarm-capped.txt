@@ -6,11 +6,12 @@
     phases   ✓ Scout 23/24 1 failed  ✓ Verify 9/12 3 not run ✓4 ✗1 ?2
              ○ Synthesize
 
+    ⋯ 32 earlier · 29 ok, 3 not run · slowest fla…            ━━╸━━━━╸──   39.0s
     ● flash  scout files/upload                       failed  ━╸────────   15.5s
       ╰ the worker ended without a reply: provider 429 after 3 retries
-    ● flash  verify auth/login finding                        ───━━━━───   39.0s
-    ● flash  verify auth/logout finding                       ───╺━━━───   38.3s
-    ⋯ 33 more · 30 ok, 3 not run · slowest flash …            ━━╸╺━━━━──   37.6s
+    ● flash  verify admin/flags finding                       ────╺━━━──   34.8s
+    ● flash  verify admin/audit finding            cut short  ────╺━━━──   34.1s
+    ● flash  verify files/upload finding           cut short  ─────━━━──   33.4s
     findings 4 verified · 1 refuted · 2 unverified
     ended    the Go allowance cap of 3.0 units was reached; no new agent started
              after 1m36s
@@ -22,11 +23,12 @@
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 23/24 1 failed  ✓ Verify 9/12 3 not run ✓4 ✗1 ?2  ○ Synthesize
 
+    ⋯ 32 earlier · 29 ok, 3 not run · slowest flash verify auth/login finding               ━━━━━─╺━━━━━━━━─────   39.0s
     ● flash  scout files/upload                                                     failed  ━━━─────────────────   15.5s
       ╰ the worker ended without a reply: provider 429 after 3 retries
-    ● flash  verify auth/login finding                                                      ──────╺━━━━━━╸──────   39.0s
-    ● flash  verify auth/logout finding                                                     ───────━━━━━━━──────   38.3s
-    ⋯ 33 more · 30 ok, 3 not run · slowest flash verify users/:id finding                   ━━━━━──╺━━━━━━━━────   37.6s
+    ● flash  verify admin/flags finding                                                     ─────────━━━━━━╸────   34.8s
+    ● flash  verify admin/audit finding                                          cut short  ─────────╺━━━━━╸────   34.1s
+    ● flash  verify files/upload finding                                         cut short  ──────────━━━━━━────   33.4s
     findings 4 verified · 1 refuted · 2 unverified
     ended    the Go allowance cap of 3.0 units was reached; no new agent started after 1m36s
 
@@ -37,11 +39,12 @@
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 23/24‹›‹error› 1 failed‹›‹dim›  ‹›‹muted›✓ Verify‹›‹dim› 9/12‹›‹warning› 3 not run‹› ‹success›✓4‹› ‹error›✗1‹› ‹warning›?2‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
+    ‹dim›⋯‹› ‹muted›32 earlier · 29 ok, 3 not run · slowest flash verify auth/login finding‹›               ‹muted›━━━━━─╺━━━━━━━━─────‹›   ‹mdHeading›39.0s‹›
     ‹error›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/upload‹›                                                     ‹error›failed‹›  ‹error›━━━‹›‹border›─────────────────‹›   ‹error›15.5s‹›
       ‹dim›╰ ‹›‹error›the worker ended without a reply: provider 429 after 3 retries‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify auth/login finding‹›                                                      ‹border›──────‹›‹muted›╺━━━━━━╸‹›‹border›──────‹›   ‹mdHeading›39.0s‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›───────‹›‹muted›━━━━━━━‹›‹border›──────‹›   ‹muted›38.3s‹›
-    ‹dim›⋯‹› ‹muted›33 more · 30 ok, 3 not run · slowest flash verify users/:id finding‹›                   ‹muted›━━━━━──╺━━━━━━━━────‹›   ‹muted›37.6s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify admin/flags finding‹›                                                     ‹border›─────────‹›‹muted›━━━━━━╸‹›‹border›────‹›   ‹muted›34.8s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify admin/audit finding‹›                                          ‹warning›cut short‹›  ‹border›─────────‹›‹muted›╺━━━━━╸‹›‹border›────‹›   ‹muted›34.1s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify files/upload finding‹›                                         ‹warning›cut short‹›  ‹border›──────────‹›‹muted›━━━━━━‹›‹border›────‹›   ‹muted›33.4s‹›
 ‹dim›    findings ‹›‹toolOutput›4 verified · 1 refuted · 2 unverified‹›
 ‹dim›    ended    ‹›‹muted›the Go allowance cap of 3.0 units was reached; no new agent started after 1m36s‹›
 

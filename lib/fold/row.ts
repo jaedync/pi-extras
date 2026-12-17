@@ -7,7 +7,7 @@ import { stripTerminalSequences, truncateToWidth, visibleWidth, type Color, type
 import { ROW_MARGIN } from "../band/band.ts";
 import { BULLET_GLYPH, MODE_SPINNERS, slotGlyph, THOUGHT_GLYPH, type GlyphAnimation } from "../band/glyph.ts";
 import { shimmerWords } from "./shimmer.ts";
-import { foldPhrase, foldStats, thoughtOnly, type FoldFacts, type FoldPhase } from "./summary.ts";
+import { foldPhrase, foldStats, imageBadge, thoughtOnly, type FoldFacts, type FoldPhase } from "./summary.ts";
 
 export interface FoldTheme {
 	fg(key: string, text: string): string;
@@ -64,9 +64,12 @@ export interface FoldLook {
 	readonly hung: boolean;
 	/** Its rows show. */
 	readonly open: boolean;
+	/** Open group whose single child tool band already shows the same summary phrase: use a slim `╭─` header. */
+	readonly slim?: boolean;
 }
 
 const RULE = "│";
+const RULE_TOP = "╭─";
 const RULE_END = "╰─ ";
 const CLOSE = "close";
 /** Columns the rule takes: its glyph and a space. */
@@ -145,7 +148,7 @@ export class FoldRow implements Component {
 		const { live } = this.facts;
 		const now = this.host.now();
 		const glyph = live ? slotGlyph(SPINNERS[this.facts.phase ?? "wait"], now, { reduced: this.host.reduced() }) : BULLET_GLYPH;
-		const key = `${width}|${glyph}|${this.look.hung}|${this.look.open}|${live && !this.host.reduced() ? now : ""}`;
+		const key = `${width}|${glyph}|${this.look.hung}|${this.look.open}|${this.look.slim === true}|${live && !this.host.reduced() ? now : ""}`;
 		const kept = this.drawing;
 		if (kept?.key === key && kept.facts === this.facts && kept.theme === theme) return kept.lines;
 		const lines = this.draw(width, glyph, theme);
@@ -178,6 +181,14 @@ export class FoldRow implements Component {
 			try { italic = theme?.italic?.(label) ?? label; } catch { /* Plain is fine. */ }
 			return placed(indent + italic);
 		}
+		if (open && this.look.slim) {
+			const stats = foldStats(this.facts).join(" ");
+			const corner = paint("borderMuted", RULE_TOP);
+			const head = live
+				? `${indent}${corner} ${paint("accent", glyph)}${stats ? ` ${paint("dim", stats)}` : ""}`
+				: `${indent}${corner}${stats ? ` ${paint("dim", stats)}` : ""}`;
+			return placed(head);
+		}
 		const stats = foldStats(this.facts).join(" ");
 		const tail = stats ? `, ${stats}` : "";
 		const lead = live ? "" : indent;
@@ -188,11 +199,13 @@ export class FoldRow implements Component {
 		const space = Math.max(1, fits ? room : width - before);
 		// A live line rests on the settled gray and shimmers; an open one is brighter.
 		const tone = open && !live ? "text" : "muted";
+		const badge = !open ? imageBadge(this.facts.imageCount) : undefined;
 		const segments = (brief: boolean): Segment[] => {
 			const phrase = foldPhrase(this.facts, brief);
 			return [
 				{ key: tone, text: phrase.said },
 				...(phrase.failed ? [{ key: tone, text: ", " }, { key: "error", text: phrase.failed }] : []),
+				...(badge ? [{ key: tone, text: " · " }, { key: "accent", text: badge }] : []),
 			];
 		};
 		const full = segments(false);

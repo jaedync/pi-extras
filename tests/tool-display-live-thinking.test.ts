@@ -25,31 +25,32 @@ function streaming(hide = true): AssistantMessageComponent {
 const click = (reply: AssistantMessageComponent) =>
 	reply.handleMouse({ type: "click", button: "left", x: 2, y: 1, width: 60, height: 20 } as never);
 
-test("the live thinking has one place: open fold group, the spinner's tail, or none", () => {
-	const place = (folded: boolean, open: boolean, mode: ThinkingMode, toggled: boolean) => livePlace({ folded, open, mode, toggled });
+test("the live thinking has one place: open fold group, the spinner's tail, inline when visible, or none", () => {
+	const place = (folded: boolean, open: boolean, mode: ThinkingMode, thinkingVisible: boolean) => livePlace({ folded, open, mode, thinkingVisible });
 	for (const mode of ["tail", "collapsed", "full"] as const) {
-		assert.equal(place(true, true, mode, false), "inline", "an open group shows it");
-		assert.equal(place(true, true, mode, true), "inline");
+		assert.equal(place(true, true, mode, false), "inline", "an open group shows its tail inline");
+		assert.equal(place(true, true, mode, true), "inline", "thinking visible shows inline in full");
 		assert.equal(place(true, false, mode, false), "none", "a closed group: only its line");
-		assert.equal(place(true, false, mode, true), "tail", "a closed group after ctrl+t: the tail, as unfolded");
+		assert.equal(place(true, false, mode, true), "inline", "ctrl+t visible shows inline in full, never swallowed");
+		assert.equal(place(false, false, mode, true), "inline", "unfolded with ctrl+t visible shows inline in full");
 	}
 	assert.equal(place(false, false, "tail", false), "tail");
-	assert.equal(place(false, false, "full", true), "tail");
-	assert.equal(place(false, false, "collapsed", false), "none", "collapsed: no live view");
-	assert.equal(place(false, false, "collapsed", true), "tail", "until ctrl+t");
-	assert.equal(livePlace({ folded: false, open: false, mode: "collapsed", toggled: false, aside: true }), "inline", "no spinner draws an aside reply's tail");
+	assert.equal(place(false, false, "full", false), "tail");
+	assert.equal(place(false, false, "collapsed", false), "none", "collapsed: no live view while hidden");
+	assert.equal(livePlace({ folded: false, open: false, mode: "collapsed", thinkingVisible: false, aside: true }), "inline", "no spinner draws an aside reply's tail");
 });
 
 test("the phase spinner draws the tail by the same rule, from what Tool Display publishes", () => {
-	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: false, thinking: "tail" }), true);
-	assert.equal(liveTailShown({ hidesLiveThinking: false, folds: false, thinking: "tail" }), false, "Pi draws thinking itself");
-	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: true, thinking: "tail" }), false);
-	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: true, thinking: "tail", thinkingToggled: true }), true);
-	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: true, thinking: "tail", thinkingToggled: true, liveOpen: true }), false, "the open group shows it");
-	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: false, thinking: "collapsed", thinkingToggled: true }), true);
+	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: false, thinking: "tail", thinkingVisible: false }), true);
+	assert.equal(liveTailShown({ hidesLiveThinking: false, folds: false, thinking: "tail", thinkingVisible: false }), false, "Pi draws thinking itself");
+	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: true, thinking: "tail", thinkingVisible: false }), false);
+	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: true, thinking: "tail", thinkingVisible: true }), false, "inline full thinking replaces spinner tail");
+	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: false, thinking: "tail", thinkingVisible: true }), false, "inline full thinking replaces spinner tail");
+	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: true, thinking: "tail", thinkingVisible: false, liveOpen: true }), false, "the open group shows it");
+	assert.equal(liveTailShown({ hidesLiveThinking: true, folds: false, thinking: "collapsed", thinkingVisible: false }), false);
 });
 
-test("in an open fold group the live thinking shows as its tail, and a click or ctrl+t shows it in full", () => {
+test("in an open fold group the live thinking shows as its tail when hidden, and a click or ctrl+t shows it in full", () => {
 	let mode: ThinkingMode = "tail";
 	const undo = installThinkingTail(host({ mode: () => mode, opens: () => true }));
 	try {
@@ -63,28 +64,35 @@ test("in an open fold group the live thinking shows as its tail, and a click or 
 		reply.setHideThinkingBlock(false);
 		assert.equal(plain(reply.render(60)).length, 8, "ctrl+t: every step");
 		reply.setHideThinkingBlock(true);
-		mode = "full";
-		reply.updateContent(live(), true);
-		assert.equal(plain(reply.render(60)).length, 8, "full rests in full");
+		assert.equal(plain(reply.render(60)).length, 3, "ctrl+t back to hidden: compact tail");
 		mode = "collapsed";
 		reply.updateContent(live(), true);
-		assert.equal(plain(reply.render(60)).length, 3, "collapsed has no live label; it shows the tail");
+		assert.equal(plain(reply.render(60)).length, 3, "collapsed has no live label; in an open group it shows the tail");
 	} finally {
 		undo();
 	}
 });
 
-test("outside an open group the live thinking stays out of the transcript", () => {
-	for (const over of [{}, { folds: () => true }, { opens: () => false }] as Partial<ThinkingHost>[]) {
+test("outside an open group live thinking stays out of the transcript while hidden, and shows in full when ctrl+t reveals thinking", () => {
+	for (const over of [{}, { opens: () => false }] as Partial<ThinkingHost>[]) {
 		const undo = installThinkingTail(host(over));
 		try {
-			const reply = streaming();
+			const reply = streaming(true);
 			assert.deepEqual(plain(reply.render(60)), []);
 			reply.setHideThinkingBlock(false);
-			assert.deepEqual(plain(reply.render(60)), [], "ctrl+t moves it to the spinner's tail, not here");
+			assert.equal(plain(reply.render(60)).length, 8, "ctrl+t shows full thinking inline");
+			reply.setHideThinkingBlock(true);
+			assert.deepEqual(plain(reply.render(60)), [], "hiding again returns live thinking to the spinner tail");
 		} finally {
 			undo();
 		}
+	}
+	const undoFolded = installThinkingTail(host({ folds: () => true }));
+	try {
+		const reply = streaming(true);
+		assert.deepEqual(plain(reply.render(60)), []);
+	} finally {
+		undoFolded();
 	}
 });
 

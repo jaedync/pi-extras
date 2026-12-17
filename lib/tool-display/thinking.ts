@@ -35,10 +35,10 @@ export interface ThinkingTheme {
 }
 
 export interface ThinkingHost {
-	/** The resting style, or undefined to leave thinking blocks to Pi. */
+	/** The resting compact style, or undefined to leave thinking blocks to Pi. */
 	mode(): ThinkingMode | undefined;
-	/** Pi's hide-thinking setting when the session started; a message that differs has been toggled. */
-	hiddenAtStart(): boolean;
+	/** Deprecated: hideThinkingBlock is directly authoritative; kept optional for older callers. */
+	hiddenAtStart?(): boolean;
 	theme(): ThinkingTheme | undefined;
 	/** Enables spinner-owned live thinking and the transcript's display-only finished label. */
 	summary?(message: Message, run: number): string;
@@ -126,10 +126,10 @@ export function thinksNow(content: readonly Content[]): boolean {
 	return false;
 }
 
-/** The style a block is drawn in: the resting one, or its opposite when toggled once (by click or Pi's key). */
-export function viewFor(mode: ThinkingMode, toggledAll: boolean, toggledBlock: boolean): ThinkingMode {
-	const other = mode === "full" ? "tail" : "full";
-	return toggledAll !== toggledBlock ? other : mode;
+/** The style a block is drawn in: full when `showFull` (`!hideThinkingBlock`), compact (`mode` or `"tail"`) otherwise, flipped by a click. */
+export function viewFor(mode: ThinkingMode, showFull: boolean, toggledBlock: boolean): ThinkingMode {
+	const compact: ThinkingMode = mode === "collapsed" ? "collapsed" : "tail";
+	return showFull !== toggledBlock ? "full" : compact;
 }
 
 /** Joins a paragraph or list item to the text before it; the no-break space keeps `·` off the start of a line. */
@@ -402,27 +402,27 @@ function restyle(self: Internals, message: Message, host: ThinkingHost, mode: Th
 	return true;
 }
 
-/** Pi's toggle (ctrl+t) was pressed since the session started; the inspector's replies take the setting as it was then. */
-const toggledAll = (self: Internals, host: ThinkingHost) => self.hideThinkingBlock !== host.hiddenAtStart();
+/** Pi's hide-thinking setting directly controls full vs compact thinking; aside replies stay compact until clicked. */
+const thinkingVisible = (self: Internals): boolean => !self.hideThinkingBlock && !isAside(self);
 
-/** The live thinking shows in this reply: in an open fold group, or where no spinner draws it (see live-thinking.ts). */
+/** The live thinking shows in this reply: when thinking is visible, in an open fold group, or in an aside reply (see live-thinking.ts). */
 function showsLive(self: Internals, host: ThinkingHost): boolean {
-	// A closed group's reply was built without its thinking, so here fold mode draws it only when open.
+	// A closed group's reply was built without its thinking when hidden, so here fold mode draws it when open or when thinking is visible.
 	const opens = host.opens?.(self) === true;
-	return livePlace({ folded: opens, open: opens, mode: host.mode(), toggled: toggledAll(self, host), aside: isAside(self) }) === "inline";
+	return livePlace({ folded: opens, open: opens, mode: host.mode(), thinkingVisible: thinkingVisible(self), aside: isAside(self) }) === "inline";
 }
 
-/** Live thinking rests as its tail, or in full in the full style; it has no label yet. */
-function liveStyle(self: Internals, host: ThinkingHost, run: number): ThinkingMode {
-	return viewFor(host.mode() === "full" ? "full" : "tail", toggledAll(self, host), clicked.get(self)?.has(run) ?? false);
+/** Live thinking shows in full when hideThinkingBlock is false, else as its 3-line tail; a click flips it. */
+function liveStyle(self: Internals, _host: ThinkingHost, run: number): ThinkingMode {
+	return viewFor("tail", thinkingVisible(self), clicked.get(self)?.has(run) ?? false);
 }
 
-/** Finished thinking rests as its label (the collapsed style) unless the style is full; under an open Thought line it stays in full. */
+/** Finished thinking shows in full when hideThinkingBlock is false or under an open Thought line, else compact (1-line label with summary); a click flips it. */
 function finishedStyle(self: Internals, host: ThinkingHost, mode: ThinkingMode, run: number): ThinkingMode {
 	if (host.expands?.(self)) return "full";
 	const summary = !!host.summary;
-	const resting = summary && host.mode() !== "full" ? "collapsed" : host.mode() ?? mode;
-	const chosen = viewFor(resting, toggledAll(self, host), clicked.get(self)?.has(run) ?? false);
+	const compact: ThinkingMode = summary ? "collapsed" : mode === "collapsed" ? "collapsed" : "tail";
+	const chosen = viewFor(compact, thinkingVisible(self), clicked.get(self)?.has(run) ?? false);
 	return summary && chosen === "tail" ? "collapsed" : chosen;
 }
 

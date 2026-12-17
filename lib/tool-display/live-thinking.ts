@@ -16,21 +16,31 @@ export interface LiveFacts {
 	readonly open: boolean;
 	/** The thinking style: tail, collapsed or full. */
 	readonly mode: unknown;
-	/** Pi's thinking toggle (ctrl+t) was pressed an odd number of times since the session started. */
-	readonly toggled: boolean;
+	/** Pi's hide-thinking setting is false (ctrl+t shows thinking in full inline everywhere). */
+	readonly thinkingVisible?: boolean;
+	/** Legacy toggle flag for callers that do not pass `thinkingVisible`. */
+	readonly toggled?: boolean;
 	/** The reply is drawn outside Pi's transcript (the subagent inspector), where no spinner draws a tail. */
 	readonly aside?: boolean;
 }
 
 /**
- * An open fold group shows its live thinking; a closed one shows only its
- * line until ctrl+t asks for the thinking, which the tail then shows, as it
- * does unfolded. Unfolded, the collapsed style has no live view until ctrl+t.
+ * When `thinkingVisible` is true (`hideThinkingBlock === false`), live thinking
+ * draws inline in full everywhere and never in the phase spinner's tail.
+ * When `thinkingVisible` is false (compact thinking): an open fold group shows
+ * its calm 3-line tail inline, a closed fold group shows only its line, and
+ * unfolded mode uses the spinner's tail unless `mode === "collapsed"`.
  */
 export function livePlace(facts: LiveFacts): LivePlace {
 	if (facts.aside) return "inline";
-	if (facts.folded) return facts.open ? "inline" : facts.toggled ? "tail" : "none";
-	return facts.mode !== "collapsed" || facts.toggled ? "tail" : "none";
+	if (facts.thinkingVisible === true) return "inline";
+	if (facts.thinkingVisible === false) {
+		if (facts.folded) return facts.open ? "inline" : "none";
+		return facts.mode !== "collapsed" ? "tail" : "none";
+	}
+	const toggled = facts.toggled === true;
+	if (facts.folded) return facts.open ? "inline" : toggled ? "tail" : "none";
+	return facts.mode !== "collapsed" || toggled ? "tail" : "none";
 }
 
 /** What Tool Display publishes for the phase spinner (DISPLAY_SETTINGS_EVENT) that bears on live thinking. */
@@ -41,7 +51,9 @@ export interface LiveSettings {
 	readonly folds?: unknown;
 	/** The thinking style: tail, collapsed or full. */
 	readonly thinking?: unknown;
-	/** Pi's thinking toggle (ctrl+t) was pressed an odd number of times since the session started. */
+	/** Authoritative thinking visibility (`!hideThinkingBlock`). */
+	readonly thinkingVisible?: unknown;
+	/** Legacy toggle flag kept optional for older callers. */
 	readonly thinkingToggled?: unknown;
 	/** The fold group of the reply that streams now is open. */
 	readonly liveOpen?: unknown;
@@ -51,5 +63,12 @@ export interface LiveSettings {
 export function liveTailShown(settings: LiveSettings): boolean {
 	if (settings.hidesLiveThinking !== true) return false;
 	const folded = settings.folds === true;
-	return livePlace({ folded, open: folded && settings.liveOpen === true, mode: settings.thinking, toggled: settings.thinkingToggled === true }) === "tail";
+	return livePlace({
+		folded,
+		open: folded && settings.liveOpen === true,
+		mode: settings.thinking,
+		...(typeof settings.thinkingVisible === "boolean"
+			? { thinkingVisible: settings.thinkingVisible }
+			: { toggled: settings.thinkingToggled === true }),
+	}) === "tail";
 }
