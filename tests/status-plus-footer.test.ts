@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { stripAnsi, visibleWidth } from "../lib/ansi.ts";
 import { formatIncrement } from "../lib/status-plus-spend.ts";
 import { OTHER_PROVIDER } from "../lib/status-plus-render.ts";
-import { footerLayout, renderFooter, statusKeyAt, type FooterModel, type FooterRow } from "../lib/status-plus-footer.ts";
+import { footerKey, footerLayout, renderFooter, statusKeyAt, type FooterModel, type FooterRow } from "../lib/status-plus-footer.ts";
 
 const paint = { fg: (_tone: string, text: string) => `\x1b[2m${text}\x1b[22m` };
 const NOON = Date.parse("2026-07-01T17:00:00Z"); // 12:00 Central
@@ -553,5 +553,34 @@ test("a narrow terminal keeps the Antigravity line within its width", () => {
 		assert.ok(agy, String(width));
 		// Too narrow to line up: the note and padding go first, so the full window stays on screen.
 		if (width === 80 || width === 60) assert.match(agy, /^Agy  gemini 5h 23% 7d 7% · claude-gpt 5h full/, agy);
+	}
+});
+
+test("footerKey: a model in the same second keeps its key, so a cached layout is the one footerLayout draws", () => {
+	const at = (ms: number, over: Partial<FooterModel> = {}) => model({ nowMs: ms, ...over });
+	for (let ms = 0; ms < 1_000; ms += 37) {
+		const later = at(NOON + 17_000 + ms);
+		assert.equal(footerKey(later), footerKey(at(NOON + 17_000)), `${ms} ms later in the same second`);
+		for (const width of [80, 120]) assert.deepEqual(footerLayout(later, width, paint).lines, footerLayout(at(NOON + 17_000), width, paint).lines, `${width}: ${ms} ms later draws the same`);
+	}
+	assert.notEqual(footerKey(at(NOON + 18_000)), footerKey(at(NOON + 17_000)), "a new second is a new key");
+	assert.notEqual(footerKey(at(NOON, { spend: { cost: 1, airtimeMs: 2, flash: 0.5 } })), footerKey(at(NOON)), "a spend tween frame is a new key");
+	assert.notEqual(footerKey(at(NOON, { extensionStatuses: [{ key: "x", text: "busy" }] })), footerKey(at(NOON)), "a status is a new key");
+});
+
+test("each status takes the row with the most room left, so statuses that do not fit one row all show in full", () => {
+	const extensionStatuses = [
+		{ key: "artifact", text: "⇡ 3 published │ ⇠ 1 form waits · Title" },
+		{ key: "subagents", text: "subagents: 2 running" },
+	];
+	for (const width of [100, 120, 150]) {
+		const base = model({ mesh: { session: "backend", relay: "paired" } });
+		const idle = renderFooter(base, width, paint);
+		const layout = footerLayout({ ...base, extensionStatuses }, width, paint);
+		const text = layout.lines.map(stripAnsi);
+		assert.equal(layout.lines.length, idle.length, `${width}: the height stays`);
+		for (const status of extensionStatuses) assert.ok(text.some((line) => line.includes(status.text)), `${width}: ${status.key} in full:\n${text.join("\n")}`);
+		assert.deepEqual(layout.statusRows.map((row) => row.key).toSorted(), ["artifact", "subagents"]);
+		for (const row of layout.statusRows) assert.equal(text[row.y]!.slice(row.x0, row.x1), extensionStatuses.find((status) => status.key === row.key)!.text);
 	}
 });

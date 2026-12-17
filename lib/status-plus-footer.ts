@@ -208,45 +208,56 @@ const STATUS_GAP = 2;
 const STATUS_JOIN = " · ";
 
 /**
- * Other extensions' statuses (a download's progress, a recorder) as one cell
- * at the right end of the footer row with the most room, never as a line of
- * their own: a status that comes and goes must not move the screen. When no
- * row has room the cell takes at least STATUS_MIN columns from the right end
- * of a row whose tail matters least: a provider row's reset times (the first
- * cell narrow layouts drop), else the second grid line, never the first
+ * Other extensions' statuses (a download's progress, a recorder) at the right
+ * end of footer rows, never as a line of their own: a status that comes and
+ * goes must not move the screen. Each status takes the row with the most room
+ * left, so several statuses spread over rows and each shows in full. A status
+ * that no row has room for takes at least STATUS_MIN columns from the right
+ * end of a row whose tail matters least: a provider row's reset times (the
+ * first cell narrow layouts drop), else the second grid line, never the first
  * (clock, context, model, spend, place). The row's own cells come back when
  * the status ends.
  */
 function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: string; text: string }>, width: number, paint: Painter, providerRows: number): { lines: string[]; rows: StatusRow[] } {
 	if (statuses.length === 0 || lines.length === 0 || width <= 0) return { lines: [...lines], rows: [] };
 	const free = lines.map((line) => width - visibleWidth(line));
-	const want = statuses.reduce((sum, status, index) => sum + visibleWidth(status.text) + (index > 0 ? STATUS_JOIN.length : 0), 0);
-	const freeAt = (index: number) => free[index] ?? 0;
-	const most = (indices: readonly number[]) => indices.reduce((best, index) => (freeAt(index) > freeAt(best) ? index : best), indices[0] ?? 0);
+	const groups = lines.map((): Array<{ key: string; text: string }> => []);
+	const used = lines.map(() => 0);
+	// Columns a row still has for one more status, after its cells, the gap and the statuses it holds.
+	const roomAt = (y: number) => (free[y] ?? 0) - STATUS_GAP - (used[y] ?? 0) - ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+	const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
 	const all = lines.map((_, index) => index);
-	const roomy = most(all);
 	const victims = providerRows > 0 ? all.slice(-providerRows) : all.length > 1 ? all.slice(1) : all;
-	const y = freeAt(roomy) - STATUS_GAP >= want ? roomy : most(victims);
-	const cell = Math.max(0, Math.min(want, width, Math.max(freeAt(y) - STATUS_GAP, STATUS_MIN)));
-	const x0 = width - cell;
-	const rows: StatusRow[] = [];
-	let x = x0;
-	let text = "";
-	for (const [index, status] of statuses.entries()) {
-		const join = index > 0 ? STATUS_JOIN : "";
-		if (x + join.length >= width) break;
-		const start = x + join.length;
-		const end = Math.min(width, start + visibleWidth(status.text));
-		rows.push({ y, x0: start, x1: end, key: status.key });
-		text += paint.fg("dim", join) + status.text;
-		x = start + visibleWidth(status.text);
+	for (const status of statuses) {
+		const want = visibleWidth(status.text);
+		const roomy = most(all);
+		const y = roomAt(roomy) >= want ? roomy : most(victims);
+		used[y] = (used[y] ?? 0) + want + ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+		groups[y]?.push(status);
 	}
-	const shown = truncateVisible(text, cell, paint.fg("dim", ELLIPSIS));
-	const own = lines[y] ?? "";
-	const kept = visibleWidth(own) + STATUS_GAP <= x0 ? own : truncateVisible(own, Math.max(0, x0 - STATUS_GAP), paint.fg("dim", ELLIPSIS));
 	const out = [...lines];
-	out[y] = padEndVisible(kept, x0) + shown;
-	return { lines: out, rows };
+	const rows: StatusRow[] = [];
+	groups.forEach((group, y) => {
+		if (group.length === 0) return;
+		const cell = Math.max(0, Math.min(used[y] ?? 0, width, Math.max((free[y] ?? 0) - STATUS_GAP, STATUS_MIN)));
+		const x0 = width - cell;
+		let x = x0;
+		let text = "";
+		for (const [index, status] of group.entries()) {
+			const join = index > 0 ? STATUS_JOIN : "";
+			if (x + join.length >= width) break;
+			const start = x + join.length;
+			const end = Math.min(width, start + visibleWidth(status.text));
+			rows.push({ y, x0: start, x1: end, key: status.key });
+			text += paint.fg("dim", join) + status.text;
+			x = start + visibleWidth(status.text);
+		}
+		const shown = truncateVisible(text, cell, paint.fg("dim", ELLIPSIS));
+		const own = lines[y] ?? "";
+		const kept = visibleWidth(own) + STATUS_GAP <= x0 ? own : truncateVisible(own, Math.max(0, x0 - STATUS_GAP), paint.fg("dim", ELLIPSIS));
+		out[y] = padEndVisible(kept, x0) + shown;
+	});
+	return { lines: out, rows: rows.toSorted((a, b) => statuses.findIndex((status) => status.key === a.key) - statuses.findIndex((status) => status.key === b.key)) };
 }
 
 function placeText(model: FooterModel, compact: boolean): string {
@@ -495,6 +506,16 @@ function shown(row: FooterRow): boolean {
 }
 
 /** The footer's lines, where its tool figure landed and which rows show which status, so a click on them can be recognized. */
+/**
+ * What a layout depends on, as one string: the model with its clock cut to
+ * the second. The grid shows times in minutes and airtime from the rows, so
+ * two models with one key draw the same lines, and a footer can keep its last
+ * layout while the key stays (Pi draws the footer on every frame).
+ */
+export function footerKey(model: FooterModel): string {
+	return JSON.stringify({ ...model, nowMs: Math.floor(model.nowMs / 1_000) });
+}
+
 export function footerLayout(model: FooterModel, width: number, paint: Painter): { lines: string[]; tools: Span; statusRows: StatusRow[] } {
 	const rows = model.rows
 		.filter(shown)
