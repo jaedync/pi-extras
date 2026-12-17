@@ -3342,7 +3342,8 @@ journal stays. With `script`, the tool resumes with an edited script.
 `s` replaces another script of the same name. Scripts in
 `<project>/.pi/swarms/` load only when Pi trusts the project, and a project
 script wins over yours of the same name. `/swarm run <name> [args as JSON]`
-offers a saved script on its card; `/swarm run ` completes the saved names.
+offers a saved script on its card. Each saved name shows in the `/` list as
+`/swarm run <name>`, and `/swarm run ` completes the names too.
 
 **Research.** `/swarm-research <question>` offers a bundled script (web on):
 one flash worker plans up to 4 search angles, one flash worker researches each
