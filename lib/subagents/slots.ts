@@ -6,7 +6,9 @@
  * started, since it has work under way. A spawn waiting for its after agents
  * keeps its place but holds no slot. A parent blocked on a subagent it
  * started with wait: true lends that subagent its slot, and a child whose bash
- * call sleeps lends its slot out until the sleep ends.
+ * call sleeps lends its slot out until the sleep ends. A swarm worker
+ * (lib/swarm) takes no slot: it starts at once, and its swarm caps how many
+ * of its workers run.
  */
 import { waitingFor } from "./after.ts";
 import { ACTIVE_STATES, type AgentRecord, LIVE_STATES } from "./types.ts";
@@ -80,6 +82,7 @@ export class Slots {
 
 	/** Starts or lets go on what fits in the free slots. */
 	pump(): void {
+		this.pumpSwarm();
 		let active = this.used();
 		const held: string[] = [];
 		while (!this.host.closed() && active < this.host.maxConcurrent && this.line.length > 0) {
@@ -95,11 +98,25 @@ export class Slots {
 		this.line.unshift(...held);
 	}
 
-	/** Slots in use: one for each starting or running child, but a parent blocked on its wait: true subagent shares that subagent's, and a resting child lent its own out. */
+	/** Slots in use: one for each starting or running child, but a parent blocked on its wait: true subagent shares that subagent's, a resting child lent its own out, and a swarm worker takes none. */
 	used(): number {
 		const records = this.host.list();
 		const blocked = new Set(records.filter((record) => record.blocking && LIVE_STATES.has(record.state)).map((record) => record.parent));
-		return records.filter((record) => ACTIVE_STATES.has(record.state) && !blocked.has(record.name) && !this.host.resting(record.name)).length;
+		return records.filter((record) => ACTIVE_STATES.has(record.state) && record.swarm === undefined && !blocked.has(record.name) && !this.host.resting(record.name)).length;
+	}
+
+	/** Swarm workers in line start or go on at once, whatever the slots. */
+	private pumpSwarm(): void {
+		if (this.host.closed()) return;
+		for (const name of this.line.filter((queued) => this.host.get(queued)?.swarm !== undefined)) {
+			const record = this.host.get(name);
+			if (record?.state !== "queued" || waitingFor(record, this.host.get).length > 0) continue;
+			this.line.splice(this.line.indexOf(name), 1);
+			const going = this.goingOn.get(name);
+			this.goingOn.delete(name);
+			if (going) going.go();
+			else this.host.start(name);
+		}
 	}
 
 	private dropGoOn(name: string): void {

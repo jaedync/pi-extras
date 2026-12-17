@@ -367,7 +367,7 @@
 			}
 		},
 		"ts-exec-timeout-kills-child-only": {
-			"count": 43,
+			"count": 45,
 			"files": {
 				"extensions/herdr-tab-name.ts": 1,
 				"lib/auto-update/leases.ts": 1,
@@ -384,6 +384,7 @@
 				"lib/subagents/sandbox.ts": 1,
 				"lib/subagents/work-trees.ts": 1,
 				"lib/subagents/worktree.ts": 3,
+				"lib/swarm/sandbox.ts": 2,
 				"lib/voice/audio-input.ts": 1,
 				"lib/voice/provision.ts": 1,
 				"scripts/audit-package.mjs": 1,
@@ -460,7 +461,7 @@
 			}
 		},
 		"ts-non-null-assertion": {
-			"count": 403,
+			"count": 400,
 			"files": {
 				"extensions/cache-compaction.ts": 5,
 				"extensions/phase-spinner.ts": 2,
@@ -551,7 +552,6 @@
 				"lib/subagents/fresh-models.ts": 1,
 				"lib/subagents/hand-up.ts": 2,
 				"lib/subagents/host-state.ts": 1,
-				"lib/subagents/models.ts": 1,
 				"lib/subagents/ownership.ts": 1,
 				"lib/subagents/restore.ts": 3,
 				"lib/subagents/sandbox.ts": 4,
@@ -561,7 +561,6 @@
 				"lib/subagents/team.ts": 12,
 				"lib/subagents/tools.ts": 2,
 				"lib/subagents/worktree.ts": 2,
-				"lib/tab-status/events.ts": 2,
 				"lib/tab-status/terminal.ts": 2,
 				"lib/thinking-watch.ts": 1,
 				"lib/tool-display/artifact.ts": 1,

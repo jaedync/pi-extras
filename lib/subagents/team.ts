@@ -125,6 +125,8 @@ export class Team implements HostTeam {
 	private readonly answered = new Map<string, Promise<void>>();
 	/** Children whose bash call sleeps, with their slots lent out (bash-rest.ts). */
 	private readonly resting = new Set<string>();
+	/** Replies of each run so far, for its `maxTurns`; a run that goes on (a fallback, a swap) keeps its count. */
+	private readonly turns = new Map<string, number>();
 	private readonly swaps = new TurnSwaps();
 	private readonly checks = new RunChecks({
 		get: (name) => this.records.get(name), patch: (name, patch) => this.patch(name, patch), under: (name, ancestor) => this.under(name, ancestor),
@@ -241,6 +243,7 @@ export class Team implements HostTeam {
 		if (depth > this.options.maxDepth) return { ok: false, error: `Subagents cannot start subagents here (depth limit ${this.options.maxDepth}).` };
 		const name = nameFor(request.name, request.task, (candidate) => this.records.has(candidate) && !this.reusableName(candidate));
 		if (request.isolation !== undefined && request.isolation !== "shared" && request.isolation !== "worktree") return { ok: false, error: "Unknown isolation. Use shared or worktree." };
+		if (request.maxTurns !== undefined && !(Number.isInteger(request.maxTurns) && request.maxTurns >= 1)) return { ok: false, error: "maxTurns must be a whole number of 1 or more." };
 		const badBudget = budgetError("maxMinutes", request.maxMinutes) ?? budgetError("maxCost", request.maxCost)
 			?? (request.maxWindowPct !== undefined && !(Number.isFinite(request.maxWindowPct) && request.maxWindowPct >= 1 && request.maxWindowPct <= 100) ? "maxWindowPct must be a number from 1 to 100." : undefined);
 		if (badBudget) return { ok: false, error: badBudget };
@@ -278,6 +281,9 @@ export class Team implements HostTeam {
 			...(request.panel ? { panel: request.panel } : {}),
 			...(request.maxWindowPct !== undefined ? { maxWindowPct: request.maxWindowPct } : {}),
 			...(request.check ? { check: mergeCheck(request.check) } : {}),
+			...(request.swarm !== undefined ? { swarm: request.swarm } : {}),
+			...(request.swarm !== undefined && request.swarmWeb === true ? { swarmWeb: true } : {}),
+			...(request.maxTurns !== undefined ? { maxTurns: request.maxTurns } : {}),
 		};
 		this.put(record);
 		// A subagent its parent blocks on runs in the parent's slot (slots.ts), so it goes ahead of the line.
@@ -381,12 +387,42 @@ export class Team implements HostTeam {
 	}
 
 	async send(from: string, to: string, text: string, options: SendOptions = {}): Promise<SendResult> {
+		const refused = this.swarmRefusal(from, to, options);
+		if (refused) return { ok: false, error: refused };
 		const result = await this.routing.send(from, to, text, options);
 		// An asker that got its answer goes on only once a slot is free.
 		const slot = this.answered.get(from);
 		this.answered.delete(from);
 		await slot;
 		return result;
+	}
+
+	/**
+	 * A swarm worker's result is untrusted data for its run (lib/swarm), so it
+	 * talks to no one: only its run may send it a message, such as a request
+	 * to reply again with valid JSON.
+	 */
+	private swarmRefusal(from: string, to: string, options: SendOptions): string | undefined {
+		const sender = this.records.get(from)?.swarm;
+		if (sender !== undefined) return `You are a worker of the swarm run ${sender}: you message no one. Put everything in your reply; your run reads it.`;
+		const target = this.records.get(to)?.swarm;
+		if (target !== undefined && options.swarmRuntime !== true) return `${to} is a worker of the swarm run ${target}, which alone talks to it. Its result goes into that run's report.`;
+		return undefined;
+	}
+
+	/** Asks a running agent to end with its result as at its budget: tools blocked, then its reply. One with no session at work stops. */
+	wrapUp(name: string, reason: string): void {
+		const record = this.records.get(name);
+		if (record && LIVE_STATES.has(record.state)) this.wrapUps.begin(name, reason);
+	}
+
+	/** One more reply of `name`'s run; at its `maxTurns` it wraps up. */
+	private countTurn(name: string): void {
+		const record = this.records.get(name);
+		if (record?.maxTurns === undefined || record.state !== "running") return;
+		const turns = (this.turns.get(name) ?? 0) + 1;
+		this.turns.set(name, turns);
+		if (turns >= record.maxTurns) this.wrapUps.begin(name, `at its ${record.maxTurns}-turn limit`);
 	}
 
 	/** The child's messages so far; empty before it starts. */
@@ -686,6 +722,7 @@ export class Team implements HostTeam {
 				if (patch.usage) {
 					this.budgets.spent(name, patch.usage.cost);
 					this.checkWindow(name);
+					this.countTurn(name);
 				}
 				this.forgetRead(name);
 			},
@@ -713,6 +750,7 @@ export class Team implements HostTeam {
 		// Started before the state changes, so a run woken from a wait gets its clock in this prompt, not as a note steered
 		// into a session that is not working.
 		this.budgets.start(name, this.limits(record), record.usage.cost, used);
+		if (!continued) this.turns.delete(name);
 		this.patch(name, { state: "running", ...WAITING_FOR_MODEL, runs: continued ? record.runs : record.runs + 1, endedAt: undefined, ...endWait(record, this.now()),
 			...(continued ? {} : { runCost: record.usage.cost, runStart: { usage: { ...record.usage }, toolCalls: record.toolCalls }, budgetEnd: undefined }), ...(leavesGroup ? { group: undefined } : {}) });
 		try {
@@ -784,7 +822,7 @@ export class Team implements HostTeam {
 			const causes = staleCauses(handle.stamp, !this.sessions.stale(name), this.sessions.newCode(name));
 			if (!swapDue({ enabled: this.options.swapAtTurn !== false, state: record.state, asking: this.questions.of(name).length > 0,
 				blocked: this.list().some((entry) => entry.parent === name && entry.blocking && LIVE_STATES.has(entry.state)),
-				ending: this.closed || this.ending.has(name), launchable: this.options.modelAllowed?.(record.model) ?? true,
+				ending: this.closed || this.ending.has(name), launchable: record.swarm !== undefined || (this.options.modelAllowed?.(record.model) ?? true),
 				causes, handled: this.swaps.done(name) })) return false;
 			this.swaps.request(name, causes);
 			this.patch(name, { activity: swapActivity(causes), work: "model" });

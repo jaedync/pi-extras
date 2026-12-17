@@ -1,0 +1,150 @@
+/**
+ * One swarm worker in the subagent team: its entry in the run, its spawn,
+ * the one correction a reply that missed its schema gets, and its end.
+ */
+import { MAIN, NAME_MAX } from "../subagents/names.ts";
+import type { HostTeam } from "../subagents/contract.ts";
+import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
+import { worktreeFooter } from "../subagents/worktree.ts";
+import { type AgentPlan, correction, resultOf, workerTask } from "./calls.ts";
+import { HARD_MAX } from "./config.ts";
+import { oneLine } from "./text.ts";
+import type { Timers } from "./journal.ts";
+import type { CallKey } from "./keys.ts";
+import { type AgentEntry, PROMPT_KEEP } from "./report.ts";
+
+/** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
+export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - String(HARD_MAX.agents).length).replace(/-+$/, "")}-${seq}`;
+
+export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean, prompt = "", key?: CallKey): AgentEntry {
+	return { seq, label: (plan.label && oneLine(plan.label)) || `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
+		...(prompt ? { prompt: prompt.slice(0, PROMPT_KEEP) } : {}), ...(key ? { key } : {}),
+		state: "queued", units: 0, measured: false, usage: NO_USAGE, toolCalls: 0 };
+}
+
+export interface WorkerRun {
+	readonly runId: string;
+	readonly runName: string;
+	readonly maxMinutes: number;
+	/** The script's meta web: workers get the web tools only then. */
+	readonly web: boolean;
+	readonly now: () => number;
+	/** Whether the run stopped starting agents: no correction then. */
+	readonly stopped: () => boolean;
+	readonly live: () => void;
+}
+
+export interface WorkerEnd { readonly record: AgentRecord; readonly problem?: string; readonly value: unknown }
+
+/** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. */
+export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
+	const spawned = team.spawn({
+		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
+		...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: run.runId, maxTurns: plan.maxTurns,
+		maxMinutes: run.maxMinutes, name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}),
+	});
+	if (!spawned.ok) throw new Error(`the team refused the worker: ${spawned.error}`);
+	entry.name = spawned.record.name;
+	entry.state = "live";
+	entry.startedAt = run.now();
+	run.live();
+	let record = await team.whenDone(entry.name);
+	let checked = resultOf(record.report, plan);
+	if (!checked.ok && plan.schema && record.state === "idle" && !run.stopped()) {
+		const sent = await team.send(MAIN, entry.name, correction(checked.error), { swarmRuntime: true });
+		if (sent.ok) {
+			record = await team.whenDone(entry.name);
+			checked = resultOf(record.report, plan);
+		}
+	}
+	if (checked.ok) return { record, value: checked.value };
+	// The checker's words quote the reply (its keys, its JSON), and the reason goes into main's report as a fact; the worker got them in its correction (review M4 round 2, M1).
+	return { record, problem: plan.schema && record.report?.trim() ? SCHEMA_MISS : checked.error, value: null };
+}
+
+/** Why an agent whose reply missed its schema failed, in the runtime's own words. */
+export const SCHEMA_MISS = "its reply did not match its schema";
+
+export interface Restarts {
+	/** Whether a person asked to restart agent `seq`; asking is used up. */
+	take(seq: number): boolean;
+	/** Why the caps refuse one more start, if they do. */
+	refuse(): string | undefined;
+	log(text: string): void;
+	ended(record: AgentRecord): void;
+}
+
+/** Runs the agent's worker, and again for each restart a person asked for while the caps allow; what earlier workers used stays on the entry. */
+export async function runWithRestarts(team: () => HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun, restarts: Restarts): Promise<WorkerEnd> {
+	let end = await runWorker(team(), entry, prompt, plan, run);
+	restarts.ended(end.record);
+	while (restarts.take(entry.seq)) {
+		// A worker that ended on its own before the restart's stop reached it keeps its result (review M2 round 1, L2).
+		if (end.record.state !== "stopped") { restarts.log(`agent ${entry.seq} ended before its restart reached it; its result stays`); break; }
+		const refused = restarts.refuse();
+		if (refused) { restarts.log(`agent ${entry.seq} was not restarted: ${refused}`); break; }
+		entry.prior = { usage: entry.usage, units: entry.units, toolCalls: entry.toolCalls };
+		entry.restarts = (entry.restarts ?? 0) + 1;
+		end = await runWorker(team(), entry, prompt, plan, run);
+		restarts.ended(end.record);
+	}
+	return end;
+}
+
+/** Waits for the agents in flight, at most `ms`: a worker that never ends must not hold back the report (review round 3). Those still live then fail. */
+export async function drainAgents(inFlight: ReadonlySet<Promise<unknown>>, timers: Timers, ms: number, agents: readonly AgentEntry[]): Promise<void> {
+	let timer: unknown;
+	const late = new Promise<void>((resolve) => { timer = timers.set(resolve, ms); });
+	const settled = (async () => { while (inFlight.size > 0) await Promise.allSettled([...inFlight]); })();
+	await Promise.race([settled, late]);
+	timers.clear(timer);
+	markUnended(agents, `it did not end within ${ms / 1000} s after its run ended`);
+}
+
+/** The team's words for a run that ended at its own turn limit (subagents/team.ts countTurn); tests/swarm-run.test.ts pins them. */
+const turnLimitReason = (maxTurns: number | undefined): string | undefined => (maxTurns === undefined ? undefined : `at its ${maxTurns}-turn limit`);
+
+/** An ended worker's record into its entry. */
+export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): void {
+	const { record, problem } = end;
+	const ended = record.state === "idle" && problem === undefined;
+	entry.state = ended ? "done" : record.state === "stopped" ? "stopped" : "failed";
+	entry.endedAt = record.endedAt ?? now;
+	// The team cut it at a time budget or a window: its reply may be short, so a resume runs it again (review M3 round 2, M1). Its own
+	// turn limit is the budget the script gave it, and the preamble asks for the result in the last reply; the hash covers maxTurns (round 3, M1).
+	if (ended && record.budgetEnd && record.budgetEnd !== turnLimitReason(record.maxTurns)) entry.wrapped = true;
+	if (entry.state === "stopped") entry.reason = `stopped: ${record.stopReason ?? "its run stopped it"}`;
+	// A worker that failed says why itself; "no reply" is only what that left behind.
+	else if (!ended) entry.reason = (record.state !== "idle" ? record.error : undefined) ?? problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;
+	if (record.worktree) {
+		entry.worktree = record.worktree.path;
+		entry.apply = record.worktreeReport ?? worktreeFooter(record.worktree);
+	}
+}
+
+/** Stops each live worker once (`sent` keeps the names); with no team left, there is none to stop. */
+export function stopWorkers(agents: readonly AgentEntry[], team: HostTeam | null, sent: Set<string>, reason?: string): void {
+	for (const entry of agents) {
+		if (entry.state !== "live" || !entry.name || !team || sent.has(entry.name)) continue;
+		sent.add(entry.name);
+		void team.stop(entry.name, { by: MAIN, ...(reason ? { reason } : {}) });
+	}
+}
+
+/** Tells each live worker to wrap up: tools blocked, then its reply, which the entry marks as maybe cut short (M3). */
+export function wrapUpWorkers(agents: readonly AgentEntry[], team: HostTeam | null, why: string): void {
+	for (const entry of agents) {
+		if (entry.state !== "live" || !entry.name || !team) continue;
+		entry.wrapped = true;
+		team.wrapUp(entry.name, why);
+	}
+}
+
+/** Entries still live or queued when the run gives up waiting for them: failed, with why. */
+export function markUnended(entries: readonly AgentEntry[], reason: string): void {
+	for (const entry of entries) {
+		if (entry.state !== "live" && entry.state !== "queued") continue;
+		entry.state = "failed";
+		entry.reason = reason;
+	}
+}

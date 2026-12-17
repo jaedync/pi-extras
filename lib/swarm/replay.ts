@@ -1,0 +1,170 @@
+/**
+ * A resumed run's journal answers (M3). The run makes its calls again from
+ * the start; each call asks here whether the journal of the earlier run has
+ * its result. Claude Code's rules:
+ *
+ * - A call that was done there, with the same key (seq and hash), gets its
+ *   saved result and starts no worker.
+ * - A call that failed, stopped, was not run or was live there runs again,
+ *   and so does a done call that a cap told to wrap up (its reply may be cut).
+ * - The first call whose key differs (its prompt, options or model changed,
+ *   because the script or an earlier result changed), and every call after
+ *   it, run again.
+ *
+ * A seq the earlier run never reached is a call it never made: it runs, and
+ * calls after it still match. The journal is data from disk: only calls with
+ * a well-formed key count.
+ */
+import { isAbsolute } from "node:path";
+import { type CallKey, MAX_SEQ_CHARS } from "./keys.ts";
+import { plainText } from "./text.ts";
+import type { AgentEntry, AgentState, RunState } from "./report.ts";
+
+/** A writer's worktree and the line that applies it, which a reuse carries into the new run's report. */
+export interface SavedWriter {
+	readonly worktree?: string;
+	readonly apply?: string;
+}
+
+export interface SavedCall extends SavedWriter {
+	readonly key: CallKey;
+	readonly state: AgentState;
+	readonly result: unknown;
+	/** A cap or a stop told it to wrap up: its result may be cut short, so it runs again. */
+	readonly wrapped?: boolean;
+}
+
+export type Decision =
+	| ({ readonly reuse: true; readonly value: unknown } & SavedWriter)
+	/** rerun: it failed, stopped or never ended there; changed: its key differs; after-change: an earlier key differed; new: the earlier run has no call there. */
+	| { readonly reuse: false; readonly why: "rerun" | "changed" | "after-change" | "new" };
+
+export interface ReplayCounts {
+	reused: number;
+	rerun: number;
+	changed: number;
+	fresh: number;
+}
+
+/** A done call whose result is whole: one that wrapped up may be cut short. */
+const complete = (call: SavedCall): boolean => call.state === "done" && call.wrapped !== true;
+
+export class Replay {
+	/** The run whose journal answers. */
+	readonly from: string;
+	/** The seq of the first call whose key differed. */
+	changedAt: string | undefined;
+	private readonly saved = new Map<string, SavedCall>();
+	private readonly used = new Set<string>();
+	private readonly tally: ReplayCounts = { reused: 0, rerun: 0, changed: 0, fresh: 0 };
+
+	constructor(from: string, calls: readonly SavedCall[]) {
+		this.from = from;
+		for (const call of calls) if (!this.saved.has(call.key.seq)) this.saved.set(call.key.seq, call);
+	}
+
+	/** Done calls the journal can answer, when the resumed run asks for them in the same way. */
+	reusable(): number {
+		return [...this.saved.values()].filter(complete).length;
+	}
+
+	/** Saved calls that will run again: they failed, stopped or never ended. */
+	unfinished(): number {
+		return this.saved.size - this.reusable();
+	}
+
+	counts(): ReplayCounts {
+		return { ...this.tally };
+	}
+
+	/** Whether the call with `key` gets a saved result; a call with no key never does. */
+	decide(key: CallKey | undefined): Decision {
+		if (this.changedAt !== undefined) return this.live("after-change");
+		const saved = key && !this.used.has(key.seq) ? this.saved.get(key.seq) : undefined;
+		if (!key || !saved) return this.live("new");
+		this.used.add(key.seq);
+		if (saved.key.hash !== key.hash) {
+			this.changedAt = key.seq;
+			return this.live("changed");
+		}
+		if (!complete(saved)) return this.live("rerun");
+		this.tally.reused++;
+		return { reuse: true, value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}) };
+	}
+
+	private live(why: "rerun" | "changed" | "after-change" | "new"): Decision {
+		if (why === "rerun") this.tally.rerun++;
+		else if (why === "new") this.tally.fresh++;
+		else this.tally.changed++;
+		return { reuse: false, why };
+	}
+}
+
+/** An entry the journal answered: done at once, with no worker and no spend. A writer keeps its worktree, so the report still lists its changes. */
+export function reusedEntry(entry: AgentEntry, saved: { readonly value: unknown } & SavedWriter, now: number): void {
+	entry.replay = "reused";
+	entry.state = "done";
+	entry.result = saved.value;
+	if (saved.worktree !== undefined) entry.worktree = saved.worktree;
+	if (saved.apply !== undefined) entry.apply = saved.apply;
+	entry.startedAt = now;
+	entry.endedAt = now;
+}
+
+/** An entry that runs live in a resumed run, with why; the first changed call is logged. */
+export function replayedEntry(entry: AgentEntry, why: "rerun" | "changed" | "after-change" | "new", from: string, log: (text: string) => void): void {
+	entry.replay = why === "after-change" ? "changed" : why;
+	if (why === "changed") log(`agent ${entry.seq} (${entry.label}): its prompt or options differ from run ${from}; it and every later call run again`);
+}
+
+/** The part of a run's journal that a resume reads. */
+export interface ResumeJournal {
+	readonly id: string;
+	readonly name: string;
+	readonly state: RunState;
+	readonly interrupted: boolean;
+	readonly script: string;
+	readonly args: unknown;
+	readonly calls: readonly SavedCall[];
+	/** The run that this one resumed, if it was a resume. */
+	readonly resumedFrom?: string;
+}
+
+/** The largest journal a resume reads: results are capped, so a real one is far smaller. */
+export const MAX_JOURNAL_CHARS = 64 * 1024 * 1024;
+const STATES: ReadonlySet<string> = new Set(["queued", "live", "done", "failed", "stopped", "not-run"]);
+const RUN_STATES: ReadonlySet<string> = new Set(["running", "stopping", "done", "failed", "stopped"]);
+const SAVED_SEQ = /^(?:\d+\.\d+\/)*\d+(?::\d+)?$/;
+const HASH = /^[0-9a-f]{32}$/;
+/** The longest worktree path or apply text a journal entry may give. */
+const MAX_WRITER_CHARS = 4096;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+function savedCall(value: unknown): SavedCall | undefined {
+	if (!isRecord(value) || !isRecord(value.key) || typeof value.state !== "string" || !STATES.has(value.state)) return undefined;
+	const { seq, hash } = value.key;
+	if (typeof seq !== "string" || seq.length > MAX_SEQ_CHARS + 4 || !SAVED_SEQ.test(seq) || typeof hash !== "string" || !HASH.test(hash)) return undefined;
+	// Text that goes to main in the report: plain, and the worktree an absolute path on one line (review M3 round 1, L1).
+	const text = (item: unknown): string | undefined => (typeof item === "string" && item.length > 0 && item.length <= MAX_WRITER_CHARS ? plainText(item) : undefined);
+	const path = text(value.worktree);
+	const worktree = path !== undefined && isAbsolute(path) && !/[\r\n]/.test(path) ? path : undefined;
+	const apply = worktree === undefined ? undefined : text(value.apply);
+	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(value.wrapped === true ? { wrapped: true } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
+}
+
+export type ReadResult = { ok: true; journal: ResumeJournal } | { ok: false; error: string };
+
+/** A journal's text, read as data; an error says what is wrong with it. */
+export function readJournal(text: string): ReadResult {
+	if (text.length > MAX_JOURNAL_CHARS) return { ok: false, error: `the journal is larger than ${MAX_JOURNAL_CHARS} characters` };
+	let data: unknown;
+	try { data = JSON.parse(text); } catch (error) { return { ok: false, error: `the journal is not JSON: ${error instanceof Error ? error.message : String(error)}` }; }
+	if (!isRecord(data)) return { ok: false, error: "the journal is not a JSON object" };
+	const { id, name, state, script, args, agents, interrupted, resumedFrom } = data;
+	if (typeof id !== "string" || !id || typeof name !== "string" || typeof state !== "string" || !RUN_STATES.has(state)) return { ok: false, error: "the journal has no run id, name or state" };
+	if (typeof script !== "string" || !script) return { ok: false, error: "the journal has no script" };
+	if (!Array.isArray(agents)) return { ok: false, error: "the journal has no agent list" };
+	const calls = agents.map(savedCall).filter((call): call is SavedCall => call !== undefined);
+	return { ok: true, journal: { id, name, state: state as RunState, interrupted: interrupted === true, script, args, calls, ...(typeof resumedFrom === "string" ? { resumedFrom } : {}) } };
+}

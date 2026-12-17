@@ -33,7 +33,7 @@ can still conflict.
 | Phase Spinner | Descriptive status with a per-mode spinner in the editor's top divider, with a per-step stopwatch, alongside tokens/sec, time to first token and total elapsed time; live thinking above queued messages and a π end line when a prompt finishes |
 | Tab Status | Pi's state in the terminal tab: an iTerm2 status dot and detail, and tab progress in iTerm2, Ghostty, WezTerm and Windows Terminal |
 | Shell Jobs | `shell_job_start`, `shell_job`, `/jobs`, bounded logs and completion notifications; jobs are named after their titles |
-| Subagents | `subagent`, `message` and `stop_subagent` tools, `/subagents`: background child agents on your scoped models that report back, talk to main and to each other, each with a live row above the editor |
+| Subagents | `subagent`, `message` and `stop_subagent` tools, `/subagents`: background child agents on your scoped models that report back, talk to main and to each other, each with a live row above the editor; `swarm` tool and `/swarm`: a script fans one job out to many small workers in the background, held by caps and a sandbox |
 | Tool Feedback | `tool_feedback` tool: an agent reports a tool problem (gap, bug, misleading error, slow call, wrong refusal) once, at the moment it hits it, as one JSON line in a local file; no network, credentials replaced |
 | Bash Default Timeout | Adds a 120-second timeout only when a bash or powershell call omitted one |
 | Idle GC | Once the agent has been idle for 30 seconds, one full garbage collection gives the memory of the last run back to the system |
@@ -3235,6 +3235,73 @@ If another extension already has a `subagent` tool, such as pi-subagents,
 Subagents stays off for the session and says so; remove one of the two. A
 `message` tool from another extension is left alone and only that tool is
 skipped.
+
+### Swarm
+
+The `swarm` tool runs one job as many small worker agents in the background,
+from a short JavaScript script, and returns one report. The full reference is
+[docs/swarm.md](docs/swarm.md).
+
+A run starts at once: there is no approval prompt, so a session that runs
+overnight never waits on one. It starts from the tool, `/swarm run <name>`,
+`/swarm resume <id>` and `/swarm-research <question>`, in every mode. A print
+or JSON session waits for its live run, up to the run's wall-time cap. A
+subagent at any depth gets a refusal, and a child never gets the tool. The
+tool is registered once at load and its description does not change, so the
+prompt cache holds. It works from `codemode` scripts.
+
+What holds a run is its limits, not a person:
+
+- the model allowlist (`swarm.models`): `flash`
+  (`opencode-go/deepseek-v4.1-flash`, the default), `haiku`
+  (`anthropic/claude-haiku-5-5`), the models that you add, and `synth`
+  (main's model); `deepseek-v4.1-flash-fast` is always refused;
+- the caps for each run: 64 agents, 12 at once, 60 minutes, 12 turns and
+  10 minutes for each worker, and half of one 5-hour window of each provider
+  it uses (Go in allowance units from each DeepSeek response);
+- the Go window guard: no Go agent starts once the OpenCode Go 5-hour window,
+  counted across every run and session on the machine, would pass 90%;
+- local models: only the models that you list in `swarm.localModels` (for
+  example `local/my-model`), each with its own limit on the machine and its
+  hours; there is none by default;
+- the sandbox of the script's process (no run starts where that process could
+  reach the network, unless `swarm.allowReducedSandbox` is true);
+- read-only workers by default, and writers only in their own git worktrees.
+
+The call returns the run id and the run's plan at once: the phases, the agent
+estimate, each model with its allowance estimate and cap, the Go window, the
+caps, the args, the file mode, web on or off, the sandbox level and warnings
+(OpenCode's peak hours, weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC, when
+Go counts each DeepSeek token twice). The run keeps the plan as data. At a cap
+no agent starts, live workers wrap up, and later `agent()` calls resolve
+`null`.
+
+```js
+export const meta = { name: "audit-routes", phases: ["Audit", "Synthesize"], caps: { maxAgents: 30 } };
+const findings = await pipeline(args.files, (file) => agent("Audit " + file + " for missing auth checks.", { label: file }));
+phase("Synthesize");
+return await agent("Write one ranked report from: " + JSON.stringify(findings), { model: "synth" });
+```
+
+The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log` and
+`args`, and no imports, files, shell, network, timers, clock or randomness.
+`meta.web: true` gives workers the web tools, and `meta.caps` can lower the
+run's caps. Each running swarm has a band line above the editor:
+
+```
+swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s
+```
+
+`/swarm` opens the swarm view (runs, phases with a hive grid, agents, agent
+detail; `p` pauses new starts, `x` stops, `r` restarts, `s` saves the
+script). `/swarm stop <id>`, `/swarm log <id>` and `/swarm script <id>` work
+without a terminal. `/swarm resume <id>` runs a stopped, interrupted or
+capped run again and reuses its done results. Saved scripts live in
+`~/.pi/agent/swarms/` (and `<project>/.pi/swarms/` in a trusted project).
+`/swarm-research <question>` returns a cited answer whose claims three voters
+checked. Settings are in the `swarm` section of `pi-extras.json`; see
+[docs/swarm.md](docs/swarm.md#settings). The threat model and the sandbox are
+in [docs/security.md](docs/security.md#swarm).
 
 ## Computer use
 

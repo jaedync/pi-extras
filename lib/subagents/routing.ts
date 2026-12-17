@@ -26,6 +26,8 @@ export interface SendOptions {
 	signal?: AbortSignal;
 	automatic?: boolean;
 	check?: CheckUpdate;
+	/** The swarm run's own message to its worker (team.ts `send`). */
+	swarmRuntime?: boolean;
 }
 
 /** What routing needs from the team. */
@@ -292,7 +294,8 @@ export class Routing {
 
 	private broadcast(from: string, text: string, expectReply: boolean): SendResult {
 		if (expectReply) return { ok: false, error: `Ask one agent at a time; "${EVERYONE}" cannot reply.` };
-		const others = this.host.list().filter((record) => record.name !== from && LIVE_STATES.has(record.state));
+		// A swarm worker hears only from its run (team.ts `send`).
+		const others = this.host.list().filter((record) => record.name !== from && LIVE_STATES.has(record.state) && record.swarm === undefined);
 		for (const record of others) this.deliver(from, record.name, noteText(from, text), false);
 		if (from !== MAIN) this.host.deliverToMain({ kind: "note", from, text });
 		return { ok: true, delivered: "steered" };

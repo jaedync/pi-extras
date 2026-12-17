@@ -18,7 +18,7 @@ import { isVirtualModel } from "../routed-model.ts";
 import { CHILD_GUARD_NAME, CHILD_GUARD_PATH, createChildRateLimitGuard } from "../rate-limit-recovery/child.ts";
 import { callPhrase } from "../tool-phrase.ts";
 import { treeBashOperations, withTreeGuideline } from "../tree-bash.ts";
-import { PI_READ_TOOLS, readOnlyTools } from "./allowlist.ts";
+import { PI_READ_TOOLS, READ_ONLY_TOOLS, readOnlyTools } from "./allowlist.ts";
 import { guardBash } from "./bash-guard.ts";
 import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
@@ -33,6 +33,7 @@ import { editTarget, outsideWorktree, realTarget, sourcePlace, workspaceError } 
 import { childContextFiles } from "./child-context.ts";
 import type { ChildCodemode } from "./config.ts";
 import { promptGate, type GateError, type PromptGate } from "./child-prompt.ts";
+import { allowanceMeter, METER_PATH } from "./allowance-meter.ts";
 
 type Sdk = typeof import("@earendil-works/pi-coding-agent");
 
@@ -47,6 +48,8 @@ export const CHILD_TOOL_EXCLUDE: readonly string[] = [
 	"shell_job_start", "shell_job", "computer_use", "windows_use", "usage", "codemode", "tool_search",
 	// Its hook hides tools behind codemode, which a child does not have (extensions/tool-loadout.ts).
 	"tool_loadout",
+	// Only the main session starts a swarm (lib/swarm/gate.ts): a child never gets the tool.
+	"swarm",
 ];
 /** The calls the edit guard checks; `bash` can change files too, but its targets can't be read from its input (bash-guard.ts checks after it). */
 const EDIT_TOOLS = new Set(["edit", "write"]);
@@ -78,6 +81,26 @@ export function childExtensionPaths(all: readonly { name: string; sourceInfo?: {
 	return [...new Set(paths)];
 }
 
+
+/** What a swarm never does: publish (artifacts, Postbox) or reach other sessions (intercom, peers). */
+const SWARM_REFUSED = /^(artifact_|postbox_|intercom$|contact_supervisor$|agent_send$|agent_request$|list_peers$)/;
+
+/**
+ * What a swarm writer may have: the read-only tools, and edit and write in its
+ * worktree. No shell, so it can't push or publish (review round 2, H-C), and
+ * an allowlist, because an MCP or extension tool that main loaded could push
+ * or post (review round 3).
+ */
+const SWARM_WRITER_TOOLS: ReadonlySet<string> = new Set([...READ_ONLY_TOOLS, "edit", "write"]);
+
+/** The tools that fetch or search the web: a GET URL can carry data out, so a swarm worker gets them only when its script asks (M2). */
+export const WEB_TOOLS: ReadonlySet<string> = new Set(["pull_link", "fetch_content", "get_search_content", "web_search", "kagi_search", "web_fetch"]);
+
+/** A swarm worker's tools: a read-only worker's sandboxed bash, or a writer's edit and write, beside the read-only tools; web tools only with `web`; never these. */
+export function swarmToolNames(names: readonly string[], readOnly: boolean, web = false): string[] {
+	const allowed = readOnly ? readOnlyTools(true) : SWARM_WRITER_TOOLS;
+	return names.filter((name) => allowed.has(name) && !SWARM_REFUSED.test(name) && (web || !WEB_TOOLS.has(name)));
+}
 
 /** The tool names a child gets, before its own `message` (and maybe `subagent`). */
 export function childToolNames(parentActive: readonly string[], readOnly: boolean, extraExclude: readonly string[] = [], shell = false): string[] {
@@ -367,6 +390,15 @@ function editTracker(activity: HostActivity | undefined, agent: string, cwd: str
 	};
 }
 
+/**
+ * Why a launch refuses the child's model: it is out of main's scoped models.
+ * A swarm worker's model was checked against swarm.models instead (swarm/models.ts).
+ */
+export function scopeError(record: Pick<AgentRecord, "model" | "swarm">, modelAllowed?: (model: string) => boolean): string | undefined {
+	if (!modelAllowed || record.swarm !== undefined || modelAllowed(record.model)) return undefined;
+	return `The child's model ${record.model} is out of scope. Resume explicitly on the current default model.`;
+}
+
 export function createLauncher(deps: LauncherDeps): Launcher {
 	const generation = deps.generation ?? 0;
 	return {
@@ -376,7 +408,8 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const missing = workspaceError(cwd);
 			if (missing) throw new Error(missing);
 			if (record.restored && record.runs > 0 && record.sessionFile && !existsSync(record.sessionFile)) throw new Error(`The saved child session is missing: ${record.sessionFile}. Locate its transcript before resuming.`);
-			if (deps.modelAllowed && !deps.modelAllowed(record.model)) throw new Error(`The child's model ${record.model} is out of scope. Resume explicitly on the current default model.`);
+			const outOfScope = scopeError(record, deps.modelAllowed);
+			if (outOfScope) throw new Error(outOfScope);
 			const { tools, customTools: listed, extensionPaths = [] } = deps.toolsFor(record);
 			// CHILD_TOOL_EXCLUDE keeps main's codemode from a child; this setting gives the child its own.
 			const asked = deps.codemode?.(record) ?? "off";
@@ -403,7 +436,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			// A check runs as the child's own bash would; a child without bash gets one made the same way when it needs it.
 			let checkBash = bash;
 			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden), command, options);
-			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked: () => hooks.wrapUp?.() });
+			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }) });
 			await loader.reload();
 			const stamp = withFiles(settled, resourceFiles(loader), begun);
 			// A path fixed at spawn opens as a new session written there.
@@ -489,10 +522,12 @@ interface LoaderInputs {
 	readonly codemode: ChildCodemode;
 	/** Why every tool call is blocked now (types.ts `ChildHooks.wrapUp`). */
 	readonly blocked: () => string | undefined;
+	/** The Go allowance its replies used so far (allowance-meter.ts). */
+	readonly allowance: (units: number) => void;
 }
 
 function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInputs) {
-	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked } = inputs;
+	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked, allowance } = inputs;
 	// Read at each launch, as main reads it at each session start.
 	const timeout = resolveDefaultSeconds(process.env.PI_BASH_DEFAULT_TIMEOUT);
 	return new deps.sdk.DefaultResourceLoader({
@@ -507,12 +542,12 @@ function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInpu
 		agentsFilesOverride: (base) => ({ agentsFiles: childContextFiles(base.agentsFiles, { agentDir: deps.agentDir, cwd, full: record.fullInstructions === true }) }),
 		// The budget guard comes first: a call it blocks takes no edit lock.
 		extensionFactories: [budgetGuard(blocked), guard.extension, editGuard(editCheck, editTracker(deps.activity, record.name, cwd)),
-			...(hidden ? [readGuard(hidden, cwd)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)]),
+			...(hidden ? [readGuard(hidden, cwd)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)]), allowanceMeter(allowance, record.allowance ?? 0),
 			// Pi's own codemode with the child's mode, so main's `codemode.mode` setting does not decide it.
 			...(codemode === "off" ? [] : [{ name: CODEMODE_NAME, factory: deps.sdk.createCodemodeExtension({ mode: codemode }) }])],
 		extensionsOverride: (base) => ({
 			...base,
-			extensions: base.extensions.filter((extension) => [BUDGET_GUARD_PATH, CHILD_GUARD_PATH, EDIT_GUARD_PATH, READ_GUARD_PATH, TIMEOUT_PATH, CHILD_CACHE_COMPACTION_PATH, CODEMODE_PATH].includes(extension.path)
+			extensions: base.extensions.filter((extension) => [BUDGET_GUARD_PATH, CHILD_GUARD_PATH, EDIT_GUARD_PATH, READ_GUARD_PATH, TIMEOUT_PATH, METER_PATH, CHILD_CACHE_COMPACTION_PATH, CODEMODE_PATH].includes(extension.path)
 				|| [...extension.tools.keys()].some((name) => wanted.has(name))),
 		}),
 	});

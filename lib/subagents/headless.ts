@@ -31,14 +31,15 @@ export interface Handover {
 	readonly wakes: boolean;
 }
 
-export function awaitChildren(team: Pick<HostTeam, "live" | "onChange" | "stopping">, mail: Pick<HostMail, "waiting" | "takeAll">): Promise<Handover> {
+/** `busy`: other background work that ends with mail, such as a live swarm run, which has gaps with no live worker (review M3 round 2, H1). */
+export function awaitChildren(team: Pick<HostTeam, "live" | "onChange" | "stopping">, mail: Pick<HostMail, "waiting" | "takeAll">, busy: () => boolean = () => false): Promise<Handover> {
 	return new Promise((resolve) => {
 		let stop: (() => void) | undefined;
 		let done = false;
 		const timer = setInterval(() => check(), LOOK_MS);
 		const check = () => {
 			// A stopped record is no longer live before its report reaches the mail.
-			if (done || ((team.live().length > 0 || team.stopping()) && !mail.waiting())) return;
+			if (done || ((team.live().length > 0 || team.stopping() || busy()) && !mail.waiting())) return;
 			done = true;
 			stop?.();
 			clearInterval(timer);

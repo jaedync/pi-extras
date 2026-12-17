@@ -1,0 +1,136 @@
+/**
+ * One agent() or vote() call of a swarm script, before and after its worker
+ * runs: the options it may pass, the worker's task text, the correction a
+ * reply that missed its schema gets, and how votes count. The script's
+ * options are data from a model: every key is checked, and a writer needs a
+ * worktree of its own.
+ */
+import { HARD_MAX, type SwarmConfig } from "./config.ts";
+import { resolveWorkerModel, type WorkerModel } from "./models.ts";
+import { checkSchema, schemaProblem } from "./schema.ts";
+
+type Schema = Record<string, unknown>;
+
+export interface AgentPlan {
+	readonly model: WorkerModel;
+	readonly schema?: Schema;
+	readonly label?: string;
+	readonly readOnly: boolean;
+	/** Read-only bash in the sandbox (subagents/sandbox.ts). */
+	readonly shell: boolean;
+	/** A writer in a git worktree of its own. */
+	readonly worktree: boolean;
+	readonly maxTurns: number;
+}
+
+export type PlanResult = { ok: true; plan: AgentPlan } | { ok: false; error: string };
+
+const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "readOnly", "shell", "isolation", "maxTurns"]);
+export const MAX_LABEL_CHARS = 60;
+export const MAX_PROMPT_CHARS = 30_000;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+/** What the call asks for, checked; an error names the option and what it takes. */
+export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig, mainModel: string | undefined): PlanResult {
+	if (typeof prompt !== "string" || !prompt.trim()) return { ok: false, error: "agent(prompt, options): prompt must be a non-empty string." };
+	if (prompt.length > MAX_PROMPT_CHARS) return { ok: false, error: `agent(): the prompt is longer than ${MAX_PROMPT_CHARS} characters. Give the worker a narrow task.` };
+	if (!isRecord(options)) return { ok: false, error: "agent(prompt, options): options must be an object." };
+	const unknown = Object.keys(options).find((key) => !KEYS.has(key));
+	if (unknown) return { ok: false, error: `agent(): unknown option ${unknown}. Options: ${[...KEYS].join(", ")}.` };
+	const model = resolveWorkerModel(options.model === undefined ? undefined : String(options.model), config, mainModel);
+	if (!model.ok) return model;
+	const problem = options.schema === undefined ? undefined : schemaProblem(options.schema);
+	if (problem) return { ok: false, error: `agent(): ${problem}` };
+	const shape = shapeOf(options, config);
+	return shape.ok ? { ok: true, plan: { model: model.model, ...(isRecord(options.schema) ? { schema: options.schema } : {}), ...shape.plan } } : shape;
+}
+
+type Shape = { ok: true; plan: Omit<AgentPlan, "model" | "schema"> } | { ok: false; error: string };
+
+function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
+	const { label, readOnly, shell, isolation, maxTurns } = options;
+	if (label !== undefined && (typeof label !== "string" || label.length > MAX_LABEL_CHARS)) return { ok: false, error: `agent(): label must be a string of at most ${MAX_LABEL_CHARS} characters.` };
+	if (readOnly !== undefined && typeof readOnly !== "boolean") return { ok: false, error: "agent(): readOnly must be true or false." };
+	if (shell !== undefined && typeof shell !== "boolean") return { ok: false, error: "agent(): shell must be true or false." };
+	if (isolation !== undefined && isolation !== "worktree" && isolation !== "shared") return { ok: false, error: 'agent(): isolation must be "worktree" or "shared".' };
+	const turns = maxTurns === undefined ? config.maxTurns : maxTurns;
+	if (typeof turns !== "number" || !Number.isInteger(turns) || turns < 1 || turns > HARD_MAX.turns) return { ok: false, error: `agent(): maxTurns must be a whole number from 1 to ${HARD_MAX.turns}.` };
+	const writer = readOnly === false;
+	if (writer && isolation !== "worktree") return { ok: false, error: 'agent(): a worker that writes needs isolation: "worktree"; workers are read-only by default.' };
+	if (writer && shell === true) return { ok: false, error: "agent(): shell is the read-only sandbox's bash; a writer in its worktree has its own shell." };
+	// The owner's swarm.maxTurns is a cap that the script can lower, never raise: the Go guard holds back that many turns for each live agent (review M4 round 1, M1).
+	return { ok: true, plan: { ...(label ? { label } : {}), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", maxTurns: Math.min(turns, config.maxTurns) } };
+}
+
+/** The worker's task: the prompt, and with a schema, the reply's required shape. */
+export function workerTask(prompt: string, plan: Pick<AgentPlan, "schema">): string {
+	if (!plan.schema) return prompt.trim();
+	return `${prompt.trim()}\n\nReply with only one JSON value that matches this JSON Schema, with no other text:\n${JSON.stringify(plan.schema)}`;
+}
+
+/** What a worker whose reply missed its schema is told, once. */
+export function correction(error: string): string {
+	return `${error}\nReply again with only the corrected JSON value, and no other text.`;
+}
+
+export type Checked = { ok: true; value: unknown } | { ok: false; error: string };
+
+/** The script's value for a worker's reply: the text, or with a schema, the checked JSON. */
+export function resultOf(reply: string | undefined, plan: Pick<AgentPlan, "schema">): Checked {
+	if (reply === undefined || !reply.trim()) return { ok: false, error: "The worker wrote no reply." };
+	return plan.schema ? checkSchema(reply, plan.schema) : { ok: true, value: reply.trim() };
+}
+
+export const VERDICT_SCHEMA: Schema = {
+	type: "object", required: ["verdict", "reason"], additionalProperties: false,
+	properties: { verdict: { type: "boolean" }, reason: { type: "string", maxLength: 2_000 } },
+};
+
+/** A voter's task: judge the claim on its own, and say true only when the evidence confirms it. */
+export function voteTask(prompt: string): string {
+	return `${prompt.trim()}\n\nJudge this on your own evidence. verdict is true only when you confirmed it; false when you found it wrong. Give the evidence in reason.`;
+}
+
+export interface Vote { readonly verdict: boolean; readonly reason: string }
+export interface VoteResult {
+	/** true or false by a strict majority of the votes that came back; null when none did or they tie. */
+	readonly verdict: boolean | null;
+	readonly votes: ReadonlyArray<Vote | null>;
+	/** Voters that failed or were not run: they count as unverified, never as a refute. */
+	readonly unverified: number;
+}
+
+const isVote = (value: unknown): value is Vote => isRecord(value) && typeof value.verdict === "boolean" && typeof value.reason === "string";
+
+export function tally(results: readonly unknown[]): VoteResult {
+	const votes = results.map((result) => (isVote(result) ? { verdict: result.verdict, reason: result.reason } : null));
+	const counted = votes.filter((vote): vote is Vote => vote !== null);
+	const yes = counted.filter((vote) => vote.verdict).length;
+	const no = counted.length - yes;
+	return { verdict: yes > no ? true : no > yes ? false : null, votes, unverified: votes.length - counted.length };
+}
+
+export interface VoteDeps {
+	readonly config: SwarmConfig;
+	readonly mainModel: string | undefined;
+	/** Voter `index` (from 1): an agent() call of the run, marked as a vote. */
+	readonly agent: (prompt: string, options: Record<string, unknown>, index: number) => Promise<unknown>;
+	readonly log: (text: string) => void;
+}
+
+/** vote(n, prompt, options): n voters with the verdict schema; a wrong option fails the call once, not each voter as an unverified vote. */
+export async function runVote(n: number, prompt: string, options: Record<string, unknown>, deps: VoteDeps): Promise<VoteResult> {
+	// The script's process checks n too, but Pi trusts no line from it (review M3 round 1, H1).
+	if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 9) throw new Error("vote(): n must be a whole number from 1 to 9.");
+	const { label, ...rest } = options;
+	const base = typeof label === "string" ? label : "vote";
+	const checked = planAgent(voteTask(prompt), { ...rest, schema: VERDICT_SCHEMA, label: base.slice(0, MAX_LABEL_CHARS) }, deps.config, deps.mainModel);
+	if (!checked.ok) {
+		deps.log(`vote() refused: ${checked.error}`);
+		throw new Error(checked.error.replace(/^agent\(/, "vote("));
+	}
+	const ballots = Array.from({ length: n }, (_, index) => deps.agent(voteTask(prompt), { ...rest, schema: VERDICT_SCHEMA, label: `${base} ${index + 1}/${n}`.slice(0, MAX_LABEL_CHARS) }, index + 1)
+		.then((value) => value, (error: unknown) => { deps.log(`a voter failed: ${error instanceof Error ? error.message : String(error)}`); return null; }));
+	return tally(await Promise.all(ballots));
+}

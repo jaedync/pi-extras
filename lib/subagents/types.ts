@@ -189,6 +189,14 @@ export interface AgentRecord {
 	changedRun?: number;
 	/** Its waits for a ChatGPT plan reset in run `run`, and the wait under way (plan-wait.ts). */
 	planWait?: PlanWaitState;
+	/** The swarm run it works for (lib/swarm): its report goes to that run, not to main's mail, and it takes no team slot. */
+	swarm?: string;
+	/** A swarm worker whose script set `web: true`: only then does it get web tools (child.ts `swarmToolNames`). */
+	swarmWeb?: boolean;
+	/** Model replies a run may make; at the last one its tools are blocked and it must reply (wrap-up.ts). */
+	maxTurns?: number;
+	/** OpenCode Go allowance units its replies counted, over all its runs (child.ts reads them from the stream). */
+	allowance?: number;
 }
 
 /** A run's waits for a ChatGPT plan reset (plan-wait.ts); the times are epoch milliseconds. */
@@ -270,6 +278,12 @@ export interface SpawnRequest {
 	panel?: string;
 	maxWindowPct?: number;
 	check?: CheckSpec;
+	/** The swarm run it works for (lib/swarm). */
+	swarm?: string;
+	/** Web tools for a swarm worker (its script's `web: true`). */
+	swarmWeb?: boolean;
+	/** Model replies a run may make before it must reply. */
+	maxTurns?: number;
 }
 
 /** What the team needs from a running child session. */
@@ -303,7 +317,7 @@ export interface ChildHandle {
 }
 
 export interface ChildHooks {
-	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions">>): void;
+	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance">>): void;
 	/**
 	 * Called where the run's loop would ask the model again, with the turn's
 	 * tool results recorded and no tool running: true ends the run's prompt
@@ -343,4 +357,6 @@ export type MainDelivery =
 	/** `quiet`: a run a peer started ended idle; main reads it at its next turn instead of being woken. */
 	| { kind: "report"; record: AgentRecord; quiet?: boolean }
 	/** A panel's members once the last one ended (panel.ts), as one message that wakes main. */
-	| { kind: "panel"; panel: string; records: AgentRecord[] };
+	| { kind: "panel"; panel: string; records: AgentRecord[] }
+	/** A swarm run's one report (swarm/run.ts): its own text, with the run as one row; it wakes main. */
+	| { kind: "swarm"; record: AgentRecord; text: string };

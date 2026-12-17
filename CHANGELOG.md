@@ -2,6 +2,69 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.50.0 - 2026-12-17
+
+### Added
+
+- Swarm: the `swarm` tool runs one job as many small worker agents in the
+  background, from a short JavaScript script (`agent`, `vote`, `parallel`,
+  `pipeline`, `phase`, `log`, `args`), and returns one report to main. See
+  [docs/swarm.md](docs/swarm.md).
+  - A run starts at once, with no approval prompt, from the tool,
+    `/swarm run <name>`, `/swarm resume <id>` or `/swarm-research`, in every
+    mode. A print or JSON session waits for its live run, up to the run's
+    wall-time cap. Only the main session can start a run.
+  - The caps and the sandbox are the trust root: the worker model allowlist
+    (`swarm.models`: `flash` and `haiku` by default, and `synth`;
+    `deepseek-v4.1-flash-fast` is always refused), caps on agents, agents at
+    once, wall time, turns and half of each provider's 5-hour window (Go in
+    the allowance units that each response reports), read-only workers, and
+    writers only in their own worktrees.
+  - `swarm.localModels` makes a model local: free, with its own limit at once
+    on the machine across runs and sessions, and its own hours and time zone.
+    An entry that Pi can't read never runs, also as main's model. There is no
+    local model by default.
+  - A guard across runs and sessions starts no Go agent once the OpenCode Go
+    5-hour window would pass 90% (`swarm.windowMaxPct`). It counts OpenCode's
+    usage reading and a ledger that every Pi on the machine shares.
+  - The script runs in its own process under Node's permission model, with
+    namespaces and a cgroup on Linux. No run starts where that process could
+    reach the network, unless `swarm.allowReducedSandbox` is true.
+  - The tool result carries the run's plan: phases, agents, models with their
+    allowance estimates, caps, the Go window, the sandbox level, and a warning
+    for OpenCode's peak hours (weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC,
+    2x). A script's `meta.caps` can lower its own caps.
+  - In-chat transcript row: Tool Display draws each `swarm` tool call live
+    with its phases, vote counts, compact model plan, waterfall agent list,
+    tok/s and unit budget, and updates its header band when the run finishes.
+- Swarm: `/swarm` opens a view of runs, phases with a hive grid, agents and
+  agent detail, with pause, stop, restart and save. `/swarm stop`, `log`,
+  `script`, `resume` and `run` work without a terminal. A resume reuses the
+  done results of a stopped, interrupted or capped run from its journal.
+  Saved scripts load from `~/.pi/agent/swarms/`, and from
+  `<project>/.pi/swarms/` in a trusted project.
+- Swarm: `/swarm-research <question>` fans web research out to flash workers,
+  checks each claim with three voters, and returns a cited answer that drops
+  refuted claims and marks unverified ones.
+
+### Changed
+
+- Tool Display: redesigned codemode blocks, tool rows and thinking tails for
+  clarity and lower CPU usage.
+  - Codemode blocks summarize tool calls in plain words (stating failures),
+    show an aligned live waterfall list of nested calls with timing bars for
+    overlapping calls, surface failures inline with exit codes, show script
+    errors with `codemode.js:LINE:COL` and an aligned caret, and soft-wrap
+    syntax-highlighted numbered source on `ctrl+o`.
+  - Thinking tails step a screen at a time without per-token reflow.
+  - Shared 120 ms animation grid (at most 10 redraws/s), cached footer and
+    band painting, and shared `/proc` read buffer cut live CPU usage 2.4x to
+    3.5x.
+- Status Plus: removed the Antigravity ("Agy ... via agy") row from the footer
+  (the `usage` tool keeps the data), and placed extension statuses (such as
+  auto-update downloads and voice recording) inside existing footer rows so
+  the footer height stays constant without cutting other footer cells.
+
 ## 0.49.8 - 2026-12-17
 
 ### Fixed
