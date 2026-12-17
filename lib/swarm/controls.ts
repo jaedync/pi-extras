@@ -18,6 +18,7 @@ export interface ControlDeps {
 	/** Whether the run still starts agents: a pause means nothing after it ends. */
 	readonly running: () => boolean;
 	readonly changed: () => void;
+	readonly now: () => number;
 }
 
 export interface Tally { readonly verified: number; readonly refuted: number; readonly unverified: number }
@@ -82,9 +83,18 @@ export class RunControls {
 		const { caps } = this.deps;
 		if (!entry || entry.state !== "live" || !entry.name) return `agent ${seq} is not live`;
 		if (caps.stopped) return `the run stopped starting agents: ${caps.stopped}`;
+		const refused = this.restartRefusal(entry);
+		if (refused) return refused;
 		if (caps.startedCount >= caps.limits.maxAgents) return `a restart would pass the agent cap of ${caps.limits.maxAgents}`;
 		this.restarting.add(seq);
 		await this.deps.team()?.stop(entry.name, { by: MAIN, reason: "the user restarted it" });
+		return undefined;
+	}
+
+	/** Why a restart can't start now, apart from the caps: a pause holds it, and a local agent waits for the local hours (review M2 round 1, L2). */
+	restartRefusal(entry: Pick<AgentEntry, "kind">): string | undefined {
+		if (this.paused) return "the run holds new starts, and a restart is a new start; resume the run first";
+		if (entry.kind === "local" && !this.deps.caps.limits.localOpen(this.deps.now())) return "the local model runs only in its hours";
 		return undefined;
 	}
 

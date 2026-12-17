@@ -81,10 +81,16 @@ export class Scheduler<T> {
 		return this.held;
 	}
 
-	/** Holds new starts (`true`) or lets them go again; a cap still ends the line while held. */
+	/**
+	 * Holds new starts (`true`) or lets them go again; a cap still ends the
+	 * line while held. A hold gives back the machine claims of waiting local
+	 * agents, so a paused run keeps no other session from the local slots; the
+	 * next pump claims again (review M2 round 1, M1).
+	 */
 	hold(on: boolean): void {
 		this.held = on;
-		if (!on) this.pump();
+		if (on) for (const job of this.line) this.caps.drop(job.id);
+		else this.pump();
 	}
 
 	/** Starts what the caps allow, in order; after a cap, ends the line. */

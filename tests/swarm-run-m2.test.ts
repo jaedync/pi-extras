@@ -11,6 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalSlots } from "../lib/swarm/local-slots.ts";
 import { LOCAL_RETRY_MS } from "../lib/swarm/run.ts";
+import { planAgent } from "../lib/swarm/calls.ts";
+import { parseSwarmConfig } from "../lib/swarm/config.ts";
+import { newEntry, runWithRestarts } from "../lib/swarm/worker.ts";
 import { setup, until } from "./support/swarm-run-harness.ts";
 
 const usage = (cost: number) => ({ input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost });
@@ -195,6 +198,64 @@ test("a local agent waits while other sessions hold the machine's two local slot
 		other.releaseAll();
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("a paused run gives back the machine claims of its waiting local agents, and claims again on resume (review M2 round 1, M1)", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "swarm-machine-"));
+	const other = new LocalSlots(dir, 2, { pid: process.ppid });
+	const mine = new LocalSlots(dir, 2);
+	assert.equal(other.ask("x:1"), true);
+	assert.equal(other.ask("x:2"), true);
+	const always = { local: { startHour: 0, endHour: 24, timeZone: "UTC" } };
+	const s = setup("return await parallel([1, 2].map((n) => () => agent('task ' + n, { model: 'local' })))", { config: always, deps: { localSlots: mine } });
+	const mineFiles = () => readdirSync(dir).filter((name) => !name.includes(`-${process.ppid}.`));
+	try {
+		const done = s.run.start();
+		await until(() => s.run.agents.length === 2, "two waiting agents");
+		assert.equal(mineFiles().length, 2, "each waiting agent holds a ticket");
+		s.run.controls.pause();
+		assert.deepEqual(mineFiles(), [], "a paused run holds no ticket in the machine's line");
+		other.releaseAll();
+		const third = new LocalSlots(dir, 2, { pid: process.ppid });
+		assert.equal(third.ask("q:1"), true, "another session gets a free slot while this run is paused");
+		third.releaseAll();
+		s.run.controls.resume();
+		await until(() => s.running().length === 2, "both local workers after the resume");
+		for (const record of s.running()) s.h.lastCall(record.name).finish("ok");
+		await done;
+		assert.deepEqual(mineFiles(), []);
+	} finally {
+		await s.cleanup();
+		other.releaseAll();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a restart waits for no pause and no closed local hours, and never throws away a result that came first (review M2 round 1, L2)", async () => {
+	const s = setup("return await agent('task', { label: 'only' })", { config: { maxAgents: 3 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		s.run.controls.pause();
+		assert.match(await s.run.controls.restartAgent(1) ?? "", /holds new starts/);
+		s.run.controls.resume();
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
+		await done;
+	} finally { await s.cleanup(); }
+	// The worker went idle with its answer before the restart's stop reached it: the stop finds nothing live, and the answer stays.
+	const plan = planAgent("task", {}, parseSwarmConfig({}), "anthropic/claude-opus-5-5");
+	assert.ok(plan.ok);
+	const spawned: string[] = [];
+	const logs: string[] = [];
+	const record = (name: string) => ({ name, state: "idle", report: "first answer", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, toolCalls: 0 });
+	const team = { spawn: (request: { name: string }) => { spawned.push(request.name); return { ok: true, record: record(request.name) }; }, whenDone: async (name: string) => record(name) } as never;
+	const entry = newEntry(1, plan.plan, undefined, false, "task");
+	const run = { runId: "r", runName: "r", maxMinutes: 10, web: false, now: Date.now, stopped: () => false, live: () => undefined };
+	let asked = true;
+	const end = await runWithRestarts(() => team, entry, "task", plan.plan, run, { take: () => { const was = asked; asked = false; return was; }, refuse: () => undefined, log: (text) => logs.push(text), ended: () => undefined });
+	assert.equal(end.value, "first answer");
+	assert.equal(spawned.length, 1, "no second worker");
+	assert.match(logs.join("\n"), /ended before its restart reached it; its result stays/);
 });
 
 test("vote results are kept for the tally: verified, refuted and unverified", async () => {

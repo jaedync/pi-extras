@@ -73,6 +73,8 @@ export async function runWithRestarts(team: () => HostTeam, entry: AgentEntry, p
 	let end = await runWorker(team(), entry, prompt, plan, run);
 	restarts.ended(end.record);
 	while (restarts.take(entry.seq)) {
+		// A worker that ended on its own before the restart's stop reached it keeps its result (review M2 round 1, L2).
+		if (end.record.state !== "stopped") { restarts.log(`agent ${entry.seq} ended before its restart reached it; its result stays`); break; }
 		const refused = restarts.refuse();
 		if (refused) { restarts.log(`agent ${entry.seq} was not restarted: ${refused}`); break; }
 		entry.prior = { usage: entry.usage, units: entry.units, toolCalls: entry.toolCalls };
