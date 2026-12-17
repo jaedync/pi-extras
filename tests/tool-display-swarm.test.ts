@@ -29,15 +29,16 @@ function swarmRow(run: SwarmRunView, nowMs: number, expanded = false) {
 	return { ...h, script };
 }
 
-test("the plan shows from the start: size, files, web, every model with its allowance, and every warning", () => {
+test("the plan shows from the start: size, files, web, compact models collapsed, full details expanded, and every warning", () => {
 	const { run, now } = fixture("swarm-starting");
 	const shown = lines(run, now).join("\n");
 	assert.match(shown, /plan +about 52 agents, at most 60 · read-only · web off/);
-	for (const model of PLAN.models) assert.ok(shown.includes(model), model);
+	assert.match(shown, /models +flash×48 · opus×4/);
 	assert.match(shown, /⚠ Go peak hours/);
 	assert.match(shown, /phases +◆ Scout 0\/8 +○ Verify +○ Synthesize/);
 	assert.doesNotMatch(shown, /sandbox|caps|window/, "the rest waits for the expand key");
 	const expanded = lines(run, now, 120, true).join("\n");
+	for (const model of PLAN.models) assert.ok(expanded.includes(model), model);
 	assert.match(expanded, /caps +60 agents/);
 	assert.match(expanded, /sandbox +process \+ namespaces/);
 	assert.match(expanded, /window +Go window 41% full/);
@@ -61,9 +62,10 @@ test("a failed agent keeps its line and why; agents a cap kept from starting are
 	const failed = shown.findIndex((line) => /scout files\/upload +failed/.test(line));
 	assert.ok(failed > 0, shown.join("\n"));
 	assert.match(shown[failed + 1]!, /╰ the worker ended without a reply/);
-	assert.match(shown.join("\n"), /✓ Verify 9\/12 3 not run 4 verified 1 refuted/);
+	assert.match(shown.join("\n"), /✓ Verify 9\/12 3 not run ✓4 ✗1 \?2/);
 	assert.ok(!shown.some((line) => /not run +$/.test(line) || /finding +not run/.test(line)), "no line for each agent that never ran");
-	assert.match(shown.join("\n"), /⋯ 35 more agents/);
+	assert.match(shown.join("\n"), /⋯ 33 more · 30 ok, 3 not run/);
+	assert.match(shown.join("\n"), /findings +4 verified · 1 refuted · 2 unverified/);
 	assert.match(shown.join("\n"), /ended +the Go allowance cap of 3\.0 units was reached; no new agent started after 1m36s/);
 	assert.equal(lines(run, now, 120, true).filter((line) => /finding +not run/.test(line)).length, 3, "expanded, each one with its word");
 });
@@ -74,7 +76,7 @@ test("a failed run fails the band and keeps its figures, and says why under the 
 	const drawn = h.script.lines(80);
 	assert.equal(h.running(), false, "an ended run asks for no frames");
 	assert.match(drawn[0]!, /swarm audit-routes +9\/52 +0\.20\/3\.00 units +failed +12\.3s$/, drawn[0]);
-	assert.match(drawn.at(-1)!, /failed +script error: TypeError: findings\.map is not a function/);
+	assert.match(drawn.slice(-2).join("\n"), /failed +script error: TypeError: findings\.map is not a function[\s\S]*line 41\) after 12\.3s/);
 });
 
 test("a resumed run says what it reuses, and a reused agent says so", () => {
@@ -102,4 +104,32 @@ test("a swarm tool result without a known run keeps the tool's own text", () => 
 	const script = row(toolRenderers(h.kit, swarmSpec({ name: "swarm" }, { runOf: () => undefined })), { script: "…" }, "swarm-call");
 	script.update({ executionStarted: true, isPartial: false, result: text("Started swarm audit-routes (s9).", { id: "s9" }) });
 	assert.match(script.lines(80).join("\n"), /Started swarm audit-routes \(s9\)/);
+});
+
+test("collapsed swarm view compacts models onto one line, widens label gutter, and avoids orphan wraps at 80 cols", () => {
+	const { run, now } = fixture("swarm-starting");
+	const collapsed = lines(run, now, 80, false);
+	assert.match(collapsed.join("\n"), /models +flash×48 · opus×4/, collapsed.join("\n"));
+	assert.equal(collapsed.filter((line) => /flash|opus/.test(line) && !/scout/.test(line)).length, 1, "models fit on one line collapsed");
+	const expanded = lines(run, now, 80, true);
+	// Label gutter has at least 2 spaces after "sandbox".
+	assert.match(expanded.join("\n"), /sandbox  process/, expanded.join("\n"));
+	// No orphan single-word wrapped lines like lone "agent" or "85%".
+	assert.ok(!expanded.some((line) => /^\s+\S{1,6}$/.test(line)), `orphan wrap found:\n${expanded.join("\n")}`);
+});
+
+test("swarm votes include verified, refuted, and unverified without truncation at 80 cols, plus findings and full 2-line end summary", () => {
+	const capped = fixture("swarm-capped");
+	const capped80 = lines(capped.run, capped.now, 80, false).join("\n");
+	assert.match(capped80, /✓4 ✗1 \?2/, `all three vote counts must show at 80 cols:\n${capped80}`);
+	assert.match(capped80, /○ Synthesize/, `trailing phase must wrap rather than cut off:\n${capped80}`);
+	assert.match(capped80, /findings +4 verified · 1 refuted · 2 unverified/, `findings summary must show:\n${capped80}`);
+	assert.match(capped80, /no new agent started[\s\S]*after 1m36s/, `full stop reason wraps up to 2 lines:\n${capped80}`);
+	// "wrapped" jargon replaced with "cut short".
+	const wrappedAgent = capped.run.agents.find((agent) => agent.wrapped)!;
+	assert.equal(agentItem(wrappedAgent, capped.run.startedAt).tag?.text, "cut short");
+
+	const failed = fixture("swarm-failed");
+	const failed80 = lines(failed.run, failed.now, 80, false).join("\n");
+	assert.match(failed80, /\(script\s+line 41\)/, `script error line number must not be cut off at 80 cols:\n${failed80}`);
 });

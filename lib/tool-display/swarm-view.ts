@@ -131,32 +131,58 @@ export function swarmLead(run: SwarmRunView, rate = 0): Seg[] {
 	return parts.flatMap((part, at) => (at === 0 ? [part] : [{ text: "  ", color: "dim" }, part]));
 }
 
-/** One label and its text, the label in a column of its own; the text is cut to the line, or wrapped under itself when expanded. */
-function field(theme: BandTheme, label: string, text: string, options: SwarmLineOptions, color = "toolOutput"): string[] {
+/** One label and its text, the label in a column of its own; cut to `maxLines` (default 1) collapsed, or wrapped in full expanded. */
+function field(theme: BandTheme, label: string, text: string, options: SwarmLineOptions, color = "toolOutput", maxLines = 1): string[] {
 	const lead = `${" ".repeat(options.indent)}${label.padEnd(LABEL_WIDTH)}`;
 	const room = Math.max(1, options.width - visibleWidth(lead));
-	const parts = !options.expanded || visibleWidth(text) <= room ? [visibleWidth(text) > room ? truncateToWidth(text, room, "…") : text] : wrapTextWithAnsi(text, room);
+	let parts: string[];
+	if (visibleWidth(text) <= room) {
+		parts = [text];
+	} else if (options.expanded) {
+		parts = wrapTextWithAnsi(text, room);
+	} else if (maxLines > 1) {
+		const wrapped = wrapTextWithAnsi(text, room);
+		if (wrapped.length <= maxLines) {
+			parts = wrapped;
+		} else {
+			const tail = wrapped.slice(maxLines - 1).join(" ");
+			parts = [...wrapped.slice(0, maxLines - 1), truncateToWidth(tail, room, "…")];
+		}
+	} else {
+		parts = [truncateToWidth(text, room, "…")];
+	}
 	return parts.map((part, index) => `${paint(theme, "dim", index === 0 ? lead : " ".repeat(visibleWidth(lead)))}${paint(theme, color, part)}`);
 }
 
-const LABEL_WIDTH = 8;
+const LABEL_WIDTH = 9;
 
 const paint = (theme: BandTheme, color: string, text: string): string => {
 	if (!text) return "";
 	try { return theme.fg(color, text); } catch { return text; }
 };
 
+/** Short model token for normal (collapsed) swarm view: `flash ×48 (opencode-go/…) ≈ …` -> `flash×48`. */
+function compactModel(model: string): string {
+	const clean = flat(model);
+	const count = /^(\S+)\s*×\s*(\d+)/.exec(clean);
+	if (count) return `${count[1]}×${count[2]}`;
+	const cut = clean.search(/\s*[([≈]/);
+	return cut > 0 ? clean.slice(0, cut).trim() : clean;
+}
+
 /**
  * The plan the run started with. Collapsed: how big it is and what it may
- * touch (agents, files, web) on one line, the models with their allowance
- * estimates and caps, what a resume reuses, and every warning. Expanded:
- * every part, wrapped.
+ * touch (agents, files, web) on one line, compacted models on one line, what a
+ * resume reuses, and every warning. Expanded: every part in full, wrapped.
  */
 export function planLines(theme: BandTheme, plan: SwarmPlanView, options: SwarmLineOptions): string[] {
+	const models = options.expanded
+		? plan.models.flatMap((model, index) => field(theme, index === 0 ? "models" : "", flat(model), options))
+		: plan.models.length > 0 ? field(theme, "models", plan.models.map(compactModel).join(" · "), options) : [];
 	const lines = [
-		// The phases have a line of their own below; this one says how big the run is and what it may touch.
+		// The phases have lines of their own below; this one says how big the run is and what it may touch.
 		...field(theme, "plan", [flat(plan.agents), flat(plan.files), flat(plan.web)].filter(Boolean).join(" · "), options),
-		...plan.models.flatMap((model, index) => field(theme, index === 0 ? "models" : "", flat(model), options)),
+		...models,
 		// A resume says what it reuses even collapsed: the counts on the band are this run's.
 		...(plan.resume ? field(theme, "resume", flat(plan.resume), options) : []),
 	];
@@ -179,14 +205,17 @@ function phaseCounts(run: SwarmRunView, phase: string): { done: number; total: n
 	return { total: agents.length, done: count("done"), failed: count("failed"), stopped: count("stopped"), notRun: count("not-run") };
 }
 
-/** One line for the phases: each with how far it got, the current one marked, a vote phase with its tally. */
-export function phaseLine(theme: BandTheme, run: SwarmRunView, options: SwarmLineOptions): string | undefined {
-	if (run.phases.length === 0) return undefined;
+/** One or more indented lines for the phases: each with progress, current marker, and compact verified/refuted/unverified vote counts. */
+export function phaseLines(theme: BandTheme, run: SwarmRunView, options: SwarmLineOptions): string[] {
+	if (run.phases.length === 0) return [];
 	const current = run.phase ? run.phases.indexOf(run.phase) : -1;
 	const parts = run.phases.map((phase, index) => {
 		const count = phaseCounts(run, phase);
 		const tally = run.controls?.tally?.(phase);
-		const votes = tally && tally.verified + tally.refuted > 0 ? ` ${tally.verified} verified ${tally.refuted} refuted` : "";
+		const hasVotes = tally !== undefined && tally.verified + tally.refuted + tally.unverified > 0;
+		const votes = hasVotes
+			? ` ${paint(theme, "success", `✓${tally.verified}`)} ${paint(theme, "error", `✗${tally.refuted}`)} ${paint(theme, "warning", `?${tally.unverified}`)}`
+			: "";
 		const now = index === current && isLive(run);
 		// A phase no agent reached, ahead of a live run or left by an ended one.
 		const unreached = count.total === 0 && !now;
@@ -195,10 +224,34 @@ export function phaseLine(theme: BandTheme, run: SwarmRunView, options: SwarmLin
 		const color = unreached ? "dim" : now ? "accent" : "muted";
 		const figures = count.total > 0 ? ` ${count.done}/${count.total}` : "";
 		return paint(theme, color, `${glyph} ${flat(phase)}`) + paint(theme, now ? "text" : "dim", figures)
-			+ (bad ? paint(theme, count.failed ? "error" : "warning", ` ${bad}`) : "") + paint(theme, "muted", votes);
+			+ (bad ? paint(theme, count.failed ? "error" : "warning", ` ${bad}`) : "") + votes;
 	});
 	const lead = " ".repeat(options.indent) + paint(theme, "dim", "phases".padEnd(LABEL_WIDTH));
-	return truncateToWidth(lead + parts.join(paint(theme, "dim", "  ")), options.width, paint(theme, "dim", "…"));
+	const cont = " ".repeat(options.indent + LABEL_WIDTH);
+	const gap = paint(theme, "dim", "  ");
+	const gapWidth = 2;
+	const rows: string[] = [];
+	let currentRow = "";
+	let currentWidth = 0;
+	const budget = Math.max(1, options.width - options.indent - LABEL_WIDTH);
+	for (const part of parts) {
+		const partWidth = visibleWidth(part);
+		if (currentRow && currentWidth + gapWidth + partWidth > budget) {
+			rows.push(currentRow);
+			currentRow = part;
+			currentWidth = partWidth;
+		} else {
+			currentRow = currentRow ? `${currentRow}${gap}${part}` : part;
+			currentWidth += (currentWidth > 0 ? gapWidth : 0) + partWidth;
+		}
+	}
+	if (currentRow) rows.push(currentRow);
+	return rows.map((row, index) => truncateToWidth(`${index === 0 ? lead : cont}${row}`, options.width, paint(theme, "dim", "…")));
+}
+
+/** Single-line helper kept for callers expecting the first phase line. */
+export function phaseLine(theme: BandTheme, run: SwarmRunView, options: SwarmLineOptions): string | undefined {
+	return phaseLines(theme, run, options)[0];
 }
 
 /** One agent as a line of the list: its model, its task, a word when it did not end well, its time on the run's axis. */
@@ -206,7 +259,7 @@ export function agentItem(agent: SwarmAgentView, runStart: number): ListItem {
 	const startMs = agent.startedAt !== undefined ? Math.max(0, agent.startedAt - runStart) : undefined;
 	const endMs = startMs !== undefined && agent.endedAt !== undefined && agent.state !== "live" ? Math.max(startMs, agent.endedAt - runStart) : undefined;
 	const word = AGENT_WORD[agent.state]
-		?? (agent.wrapped ? { text: "wrapped", color: "warning" } : agent.replay === "reused" ? { text: "reused", color: "dim" }
+		?? (agent.wrapped ? { text: "cut short", color: "warning" } : agent.replay === "reused" ? { text: "reused", color: "dim" }
 			: agent.restarts ? { text: `restarted ×${agent.restarts}`, color: "muted" } : undefined);
 	const task = flat(agent.label);
 	return {
@@ -219,16 +272,31 @@ export function agentItem(agent: SwarmAgentView, runStart: number): ListItem {
 	};
 }
 
-/** The lines under a swarm row's band: the plan, the phases, the agents, and how the run ended. */
+/** Combined findings tally across all phases once a run ends, when votes were recorded. */
+function findingsText(run: SwarmRunView): string | undefined {
+	if (isLive(run) || !run.controls?.tally) return undefined;
+	let verified = 0, refuted = 0, unverified = 0;
+	for (const phase of run.phases) {
+		const tally = run.controls.tally(phase);
+		verified += tally.verified;
+		refuted += tally.refuted;
+		unverified += tally.unverified;
+	}
+	return verified + refuted + unverified > 0 ? `${verified} verified · ${refuted} refuted · ${unverified} unverified` : undefined;
+}
+
+/** The lines under a swarm row's band: the plan, the phases, the agents, findings summary, and how the run ended. */
 export function swarmLines(theme: BandTheme, run: SwarmRunView, options: SwarmLineOptions): string[] {
 	const plan = run.plan ? planLines(theme, run.plan, options) : [];
-	const phases = phaseLine(theme, run, options);
+	const phases = phaseLines(theme, run, options);
 	const agents = listLines(theme, run.agents.map((agent) => agentItem(agent, run.startedAt)), {
 		width: options.width, indent: options.indent, nowMs: (run.endedAt ?? options.now) - run.startedAt, motion: options.motion,
-		noun: ["agent", "agents"], ...(options.expanded ? {} : { compactAt: COMPACT_AT }),
+		noun: ["agent", "agents"], ...(options.expanded ? { wrapNotes: true } : { compactAt: COMPACT_AT }),
 	});
+	const findings = findingsText(run);
+	const findingsRow = findings ? field(theme, "findings", findings, options, "toolOutput", 2) : [];
 	const ended = !isLive(run) && run.stopReason
-		? [...field(theme, run.state === "done" ? "ended" : run.interrupted ? "stopped" : run.state, `${flat(run.stopReason)}${run.endedAt ? ` after ${formatTime(run.endedAt - run.startedAt)}` : ""}`, options, run.state === "failed" ? "error" : "muted")]
+		? field(theme, run.state === "done" ? "ended" : run.interrupted ? "stopped" : run.state, `${flat(run.stopReason)}${run.endedAt ? ` after ${formatTime(run.endedAt - run.startedAt)}` : ""}`, options, run.state === "failed" ? "error" : "muted", 2)
 		: [];
-	return [...plan, ...(phases ? [phases] : []), ...(agents.length > 0 ? ["", ...agents] : []), ...ended];
+	return [...plan, ...phases, ...(agents.length > 0 ? ["", ...agents] : []), ...findingsRow, ...ended];
 }
