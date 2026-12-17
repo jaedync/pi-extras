@@ -25,7 +25,7 @@ const rejected = (seconds = 1) => ai.fauxAssistantMessage("", { stopReason: "err
 const MERIDIAN = '{"type":"error","error":{"type":"api_error","message":"Claude Code returned an error result: Reached maximum number of turns (1)"}}';
 const proxyFailure = () => ai.fauxAssistantMessage([ai.fauxThinking("Partial plan"), ai.fauxToolCall("record_action", {})], { stopReason: "error", errorMessage: MERIDIAN });
 
-async function setup(options: { autoWait?: boolean; mode?: "tui" | "print"; realWait?: boolean; retry?: boolean; maxRecoveries?: number; sideEffect?: () => void; terminalInput?: (listener: (data: string) => any) => () => void } = {}) {
+async function setup(options: { autoWait?: boolean; mode?: "tui" | "print"; realWait?: boolean; retry?: boolean; maxRecoveries?: number; sideEffect?: () => void; terminalInput?: (listener: (data: string) => any) => () => void; mail?: (pi: any) => void } = {}) {
 	const agentDir = mkdtempSync(join(scratch, "case-"));
 	const configFile = join(agentDir, "pi-extras.json");
 	writeFileSync(configFile, JSON.stringify({ rateLimitRecovery: { autoWait: options.autoWait ?? true, resumeMarginSeconds: 0, maxRecoveries: options.maxRecoveries ?? 3 } }));
@@ -42,6 +42,7 @@ async function setup(options: { autoWait?: boolean; mode?: "tui" | "print"; real
 		cwd: scratch, agentDir, settingsManager,
 		noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
 		extensionFactories: [
+			...(options.mail ? [{ name: "mail-fixture", factory: options.mail }] : []),
 			...(options.sideEffect ? [{ name: "action-fixture", factory: (pi: any) => pi.registerTool({
 				name: "record_action", label: "Record action", description: "Synthetic action counter.", parameters: Type.Object({}),
 				execute: async () => { options.sideEffect!(); return { content: [{ type: "text", text: "Recorded." }], details: {} }; },
@@ -269,6 +270,47 @@ test("a failure before context preparation cannot repeat a consumed continuation
 		assert.equal(prepared, 2);
 		assert.equal(f.faux.state.callCount, 1);
 		assert.match((f.session.messages.at(-1) as any).errorMessage, /synthetic preparation failure/);
+		assert.deepEqual(f.errors, []);
+	} finally { await f.close(); }
+});
+
+// Mail that comes during a usage-limit wait: a subagent report (lib/subagents/deliver.ts, queue route) or an intercom
+// message to a busy session. Steered mail is the pi-intercom 0.19 path; triggerTurn: false is the path that Esc spares.
+const MAIL = { steer: { deliverAs: "steer" }, boundary: { triggerTurn: false } } as const;
+for (const [name, mailOptions] of Object.entries(MAIL)) test(`mail sent during the wait (${name}) is read by the resumed request`, { timeout: 10_000 }, async () => {
+	let mailPi: any;
+	const f = await setup({ realWait: true, mail: (pi) => { mailPi = pi; } });
+	try {
+		let resumed = "";
+		f.faux.setResponses([rejected(), (context: any) => { resumed = JSON.stringify(context.messages); return ai.fauxAssistantMessage("Resumed."); }]);
+		const run = f.session.prompt("Work.");
+		await f.started;
+		mailPi.sendMessage({ customType: "mail-fixture", content: "REPORT-DURING-WAIT", display: true }, mailOptions);
+		f.finish(); await run;
+		assert.match(resumed, /REPORT-DURING-WAIT/);
+		assert.equal(f.faux.state.callCount, 2);
+		assert.deepEqual(f.errors, []);
+	} finally { await f.close(); }
+});
+
+test("mail sent during the wait without a turn stays in the transcript when Esc ends the wait", { timeout: 10_000 }, async () => {
+	let mailPi: any;
+	const f = await setup({ realWait: true, mail: (pi) => { mailPi = pi; } });
+	try {
+		f.faux.setResponses([rejected(), ai.fauxAssistantMessage("Must not run.")]);
+		const run = f.session.prompt("Work.");
+		await f.started;
+		mailPi.sendMessage({ customType: "mail-fixture", content: "REPORT-BEFORE-ESC", display: true }, MAIL.boundary);
+		// Esc in interactive mode: restoreQueuedMessagesToEditor clears the session's queues, then aborts.
+		f.session.clearQueue();
+		await f.session.abort();
+		await run;
+		assert.equal(f.faux.state.callCount, 1, "Esc starts no turn");
+		const mail = f.session.sessionManager.getEntries().filter((entry: any) => entry.type === "custom_message" && entry.customType === "mail-fixture");
+		assert.equal(mail.length, 1, "the report is in the transcript");
+		f.faux.setResponses([(context: any) => ai.fauxAssistantMessage(JSON.stringify(context.messages).includes("REPORT-BEFORE-ESC") ? "Read it." : "Missed it.")]);
+		await f.session.prompt("Go on.");
+		assert.equal(f.session.getLastAssistantText(), "Read it.");
 		assert.deepEqual(f.errors, []);
 	} finally { await f.close(); }
 });
