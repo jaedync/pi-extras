@@ -193,6 +193,7 @@ export class SwarmRun {
 	/** The script as given, meta block included: what "s" in the view saves and /swarm script shows (M3). */
 	get source(): string { return this.deps.script.source; }
 	get plan(): RunPlan | undefined { return this.deps.plan; }
+	get resumedFrom(): string | undefined { return this.deps.replay?.from; }
 
 	get journalFile(): string | undefined { return this.deps.journalFile; }
 

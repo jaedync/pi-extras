@@ -89,8 +89,7 @@ async function run(deps: SwarmToolDeps, params: Params, signal: AbortSignal | un
 async function resume(deps: SwarmToolDeps, params: Params, signal: AbortSignal | undefined, ctx: ToolContextLike) {
 	admit(deps, ctx);
 	if (!params.id) throw new Error("action resume needs id: the run to resume.");
-	const live = deps.registry.get(params.id);
-	const request = resumeRequest(params.id, deps.journal(params.id, sessionFileOf(ctx)), live?.state === "running" || live?.state === "stopping", params.script);
+	const request = resumeRequest(params.id, deps.journal(params.id, sessionFileOf(ctx)), deps.registry.list(), params.script);
 	return started(await startRun(deps, request, signal, ctx));
 }
 

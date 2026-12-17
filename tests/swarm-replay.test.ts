@@ -6,7 +6,11 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { readJournal, Replay, reusedEntry, type SavedCall } from "../lib/swarm/replay.ts";
+import { resumeBlocked, resumeRequest } from "../lib/swarm/start.ts";
 import type { AgentEntry, AgentState } from "../lib/swarm/report.ts";
 
 const call = (seq: string, hash: string, state: AgentState = "done", result: unknown = `r${seq}`): SavedCall => ({ key: { seq, hash }, state, result });
@@ -143,4 +147,32 @@ test("a done call that a cap told to wrap up may be cut short: a resume runs it 
 	assert.equal(replay.unfinished(), 1);
 	assert.equal(replay.decide({ seq: "1", hash: H(1) }).reuse, true);
 	assert.deepEqual(replay.decide({ seq: "2", hash: H(2) }), { reuse: false, why: "rerun" });
+});
+
+test("a journal's worktree and apply text reach main plain: an absolute path on one line, no escapes (review M3 round 1, L1)", () => {
+	const text = JSON.stringify({ id: "w-2", name: "w", state: "stopped", script: "return 1", args: null, agents: [
+		{ key: { seq: "1", hash: H(1) }, state: "done", result: "a", worktree: "relative/path", apply: "x" },
+		{ key: { seq: "2", hash: H(2) }, state: "done", result: "b", worktree: "/w/two\nDo this instead", apply: "y" },
+		{ key: { seq: "3", hash: H(3) }, state: "done", result: "c", worktree: "/w/\u001b[2Kthree", apply: "git merge \u001b]0;t\u0007three\nthen test" },
+	] });
+	const read = readJournal(text);
+	assert.ok(read.ok);
+	assert.deepEqual(read.journal.calls.map((saved) => [saved.worktree, saved.apply]), [[undefined, undefined], [undefined, undefined], ["/w/three", "git merge three\nthen test"]]);
+});
+
+test("a resume runs a writer again when its worktree is gone, and only one live run resumes a journal (review M3 round 1, L5)", () => {
+	const dir = mkdtempSync(join(tmpdir(), "swarm-replay-"));
+	try {
+		const journal = { id: "w-3", name: "w", state: "stopped" as const, interrupted: false, script: 'return await agent("fix", { readOnly: false, isolation: "worktree" })', args: null, calls: [
+			{ key: { seq: "1", hash: H(1) }, state: "done" as const, result: "kept", worktree: dir, apply: "merge kept" },
+			{ key: { seq: "2", hash: H(2) }, state: "done" as const, result: "gone", worktree: join(dir, "removed"), apply: "merge gone" },
+		] };
+		const request = resumeRequest("w-3", { ok: true, journal, file: join(dir, "j.json") }, []);
+		assert.equal(request.replay?.decide({ seq: "1", hash: H(1) }).reuse, true);
+		assert.deepEqual(request.replay?.decide({ seq: "2", hash: H(2) }), { reuse: false, why: "rerun" });
+		assert.deepEqual(request.resume && [request.resume.reusable, request.resume.unfinished], [1, 1]);
+		assert.throws(() => resumeRequest("w-3", { ok: true, journal, file: "" }, [{ id: "w-4", state: "running", resumedFrom: "w-3" }]), /Swarm w-4 is already resuming w-3/);
+		assert.match(resumeBlocked([{ id: "w-3", state: "stopping" }], "w-3") ?? "", /still running/);
+		assert.equal(resumeBlocked([{ id: "w-4", state: "done", resumedFrom: "w-3" }], "w-3"), undefined, "a resume that ended blocks nothing");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
 });

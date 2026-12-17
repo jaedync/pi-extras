@@ -6,6 +6,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setup, until } from "./support/swarm-ext-harness.ts";
 
 const FOUR = 'export const meta = { name: "audit" }\nreturn await pipeline(["a", "b", "c", "d"], (f) => agent("Audit " + f, { label: f }))';
@@ -80,8 +83,32 @@ test("resume refuses a live run, an unknown id and a path; completions list this
 		const runs = s.swarm.registry.list();
 		const live = runs.find((run) => run.state === "running")?.id ?? "";
 		await assert.rejects(s.tools[0]?.execute("c4", { action: "resume", id: live }, undefined, undefined, s.ctx) ?? Promise.resolve(), /still running/);
+		await assert.rejects(s.tools[0]?.execute("c5", { action: "resume", id }, undefined, undefined, s.ctx) ?? Promise.resolve(), new RegExp(`Swarm ${live} is already resuming ${id}`), "review M3 round 1, L5: one live resume of a journal at a time");
+		await s.commands.get("swarm")?.handler(`resume ${id}`, s.ctx);
+		assert.match(s.notes.at(-1) ?? "", new RegExp(`Swarm ${live} is already resuming ${id}`));
+		assert.equal(s.swarm.registry.list().length, 2);
 		for (const record of s.workers()) s.h.lastCall(record.name).finish("ok");
 		await resumed;
+	} finally { await s.cleanup(); }
+});
+
+test("a journal is read only as a regular file of its own id (review M3 round 1, L1, L2)", async () => {
+	const s = setup();
+	try {
+		const id = await stopped(s);
+		const file = join(s.dir, `main.swarm-${id}.json`);
+		const text = readFileSync(file, "utf8");
+		const other = "audit-0000";
+		writeFileSync(join(s.dir, `main.swarm-${other}.json`), text);
+		await s.commands.get("swarm")?.handler(`resume ${other}`, s.ctx);
+		assert.match(s.notes.at(-1) ?? "", new RegExp(`The journal of ${other} is the journal of run ${id}`));
+		const fifo = "audit-1111";
+		const made = spawnSync("mkfifo", [join(s.dir, `main.swarm-${fifo}.json`)]);
+		if (made.status === 0) {
+			await s.commands.get("swarm")?.handler(`resume ${fifo}`, s.ctx);
+			assert.match(s.notes.at(-1) ?? "", /is not a regular file/, "a FIFO is refused, and does not hang Pi");
+		}
+		assert.equal(s.swarm.registry.list().length, 1);
 	} finally { await s.cleanup(); }
 });
 

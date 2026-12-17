@@ -13,7 +13,8 @@ import { buildPlan, expectedAgents, type ResumeNote, type RunPlan } from "./plan
 import type { SwarmConfig } from "./config.ts";
 import { type GateContext, gateRefusal } from "./gate.ts";
 import type { JournalLookup } from "./journals.ts";
-import { Replay } from "./replay.ts";
+import { existsSync } from "node:fs";
+import { Replay, type SavedCall } from "./replay.ts";
 import { reducedSandboxRefusal, type SandboxLevel } from "./sandbox-level.ts";
 import { type ParsedScript, parseScript } from "./script.ts";
 
@@ -90,14 +91,29 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	return { id, plan };
 }
 
+/** The session's runs, as a resume reads them. */
+export type RunsLike = ReadonlyArray<{ readonly id: string; readonly state: string; readonly resumedFrom?: string | undefined }>;
+
+/** Why run `id` can't be resumed now: it still runs, or a live run already resumes it (review M3 round 1, L5). */
+export function resumeBlocked(runs: RunsLike, id: string): string | undefined {
+	const live = runs.filter((run) => run.state === "running" || run.state === "stopping");
+	if (live.some((run) => run.id === id)) return `Swarm ${id} is still running. Stop it first (/swarm stop ${id}), or wait for its report.`;
+	const resuming = live.find((run) => run.resumedFrom === id);
+	return resuming ? `Swarm ${resuming.id} is already resuming ${id}. Stop it first (/swarm stop ${resuming.id}), or wait for its report.` : undefined;
+}
+
+/** A saved writer's result without its worktree is a claim about changes that are gone: the writer runs again. */
+const withWorktree = (call: SavedCall): SavedCall => (call.worktree === undefined || existsSync(call.worktree) ? call : { key: call.key, state: "not-run", result: null });
+
 /** What a resume of run `id` starts: its journal's script (or an edited one) and args, and a replay of its results. Throws why it can't be resumed. */
-export function resumeRequest(id: string, lookup: JournalLookup, live: boolean, edited?: string): StartRequest {
-	if (live) throw new Error(`Swarm ${id} is still running. Stop it first (/swarm stop ${id}), or wait for its report.`);
+export function resumeRequest(id: string, lookup: JournalLookup, runs: RunsLike, edited?: string): StartRequest {
+	const blocked = resumeBlocked(runs, id);
+	if (blocked) throw new Error(blocked);
 	if (!lookup.ok) throw new Error(lookup.error);
 	const { journal } = lookup;
 	const parsed = parseScript(edited ?? journal.script, journal.name);
 	if (!parsed.ok) throw new Error(`The script of ${id} can't run: ${parsed.error}`);
-	const replay = new Replay(journal.id, journal.calls);
+	const replay = new Replay(journal.id, journal.calls.map(withWorktree));
 	const resume: ResumeNote = { from: journal.id, state: journal.interrupted ? "interrupted" : journal.state, reusable: replay.reusable(), unfinished: replay.unfinished(), edited: edited !== undefined };
 	const agents = journal.calls.length > 0 ? { agents: journal.calls.length, agentsFrom: { text: `as many as ${journal.id} asked for` } } : {};
 	return { script: parsed.script, args: journal.args, ...agents, replay, resume };

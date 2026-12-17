@@ -31,7 +31,6 @@ type Notify = Pick<ExtensionCommandContext, "ui">;
 /** A command's folder and its trust answer, which decide whether the project's saved scripts load. */
 export interface PlaceContext { readonly cwd?: string; isProjectTrusted?(): boolean }
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const live = (run: { state: string } | undefined): boolean => run?.state === "running" || run?.state === "stopping";
 
 /** Starts `request` from a command, and says its plan, or why it did not start. */
 export async function startFromCommand(deps: StartDeps, request: StartRequest, ctx: StartContext & Notify): Promise<void> {
@@ -47,7 +46,7 @@ export async function startFromCommand(deps: StartDeps, request: StartRequest, c
 async function resumeCommand(deps: CommandDeps, id: string | undefined, ctx: StartContext & Notify): Promise<void> {
 	if (!id) return ctx.ui.notify("Usage: /swarm resume <id>. It starts a stopped or interrupted run of this session again; finished agents give their saved results.", "info");
 	let request: StartRequest;
-	try { request = resumeRequest(id, deps.journal(id, sessionFileOf(ctx)), live(deps.registry.get(id))); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
+	try { request = resumeRequest(id, deps.journal(id, sessionFileOf(ctx)), deps.registry.list()); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
 	return startFromCommand(deps.start, request, ctx);
 }
 

@@ -6,10 +6,10 @@
  * a symlink: a link at the target is refused, and the write renames a new
  * file into place, which replaces a link instead of following it.
  */
-import { lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, closeSync } from "node:fs";
+import { lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeFileSync, closeSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { isMissing } from "./journals.ts";
+import { isMissing, readRegular } from "./journals.ts";
 import { MAX_SCRIPT_CHARS } from "./script.ts";
 
 /** A saved script's name: its file name without .js, as slugName() makes run names. */
@@ -61,8 +61,7 @@ export function readSaved(places: SavedPlaces, name: string): ReadSaved {
 		return { ok: false, error: `No saved swarm ${name} in ${personalDir(places.agentDir)}${project}.` };
 	}
 	try {
-		if (statSync(saved.file).size > MAX_SCRIPT_CHARS * 4) return { ok: false, error: `The saved swarm ${saved.file} is larger than a swarm script may be.` };
-		return { ok: true, saved, source: readFileSync(saved.file, "utf8") };
+		return { ok: true, saved, source: readRegular(saved.file, MAX_SCRIPT_CHARS * 4) };
 	} catch (error) {
 		return { ok: false, error: `Could not read ${saved.file}: ${error instanceof Error ? error.message : String(error)}` };
 	}
@@ -81,7 +80,7 @@ function targetOf(file: string): { link: true } | { link: false; text: string | 
 		throw error;
 	}
 	if (isLink) return { link: true };
-	return { link: false, text: readFileSync(file, "utf8") };
+	return { link: false, text: readRegular(file, MAX_SCRIPT_CHARS * 4) };
 }
 
 /** Saves `source` as the person's script `name`; another file of that name stays unless `replace`. */

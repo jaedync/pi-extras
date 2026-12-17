@@ -15,7 +15,9 @@
  * calls after it still match. The journal is data from disk: only calls with
  * a well-formed key count.
  */
+import { isAbsolute } from "node:path";
 import { type CallKey, MAX_SEQ_CHARS } from "./keys.ts";
+import { plainText } from "./text.ts";
 import type { AgentEntry, AgentState, RunState } from "./report.ts";
 
 /** A writer's worktree and the line that applies it, which a reuse carries into the new run's report. */
@@ -143,8 +145,10 @@ function savedCall(value: unknown): SavedCall | undefined {
 	if (!isRecord(value) || !isRecord(value.key) || typeof value.state !== "string" || !STATES.has(value.state)) return undefined;
 	const { seq, hash } = value.key;
 	if (typeof seq !== "string" || seq.length > MAX_SEQ_CHARS + 4 || !SAVED_SEQ.test(seq) || typeof hash !== "string" || !HASH.test(hash)) return undefined;
-	const text = (item: unknown): string | undefined => (typeof item === "string" && item.length > 0 && item.length <= MAX_WRITER_CHARS ? item : undefined);
-	const worktree = text(value.worktree);
+	// Text that goes to main in the report: plain, and the worktree an absolute path on one line (review M3 round 1, L1).
+	const text = (item: unknown): string | undefined => (typeof item === "string" && item.length > 0 && item.length <= MAX_WRITER_CHARS ? plainText(item) : undefined);
+	const path = text(value.worktree);
+	const worktree = path !== undefined && isAbsolute(path) && !/[\r\n]/.test(path) ? path : undefined;
 	const apply = worktree === undefined ? undefined : text(value.apply);
 	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(value.wrapped === true ? { wrapped: true } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
 }

@@ -7,6 +7,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { MAX_SCRIPT_CHARS } from "../lib/swarm/script.ts";
 import { join } from "node:path";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { Sheet, type SheetTheme } from "../lib/band/sheet.ts";
@@ -195,4 +197,24 @@ test("the extension adds the saved-name list to the editor once for each termina
 		assert.equal(added.length, 2, "a new terminal context after a session switch gets it again");
 		s.swarm.attach(s.ctx as never);
 	} finally { void s.cleanup(); }
+});
+
+test("a saved script is read only as a regular file under the size limit: a FIFO or a device is refused at once (review M3 round 1, L2)", () => {
+	const { dir, done } = folder();
+	try {
+		const swarms = join(dir, "swarms");
+		mkdirSync(swarms, { recursive: true });
+		symlinkSync("/dev/zero", join(swarms, "zero.js"));
+		assert.match(readSaved({ agentDir: dir }, "zero").ok ? "" : (readSaved({ agentDir: dir }, "zero") as { error: string }).error, /is not a regular file/);
+		if (spawnSync("mkfifo", [join(swarms, "pipe.js")]).status === 0) {
+			const read = readSaved({ agentDir: dir }, "pipe");
+			assert.match(read.ok ? "" : read.error, /is not a regular file/);
+		}
+		writeFileSync(join(swarms, "big.js"), "x".repeat(MAX_SCRIPT_CHARS * 4 + 1));
+		const big = readSaved({ agentDir: dir }, "big");
+		assert.match(big.ok ? "" : big.error, /larger than/);
+		writeFileSync(join(swarms, "fine.js"), "return 1");
+		symlinkSync(join(swarms, "fine.js"), join(swarms, "linked.js"));
+		assert.deepEqual([readSaved({ agentDir: dir }, "fine").ok, readSaved({ agentDir: dir }, "linked").ok], [true, true], "a link to a regular file is the person's own choice");
+	} finally { done(); }
 });
