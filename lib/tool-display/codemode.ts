@@ -300,6 +300,20 @@ function popupCopies(view: View, selected: number): readonly SheetCopy[] {
 	}];
 }
 
+const unlistedDetails = new WeakMap<object, object>();
+
+/**
+ * The details without their calls, the same object for the same details: the
+ * borrowed renderer's drawing is kept while its details stay the same object,
+ * and a new copy on every frame would draw it again on every frame.
+ */
+function withoutCalls(details: unknown): unknown {
+	if (!details || typeof details !== "object") return details;
+	let kept = unlistedDetails.get(details);
+	if (!kept) unlistedDetails.set(details, kept = { ...details, calls: [] });
+	return kept;
+}
+
 export function codemodeSpec(tool: ForeignTool): ToolSpec {
 	const fallback = foreignSpec(tool);
 	return {
@@ -341,8 +355,7 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			if (!callsOf(view)) return fallback.body(view, width);
 			const parsed = scriptResult(resultText(view.result));
 			// The list above is the record of the calls; Pi's renderer would list them again from the details.
-			const details = view.result?.details;
-			const unlisted = { ...view, result: { ...view.result, details: details && typeof details === "object" ? { ...details, calls: [] } : details } };
+			const unlisted = { ...view, result: { ...view.result, details: withoutCalls(view.result?.details) } };
 			const own = !parsed ? fallback.body(unlisted, width)
 				: parsed.error ? errorLines(view, parsed.error, parsed.after, width) : outputLines(view, parsed.output, width);
 			// Done, the result's lines fill what the live row held, so the row never shrinks as it finishes.

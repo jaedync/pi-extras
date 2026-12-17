@@ -243,3 +243,26 @@ test("live, the list is the only record of the calls: Pi's own renderer does not
 	script.update({ executionStarted: true, isPartial: true, result: { content: [], details } });
 	assert.ok(!plain(script.lines(120)).some((line) => /^\s*[…✓] bash \{/.test(line)), plain(script.lines(120)).join("\n"));
 });
+
+test("live, Pi's renderer is asked again only when the result changes or its refresh is due, not on every frame", () => {
+	const h = harness();
+	const calls = new NestedCalls(h.now);
+	const kit = { ...h.kit, nestedCalls: (id: string) => calls.get(id) };
+	let asked = 0;
+	const builtin = () => {
+		asked++;
+		return { render: () => [], invalidate() {} };
+	};
+	const script = row(codemodeRenderers(kit, { name: "codemode", renderResult: builtin }), { code: "await Promise.all(work);" }, "script");
+	calls.observe(start("script/1"));
+	script.update({ executionStarted: true, isPartial: true, result: { content: [], details: { calls: [{ id: "script/1", name: "bash", status: "running" }] } } });
+	script.lines(120);
+	const first = asked;
+	for (let frame = 0; frame < 6; frame++) {
+		h.advance(40);
+		h.tick();
+		script.lines(120);
+	}
+	assert.ok(first > 0, "the renderer is asked");
+	assert.ok(asked - first <= 1, `asked ${asked} times in 6 frames over 240ms`);
+});
