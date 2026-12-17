@@ -278,7 +278,7 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		...(scope.config.hideSessions ? { hidden: hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) } : {}),
 		toolsFor: (record) => {
 			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
-			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly) : offered;
+			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly, record.swarmWeb === true) : offered;
 			return { tools: names, extensionPaths: childExtensionPaths(live.allTools(), names), customTools: teamToolsFor(record, tools, scope.config.maxDepth, names) };
 		},
 		instructions: (record) => record.swarm !== undefined ? swarmWorkerInstructions(record) : childInstructions({

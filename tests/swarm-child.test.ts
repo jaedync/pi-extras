@@ -63,8 +63,18 @@ test("a swarm worker never publishes or reaches other sessions, and a writer has
 	const names = ["read", "artifact_publish", "artifact_ask", "postbox_send", "postbox_publish", "intercom", "bash", "powershell", "edit", "write", "web_search",
 		"github_push_files", "mcp", "pull_link", "fetch_content", "tool_feedback", "shell_job_start"];
 	// An allowlist, not a list of tools that publish: an MCP or extension tool main has loaded could push or post.
-	assert.deepEqual(swarmToolNames(names, true), ["read", "bash", "web_search", "pull_link", "fetch_content", "tool_feedback"]);
-	assert.deepEqual(swarmToolNames(names, false), ["read", "edit", "write", "web_search", "pull_link", "fetch_content", "tool_feedback"]);
+	assert.deepEqual(swarmToolNames(names, true, true), ["read", "bash", "web_search", "pull_link", "fetch_content", "tool_feedback"]);
+	assert.deepEqual(swarmToolNames(names, false, true), ["read", "edit", "write", "web_search", "pull_link", "fetch_content", "tool_feedback"]);
 	const writer = swarmWorkerInstructions({ readOnly: false, worktree: { path: "/w/t" } });
 	assert.match(writer, /You have no shell/);
+});
+
+test("a swarm worker gets no web tools unless its script's meta sets web: true (M2, M1 Found 3)", () => {
+	const web = ["pull_link", "fetch_content", "get_search_content", "web_search", "kagi_search", "web_fetch"];
+	const names = ["read", "grep", "bash", "edit", "write", ...web, "tool_feedback"];
+	assert.deepEqual(swarmToolNames(names, true), ["read", "grep", "bash", "tool_feedback"], "a GET URL can carry data out");
+	assert.deepEqual(swarmToolNames(names, false), ["read", "grep", "edit", "write", "tool_feedback"]);
+	assert.deepEqual(swarmToolNames(names, true, true), ["read", "grep", "bash", ...web, "tool_feedback"]);
+	assert.match(swarmWorkerInstructions({ readOnly: true, maxTurns: 4 }), /no web tools/);
+	assert.doesNotMatch(swarmWorkerInstructions({ readOnly: true, maxTurns: 4, swarmWeb: true }), /no web tools/);
 });

@@ -17,6 +17,8 @@ export interface SchedulerHost {
 	now(): number;
 	/** The run reached a cap or was stopped: wrap up the live agents. Called once. */
 	onStop(reason: string): void;
+	/** An agent waits for what another session holds (a machine local slot): pump again later. */
+	retry?(): void;
 }
 
 /** Starts the agent; the job ends when this settles. A rejection is an agent that ran and failed. */
@@ -34,6 +36,8 @@ export class Scheduler<T> {
 	private readonly line: Waiting<T>[] = [];
 	private nextId = 0;
 	private told = false;
+	/** A pause: no agent starts, the line keeps its order, and live agents go on (M2). */
+	private held = false;
 	private readonly caps: RunCaps;
 	private readonly host: SchedulerHost;
 
@@ -49,25 +53,57 @@ export class Scheduler<T> {
 
 	/** Asks for one agent on `slot`, which `launch` starts. Resolves once it ran, or with why it did not; rejects only when `launch` threw before it started. */
 	submit(slot: AgentSlot, launch: Launch<T>): Promise<JobResult<T>> {
+		return this.submitJob(slot, launch).result;
+	}
+
+	/** `submit`, with the job's id, which `cancel` takes while it waits. */
+	submitJob(slot: AgentSlot, launch: Launch<T>): { id: number; result: Promise<JobResult<T>> } {
 		const id = ++this.nextId;
-		return new Promise<JobResult<T>>((resolve, reject) => {
+		const result = new Promise<JobResult<T>>((resolve, reject) => {
 			this.line.push({ id, slot, launch, resolve, reject });
 			this.pump();
 		});
+		return { id, result };
+	}
+
+	/** Takes a waiting job out of line, not run for `reason`; false when it is not waiting. */
+	cancel(id: number, reason: string): boolean {
+		const index = this.line.findIndex((job) => job.id === id);
+		const job = this.line[index];
+		if (!job) return false;
+		this.line.splice(index, 1);
+		this.caps.drop(job.id);
+		job.resolve({ status: "not-run", reason });
+		return true;
+	}
+
+	get paused(): boolean {
+		return this.held;
+	}
+
+	/** Holds new starts (`true`) or lets them go again; a cap still ends the line while held. */
+	hold(on: boolean): void {
+		this.held = on;
+		if (!on) this.pump();
 	}
 
 	/** Starts what the caps allow, in order; after a cap, ends the line. */
 	pump(): void {
+		if (this.held) return this.recheck();
+		let retry = false;
 		for (let index = 0; index < this.line.length;) {
 			const job = this.line[index];
 			if (!job) break;
-			const admission = this.caps.admit(job.slot, this.host.now());
+			const admission = this.caps.admit(job.slot, this.host.now(), job.id);
 			if (admission.verdict === "stopped") return this.drain(admission.reason);
-			if (admission.verdict === "wait") { index++; continue; }
+			if (admission.verdict === "wait") { retry ||= admission.retry === true; index++; continue; }
 			this.line.splice(index, 1);
-			if (admission.verdict === "refuse") job.resolve({ status: "not-run", reason: admission.reason });
-			else this.begin(job);
+			if (admission.verdict === "start") { this.begin(job); continue; }
+			// A local agent that claimed a machine slot while its hours were open, refused once they closed (property test, M2).
+			this.caps.drop(job.id);
+			job.resolve({ status: "not-run", reason: admission.reason });
 		}
+		if (retry) this.host.retry?.();
 	}
 
 	/** A cap may have been crossed outside a start (units, a reading, the clock): end the line now if so. */
@@ -105,7 +141,10 @@ export class Scheduler<T> {
 
 	private drain(reason: string): void {
 		const waiting = this.line.splice(0);
-		for (const job of waiting) job.resolve({ status: "not-run", reason });
+		for (const job of waiting) {
+			this.caps.drop(job.id);
+			job.resolve({ status: "not-run", reason });
+		}
 		if (this.told) return;
 		this.told = true;
 		this.host.onStop(reason);

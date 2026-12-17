@@ -14,6 +14,7 @@ import { HARD_MAX, type SwarmConfig } from "./config.ts";
 import { type GateContext, gateRefusal } from "./gate.ts";
 import type { SwarmRegistry } from "./registry.ts";
 import { MAX_SCRIPT_CHARS, type ParsedScript, parseScript } from "./script.ts";
+import { reducedSandboxRefusal, type SandboxLevel } from "./sandbox-level.ts";
 
 export const MAX_ARGS_CHARS = 200_000;
 
@@ -55,6 +56,8 @@ export interface SwarmToolDeps {
 	readonly served: () => boolean;
 	readonly registry: Pick<SwarmRegistry, "get" | "list" | "stop">;
 	readonly config: () => SwarmConfig;
+	/** What keeps the script's process in on this host. */
+	readonly sandbox: () => SandboxLevel;
 	readonly goWindow: (config: SwarmConfig, now: number) => Promise<GoWindow>;
 	readonly windowPct: (provider: string) => number | undefined;
 	readonly now: () => number;
@@ -90,10 +93,14 @@ async function propose(deps: SwarmToolDeps, params: Params, signal: AbortSignal 
 	const checked = checkProposal(params);
 	if (!checked.ok) throw new Error(checked.error);
 	const config = deps.config();
+	const sandbox = deps.sandbox();
+	// Fail closed: no card where the script's process could reach the network (M2).
+	const reduced = reducedSandboxRefusal(sandbox, config.allowReducedSandbox);
+	if (reduced) throw new Error(reduced);
 	const now = deps.now();
 	const goWindow = await deps.goWindow(config, now);
 	const mainModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-	const card = buildCard({ script: checked.script, config, mainModel, goWindow, ...(params.agents !== undefined ? { expected: params.agents } : {}), now, windowPct: deps.windowPct });
+	const card = buildCard({ script: checked.script, config, mainModel, goWindow, ...(params.agents !== undefined ? { expected: params.agents } : {}), now, windowPct: deps.windowPct, sandbox });
 	const answer = signal?.aborted ? "cancel" : await deps.approve(ctx, card, signal);
 	if (answer !== "run" || signal?.aborted) return text("The user cancelled the swarm on its approval card. Do not propose it again unless they ask.", { cancelled: true });
 	const expected = expectedAgents({ script: checked.script, config, ...(params.agents !== undefined ? { expected: params.agents } : {}) });

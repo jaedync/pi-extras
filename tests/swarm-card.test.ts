@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import { buildCard, cardText, expectedAgents, SwarmCard, type CardAnswer, type CardInput } from "../lib/swarm/card.ts";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { parseScript } from "../lib/swarm/script.ts";
+import { sandboxLevel } from "../lib/swarm/sandbox-level.ts";
+
+const FULL = sandboxLevel({ setpriv: "/usr/bin/setpriv", sh: "/bin/sh", env: "/usr/bin/env", unshare: "/usr/bin/unshare", systemdRun: "/usr/bin/systemd-run", runtimeDir: "/run/user/1000" }, "linux", "26.13.1");
 
 const plain = { fg: (_key: string, text: string) => text, bold: (text: string) => text };
 const SOURCE = `export const meta = { name: "audit-subagents", description: "Find unchecked errors", phases: ["Audit", "Synthesize"] }
@@ -15,7 +18,7 @@ function input(extra: Partial<CardInput> = {}): CardInput {
 	const parsed = parseScript(SOURCE);
 	assert.ok(parsed.ok);
 	return { script: parsed.script, config: parseSwarmConfig({}), mainModel: "anthropic/claude-opus-5-5", goWindow: { units: 12, source: "model list", multiplier: 1 },
-		now: Date.UTC(2026, 11, 16, 18), windowPct: (provider) => (provider === "anthropic" ? 22 : undefined), ...extra };
+		now: Date.UTC(2026, 11, 16, 18), windowPct: (provider) => (provider === "anthropic" ? 22 : undefined), sandbox: FULL, ...extra };
 }
 
 test("the card shows phases, agents, each model with its cap, and the run caps", () => {
@@ -50,15 +53,30 @@ test("the card warns about peak hours, a closed local window and models off the 
 	assert.ok(parsed.ok);
 	const text = cardText(buildCard(input({ script: parsed.script, goWindow: { units: 12, source: "default", multiplier: 2 }, now: Date.UTC(2026, 11, 16, 3) })));
 	assert.match(text, /Agents: 2, cap 64/);
-	assert.match(text, /local \(fw01\/qwen3\.8-flash-next\): free, at most 2 at a time, .*closed now: local agents are refused/);
+	assert.match(text, /local \(fw01\/qwen3\.8-flash-next\): free, at most 2 at a time, and 2 on this machine across all runs and sessions, .*closed now: local agents are refused/);
 	assert.match(text, /Warning: Model "gpt-6-luna" is not a swarm worker model\. Allowed: .* That call fails\./);
 	assert.match(text, /Warning: OpenCode peak hours now: Go counts each token 2 times\./);
 	const dropped = cardText(buildCard(input({ config: parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash-fast", "opencode-go/deepseek-v4.1-flash"] }) })));
 	assert.match(dropped, /Warning: pi-extras\.json swarm: swarm\.models: opencode-go\/deepseek-v4\.1-flash-fast is never a worker model/);
 	const haiku = parseScript('return agent("a", { model: "haiku" })');
 	assert.ok(haiku.ok);
-	assert.match(cardText(buildCard(input({ script: haiku.script, windowPct: () => undefined }))), /Warning: anthropic has no 5-hour reading in this session, so only the agent, time and turn caps limit it\./, "review L1");
+	const noReading = cardText(buildCard(input({ script: haiku.script, windowPct: () => undefined, config: parseSwarmConfig({ fallbackCostUsd: 1.5 }) })));
+	assert.match(noReading, /haiku \(anthropic\/claude-haiku-5-5\): anthropic 5-hour window: no reading now, so the run may spend up to \$1\.50 list on it \(swarm\.fallbackCostUsd\)/, "M2: a list-dollar cap in place of the window cap");
+	assert.doesNotMatch(noReading, /only the agent, time and turn caps limit it/);
 	assert.equal(expectedAgents({ script: parsed.script, config: parseSwarmConfig({ maxAgents: 10 }), expected: 500 }), 10);
+});
+
+test("the card names the sandbox level and whether workers have the web (M2)", () => {
+	const text = cardText(buildCard(input()));
+	assert.match(text, /Sandbox: process \+ namespaces \+ cgroup \(Node 26 permission model with no network; user, network and process namespaces; cgroup of 512 MB and 64 tasks\)/);
+	assert.match(text, /Web: off: workers get no web tools/);
+	const web = parseScript('export const meta = { name: "research", web: true }\nreturn agent("Find the docs")');
+	assert.ok(web.ok);
+	assert.match(cardText(buildCard(input({ script: web.script }))), /Web: on: workers may search and fetch web pages \(meta web: true\); a URL can carry data out/);
+	const reduced = cardText(buildCard(input({ sandbox: sandboxLevel({ sh: "/bin/sh" }, "darwin", "24.4.0"), config: parseSwarmConfig({ allowReducedSandbox: true }) })));
+	assert.match(reduced, /Sandbox: process \(Node 24 permission model\)/);
+	assert.match(reduced, /Warning: reduced sandbox \(swarm\.allowReducedSandbox\): no namespaces: .*; Node 24's permission model does not cover the network/);
+	assert.doesNotMatch(text, /reduced sandbox/);
 });
 
 function keys(card: SwarmCard, ...pressed: string[]): void {

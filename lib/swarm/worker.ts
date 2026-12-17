@@ -14,7 +14,7 @@ import type { AgentEntry } from "./report.ts";
 export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - String(HARD_MAX.agents).length).replace(/-+$/, "")}-${seq}`;
 
 export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean): AgentEntry {
-	return { seq, label: plan.label ?? `agent ${seq}`, phase, model: plan.model.ref, kind: plan.model.kind, provider: plan.model.provider, vote,
+	return { seq, label: plan.label ?? `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
 		state: "queued", units: 0, measured: false, usage: NO_USAGE, toolCalls: 0 };
 }
 
@@ -22,6 +22,8 @@ export interface WorkerRun {
 	readonly runId: string;
 	readonly runName: string;
 	readonly maxMinutes: number;
+	/** The script's meta web: workers get the web tools only then. */
+	readonly web: boolean;
 	readonly now: () => number;
 	/** Whether the run stopped starting agents: no correction then. */
 	readonly stopped: () => boolean;
@@ -35,7 +37,7 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 	const spawned = team.spawn({
 		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
 		...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: run.runId, maxTurns: plan.maxTurns,
-		maxMinutes: run.maxMinutes, name: workerName(run.runName, entry.seq),
+		maxMinutes: run.maxMinutes, name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}),
 	});
 	if (!spawned.ok) throw new Error(`the team refused the worker: ${spawned.error}`);
 	entry.name = spawned.record.name;
@@ -58,9 +60,11 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): void {
 	const { record, problem } = end;
 	const ended = record.state === "idle" && problem === undefined;
-	entry.state = ended ? "done" : "failed";
+	entry.state = ended ? "done" : record.state === "stopped" ? "stopped" : "failed";
 	entry.endedAt = record.endedAt ?? now;
-	if (!ended) entry.reason = problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;
+	if (entry.state === "stopped") entry.reason = `stopped: ${record.stopReason ?? "its run stopped it"}`;
+	// A worker that failed says why itself; "no reply" is only what that left behind.
+	else if (!ended) entry.reason = (record.state !== "idle" ? record.error : undefined) ?? problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;
 	if (record.worktree) {
 		entry.worktree = record.worktree.path;
 		entry.apply = record.worktreeReport ?? worktreeFooter(record.worktree);

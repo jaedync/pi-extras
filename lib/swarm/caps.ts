@@ -26,11 +26,22 @@ export interface CapLimits {
 	readonly windowMax: number;
 	readonly localMax: number;
 	localOpen(now: number): boolean;
+	/** List dollars the run may spend on a windowed provider that had no reading when its first agent asked to start (M2). */
+	readonly fallbackCostUsd?: number;
+	/** The machine's local slots, which every run and session shares (local-slots.ts); none in tests that leave them out. */
+	readonly machine?: MachineSlots;
+}
+
+/** This run's view of the machine's local slots, by job id: true once the job holds one, or why it can't use them. */
+export interface MachineSlots {
+	ask(job: number): boolean | string;
+	release(job: number): void;
 }
 
 export type Admission =
 	| { readonly verdict: "start" }
-	| { readonly verdict: "wait" }
+	/** `retry`: another session holds what it waits for, so no event of this run frees it; ask again later. */
+	| { readonly verdict: "wait"; readonly retry?: boolean }
 	/** This agent can't run; the run goes on. */
 	| { readonly verdict: "refuse"; readonly reason: string }
 	/** The run reached a cap: no agent starts from now on. */
@@ -52,6 +63,11 @@ export class RunCaps {
 	private agentCapped = false;
 	/** Providers the run has started an agent on, or asked to. */
 	private readonly used = new Set<string>();
+	/** Windowed providers with no reading at their first agent: a list-dollar cap watches them instead (M2). */
+	private readonly costCapped = new Set<string>();
+	private readonly costs = new Map<string, number>();
+	/** Local jobs with a claim on a machine slot that have not started: at most the local limit, so a run does not fill the machine's line. */
+	private readonly claiming = new Set<number>();
 	private stopReason: string | undefined;
 
 	constructor(limits: CapLimits) {
@@ -73,16 +89,40 @@ export class RunCaps {
 	get units(): number { return this.goUsed; }
 	liveOf(kind: ProviderKind): number { return [...this.live.values()].filter((slot) => slot.kind === kind).length; }
 	window(provider: string): { start?: number; now?: number } { return { ...this.windows.get(provider) }; }
+	/** The providers under the list-dollar cap, each with what the run spent on it. */
+	costCaps(): Array<{ provider: string; spent: number; cap: number }> {
+		const cap = this.limits.fallbackCostUsd;
+		return cap === undefined ? [] : [...this.costCapped].map((provider) => ({ provider, spent: this.costs.get(provider) ?? 0, cap }));
+	}
 
-	/** Whether an agent on `slot` may start now. Asking counts its provider as used, so its window is watched. */
-	admit(slot: AgentSlot, now: number): Admission {
+	/** Whether an agent on `slot` may start now. Asking counts its provider as used, so its window is watched; `job` names a local agent's machine claim. */
+	admit(slot: AgentSlot, now: number, job = 0): Admission {
 		this.used.add(slot.provider);
+		if (slot.kind === "window" && this.windows.get(slot.provider)?.start === undefined && this.limits.fallbackCostUsd !== undefined) this.costCapped.add(slot.provider);
 		const reason = this.stopReason ?? this.crossed(now, true);
 		if (reason) return { verdict: "stopped", reason };
 		if (slot.kind === "local" && !this.limits.localOpen(now)) return { verdict: "refuse", reason: "the local model runs only in its hours" };
 		if (this.live.size >= this.limits.maxConcurrent) return { verdict: "wait" };
-		if (slot.kind === "local" && this.liveOf("local") >= this.limits.localMax) return { verdict: "wait" };
-		return { verdict: "start" };
+		return slot.kind === "local" ? this.admitLocal(job) : { verdict: "start" };
+	}
+
+	/** A local agent within this run's local limit, then within the machine's (M2). */
+	private admitLocal(job: number): Admission {
+		const others = this.claiming.size - (this.claiming.has(job) ? 1 : 0);
+		if (this.liveOf("local") + others >= this.limits.localMax) return { verdict: "wait" };
+		const { machine } = this.limits;
+		if (!machine) return { verdict: "start" };
+		this.claiming.add(job);
+		const asked = machine.ask(job);
+		if (asked === true) return { verdict: "start" };
+		if (asked === false) return { verdict: "wait", retry: true };
+		this.drop(job);
+		return { verdict: "refuse", reason: asked };
+	}
+
+	/** A job left the line without starting: its machine claim, if any, goes. */
+	drop(job: number): void {
+		if (this.claiming.delete(job)) this.limits.machine?.release(job);
 	}
 
 	/** Call only after `admit` said start. */
@@ -90,9 +130,11 @@ export class RunCaps {
 		if (this.live.has(id)) throw new Error(`Agent ${id} has already started.`);
 		this.started++;
 		this.live.set(id, slot);
+		this.claiming.delete(id);
 	}
 
 	end(id: number): void {
+		if (this.live.get(id)?.kind === "local") this.limits.machine?.release(id);
 		this.live.delete(id);
 	}
 
@@ -100,6 +142,21 @@ export class RunCaps {
 	addUnits(units: number, now: number): string | undefined {
 		if (Number.isFinite(units) && units > 0) this.goUsed += units;
 		return this.check(now);
+	}
+
+	/** A provider's list cost so far (the highest total seen); returns the cap the run crossed, if one. */
+	addCost(provider: string, total: number, now: number): string | undefined {
+		if (Number.isFinite(total) && total > (this.costs.get(provider) ?? 0)) this.costs.set(provider, total);
+		return this.check(now);
+	}
+
+	/** One more start for an agent that is live again in its own slot (a restart); returns why not, past the agent cap or after a stop. */
+	restart(now: number): string | undefined {
+		const reason = this.stopReason ?? this.overSpend(now);
+		if (reason) return `the run stopped starting agents: ${reason}`;
+		if (this.started >= this.limits.maxAgents) return `a restart would pass the agent cap of ${this.limits.maxAgents}`;
+		this.started++;
+		return undefined;
 	}
 
 	/** A window's percent now; the first reading of a run is its baseline. Returns the cap the run crossed, if one. */
@@ -125,8 +182,7 @@ export class RunCaps {
 		const { limits } = this;
 		const reason = now >= limits.deadline ? "it reached its wall-time cap"
 			: starting && this.started >= limits.maxAgents ? this.agentCap()
-				: limits.goUnits !== undefined && this.goUsed >= limits.goUnits ? `it used ${this.goUsed.toFixed(2)} of its ${limits.goUnits.toFixed(2)} Go allowance units`
-					: this.windowCrossed();
+				: this.overSpend(now);
 		if (reason) this.stopReason = reason;
 		return reason;
 	}
@@ -136,7 +192,14 @@ export class RunCaps {
 		const { limits } = this;
 		if (now >= limits.deadline) return "it reached its wall-time cap";
 		if (limits.goUnits !== undefined && this.goUsed >= limits.goUnits) return `it used ${this.goUsed.toFixed(2)} of its ${limits.goUnits.toFixed(2)} Go allowance units`;
-		return this.windowCrossed();
+		return this.costCrossed() ?? this.windowCrossed();
+	}
+
+	private costCrossed(): string | undefined {
+		for (const { provider, spent, cap } of this.costCaps()) {
+			if (spent >= cap) return `it spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} list-cost cap on ${provider}, which had no 5-hour reading`;
+		}
+		return undefined;
 	}
 
 	private agentCap(): string {

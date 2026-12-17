@@ -1,0 +1,215 @@
+/**
+ * The local model's limit across the machine (M2): at most two local agents
+ * live at once on the GPU host, whatever run or Pi session starts them (the
+ * owner's standing rule). Every claim is a file in one shared folder:
+ *
+ *   choosing-<id>        while the claim picks its ticket
+ *   ticket-<n>-<id>      its place in line, n one more than the highest seen
+ *
+ * A claim holds a slot when fewer than `slots` live tickets are ahead of it,
+ * as in Lamport's bakery: a claim that is still choosing may get a smaller
+ * ticket, so nobody decides while one is choosing. A folder listing is not
+ * atomic (a name added or removed during it may be missed), so each check
+ * lists twice and uses both: a claim that went from choosing to a ticket
+ * during the first listing shows its ticket in the second.
+ *
+ * The id holds the owner's pid and process start time, and a nonce, so each
+ * claim has a name of its own: removing the files of a dead owner can never
+ * remove a live claim, and a pid that the system reused is a different owner.
+ * The protocol is written as generators of folder operations, so a test can
+ * interleave many claims one operation at a time.
+ */
+import { randomBytes } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export type SlotOp = { kind: "create"; name: string } | { kind: "remove"; name: string } | { kind: "list" };
+type Steps<T> = Generator<SlotOp, T, unknown>;
+
+export interface ClaimId { readonly pid: number; readonly start: string; readonly nonce: string; readonly text: string }
+
+const CHOOSING = "choosing-";
+const TICKET = /^ticket-(\d+)-(.+)$/;
+const ID = /^(\d+)\.([^.]+)\.([^.]+)$/;
+
+export const claimId = (pid: number, start: string, nonce: string): ClaimId => ({ pid, start, nonce, text: `${pid}.${start}.${nonce}` });
+
+function parseId(text: string): ClaimId | undefined {
+	const match = ID.exec(text);
+	return match ? claimId(Number(match[1]), match[2] ?? "", match[3] ?? "") : undefined;
+}
+
+/** The claim a file belongs to, and its ticket number if it is a ticket. */
+function fileOf(name: string): { id: string; ticket?: number } | undefined {
+	if (name.startsWith(CHOOSING)) return { id: name.slice(CHOOSING.length) };
+	const match = TICKET.exec(name);
+	return match ? { id: match[2] ?? "", ticket: Number(match[1]) } : undefined;
+}
+
+const ticketName = (n: number, id: string): string => `ticket-${n}-${id}`;
+/** Whether ticket (a, idA) is ahead of ticket (b, idB) in line. */
+const ahead = (a: number, idA: string, b: number, idB: string): boolean => a < b || (a === b && idA < idB);
+
+/** The claim's steps, for the drivers below and for tests. */
+export const protocol = {
+	/** Says it is choosing, takes a ticket one higher than any it sees, and stops choosing; returns the ticket. */
+	*begin(id: string): Steps<number> {
+		yield { kind: "create", name: `${CHOOSING}${id}` };
+		const names = (yield { kind: "list" }) as string[];
+		const top = Math.max(0, ...names.map((name) => fileOf(name)?.ticket ?? 0));
+		yield { kind: "create", name: ticketName(top + 1, id) };
+		yield { kind: "remove", name: `${CHOOSING}${id}` };
+		return top + 1;
+	},
+	/** True when the claim holds a slot now; removes the files of dead owners it sees. */
+	*check(id: string, ticket: number, slots: number, alive: (owner: ClaimId) => boolean): Steps<boolean> {
+		const first = (yield { kind: "list" }) as string[];
+		const second = (yield { kind: "list" }) as string[];
+		let before = 0;
+		let choosing = false;
+		for (const name of new Set([...first, ...second])) {
+			const file = fileOf(name);
+			if (!file || file.id === id) continue;
+			const owner = parseId(file.id);
+			if (!owner || !alive(owner)) { yield { kind: "remove", name }; continue; }
+			if (file.ticket === undefined) choosing = true;
+			else if (ahead(file.ticket, file.id, ticket, id)) before++;
+		}
+		return !choosing && before < slots;
+	},
+	release(id: string, ticket: number | undefined): SlotOp[] {
+		return [{ kind: "remove", name: `${CHOOSING}${id}` }, ...(ticket === undefined ? [] : [{ kind: "remove" as const, name: ticketName(ticket, id) }])];
+	},
+};
+
+/** This process's start time on Linux (clock ticks since boot), so a reused pid reads as another process; undefined elsewhere. */
+export function processStart(pid: number): string | undefined {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+	} catch {
+		// No /proc (the Mac), or no such process.
+		return undefined;
+	}
+}
+
+/** Whether the claim's owner still runs: its pid answers, and where start times can be read, with the same one. */
+export function ownerAlive(owner: ClaimId, startOf: (pid: number) => string | undefined = processStart): boolean {
+	try {
+		process.kill(owner.pid, 0);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
+	}
+	const start = startOf(owner.pid);
+	return start === undefined || owner.start === "0" || start === owner.start;
+}
+
+/** The folder every Pi on this machine shares for local slots. */
+export function localSlotsDir(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+	return join(env.XDG_STATE_HOME || join(home, ".local", "state"), "pi-extras", "swarm", "local-slots");
+}
+
+function runSteps<T>(dir: string, steps: Steps<T>): T {
+	let input: unknown;
+	for (;;) {
+		const next = steps.next(input);
+		if (next.done) return next.value;
+		input = apply(dir, next.value);
+	}
+}
+
+function apply(dir: string, op: SlotOp): unknown {
+	if (op.kind === "list") return readdirSync(dir);
+	if (op.kind === "remove") {
+		try { unlinkSync(join(dir, op.name)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+		return undefined;
+	}
+	try {
+		closeSync(openSync(join(dir, op.name), "wx"));
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+		throw error;
+	}
+}
+
+interface Claim { readonly id: string; readonly ticket: number; held: boolean }
+
+export interface SlotOwner {
+	readonly pid?: number;
+	readonly start?: string;
+	readonly alive?: (owner: ClaimId) => boolean;
+}
+
+/** A run's view of the machine's slots, by job (caps.ts `MachineSlots`): a folder that can't be used refuses the agent, with why. */
+export function machineSlots(slots: LocalSlots, run: string): { ask(job: number): boolean | string; release(job: number): void } {
+	return {
+		ask: (job) => {
+			try { return slots.ask(`${run}:${job}`); } catch (error) { return `the machine's local slot folder ${slots.dir} can't be used: ${error instanceof Error ? error.message : String(error)}`; }
+		},
+		release: (job) => {
+			try { slots.release(`${run}:${job}`); } catch { /* its owner's end frees it: the next check finds the owner gone */ }
+		},
+	};
+}
+
+/** This process's claims on the machine's local slots, each by a key of the caller's (a run and its job). */
+export class LocalSlots {
+	readonly dir: string;
+	readonly slots: number;
+	private readonly claims = new Map<string, Claim>();
+	private readonly pid: number;
+	private readonly start: string;
+	private readonly alive: (owner: ClaimId) => boolean;
+	private exitHook = false;
+
+	constructor(dir: string, slots: number, owner: SlotOwner = {}) {
+		this.dir = dir;
+		this.slots = slots;
+		this.pid = owner.pid ?? process.pid;
+		this.start = owner.start ?? processStart(this.pid) ?? "0";
+		this.alive = owner.alive ?? ((id) => ownerAlive(id));
+	}
+
+	/** True once `key` holds a slot. The first ask takes a ticket; later asks check it, so ask again until it holds. */
+	ask(key: string): boolean {
+		let claim = this.claims.get(key);
+		if (claim?.held) return true;
+		if (!claim) {
+			mkdirSync(this.dir, { recursive: true });
+			const id = claimId(this.pid, this.start, randomBytes(4).toString("hex")).text;
+			claim = { id, ticket: runSteps(this.dir, protocol.begin(id)), held: false };
+			this.claims.set(key, claim);
+			this.hookExit();
+		}
+		claim.held = runSteps(this.dir, protocol.check(claim.id, claim.ticket, this.slots, this.alive));
+		return claim.held;
+	}
+
+	/** Gives up `key`'s claim, held or waiting. */
+	release(key: string): void {
+		const claim = this.claims.get(key);
+		if (!claim) return;
+		this.claims.delete(key);
+		for (const op of protocol.release(claim.id, claim.ticket)) apply(this.dir, op);
+	}
+
+	releaseAll(): void {
+		this.releaseWhere("");
+	}
+
+	/** Gives up every claim whose key starts with `prefix`: a run's, at its end. */
+	releaseWhere(prefix: string): void {
+		for (const key of [...this.claims.keys()]) if (key.startsWith(prefix)) this.release(key);
+	}
+
+	/** Claims go with the process: on a normal exit at once, after a crash when the next check finds the owner gone. */
+	private hookExit(): void {
+		if (this.exitHook) return;
+		this.exitHook = true;
+		process.once("exit", () => {
+			try { this.releaseAll(); } catch { /* the next check frees them: their owner is gone */ }
+		});
+	}
+}

@@ -20,6 +20,8 @@ export interface ParsedScript {
 	readonly models: readonly string[];
 	/** agent() calls the text shows, votes counted by their size; open when a loop or fan-out adds more at run time. */
 	readonly estimate: { readonly agents: number; readonly open: boolean };
+	/** meta.web: workers get the web tools only when it is true (M2). */
+	readonly web: boolean;
 	/** The script with its meta block blanked, line numbers kept. */
 	readonly body: string;
 	readonly source: string;
@@ -69,7 +71,7 @@ function closeOf(stripped: string, open: number): number {
 	return -1;
 }
 
-interface Meta { name?: string; description?: string; phases?: string[] }
+interface Meta { name?: string; description?: string; phases?: string[]; web?: boolean }
 type MetaResult = { ok: true; meta: Meta; body: string } | { ok: false; error: string };
 
 /** The meta block, read as a plain literal, and the script without it. */
@@ -90,11 +92,12 @@ function readMeta(source: string, stripped: string): MetaResult {
 
 function checkMeta(value: unknown, body: string): MetaResult {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "meta must be a plain object literal." };
-	const { name, description, phases } = value as Record<string, unknown>;
+	const { name, description, phases, web } = value as Record<string, unknown>;
 	if (name !== undefined && typeof name !== "string") return { ok: false, error: "meta.name must be a string." };
 	if (description !== undefined && typeof description !== "string") return { ok: false, error: "meta.description must be a string." };
 	if (phases !== undefined && !(Array.isArray(phases) && phases.every((phase) => typeof phase === "string"))) return { ok: false, error: "meta.phases must be a list of strings." };
-	return { ok: true, meta: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(phases ? { phases: phases as string[] } : {}) }, body };
+	if (web !== undefined && typeof web !== "boolean") return { ok: false, error: "meta.web must be true or false: true gives workers the web tools." };
+	return { ok: true, meta: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(phases ? { phases: phases as string[] } : {}), ...(web ? { web } : {}) }, body };
 }
 
 /** Why the script's code can't run in the sandbox, read from stripped code; undefined when nothing stands out. */
@@ -156,6 +159,6 @@ export function parseScript(source: string, name?: string): ParseResult {
 		name: slugName(meta.meta.name ?? name ?? "swarm"),
 		...(meta.meta.description ? { description: meta.meta.description } : {}),
 		phases, models: literals(meta.body, code, /\bmodel\s*:\s*(["'])([^"'\\\n]+)\1/g),
-		estimate: estimate(code), body: meta.body, source,
+		estimate: estimate(code), web: meta.meta.web === true, body: meta.body, source,
 	} };
 }

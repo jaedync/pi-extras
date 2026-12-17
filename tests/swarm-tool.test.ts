@@ -10,17 +10,22 @@ import type { Card, CardAnswer } from "../lib/swarm/card.ts";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { approveCard, gateRefusal } from "../lib/swarm/gate.ts";
 import { SWARM_DESCRIPTION, swarmTool, type Launch, type SwarmToolDeps, type ToolContextLike } from "../lib/swarm/tool.ts";
+import { sandboxLevel, type SandboxLevel } from "../lib/swarm/sandbox-level.ts";
+
+const FULL = sandboxLevel({ sh: "/bin/sh", env: "/usr/bin/env", unshare: "/usr/bin/unshare", systemdRun: "/usr/bin/systemd-run", runtimeDir: "/run/user/1000" }, "linux", "26.13.1");
+const OPEN = sandboxLevel({ sh: "/bin/sh" }, "darwin", "24.4.0");
 
 const VALID = 'export const meta = { name: "audit" }\nreturn await pipeline(args.files, (f) => agent("Audit " + f))';
 const INVALID = 'const fs = require("fs")';
 
-function deps(answer: CardAnswer, served = true) {
+function deps(answer: CardAnswer, served = true, sandbox: SandboxLevel = FULL, config: Record<string, unknown> = {}) {
 	const launched: Launch[] = [];
 	const cards: Card[] = [];
 	const d: SwarmToolDeps = {
 		served: () => served,
 		registry: { get: () => undefined, list: () => [], stop: async () => false },
-		config: () => parseSwarmConfig({}),
+		config: () => parseSwarmConfig(config),
+		sandbox: () => sandbox,
 		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }),
 		windowPct: () => undefined,
 		now: () => Date.UTC(2026, 11, 16, 18),
@@ -85,6 +90,17 @@ test("a cancelled card returns a plain answer, and args that are too big or not 
 	await assert.rejects(call(d, {}, context(true, "tui", false)), /action run needs script/);
 });
 
+test("a host whose sandbox leaves the network open gets no card, unless config allows a reduced sandbox (M2, fail closed)", async () => {
+	const closed = deps("run", true, OPEN);
+	await assert.rejects(call(closed.d, { script: VALID }, context(true, "tui", false)), /neither namespaces nor Node 25 or later.*swarm\.allowReducedSandbox/s);
+	assert.equal(closed.cards.length, 0);
+	assert.equal(closed.launched.length, 0);
+	const allowed = deps("run", true, OPEN, { allowReducedSandbox: true });
+	await call(allowed.d, { script: VALID }, context(true, "tui", false));
+	assert.equal(allowed.launched.length, 1);
+	assert.match(allowed.cards[0]?.warnings.join("\n") ?? "", /reduced sandbox/);
+});
+
 test("status and stop need no card, and say when a run is unknown", async () => {
 	const { d } = deps("cancel");
 	const none = await call(d, { action: "status" }, context(false, "print", false));
@@ -101,7 +117,7 @@ test("the description is fixed text that names the gate, the models and the caps
 });
 
 test("approveCard: no custom UI or an abort is a cancel; only Run is a run", async () => {
-	const card = { title: "Run swarm a?", phases: [], agents: "1", models: [], caps: "", files: "read-only", warnings: [], script: "return 1" };
+	const card = { title: "Run swarm a?", phases: [], agents: "1", models: [], caps: "", files: "read-only", web: "off", sandbox: "process", warnings: [], script: "return 1" };
 	assert.equal(await approveCard({ hasUI: true, mode: "tui" }, card), "cancel");
 	const controller = new AbortController();
 	controller.abort();

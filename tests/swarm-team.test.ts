@@ -27,6 +27,12 @@ test("a swarm worker's report reaches the swarm through whenDone, never main's m
 	assert.deepEqual(h.main, []);
 });
 
+test("a swarm worker keeps its run's web switch on its record (M2)", () => {
+	const h = teamHarness();
+	assert.equal(h.team.get(h.spawn("Search", { ...SWARM, swarmWeb: true }))?.swarmWeb, true);
+	assert.equal(h.team.get(h.spawn("Read", SWARM))?.swarmWeb, undefined);
+});
+
 test("swarm workers take no team slot, and team agents still get theirs", async () => {
 	const h = teamHarness({ maxConcurrent: 2 });
 	const workers = Array.from({ length: 5 }, (_, index) => h.spawn(`Audit file ${index}`, SWARM));

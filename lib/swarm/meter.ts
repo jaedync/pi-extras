@@ -3,7 +3,7 @@
  * and its cap, and each provider's 5-hour window from the run's start, which
  * the rise cap counts from.
  */
-import type { AgentRecord } from "../subagents/types.ts";
+import type { AgentRecord, Usage } from "../subagents/types.ts";
 import { type GoWindow, workerUnits } from "./allowance.ts";
 import type { RunCaps } from "./caps.ts";
 import type { SwarmConfig } from "./config.ts";
@@ -17,6 +17,8 @@ export interface MeterDeps {
 	readonly windowPct: (provider: string) => number | undefined;
 	readonly now: () => number;
 }
+
+export const addUsage = (a: Usage, b: Usage): Usage => ({ input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, cost: a.cost + b.cost });
 
 export interface WindowUse { readonly provider: string; readonly start: number | undefined; readonly end: number | undefined }
 
@@ -45,13 +47,18 @@ export class RunMeter {
 		}
 	}
 
-	/** A worker's record into its entry: its usage, and for Go its units, which raise the run's total. */
+	/** A worker's record into its entry, beside what its earlier workers used (a restart): its usage, and for Go its units, which raise the run's total. */
 	usage(entry: AgentEntry, record: AgentRecord, agents: readonly AgentEntry[]): void {
-		entry.usage = record.usage;
-		entry.toolCalls = record.toolCalls;
+		const prior = entry.prior;
+		entry.usage = prior ? addUsage(prior.usage, record.usage) : record.usage;
+		entry.toolCalls = (prior?.toolCalls ?? 0) + record.toolCalls;
+		if (entry.kind === "window") {
+			const spent = agents.filter((agent) => agent.provider === entry.provider).reduce((sum, agent) => sum + agent.usage.cost, 0);
+			this.deps.caps.addCost(entry.provider, spent, this.deps.now());
+		}
 		if (entry.kind !== "go") return;
 		const use = workerUnits(record, this.deps.goWindow.multiplier);
-		entry.units = use.units;
+		entry.units = (prior?.units ?? 0) + use.units;
 		entry.measured = use.measured;
 		const total = agents.filter((agent) => agent.kind === "go").reduce((sum, agent) => sum + agent.units, 0);
 		// Measured units can come in under the estimate they replace; the cap keeps the highest total, never more.

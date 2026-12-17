@@ -32,20 +32,36 @@ const SLOTS: Record<ProviderKind, { kind: ProviderKind; provider: string }> = {
 interface Live { id: number; kind: ProviderKind; settle(ok: boolean): void }
 
 /** One run under test: caps, a scheduler, a clock, and the agents it started, which end when the walk says. */
+/** The machine's local slots, as another session sees them: `taken` held elsewhere, the rest for this run's claims (M2). */
+function machine(size = 2) {
+	const held = new Set<number>();
+	const asked = new Set<number>();
+	return {
+		held, asked, taken: 0, size,
+		ask(id: number): boolean { asked.add(id); if (held.has(id)) return true; if (held.size + this.taken >= this.size) return false; held.add(id); return true; },
+		release(id: number): void { held.delete(id); asked.delete(id); },
+	};
+}
+
 function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number } = {}) {
 	let now = 0;
 	const { openFrom = 0, openTo = Number.POSITIVE_INFINITY, ...rest } = limits;
+	const slots = machine();
 	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 1, windowRise: 50, windowMax: 90, localMax: 2,
-		localOpen: (at) => at >= openFrom && at < openTo, ...rest });
+		localOpen: (at) => at >= openFrom && at < openTo, machine: slots, ...rest });
 	const live: Live[] = [];
 	const results: Array<JobResult<string> | "pending"> = [];
 	let stopped = 0;
 	let stoppedAt: number | undefined;
 	let launches = 0;
+	let cost = 0;
+	const jobs: number[] = [];
 	const violations: string[] = [];
+	let retries = 0;
 	const scheduler = new Scheduler<string>(caps, {
 		now: () => now,
 		onStop: () => { stopped++; stoppedAt ??= launches; },
+		retry: () => { retries++; },
 	});
 	const launch = (slot: { kind: ProviderKind; provider: string }) => (id: number): Promise<string> => {
 		{
@@ -57,7 +73,12 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 			if (caps.limits.goUnits !== undefined && caps.units >= caps.limits.goUnits) violations.push(`start ${id}: units ${caps.units} at cap`);
 			if (now >= caps.limits.deadline) violations.push(`start ${id}: after the deadline`);
 			if (slot.kind === "local" && !caps.limits.localOpen(now)) violations.push(`start ${id}: local outside its hours`);
+			if (slot.kind === "local" && !slots.held.has(id)) violations.push(`start ${id}: local without a machine slot`);
+			if (slots.held.size + slots.taken > slots.size) violations.push(`start ${id}: ${slots.held.size + slots.taken} machine slots held`);
 			if (stoppedAt !== undefined) violations.push(`start ${id}: after the run stopped`);
+			if (scheduler.paused) violations.push(`start ${id}: while new starts are held`);
+			const capped = caps.costCaps().find((entry) => entry.provider === slot.provider);
+			if (capped && capped.spent >= capped.cap) violations.push(`start ${id}: ${slot.provider} past its list-cost cap`);
 			const win = caps.window("anthropic");
 			if (slot.kind === "window" && win.now !== undefined && (win.now >= 90 || win.now - (win.start ?? win.now) >= 50)) violations.push(`start ${id}: window over its cap`);
 			return new Promise<string>((resolve, reject) => live.push({ id, kind: slot.kind, settle: (ok) => (ok ? resolve(`agent ${id}`) : reject(new Error("model error"))) }));
@@ -65,7 +86,9 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 	};
 	const submit = (kind: ProviderKind) => {
 		const index = results.push("pending") - 1;
-		void scheduler.submit(SLOTS[kind], launch(SLOTS[kind])).then((result) => {
+		const job = scheduler.submitJob(SLOTS[kind], launch(SLOTS[kind]));
+		jobs.push(job.id);
+		void job.result.then((result) => {
 			if (results[index] !== "pending") violations.push(`job ${index} resolved twice`);
 			results[index] = result;
 		});
@@ -76,12 +99,22 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 		await flush();
 	};
 	return {
-		caps, scheduler, live, results, violations, submit, settle,
+		caps, scheduler, live, results, violations, submit, settle, slots,
+		get retries() { return retries; },
+		/** Another session takes a machine slot, or gives one back, and this run's retry timer fires. */
+		other: () => { slots.taken = slots.taken === 0 ? slots.size - slots.held.size : slots.taken - 1; scheduler.pump(); },
 		get stopped() { return stopped; },
 		advance: (ms: number) => { now += ms; scheduler.recheck(); },
 		units: (n: number) => { caps.addUnits(n, now); scheduler.recheck(); },
 		reading: (pct: number) => { caps.reading("anthropic", pct, now); scheduler.recheck(); },
 		stop: () => scheduler.stop("stopped by the user"),
+		/** The overlay's p: hold new starts, or let them go. */
+		hold: () => scheduler.hold(!scheduler.paused),
+		/** The overlay's x on a queued agent. */
+		cancel: (pick: number) => { if (jobs.length > 0) scheduler.cancel(jobs[pick % jobs.length] ?? 0, "stopped by the user"); },
+		/** The overlay's r on a live agent: one more start in the same slot, or a refusal. */
+		restart: () => { if (live.length > 0) caps.restart(now); },
+		cost: (usd: number) => { cost += usd; caps.addCost("anthropic", cost, now); scheduler.recheck(); },
 		invariants() {
 			if (caps.startedCount > caps.limits.maxAgents) violations.push(`${caps.startedCount} started`);
 			if (caps.liveCount > caps.limits.maxConcurrent) violations.push(`${caps.liveCount} live`);
@@ -107,23 +140,31 @@ const ACTIONS: Record<string, Action> = {
 	read: (w, pick) => w.reading((pick * 37) % 100),
 	time: (w) => w.advance(300),
 	stop: (w) => w.stop(),
+	hold: (w) => w.hold(),
+	cancel: (w, pick) => w.cancel(pick),
+	restart: (w) => w.restart(),
+	cost: (w) => w.cost(0.3),
+	other: (w) => w.other(),
 };
 
 /** Ends every live agent, so each job must have a result. */
 async function finish(w: ReturnType<typeof world>): Promise<void> {
 	await flush();
+	if (w.scheduler.paused) w.hold();
 	w.stop();
 	while (w.live.length > 0) await w.settle(0, true);
 	await flush();
 	const pending = w.results.filter((result) => result === "pending").length;
 	if (pending > 0) w.violations.push(`${pending} jobs never resolved`);
+	if (w.slots.held.size > 0 || w.slots.asked.size > 0) w.violations.push(`machine claims left after the run: ${[...w.slots.held, ...w.slots.asked].join(", ")}`);
 }
 
 test("a random walk over 3000 runs never breaks a cap", async () => {
 	const names = Object.keys(ACTIONS);
 	for (let seed = 1; seed <= 3000; seed++) {
 		const next = random(seed);
-		const w = world({ maxAgents: 2 + Math.floor(next() * 6), maxConcurrent: 1 + Math.floor(next() * 4), goUnits: next() < 0.2 ? undefined : 0.5 + next() * 2, openFrom: 300, openTo: 900 });
+		const w = world({ maxAgents: 2 + Math.floor(next() * 6), maxConcurrent: 1 + Math.floor(next() * 4), goUnits: next() < 0.2 ? undefined : 0.5 + next() * 2, openFrom: 300, openTo: 900,
+			...(next() < 0.5 ? { fallbackCostUsd: 0.5 + next() } : {}) });
 		for (let step = 0; step < 40; step++) {
 			const name = names[Math.floor(next() * names.length)] ?? "go";
 			await ACTIONS[name]?.(w, Math.floor(next() * 100));
@@ -133,6 +174,60 @@ test("a random walk over 3000 runs never breaks a cap", async () => {
 		await finish(w);
 		assert.deepEqual(w.violations, [], `seed ${seed}`);
 	}
+});
+
+test("every sequence of up to five events, with other sessions on the machine's local slots, keeps the caps and leaves no claim (M2)", async () => {
+	const alphabet = ["local", "local", "done", "other", "cancel", "stop"];
+	let runs = 0;
+	const walk = async (sequence: string[]): Promise<void> => {
+		const w = world({ maxAgents: 4, maxConcurrent: 3 });
+		for (const [index, name] of sequence.entries()) {
+			await ACTIONS[name]?.(w, index * 13 + 50);
+			await flush();
+			w.invariants();
+		}
+		await finish(w);
+		runs++;
+		assert.deepEqual(w.violations, [], sequence.join(" "));
+		if (sequence.length < 5) for (const name of new Set(alphabet)) await walk([...sequence, name]);
+	};
+	await walk([]);
+	assert.equal(runs, (5 ** 6 - 1) / 4);
+});
+
+test("a local agent that waits for a machine slot asks for a retry, and holds one claim, not one per queued agent", async () => {
+	const w = world({ maxConcurrent: 5 });
+	w.slots.taken = 2;
+	for (let n = 0; n < 4; n++) w.submit("local");
+	await flush();
+	assert.equal(w.live.length, 0);
+	assert.ok(w.retries > 0);
+	assert.ok(w.slots.asked.size <= 2, `${w.slots.asked.size} claims for 4 queued agents`);
+	w.slots.taken = 1;
+	w.scheduler.pump();
+	await flush();
+	assert.equal(w.live.length, 1);
+	await finish(w);
+	assert.deepEqual(w.violations, []);
+});
+
+test("every sequence of up to five events, with the overlay's pause, stop and restart, keeps the caps (M2)", async () => {
+	const alphabet = ["go", "window", "done", "hold", "cancel", "restart", "cost"];
+	let runs = 0;
+	const walk = async (sequence: string[]): Promise<void> => {
+		const w = world({ maxAgents: 3, maxConcurrent: 2, goUnits: 0.8, fallbackCostUsd: 0.5 });
+		for (const [index, name] of sequence.entries()) {
+			await ACTIONS[name]?.(w, index * 13 + 50);
+			await flush();
+			w.invariants();
+		}
+		await finish(w);
+		runs++;
+		assert.deepEqual(w.violations, [], sequence.join(" "));
+		if (sequence.length < 5) for (const name of alphabet) await walk([...sequence, name]);
+	};
+	await walk([]);
+	assert.equal(runs, (7 ** 6 - 1) / 6);
 });
 
 test("every sequence of up to six events keeps the caps", async () => {

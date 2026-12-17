@@ -1,0 +1,52 @@
+/**
+ * What keeps the swarm script's process in, on this host, in words for the
+ * approval card: "process + namespaces + cgroup". The process part (Node's
+ * permission model) is always there; namespaces and the cgroup need Linux
+ * with unprivileged user namespaces and a user systemd (sandbox.ts).
+ *
+ * The network is the one part that must be closed for a run to start: by the
+ * network namespace, or by the permission model of Node 25 and later. Where
+ * neither holds, the run is refused unless `swarm.allowReducedSandbox` says
+ * otherwise (M2, fail closed).
+ */
+import { cgroupMemoryMb, DEFAULT_MEMORY_MB, type HostPrograms, SCRIPT_TASKS_MAX } from "./sandbox.ts";
+
+/** The first Node release whose permission model refuses the network. */
+export const NODE_NETWORK_PERMISSION = 25;
+
+export interface SandboxLevel {
+	/** The parts, for the card: "process + namespaces + cgroup". */
+	readonly text: string;
+	/** What each part is. */
+	readonly detail: string;
+	/** Whether the script's process can't reach the network. */
+	readonly network: boolean;
+	/** What this host's sandbox lacks, for card warnings. */
+	readonly gaps: readonly string[];
+}
+
+const major = (version: string): number => Number(version.split(".")[0]) || 0;
+
+export function sandboxLevel(programs: HostPrograms, platform: string = process.platform, nodeVersion: string = process.versions.node, memoryMb = DEFAULT_MEMORY_MB): SandboxLevel {
+	const node = major(nodeVersion);
+	const nodeNet = node >= NODE_NETWORK_PERMISSION;
+	const namespaces = platform === "linux" && programs.unshare !== undefined;
+	const cgroup = platform === "linux" && programs.systemdRun !== undefined && programs.runtimeDir !== undefined;
+	const detail = [
+		`Node ${node} permission model${nodeNet ? " with no network" : ""}`,
+		...(namespaces ? ["user, network and process namespaces"] : []),
+		...(cgroup ? [`cgroup of ${cgroupMemoryMb(memoryMb)} MB and ${SCRIPT_TASKS_MAX} tasks`] : []),
+	];
+	const gaps = [
+		...(namespaces ? [] : ["no namespaces: code that escaped the script's context shares this host's process list"]),
+		...(cgroup ? [] : ["no cgroup: memory outside the script's heap has no limit"]),
+		...(nodeNet ? [] : [`Node ${node}'s permission model does not cover the network`]),
+	];
+	return { text: ["process", ...(namespaces ? ["namespaces"] : []), ...(cgroup ? ["cgroup"] : [])].join(" + "), detail: detail.join("; "), network: namespaces || nodeNet, gaps };
+}
+
+/** Why a run may not start on this host, or undefined when it may. */
+export function reducedSandboxRefusal(level: SandboxLevel, allowReduced: boolean): string | undefined {
+	if (level.network || allowReduced) return undefined;
+	return `This host has neither namespaces nor Node ${NODE_NETWORK_PERMISSION} or later, so the swarm script's process could reach the network (sandbox: ${level.text}). Run Pi on Node ${NODE_NETWORK_PERMISSION} or later, or on Linux with user namespaces. To run anyway, set swarm.allowReducedSandbox to true in pi-extras.json.`;
+}

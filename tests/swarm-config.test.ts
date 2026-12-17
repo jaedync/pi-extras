@@ -55,6 +55,17 @@ test("local hours and Go window units parse with their bounds", () => {
 	assert.equal(parseSwarmConfig({ goWindowUnits: -1 }).goWindowUnits, undefined);
 });
 
+test("the fallback list-dollar cap and the reduced sandbox switch parse with their bounds (M2)", () => {
+	assert.equal(SWARM_DEFAULTS.fallbackCostUsd, 2);
+	assert.equal(SWARM_DEFAULTS.allowReducedSandbox, false);
+	assert.equal(parseSwarmConfig({ fallbackCostUsd: 0.5 }).fallbackCostUsd, 0.5);
+	assert.equal(parseSwarmConfig({ fallbackCostUsd: 1e9 }).fallbackCostUsd, HARD_MAX.fallbackCostUsd);
+	assert.equal(parseSwarmConfig({ fallbackCostUsd: 0 }).fallbackCostUsd, 2);
+	assert.equal(parseSwarmConfig({ fallbackCostUsd: "3" }).fallbackCostUsd, 2);
+	assert.equal(parseSwarmConfig({ allowReducedSandbox: true }).allowReducedSandbox, true);
+	assert.equal(parseSwarmConfig({ allowReducedSandbox: "true" }).allowReducedSandbox, false, "only the JSON value true turns it on");
+});
+
 test("loadSwarmConfig reads the swarm section of pi-extras.json", () => {
 	const dir = mkdtempSync(join(tmpdir(), "swarm-config-"));
 	try {

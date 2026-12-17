@@ -39,6 +39,18 @@ test("a script without meta takes the name it is given", () => {
 	assert.deepEqual(parsed.script.phases, []);
 });
 
+test("meta web: true turns the web tools on; they are off without it (M2)", () => {
+	const on = parseScript('export const meta = { name: "research", web: true }\nreturn agent("Find the docs")');
+	assert.ok(on.ok, on.ok ? "" : on.error);
+	assert.equal(on.script.web, true);
+	const off = parseScript('return agent("Read a.ts")');
+	assert.ok(off.ok);
+	assert.equal(off.script.web, false);
+	const bad = parseScript('export const meta = { web: "yes" }\nreturn 1');
+	assert.ok(!bad.ok);
+	assert.match(bad.error, /meta\.web must be true or false/);
+});
+
 test("a loop makes the estimate open", () => {
 	const parsed = parseScript("for (const x of args.files) await agent(x)");
 	assert.ok(parsed.ok && parsed.script.estimate.open);

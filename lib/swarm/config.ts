@@ -41,6 +41,10 @@ export interface SwarmConfig {
 	readonly windowRisePct: number;
 	readonly windowMaxPct: number;
 	readonly local: LocalHours;
+	/** List dollars a run may spend on a windowed provider that had no 5-hour reading when the run started. */
+	readonly fallbackCostUsd: number;
+	/** Run scripts even where neither namespaces nor Node 25 or later keep the network from the script's process. */
+	readonly allowReducedSandbox: boolean;
 	/** What parsing dropped, for a notice. */
 	readonly warnings: readonly string[];
 }
@@ -51,7 +55,7 @@ export const HAIKU = "anthropic/claude-haiku-5-5";
 /** Never a worker model (answer 1351). */
 export const REFUSED_MODELS: ReadonlySet<string> = new Set(["opencode-go/deepseek-v4.1-flash-fast"]);
 
-export const HARD_MAX = { agents: 256, concurrent: 32, wallMinutes: 240, turns: 100, workerMinutes: 60, local: 2 } as const;
+export const HARD_MAX = { agents: 256, concurrent: 32, wallMinutes: 240, turns: 100, workerMinutes: 60, local: 2, fallbackCostUsd: 100 } as const;
 
 const DEFAULT_ALIASES: Readonly<Record<string, string>> = { flash: FLASH, local: LOCAL, haiku: HAIKU };
 const ALIAS = /^[a-z][a-z0-9-]{0,23}$/;
@@ -70,6 +74,8 @@ export const SWARM_DEFAULTS: SwarmConfig = {
 	windowRisePct: 50,
 	windowMaxPct: 90,
 	local: { maxConcurrent: 2, startHour: 9, endHour: 17, timeZone: "America/Chicago" },
+	fallbackCostUsd: 2,
+	allowReducedSandbox: false,
 	warnings: [],
 };
 
@@ -128,6 +134,8 @@ export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig 
 		windowRisePct: pct(section.windowRisePct, SWARM_DEFAULTS.windowRisePct),
 		windowMaxPct: pct(section.windowMaxPct, SWARM_DEFAULTS.windowMaxPct),
 		local: parseLocal(section.local),
+		fallbackCostUsd: positive(section.fallbackCostUsd) ? Math.min(section.fallbackCostUsd, HARD_MAX.fallbackCostUsd) : SWARM_DEFAULTS.fallbackCostUsd,
+		allowReducedSandbox: section.allowReducedSandbox === true,
 		warnings,
 	};
 }

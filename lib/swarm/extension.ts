@@ -10,11 +10,14 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import type { HostState } from "../subagents/contract.ts";
 import { goWindow, type GoWindow, readGoWindow, windowPct } from "./allowance.ts";
 import { createSwarmBand, statusText } from "./band.ts";
-import { FLASH, loadSwarmConfig, type SwarmConfig } from "./config.ts";
+import { FLASH, HARD_MAX, loadSwarmConfig, type SwarmConfig } from "./config.ts";
 import { approveCard } from "./gate.ts";
 import { providerKind } from "./models.ts";
 import { SwarmRegistry } from "./registry.ts";
 import { SwarmRun } from "./run.ts";
+import { LocalSlots, localSlotsDir } from "./local-slots.ts";
+import { scriptIsolation } from "./sandbox.ts";
+import { type SandboxLevel, sandboxLevel } from "./sandbox-level.ts";
 import { type Launch, swarmTool } from "./tool.ts";
 
 export interface SwarmAccess {
@@ -26,6 +29,9 @@ export interface SwarmAccess {
 	readonly config?: () => SwarmConfig;
 	readonly goWindow?: (config: SwarmConfig, now: number) => Promise<GoWindow>;
 	readonly windowPct?: (provider: string) => number | undefined;
+	readonly sandbox?: () => SandboxLevel;
+	/** The machine's local slots; tests give a folder of their own. */
+	readonly localSlots?: () => LocalSlots;
 }
 
 /** A run's journal sits beside main's session: `<session>.swarm-<id>.json`. */
@@ -47,12 +53,15 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		return goWindow(config, goModel(config), { plan: "go", caps: {}, now });
 	}));
 	const team = () => access.host()?.team ?? null;
+	// One for this Pi: its claims are keyed by run, and the folder is the machine's (the owner's limit of 2 on the GPU host).
+	let slots: LocalSlots | undefined;
+	const localSlots = access.localSlots ?? (() => (slots ??= new LocalSlots(localSlotsDir(), HARD_MAX.local)));
 	const launch = (input: Launch): string => {
 		const id = runId(input.script.name);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow,
-			windowPct: readPct, now: Date.now, expected: input.expected, warn,
+			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots: localSlots(),
 			deliver: ({ record, text }) => {
 				const host = access.host();
 				// The run wrote its journal, report included, before this (review M4).
@@ -65,6 +74,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	};
 	pi.registerTool(swarmTool({
 		served: () => access.host() !== null, registry, config: access.config ?? (() => loadSwarmConfig()), goWindow: readWindow,
+		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())),
 		windowPct: readPct, now: Date.now, approve: approveCard, launch,
 	}));
 	pi.registerCommand("swarm", {

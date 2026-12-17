@@ -93,10 +93,13 @@ const SWARM_REFUSED = /^(artifact_|postbox_|intercom$|contact_supervisor$|agent_
  */
 const SWARM_WRITER_TOOLS: ReadonlySet<string> = new Set([...READ_ONLY_TOOLS, "edit", "write"]);
 
-/** A swarm worker's tools: a read-only worker's sandboxed bash, or a writer's edit and write, beside the read-only tools; never these. */
-export function swarmToolNames(names: readonly string[], readOnly: boolean): string[] {
+/** The tools that fetch or search the web: a GET URL can carry data out, so a swarm worker gets them only when its script asks (M2). */
+export const WEB_TOOLS: ReadonlySet<string> = new Set(["pull_link", "fetch_content", "get_search_content", "web_search", "kagi_search", "web_fetch"]);
+
+/** A swarm worker's tools: a read-only worker's sandboxed bash, or a writer's edit and write, beside the read-only tools; web tools only with `web`; never these. */
+export function swarmToolNames(names: readonly string[], readOnly: boolean, web = false): string[] {
 	const allowed = readOnly ? readOnlyTools(true) : SWARM_WRITER_TOOLS;
-	return names.filter((name) => allowed.has(name) && !SWARM_REFUSED.test(name));
+	return names.filter((name) => allowed.has(name) && !SWARM_REFUSED.test(name) && (web || !WEB_TOOLS.has(name)));
 }
 
 /** The tool names a child gets, before its own `message` (and maybe `subagent`). */

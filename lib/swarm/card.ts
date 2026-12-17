@@ -7,8 +7,9 @@
 import { matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { hints, rule, type Paint } from "../computer-use/paint.ts";
 import { estimateUnits, type GoWindow } from "./allowance.ts";
-import type { SwarmConfig } from "./config.ts";
+import { HARD_MAX, type SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
+import type { SandboxLevel } from "./sandbox-level.ts";
 import { type ParsedScript, stripCode } from "./script.ts";
 
 export type CardAnswer = "run" | "cancel";
@@ -22,6 +23,8 @@ export interface CardInput {
 	readonly expected?: number;
 	readonly now: number;
 	readonly windowPct: (provider: string) => number | undefined;
+	/** What keeps the script's process in on this host (sandbox-level.ts). */
+	readonly sandbox: SandboxLevel;
 }
 
 export interface Card {
@@ -34,6 +37,10 @@ export interface Card {
 	readonly caps: string;
 	/** Whether workers only read, or some write in worktrees. */
 	readonly files: string;
+	/** Whether workers get the web tools (meta web). */
+	readonly web: string;
+	/** The script process's sandbox level and what each part is. */
+	readonly sandbox: string;
 	readonly warnings: readonly string[];
 	readonly script: string;
 }
@@ -72,11 +79,11 @@ function modelLine(model: WorkerModel, input: CardInput): string {
 	}
 	if (model.kind === "local") {
 		const open = localOpen(input.now, config.local) ? "open now" : "closed now: local agents are refused";
-		return `${name}: free, at most ${config.local.maxConcurrent} at a time, ${localHoursText(config.local)} (${open})`;
+		return `${name}: free, at most ${config.local.maxConcurrent} at a time, and ${HARD_MAX.local} on this machine across all runs and sessions, ${localHoursText(config.local)} (${open})`;
 	}
 	const pct = input.windowPct(model.provider);
-	const now = pct === undefined ? "no reading yet" : `${Math.round(pct)}% now`;
-	return `${name}: ${model.provider} 5-hour window ${now}; no agent starts after it rises ${config.windowRisePct} points or reaches ${config.windowMaxPct}%`;
+	if (pct === undefined) return `${name}: ${model.provider} 5-hour window: no reading now, so the run may spend up to $${config.fallbackCostUsd.toFixed(2)} list on it (swarm.fallbackCostUsd)`;
+	return `${name}: ${model.provider} 5-hour window ${Math.round(pct)}% now; no agent starts after it rises ${config.windowRisePct} points or reaches ${config.windowMaxPct}%`;
 }
 
 /** Terminal escapes and control characters, which model text must not put on the card (review round 2, M-d). */
@@ -90,9 +97,8 @@ export function buildCard(input: CardInput): Card {
 	const { script, config } = input;
 	const { models, problems } = modelsOf(input);
 	const warnings = [...config.warnings.map((warning) => `pi-extras.json swarm: ${warning}`), ...problems.map((problem) => `${problem} That call fails.`)];
-	for (const provider of new Set(models.filter((model) => model.kind === "window").map((model) => model.provider))) {
-		if (input.windowPct(provider) === undefined) warnings.push(`${provider} has no 5-hour reading in this session, so only the agent, time and turn caps limit it.`);
-	}
+	// Only a run that config let through without a network guard gets here with one open (tool.ts).
+	if (!input.sandbox.network) warnings.push(`reduced sandbox (swarm.allowReducedSandbox): ${input.sandbox.gaps.join("; ")}`);
 	if (models.some((model) => model.kind === "go") && input.goWindow.multiplier > 1) warnings.push(`OpenCode peak hours now: Go counts each token ${input.goWindow.multiplier} times.`);
 	const writes = WRITES.test(stripCode(script.body));
 	return {
@@ -103,6 +109,8 @@ export function buildCard(input: CardInput): Card {
 		models: models.map((model) => plainText(modelLine(model, input))),
 		caps: `${config.maxAgents} agents, ${config.maxConcurrent} at once, ${config.maxWallMinutes} min; each agent at most ${config.maxTurns} turns and ${config.workerMaxMinutes} min`,
 		files: writes ? "some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step" : "read-only",
+		web: script.web ? "on: workers may search and fetch web pages (meta web: true); a URL can carry data out" : "off: workers get no web tools",
+		sandbox: `${input.sandbox.text} (${input.sandbox.detail})`,
 		warnings: warnings.map(plainText),
 		script: script.source.replace(/\r\n?/g, "\n").split("\n").map(plainText).join("\n"),
 	};
@@ -117,6 +125,8 @@ export function cardText(card: Card): string {
 		"Models:", ...card.models.map((line) => `  ${line}`),
 		`Caps: ${card.caps}`,
 		`Files: ${card.files}`,
+		`Web: ${card.web}`,
+		`Sandbox: ${card.sandbox}`,
 		...card.warnings.map((warning) => `Warning: ${warning}`),
 	].join("\n");
 }
@@ -155,7 +165,7 @@ export class SwarmCard implements Component {
 		const label = (name: string, value: string) => wrap(`${paint.fg("muted", name)} ${paint.fg("text", value)}`);
 		const body = [...wrap(paint.bold(card.title)), ...(card.description ? wrap(paint.fg("muted", card.description)) : []), "",
 			...label("Phases", card.phases.length ? card.phases.join(" → ") : "none named"), ...label("Agents", card.agents),
-			paint.fg("muted", "Models"), ...card.models.flatMap((line) => wrap(`  ${paint.fg("text", line)}`)), ...label("Caps", card.caps), ...label("Files", card.files),
+			paint.fg("muted", "Models"), ...card.models.flatMap((line) => wrap(`  ${paint.fg("text", line)}`)), ...label("Caps", card.caps), ...label("Files", card.files), ...label("Web", card.web), ...label("Sandbox", card.sandbox),
 			...card.warnings.flatMap((warning) => wrap(`${paint.fg("warning", paint.bold("Warning"))} ${paint.fg("text", warning)}`)), ""];
 		CHOICES.forEach((choice, index) => body.push(index === this.selected ? paint.fg("accent", `→ ${choice.label}`) : `  ${paint.fg("text", choice.label)}`));
 		body.push("", hints(paint, [["↑↓", "navigate"], ["enter", "select"], ["esc", "cancel"]]));

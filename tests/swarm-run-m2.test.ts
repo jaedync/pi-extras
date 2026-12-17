@@ -1,0 +1,187 @@
+/**
+ * The M2 parts of a swarm run: the web switch on its workers, the list-dollar
+ * cap for a provider with no window reading, the failed and stopped agents in
+ * the report, and the overlay's controls: stop one agent, pause new starts,
+ * restart a live agent, and the vote tally.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LocalSlots } from "../lib/swarm/local-slots.ts";
+import { LOCAL_RETRY_MS } from "../lib/swarm/run.ts";
+import { setup, until } from "./support/swarm-run-harness.ts";
+
+const usage = (cost: number) => ({ input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost });
+
+test("workers get the web switch only when the script's meta sets web: true", async () => {
+	for (const web of [true, false]) {
+		const s = setup(`export const meta = { name: "w", web: ${web} }\nreturn await agent("Look")`);
+		try {
+			const done = s.run.start();
+			await until(() => s.running().length === 1, "the worker");
+			assert.equal(s.running()[0]?.swarmWeb, web ? true : undefined);
+			s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
+			await done;
+		} finally { await s.cleanup(); }
+	}
+});
+
+test("a windowed provider with no reading at the start gets a list-dollar cap (swarm.fallbackCostUsd)", async () => {
+	const s = setup("return await pipeline([1, 2, 3], (n) => agent('task ' + n, { model: 'haiku' }))", { config: { maxConcurrent: 1, fallbackCostUsd: 0.05 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the first worker");
+		const first = s.running()[0]?.name ?? "";
+		s.h.hooks.get(first)?.update({ usage: usage(0.06) });
+		await until(() => s.run.state === "stopping", "the cost cap");
+		s.h.lastCall(first).finish("partial");
+		await done;
+		const text = s.delivered[0]?.text ?? "";
+		assert.match(text, /after it stopped starting agents: it spent \$0\.06 of its \$0\.05 list-cost cap on anthropic, which had no 5-hour reading/);
+		assert.match(text, /Agents: 1 ran \(1 done, 0 failed\), 2 not run/);
+		assert.match(text, /anthropic list cost: \$0\.06 of its \$0\.05 cap \(no 5-hour reading at the start\)/);
+	} finally { await s.cleanup(); }
+});
+
+test("a provider with a window reading keeps the window caps and gets no list-dollar cap", async () => {
+	const s = setup("return await agent('task', { model: 'haiku' })", { config: { fallbackCostUsd: 0.05 }, windowPct: () => 10 });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const name = s.running()[0]?.name ?? "";
+		s.h.hooks.get(name)?.update({ usage: usage(0.5) });
+		s.h.lastCall(name).finish("ok");
+		await done;
+		assert.equal(s.run.stopReason, undefined);
+		assert.doesNotMatch(s.delivered[0]?.text ?? "", /list-cost cap/);
+	} finally { await s.cleanup(); }
+});
+
+test("the report lists each failed or stopped agent with its label, model and reason", async () => {
+	const s = setup("return await parallel([() => agent('a', { label: 'alpha' }), () => agent('b', { label: 'beta', model: 'haiku' }), () => agent('c', { label: 'gamma' })])", { windowPct: () => 5 });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 3, "three workers");
+		const [alpha, beta, gamma] = s.run.agents;
+		s.h.lastCall(alpha?.name ?? "").fail(new Error("the provider said 500\nand more lines"));
+		await s.run.controls.stopAgent(beta?.seq ?? 0);
+		s.h.lastCall(gamma?.name ?? "").finish("fine");
+		await done;
+		const text = s.delivered[0]?.text ?? "";
+		assert.match(text, /Agents: 3 ran \(1 done, 1 failed, 1 stopped\), 0 not run/);
+		assert.match(text, /Failed or stopped agents:\n- alpha \(flash\): .*the provider said 500 and more lines\n- beta \(haiku\): stopped: the user stopped it/);
+		assert.equal(s.run.agents[1]?.state, "stopped");
+	} finally { await s.cleanup(); }
+});
+
+test("stopping a queued agent keeps it from starting; the others run", async () => {
+	const s = setup("return await pipeline([1, 2], (n) => agent('task ' + n))", { config: { maxConcurrent: 1 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1 && s.run.agents.length === 2, "one live, one queued");
+		assert.equal(s.run.agents[1]?.state, "queued");
+		await s.run.controls.stopAgent(2);
+		assert.equal(s.run.agents[1]?.state, "stopped");
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
+		await done;
+		assert.equal(s.workers().length, 1, "the stopped agent never started");
+		assert.match(s.delivered[0]?.text ?? "", /- agent 2 \(flash\): stopped before it started: the user stopped it/);
+	} finally { await s.cleanup(); }
+});
+
+test("a pause holds new starts while live agents go on, and a resume starts them", async () => {
+	const s = setup("return await pipeline([1, 2, 3], (n) => agent('task ' + n))", { config: { maxConcurrent: 1 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1 && s.run.agents.length === 3, "one live");
+		s.run.controls.pause();
+		assert.equal(s.run.controls.paused, true);
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("one");
+		await until(() => s.run.agents[0]?.state === "done", "the first to end");
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		assert.equal(s.running().length, 0, "nothing new starts while paused");
+		assert.equal(s.run.agents[1]?.state, "queued");
+		s.run.controls.resume();
+		assert.equal(s.run.controls.paused, false);
+		for (let n = 2; n <= 3; n++) {
+			await until(() => s.run.agents[n - 1]?.state === "live" && s.running().some((record) => record.name === s.run.agents[n - 1]?.name), `worker ${n}`);
+			s.h.lastCall(s.run.agents[n - 1]?.name ?? "").finish(String(n));
+		}
+		await done;
+		assert.match(s.delivered[0]?.text ?? "", /3 ran \(3 done/);
+	} finally { await s.cleanup(); }
+});
+
+test("a restart stops a live agent and starts it again; it counts against the agent cap", async () => {
+	const s = setup("return await agent('task', { label: 'only' })", { config: { maxAgents: 2 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const first = s.running()[0]?.name ?? "";
+		s.h.hooks.get(first)?.update({ usage: usage(0.01), allowance: 0.004 });
+		assert.equal(await s.run.controls.restartAgent(1), undefined);
+		await until(() => s.running().length === 1 && s.running()[0]?.name !== first, "the new worker");
+		assert.equal(s.h.team.get(first)?.state, "stopped");
+		const entry = s.run.agents[0];
+		assert.equal(entry?.restarts, 1);
+		assert.equal(entry?.state, "live");
+		assert.match(await s.run.controls.restartAgent(1) ?? "", /agent cap of 2/, "a second restart would pass the cap");
+		const second = s.running()[0]?.name ?? "";
+		s.h.hooks.get(second)?.update({ usage: usage(0.02), allowance: 0.006 });
+		s.h.lastCall(second).finish("again");
+		await done;
+		assert.equal(s.run.agents.length, 1);
+		assert.equal(entry?.state, "done");
+		assert.ok(Math.abs((entry?.units ?? 0) - 0.01) < 1e-9, `both workers' units count: ${entry?.units}`);
+		assert.ok(Math.abs((entry?.usage.cost ?? 0) - 0.03) < 1e-9, "both workers' cost counts");
+		assert.match(s.delivered[0]?.text ?? "", /Result \(worker output[^)]*\):\nagain/);
+		assert.match(await s.run.controls.restartAgent(1) ?? "", /not live/);
+	} finally { await s.cleanup(); }
+});
+
+test("a local agent waits while other sessions hold the machine's two local slots, and starts when one frees", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "swarm-machine-"));
+	// Another live process on the machine: the test runner's parent.
+	const other = new LocalSlots(dir, 2, { pid: process.ppid });
+	const mine = new LocalSlots(dir, 2);
+	assert.equal(other.ask("x:1"), true);
+	assert.equal(other.ask("x:2"), true);
+	const always = { local: { startHour: 0, endHour: 24, timeZone: "UTC" } };
+	const s = setup("return await agent('task', { model: 'local' })", { config: always, deps: { localSlots: mine } });
+	try {
+		const done = s.run.start();
+		await until(() => s.run.agents.length === 1, "the agent");
+		assert.equal(s.run.agents[0]?.state, "queued");
+		assert.equal(s.timers.has(LOCAL_RETRY_MS), true, "a retry is set");
+		s.timers.fire(LOCAL_RETRY_MS);
+		assert.equal(s.run.agents[0]?.state, "queued", "still full");
+		other.release("x:1");
+		s.timers.fire(LOCAL_RETRY_MS);
+		await until(() => s.running().length === 1, "the local worker");
+		assert.equal(s.running()[0]?.model, "fw01/qwen3.8-flash-next");
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
+		await done;
+		assert.deepEqual(readdirSync(dir).filter((name) => !name.includes(`-${process.ppid}.`)), [], "the run's claim is gone");
+	} finally {
+		await s.cleanup();
+		other.releaseAll();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("vote results are kept for the tally: verified, refuted and unverified", async () => {
+	const s = setup('phase("Verify")\nreturn await parallel([() => vote(1, "claim one", { label: "c1" }), () => vote(1, "claim two", { label: "c2" }), () => vote(1, "claim three", { label: "c3" })])');
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 3, "three voters");
+		const [one, two, three] = s.run.agents;
+		s.h.lastCall(one?.name ?? "").finish('{"verdict": true, "reason": "seen"}');
+		s.h.lastCall(two?.name ?? "").finish('{"verdict": false, "reason": "wrong"}');
+		s.h.lastCall(three?.name ?? "").fail(new Error("down"));
+		await done;
+		assert.deepEqual(s.run.controls.tally("Verify"), { verified: 1, refuted: 1, unverified: 1 });
+		assert.deepEqual(s.run.controls.tally("Other"), { verified: 0, refuted: 0, unverified: 0 });
+	} finally { await s.cleanup(); }
+});
