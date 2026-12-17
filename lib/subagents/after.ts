@@ -140,10 +140,13 @@ export const afterActivity = (names: readonly string[]): string => `after ${name
 /**
  * Whether another member of `group` still works. A spawn held for its after
  * agents does not, so it never keeps its group's reports waiting meanwhile.
+ * Nor does a spawn whose first run waits for `except`: it starts with that
+ * agent's report, which would otherwise wait for the whole of its run.
  */
 export function busyInGroup(records: readonly AgentRecord[], group: string, except: string): boolean {
 	const byName = new Map(records.map((record) => [record.name, record]));
-	return records.some((record) => record.group === group && record.name !== except && live(record) && !heldAfter(record, (name) => byName.get(name)));
+	const startsWith = (record: AgentRecord) => record.runs <= 1 && record.after?.includes(except) === true;
+	return records.some((record) => record.group === group && record.name !== except && live(record) && !heldAfter(record, (name) => byName.get(name)) && !startsWith(record));
 }
 
 /**

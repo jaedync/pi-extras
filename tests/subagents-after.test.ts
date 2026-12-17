@@ -245,6 +245,17 @@ test("a spawn waiting for its after agents does not keep its group's reports wai
 	assert.equal(busyInGroup(records.map((r) => (r.name === "old" ? { ...r, state: "idle" as const } : r)), "g", "done"), true, "once old ended it is about to work");
 });
 
+test("a spawn of the group that starts with a report does not keep that report waiting", () => {
+	const base = { parent: "main", depth: 1, task: "t", model: "m", readOnly: false, fork: false, blocking: false, createdAt: 0, activity: null, toolCalls: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, runs: 0, group: "g" } as const;
+	const impl: AgentRecord = { ...base, name: "impl", state: "idle", runs: 1 };
+	const review: AgentRecord = { ...base, name: "review", state: "queued", after: ["impl"] };
+	// The report would wait for review's whole run (up to groupWaitMs), while review only starts because impl ended.
+	assert.equal(busyInGroup([impl, review], "g", "impl"), false, "queued, about to start with impl's report");
+	assert.equal(busyInGroup([impl, { ...review, state: "running", runs: 1 }], "g", "impl"), false, "its first run started with impl's report");
+	assert.equal(busyInGroup([impl, { ...review, state: "running", runs: 2 }], "g", "impl"), true, "a later run is other work");
+	assert.equal(busyInGroup([impl, { ...review, name: "docs", after: ["other"] }, { ...base, name: "other", state: "idle", runs: 1 }], "g", "impl"), true, "a spawn after another agent still counts");
+});
+
 test("after is kept in the index and a restored spawn that never ran waits again", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "subagents-after-index-"));
 	try {
