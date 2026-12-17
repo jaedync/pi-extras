@@ -10,6 +10,7 @@ import { describeTool } from "../subagents/child.ts";
 import { bandParts } from "./band.ts";
 import { type CellPaint, type CellState, CELL_GLYPH, cellState, hiveRows, legend, liveFrame, paintCell, sparkline, STATE_WORD, stateCounts } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
+import { plainText } from "./text.ts";
 import type { AgentEntry } from "./report.ts";
 import type { SwarmRun } from "./run.ts";
 
@@ -220,8 +221,6 @@ export function toolCalls(messages: readonly unknown[], limit = 12): ToolCallLin
 }
 
 const resultText = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "");
-/** Model text drawn in the view: no terminal control codes, tabs as spaces. */
-const clean = (text: string): string => text.replace(/\t/g, "  ").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 
 function section(paint: ViewPaint, title: string, width: number): string {
 	return `${paint.fg("border", "─")} ${paint.fg("muted", title)} ${paint.fg("border", "─".repeat(Math.max(0, width - visibleWidth(title) - 3)))}`;
@@ -229,7 +228,7 @@ function section(paint: ViewPaint, title: string, width: number): string {
 
 /** Text wrapped at words to `width`, at most `maxLines` lines; a cut ends with an ellipsis line. */
 function wrapped(text: string, width: number, maxLines: number): string[] {
-	const out = clean(text).split("\n").flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width)) : [""]));
+	const out = plainText(text).split("\n").flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width)) : [""]));
 	return out.length > maxLines ? [...out.slice(0, maxLines - 1), `… ${out.length - maxLines + 1} more lines`] : out;
 }
 
@@ -241,7 +240,7 @@ export function detailLines(entry: AgentEntry, messages: readonly unknown[], pai
 	if (calls.length === 0) lines.push(paint.fg("dim", entry.state === "queued" ? "not started" : "none yet"));
 	for (const call of calls) {
 		const glyph = call.state === "running" ? paintCell(paint, "live", liveFrame(entry.seq, now), 100) : call.state === "ok" ? paint.fg("success", "✓") : paint.fg("error", "✗");
-		lines.push(`${glyph} ${paint.fg("text", truncateToWidth(clean(call.label), Math.max(1, width - 2), "…"))}`);
+		lines.push(`${glyph} ${paint.fg("text", truncateToWidth(plainText(call.label), Math.max(1, width - 2), "…"))}`);
 	}
 	lines.push("");
 	if (entry.reason && entry.state !== "done") lines.push(section(paint, "why it ended", width), ...wrapped(entry.reason, width, 10).map((line) => paint.fg("warning", line)), "");

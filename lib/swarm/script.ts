@@ -10,6 +10,7 @@
  */
 import vm from "node:vm";
 import { parseLiteral } from "./literal.ts";
+import { oneLine } from "./text.ts";
 
 export interface ParsedScript {
 	readonly name: string;
@@ -153,8 +154,9 @@ export function parseScript(source: string, name?: string): ParseResult {
 	const code = stripCode(meta.body);
 	const problem = forbidden(code) ?? syntaxError(meta.body);
 	if (problem) return { ok: false, error: problem };
-	const phases = [...(meta.meta.phases ?? [])];
-	for (const title of literals(meta.body, code, /\bphase\s*\(\s*(["'])((?:\\.|(?!\1)[^\\\n])*)\1\s*\)/g)) if (!phases.includes(title)) phases.push(title);
+	// One line of plain text, as the run keeps the titles phase() names (run.ts).
+	const phases: string[] = [];
+	for (const title of [...(meta.meta.phases ?? []), ...literals(meta.body, code, /\bphase\s*\(\s*(["'])((?:\\.|(?!\1)[^\\\n])*)\1\s*\)/g)].map(oneLine)) if (!phases.includes(title)) phases.push(title);
 	return { ok: true, script: {
 		name: slugName(meta.meta.name ?? name ?? "swarm"),
 		...(meta.meta.description ? { description: meta.meta.description } : {}),

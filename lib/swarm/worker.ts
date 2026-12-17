@@ -8,6 +8,7 @@ import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
 import { type AgentPlan, correction, resultOf, workerTask } from "./calls.ts";
 import { HARD_MAX } from "./config.ts";
+import { oneLine } from "./text.ts";
 import type { Timers } from "./journal.ts";
 import { type AgentEntry, PROMPT_KEEP } from "./report.ts";
 
@@ -15,7 +16,7 @@ import { type AgentEntry, PROMPT_KEEP } from "./report.ts";
 export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - String(HARD_MAX.agents).length).replace(/-+$/, "")}-${seq}`;
 
 export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean, prompt = ""): AgentEntry {
-	return { seq, label: plan.label ?? `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
+	return { seq, label: (plan.label && oneLine(plan.label)) || `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
 		...(prompt ? { prompt: prompt.slice(0, PROMPT_KEEP) } : {}),
 		state: "queued", units: 0, measured: false, usage: NO_USAGE, toolCalls: 0 };
 }

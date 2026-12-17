@@ -15,6 +15,7 @@ import { type AgentPlan, planAgent, runVote } from "./calls.ts";
 import { RunControls } from "./controls.ts";
 import { type LocalSlots, machineSlots } from "./local-slots.ts";
 import { capLimits, RunCaps } from "./caps.ts";
+import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
 import { JournalWriter, REAL_TIMERS, type Timers } from "./journal.ts";
 import { RunMeter } from "./meter.ts";
@@ -23,7 +24,6 @@ import { MAX_CALLS, runScript, type ScriptOutcome, type ScriptRun } from "./sand
 import { Scheduler } from "./scheduler.ts";
 import type { ParsedScript } from "./script.ts";
 import { drainAgents, newEntry, runWithRestarts, settleEntry } from "./worker.ts";
-
 export { JOURNAL_MS, type Timers } from "./journal.ts";
 /** agent() and vote() calls a run takes in all; past it the run stops (review H3). */
 export { MAX_CALLS } from "./sandbox.ts";
@@ -108,7 +108,7 @@ export class SwarmRun {
 		this.deps = deps;
 		this.id = deps.id;
 		this.name = deps.script.name;
-		this.description = deps.script.description;
+		this.description = deps.script.description === undefined ? undefined : oneLine(deps.script.description);
 		this.phases = [...deps.script.phases];
 		this.startedAt = deps.now();
 		this.timers = deps.timers ?? REAL_TIMERS;
@@ -304,7 +304,7 @@ export class SwarmRun {
 	}
 
 	private enterPhase(title: string): void {
-		const phase = title.slice(0, 80);
+		const phase = oneLine(title).slice(0, 80);
 		if (!this.phases.includes(phase) && this.phases.length >= MAX_PHASES) return;
 		this.phase = phase;
 		if (!this.phases.includes(phase)) this.phases.push(phase);
@@ -312,7 +312,7 @@ export class SwarmRun {
 	}
 
 	private log(text: string): void {
-		this.logs.push(text.slice(0, MAX_LOG_CHARS));
+		this.logs.push(oneLine(text).slice(0, MAX_LOG_CHARS));
 		if (this.logs.length > MAX_LOGS) this.logs.splice(0, this.logs.length - MAX_LOGS);
 	}
 

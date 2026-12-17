@@ -11,6 +11,7 @@ import { HARD_MAX, type SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
 import type { SandboxLevel } from "./sandbox-level.ts";
 import { type ParsedScript, stripCode } from "./script.ts";
+import { plainText } from "./text.ts";
 
 export type CardAnswer = "run" | "cancel";
 
@@ -86,10 +87,8 @@ function modelLine(model: WorkerModel, input: CardInput): string {
 	return `${name}: ${model.provider} 5-hour window ${Math.round(pct)}% now; no agent starts after it rises ${config.windowRisePct} points or reaches ${config.windowMaxPct}%`;
 }
 
-/** Terminal escapes and control characters, which model text must not put on the card (review round 2, M-d). */
-const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g;
-const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
-export const plainText = (text: string): string => text.replace(/\t/g, "  ").replace(ESCAPES, "").replace(CONTROLS, "");
+/** Model text on the card has no terminal escapes or control characters (review round 2, M-d). */
+export { plainText };
 
 const WRITES = /\breadOnly\s*:\s*false\b/;
 

@@ -88,6 +88,19 @@ test("the progress bar counts toward the estimate while the run lives, and the a
 	} finally { await s.cleanup(); }
 });
 
+test("labels, phase titles, logs and the description lose terminal codes and line breaks before any view draws them", async () => {
+	const source = 'export const meta = { name: "t", description: "d\\x1b[2Je" }\nphase("Au\\x1b[31mdit\\nnow")\nlog("q\\x1b]52;c;Zm9v\\x07r")\nreturn await agent("a", { label: "x\\x1b]8;;http://e\\x07y\\tz\\n2" })';
+	const s = setup(source);
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
+		await done;
+		assert.deepEqual([s.run.phase, s.run.agents[0]?.label, s.run.logs[0], s.run.description], ["Audit now", "xy z 2", "qr", "de"]);
+		assert.ok(!/[\x00-\x1f]/.test(JSON.stringify([s.run.phases, s.run.agents[0]?.phase])));
+	} finally { await s.cleanup(); }
+});
+
 test("stopping a queued agent keeps it from starting; the others run", async () => {
 	const s = setup("return await pipeline([1, 2], (n) => agent('task ' + n))", { config: { maxConcurrent: 1 } });
 	try {
