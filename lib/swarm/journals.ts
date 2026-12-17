@@ -9,6 +9,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { MAX_JOURNAL_CHARS, readJournal, type ResumeJournal } from "./replay.ts";
 
+/** True for an ENOENT error: the file or folder is not there. */
+export const isMissing = (error: unknown): boolean => typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+
 /** A run id as runId() makes it: the script's name cut to 24 characters, a dash, 4 hex digits; older or hand-made ids up to 40 characters. */
 export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
@@ -26,7 +29,11 @@ function journalHome(sessionFile: string | undefined, agentDir: string): { dir: 
 export function journalIds(sessionFile: string | undefined, agentDir: string): string[] {
 	const { dir, prefix } = journalHome(sessionFile, agentDir);
 	let names: string[];
-	try { names = readdirSync(dir); } catch { return []; }
+	try { names = readdirSync(dir); } catch (error) {
+		// No folder yet: no journals. Any other error is the caller's to see.
+		if (isMissing(error)) return [];
+		throw error;
+	}
 	return names.filter((name) => name.startsWith(prefix) && name.endsWith(".json")).map((name) => name.slice(prefix.length, -".json".length)).filter((id) => RUN_ID.test(id)).sort();
 }
 

@@ -9,6 +9,7 @@
 import { lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, closeSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { isMissing } from "./journals.ts";
 import { MAX_SCRIPT_CHARS } from "./script.ts";
 
 /** A saved script's name: its file name without .js, as slugName() makes run names. */
@@ -34,8 +35,11 @@ export const projectDir = (cwd: string): string => join(cwd, ".pi", "swarms");
 
 function scriptsIn(dir: string, scope: SavedScript["scope"]): SavedScript[] {
 	let names: string[];
-	// A folder that is not there holds no scripts.
-	try { names = readdirSync(dir); } catch { return []; }
+	try { names = readdirSync(dir); } catch (error) {
+		// A folder that is not there holds no scripts. Any other error is the caller's to see.
+		if (isMissing(error)) return [];
+		throw error;
+	}
 	return names.filter((file) => file.endsWith(".js") && SAVED_NAME.test(file.slice(0, -3))).slice(0, MAX_FILES).map((file) => ({ name: file.slice(0, -3), file: join(dir, file), scope }));
 }
 
@@ -72,7 +76,10 @@ export type SaveResult =
 /** The target's state: a link, a file with its text, or nothing there. */
 function targetOf(file: string): { link: true } | { link: false; text: string | undefined } {
 	let isLink: boolean;
-	try { isLink = lstatSync(file).isSymbolicLink(); } catch { return { link: false, text: undefined }; }
+	try { isLink = lstatSync(file).isSymbolicLink(); } catch (error) {
+		if (isMissing(error)) return { link: false, text: undefined };
+		throw error;
+	}
 	if (isLink) return { link: true };
 	return { link: false, text: readFileSync(file, "utf8") };
 }

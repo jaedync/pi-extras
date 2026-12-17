@@ -26,7 +26,7 @@ async function stopped(s: Setup): Promise<string> {
 
 async function finishResume(s: Setup): Promise<string> {
 	await until(() => s.workers().length === 2, "the two stopped agents again");
-	await new Promise((resolve) => setTimeout(resolve, 50));
+	await until(() => s.swarm.registry.list().at(-1)?.agents.length === 4, "all four calls of the resumed run");
 	assert.equal(s.workers().length, 2);
 	for (const record of s.workers()) s.h.lastCall(record.name).finish(`again: ${record.task}`);
 	await until(() => s.delivered.length === 2, "the resumed run's report");

@@ -43,7 +43,7 @@ test("a resumed run reuses the done results and runs the stopped agents again", 
 	try {
 		const done = s.run.start();
 		await until(() => s.running().length === 2, "two workers");
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await until(() => s.run.agents.length === 4, "all four calls");
 		assert.equal(s.workers().length, 2, "only the stopped agents start");
 		for (const record of s.running()) s.h.lastCall(record.name).finish(`again: ${record.task}`);
 		await done;
