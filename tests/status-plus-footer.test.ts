@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { stripAnsi, visibleWidth } from "../lib/ansi.ts";
 import { formatIncrement } from "../lib/status-plus-spend.ts";
 import { OTHER_PROVIDER } from "../lib/status-plus-render.ts";
-import { footerLayout, renderFooter, statusKeyAt, statusRowsOf, type FooterModel, type FooterRow } from "../lib/status-plus-footer.ts";
+import { footerLayout, renderFooter, statusKeyAt, type FooterModel, type FooterRow } from "../lib/status-plus-footer.ts";
 
 const paint = { fg: (_tone: string, text: string) => `\x1b[2m${text}\x1b[22m` };
 const NOON = Date.parse("2026-07-01T17:00:00Z"); // 12:00 Central
@@ -204,7 +204,7 @@ test("compact layout preserves literal middle dots supplied by other content", (
 	const lines = renderFooter(model({ cwd: "~/a·b", gitBranch: null, sessionName: "note·name", extensionStatuses: [{ key: "external", text: "external · status" }], rows: [] }), 110, paint).map(stripAnsi);
 	assert.ok(lines[0].includes("a·b"));
 	assert.ok(lines[0].includes("note·name"));
-	assert.equal(lines.at(-1), "external · status");
+	assert.ok(lines.some((line) => line.endsWith("  external · status")), lines.join("\n"));
 });
 
 test("clock is the last completed call, never the wall clock", () => {
@@ -309,42 +309,55 @@ test("delta uses existing token-column padding before borrowing tail space", () 
 	assert.deepEqual(active.slice(1), idle.slice(1));
 });
 
-test("other extensions' statuses still get a line", () => {
-	const lines = renderFooter(model({ rows: [], extensionStatuses: [{ key: "subagents", text: "subagents: 2 running" }] }), 150, paint).map(stripAnsi);
-	assert.equal(lines.length, 3);
-	assert.equal(lines[2], "subagents: 2 running");
+test("other extensions' statuses stay inside the footer's rows, so its height never changes", () => {
+	for (const width of [80, 120]) {
+		for (const base of [model(), model({ rows: [] })]) {
+			const idle = renderFooter(base, width, paint);
+			for (const extensionStatuses of [
+				[{ key: "auto-update", text: "auto-update: downloading pi 1.11.0 42%" }],
+				[{ key: "voice", text: "voice: downloading the speech model 63% (412 MB)" }, { key: "subagents", text: "subagents: 2 running" }],
+			]) {
+				const busy = renderFooter({ ...base, extensionStatuses }, width, paint);
+				assert.equal(busy.length, idle.length, `${width} columns: ${busy.map(stripAnsi).join(" | ")}`);
+				assert.ok(busy.every((line) => visibleWidth(stripAnsi(line)) <= width), `${width}: a line is too wide`);
+				const text = busy.map(stripAnsi).join("\n");
+				assert.match(text, new RegExp(extensionStatuses[0]!.key), `${width}: the status shows`);
+			}
+		}
+	}
 });
 
-test("the layout names the status on each status row, so a click can say which one it hit", () => {
+test("a status that fits sits at the right of the row with the most room, and every other cell stays", () => {
+	const base = model();
+	const idle = renderFooter(base, 150, paint).map(stripAnsi);
+	const busy = renderFooter({ ...base, extensionStatuses: [{ key: "subagents", text: "subagents: 2 running" }] }, 150, paint).map(stripAnsi);
+	const at = busy.findIndex((line) => line.endsWith("subagents: 2 running"));
+	assert.ok(at >= 0, busy.join("\n"));
+	assert.equal(busy[at]!.length, 150, "right-aligned at the edge");
+	busy.forEach((line, index) => assert.ok(line.startsWith(idle[index]!.trimEnd()), `row ${index} keeps its cells`));
+});
+
+test("the layout names the status at each place it is drawn, so a click can say which one it hit", () => {
 	const extensionStatuses = [
-		{ key: "artifact", text: "⇡ 3 published │ ⇠ 1 form waits · Title" },
-		// An empty status draws no line, so it gets no row and the next one moves up.
+		{ key: "artifact", text: "⇡ 3 published │ ⇠ 1 form waits" },
+		// An empty status draws nothing and gets no place.
 		{ key: "blank", text: " \n " },
 		{ key: "subagents", text: "subagents: 2 running" },
 	];
-	const bare = footerLayout(model({ rows: [], extensionStatuses }), 150, paint);
-	assert.deepEqual(bare.statusRows, [{ y: 2, key: "artifact" }, { y: 3, key: "subagents" }]);
-	assert.equal(statusKeyAt(bare.statusRows, 2), "artifact");
-	assert.equal(statusKeyAt(bare.statusRows, 3), "subagents");
-	for (const y of [-1, 0, 1, 4]) assert.equal(statusKeyAt(bare.statusRows, y), undefined, `row ${y}`);
-	// Provider rows, a third grid line and a mesh line push the statuses down; each row still names the status it shows.
-	for (const width of [60, 100, 150]) {
+	for (const width of [80, 120, 150]) {
 		const layout = footerLayout(model({ extensionStatuses, mesh: { session: "backend", relay: "paired" } }), width, paint);
 		assert.deepEqual(layout.statusRows.map((row) => row.key), ["artifact", "subagents"]);
-		assert.equal(layout.statusRows[0].y, layout.lines.length - 2);
 		for (const row of layout.statusRows) {
+			const shown = stripAnsi(layout.lines[row.y]!).slice(row.x0, row.x1);
 			const text = extensionStatuses.find((status) => status.key === row.key)!.text;
-			assert.ok(text.startsWith(stripAnsi(layout.lines[row.y]).replace(/…$/, "")), `${width}: ${row.key} on ${row.y}`);
+			assert.ok(text.startsWith(shown.replace(/…$/, "")) && shown.length > 0, `${width}: ${row.key} at ${row.y}:${row.x0}-${row.x1} shows "${shown}"`);
+			assert.equal(statusKeyAt(layout.statusRows, row.y, row.x0), row.key);
+			assert.equal(statusKeyAt(layout.statusRows, row.y, row.x1 - 1), row.key);
 		}
+		const first = layout.statusRows[0]!;
+		assert.equal(statusKeyAt(layout.statusRows, first.y, first.x0 - 3), undefined, "a click left of the status is not on it");
 	}
 	assert.deepEqual(footerLayout(model(), 150, paint).statusRows, []);
-});
-
-test("a status drawn on two rows maps both rows to its key", () => {
-	const rows = statusRowsOf(4, [{ key: "artifact", lines: ["⇡ 3 published", "⇠ 1 form waits"] }, { key: "voice", lines: ["recording"] }]);
-	assert.deepEqual(rows, [{ y: 4, key: "artifact" }, { y: 5, key: "artifact" }, { y: 6, key: "voice" }]);
-	assert.equal(statusKeyAt(rows, 5), "artifact");
-	assert.equal(statusKeyAt(rows, 7), undefined);
 });
 
 test("context Pi cannot size yet reads as unknown, not empty", () => {

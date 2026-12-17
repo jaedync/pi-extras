@@ -69,8 +69,6 @@ const CREDENTIAL_WAIT_MS = 1_000;
 /** Follow-up walks in a row: enough for 320 MB of children; a cache too small for them could otherwise keep going. */
 const MAX_CATCH_UPS = 4;
 const GO_BILLING_NOTE = "billing Zen";
-/** The Antigravity row: its windows bind agy jobs, never a Pi model. */
-const AGY_NOTE = "via agy";
 const FOOTER_FAILED = "status-plus: footer failed, see status-plus.log";
 /** Distinct readings remembered for the disagreement log; past this the memory starts again. */
 const LOGGED_READINGS_MAX = 200;
@@ -287,14 +285,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			...(id === GOOGLE_AI_ULTRA_PROVIDER ? { note: formatGoogleAiUltraFooterNote(ultraSummary) } : {}),
 			...(members.every((member) => free.has(member)) ? { free: true } : {}),
 			...(id === selectedFamily ? { selected: true } : {}),
-		})), ...antigravityRow()];
-	}
-
-	/** agy jobs spend Antigravity outside Pi, so its row comes from agy-quota's reading alone (lib/antigravity-quota.ts). */
-	function antigravityRow(): FooterRow[] {
-		const entries = providerLimits.get(ANTIGRAVITY_PROVIDER)?.entries ?? [];
-		if (!entries.length) return [];
-		return [{ id: ANTIGRAVITY_PROVIDER, cost: 0, airtimeMs: 0, tokens: { input: 0, output: 0 }, entries, external: AGY_NOTE }];
+		}))];
+		// Antigravity (agy jobs) is still polled for the usage tool and usage guard; the footer leaves it out (owner, 2026-12-16).
 	}
 
 	/**
@@ -451,7 +443,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	/** A click on another extension's status line tells that extension (STATUS_CLICK_EVENT); it decides what the click does. */
 	function clickStatus(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (event.type !== "click" || event.button !== "left") return undefined;
-		const key = statusKeyAt(statusRows, event.y);
+		const key = statusKeyAt(statusRows, event.y, event.x);
 		if (key === undefined) return undefined;
 		pi.events?.emit(STATUS_CLICK_EVENT, { key });
 		return { handled: true };

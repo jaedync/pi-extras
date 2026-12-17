@@ -189,20 +189,63 @@ export interface Span {
 	x1: number;
 }
 
-/** A footer row that shows (part of) the extension status set with `key`. */
+/** Where the extension status set with `key` is drawn: a row of the footer and its columns, end exclusive. */
 export interface StatusRow {
 	y: number;
+	x0: number;
+	x1: number;
 	key: string;
 }
 
-/** The rows of status blocks drawn one after another from row `first`; every row of a block maps to its key. */
-export function statusRowsOf(first: number, blocks: readonly { key: string; lines: readonly string[] }[]): StatusRow[] {
-	let y = first;
-	return blocks.flatMap(({ key, lines }) => lines.map(() => ({ y: y++, key })));
+export function statusKeyAt(rows: readonly StatusRow[], y: number, x: number): string | undefined {
+	return rows.find((row) => row.y === y && x >= row.x0 && x < row.x1)?.key;
 }
 
-export function statusKeyAt(rows: readonly StatusRow[], y: number): string | undefined {
-	return rows.find((row) => row.y === y)?.key;
+/** Columns a status keeps when no row has room for it, taken from the right end of the row with the most room. */
+const STATUS_MIN = 18;
+/** Blank columns between a row's own cells and a status at its right. */
+const STATUS_GAP = 2;
+const STATUS_JOIN = " · ";
+
+/**
+ * Other extensions' statuses (a download's progress, a recorder) as one cell
+ * at the right end of the footer row with the most room, never as a line of
+ * their own: a status that comes and goes must not move the screen. When no
+ * row has room the cell takes at least STATUS_MIN columns from the right end
+ * of a row whose tail matters least: a provider row's reset times (the first
+ * cell narrow layouts drop), else the second grid line, never the first
+ * (clock, context, model, spend, place). The row's own cells come back when
+ * the status ends.
+ */
+function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: string; text: string }>, width: number, paint: Painter, providerRows: number): { lines: string[]; rows: StatusRow[] } {
+	if (statuses.length === 0 || lines.length === 0 || width <= 0) return { lines: [...lines], rows: [] };
+	const free = lines.map((line) => width - visibleWidth(line));
+	const want = statuses.reduce((sum, status, index) => sum + visibleWidth(status.text) + (index > 0 ? STATUS_JOIN.length : 0), 0);
+	const most = (indices: readonly number[]) => indices.reduce((best, index) => (free[index]! > free[best]! ? index : best), indices[0]!);
+	const all = lines.map((_, index) => index);
+	const roomy = most(all);
+	const victims = providerRows > 0 ? all.slice(-providerRows) : all.length > 1 ? all.slice(1) : all;
+	const y = free[roomy]! - STATUS_GAP >= want ? roomy : most(victims);
+	const cell = Math.max(0, Math.min(want, width, Math.max(free[y]! - STATUS_GAP, STATUS_MIN)));
+	const x0 = width - cell;
+	const rows: StatusRow[] = [];
+	let x = x0;
+	let text = "";
+	for (const [index, status] of statuses.entries()) {
+		const join = index > 0 ? STATUS_JOIN : "";
+		if (x + join.length >= width) break;
+		const start = x + join.length;
+		const end = Math.min(width, start + visibleWidth(status.text));
+		rows.push({ y, x0: start, x1: end, key: status.key });
+		text += paint.fg("dim", join) + status.text;
+		x = start + visibleWidth(status.text);
+	}
+	const shown = truncateVisible(text, cell, paint.fg("dim", ELLIPSIS));
+	const own = lines[y]!;
+	const kept = visibleWidth(own) + STATUS_GAP <= x0 ? own : truncateVisible(own, Math.max(0, x0 - STATUS_GAP), paint.fg("dim", ELLIPSIS));
+	const out = [...lines];
+	out[y] = padEndVisible(kept, x0) + shown;
+	return { lines: out, rows };
 }
 
 function placeText(model: FooterModel, compact: boolean): string {
@@ -469,15 +512,13 @@ export function footerLayout(model: FooterModel, width: number, paint: Painter):
 		)
 		: [];
 	const meshLine = meshOverflow ? [truncateVisible(meshText(paint, model.mesh, compact), width, paint.fg("dim", ELLIPSIS))] : [];
-	// One line each, cut to the width: a status never wraps today, but its rows are counted as if it might.
 	const statuses = model.extensionStatuses
 		.map(({ key, text }) => ({ key, text: text.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim() }))
-		.filter(({ text }) => text)
-		.map(({ key, text }) => ({ key, lines: [truncateVisible(text, width, paint.fg("dim", ELLIPSIS))] }));
-	const above = [...grid, ...meshLine, ...rowBlock];
+		.filter(({ text }) => text);
+	const placed = placeStatuses([...grid, ...meshLine, ...rowBlock], statuses, width, paint, rowBlock.length);
 	// The cells above are sized to fit; this is the last guard, since Pi exits on a line wider than the terminal.
-	const lines = [...above, ...statuses.flatMap((status) => status.lines)].map((line) => (visibleWidth(line) <= width ? line : truncateToWidth(line, width, "")));
-	return { lines, tools, statusRows: statusRowsOf(above.length, statuses) };
+	const lines = placed.lines.map((line) => (visibleWidth(line) <= width ? line : truncateToWidth(line, width, "")));
+	return { lines, tools, statusRows: placed.rows };
 }
 
 export { _cacheState as cacheState };

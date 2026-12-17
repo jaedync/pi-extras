@@ -80,7 +80,7 @@ const window = (bucket, group, seconds, remaining) => ({
 	reset_at: new Date(NOW + 3 * 3_600_000).toISOString(),
 });
 
-test("agy-quota's reading gets an Antigravity line, though no Pi model uses it", async (t) => {
+test("agy-quota's reading is kept for the usage tool, but the footer draws no Antigravity line", async (t) => {
 	share("anthropic", [{ label: "5h", key: "five_hour", usedPct: 12 }]);
 	mkdirSync(agyDir, { recursive: true });
 	writeFileSync(join(agyDir, "latest.json"), JSON.stringify({ schema: 1, read_at: new Date(NOW - 60_000).toISOString(), windows: [
@@ -90,8 +90,11 @@ test("agy-quota's reading gets an Antigravity line, though no Pi model uses it",
 	const footer = app();
 	await footer.emit("session_start");
 	t.after(() => footer.emit("session_shutdown"));
-	await until(() => footer.lines().some((line) => line.startsWith("Agy")));
-	const agy = footer.lines().find((line) => line.startsWith("Agy"));
-	assert.match(agy ?? "", /via agy\s+│ gemini 5h 23% · claude-gpt 5h full \(/, footer.lines().join("\n"));
+	await until(() => (globalThis[STORE]?.get("antigravity")?.entries.length ?? 0) > 0);
+	assert.equal(globalThis[STORE]?.get("antigravity")?.entries.length, 2, "the reading is still taken, for the usage tool");
+	await until(() => footer.lines().some((line) => line.startsWith("Ant")));
+	const lines = footer.lines();
+	assert.ok(lines.some((line) => line.startsWith("Ant")), lines.join("\n"));
+	assert.ok(!lines.some((line) => line.startsWith("Agy") || line.includes("via agy")), lines.join("\n"));
 	assert.equal(requests, 0);
 });
