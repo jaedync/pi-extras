@@ -46,9 +46,18 @@ const cleanOneLine = (text: string): string => sanitizeTerminalText(text).replac
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const safeWidth = (w: number): number => Math.max(1, Math.floor(w));
 
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const MAX_JSON_DEPTH = 64;
+
+function sanitizeBase64(data: string): string | undefined {
+	const compact = data.replace(/[ \t\r\n]+/g, "");
+	if (compact.length === 0 || compact.length % 4 !== 0 || !BASE64_PATTERN.test(compact)) return undefined;
+	return compact;
+}
+
 function parseJsonSafe(text: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
 	try { return { ok: true, value: JSON.parse(text) as unknown }; }
-	catch (error) { if (error instanceof SyntaxError) return { ok: false }; throw error; }
+	catch (error) { if (error instanceof SyntaxError || error instanceof RangeError) return { ok: false }; throw error; }
 }
 
 function extractImages(blocks: readonly unknown[], rawText: string): ExtractedImage[] {
@@ -58,12 +67,18 @@ function extractImages(blocks: readonly unknown[], rawText: string): ExtractedIm
 		const t = (m[1] ?? "").trim(), open = t.endsWith(")") ? t.lastIndexOf(" (") : -1;
 		return open > 0 ? t.slice(0, open).trim() : t;
 	}).filter(Boolean);
-	return imgBlocks.map((block, index) => {
+	const out: ExtractedImage[] = [];
+	for (let index = 0; index < imgBlocks.length; index++) {
+		const block = imgBlocks[index];
+		if (!block) continue;
+		const validData = sanitizeBase64(block.data as string);
+		if (!validData) continue;
 		const mimeType = (typeof block.mimeType === "string" ? cleanOneLine(block.mimeType) : "") || "image";
 		const savedPath = hints[index] ? cleanOneLine(hints[index]) : undefined;
-		const label = (savedPath ? basename(savedPath) : "") || `image ${index + 1} (${mimeType})`;
-		return { index, data: block.data as string, mimeType, ...(savedPath ? { savedPath } : {}), label };
-	});
+		const label = (savedPath ? basename(savedPath) : "") || `image ${out.length + 1} (${mimeType})`;
+		out.push({ index: out.length, data: validData, mimeType, ...(savedPath ? { savedPath } : {}), label });
+	}
+	return out;
 }
 
 /** Extracts verbatim model text, envelope-stripped output, images, errors, and payload shape. */
@@ -180,17 +195,25 @@ const footerLines = (paint: Paint, width: number, path?: string): string[] =>
 const truncationNotice = (paint: Paint, width: number, detail: string, path?: string): string[] =>
 	wrapStyled([`… output truncated (${detail})${path ? ` · full output: ${shownPath(cleanOneLine(path))}` : ""}`], width, paint, "dim");
 
-function clampStrings(value: unknown, maxChars: number): unknown {
+function clampStrings(value: unknown, maxChars: number, depth = 0): unknown {
+	if (depth > MAX_JSON_DEPTH) throw new RangeError("JSON nesting depth exceeds limit");
 	if (typeof value === "string") return value.length <= maxChars ? value : `${value.slice(0, maxChars)}… (${value.length - maxChars} more chars)`;
-	if (Array.isArray(value)) return value.map((item) => clampStrings(item, maxChars));
-	return isRecord(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clampStrings(v, maxChars)])) : value;
+	if (Array.isArray(value)) return value.map((item) => clampStrings(item, maxChars, depth + 1));
+	return isRecord(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clampStrings(v, maxChars, depth + 1)])) : value;
 }
 
 /** Pretty-prints, highlights, wraps losslessly, and caps a JSON value cleanly. */
 export function formatJsonValue(value: unknown, options: JsonFormatOptions): string[] {
 	const w = safeWidth(options.width), maxLines = options.maxLines ?? MAX_RENDER_LINES;
-	const target = options.maxStringChars !== undefined ? clampStrings(value, options.maxStringChars) : value;
-	const allLines = sanitizeTerminalText(JSON.stringify(target, null, 2) ?? String(target)).split("\n");
+	let serialized: string;
+	try {
+		const target = options.maxStringChars !== undefined ? clampStrings(value, options.maxStringChars) : value;
+		serialized = JSON.stringify(target, null, 2) ?? String(target);
+	} catch (error) {
+		if (!(error instanceof RangeError)) throw error;
+		return wrapStyled(["(JSON value too deeply nested to pretty-print)"], w, options.paint, "dim");
+	}
+	const allLines = sanitizeTerminalText(serialized).split("\n");
 	const clipped = allLines.length > maxLines, kept = clipped ? allLines.slice(0, maxLines) : allLines;
 	let colored: string[];
 	try {
@@ -266,7 +289,19 @@ export function formatCodemodeOutput(extracted: ExtractedCodemodeResult, options
 	else if (extracted.shape === "error") lines = extracted.scriptError ? [...formatScriptError(extracted.scriptError, extracted.scriptAfter, paint, w, options.sourceSnippet), ...footerLines(paint, w, fp)] : formatBoundedLines(extracted.cleanOutput, paint, w, () => "error", true, fp);
 	else if (extracted.shape === "json") {
 		const parsed = parseJsonSafe(extracted.cleanOutput.trim());
-		lines = parsed.ok ? formatJsonValue(parsed.value, { paint, kit, width: w, fullOutputPath: fp }) : formatBoundedLines(extracted.cleanOutput, paint, w, () => "toolOutput", true, fp);
+		if (parsed.ok) {
+			try {
+				const jsonStr = JSON.stringify(parsed.value, null, 2);
+				lines = jsonStr !== undefined
+					? formatJsonValue(parsed.value, { paint, kit, width: w, fullOutputPath: fp })
+					: formatBoundedLines(extracted.cleanOutput, paint, w, () => "toolOutput", true, fp);
+			} catch (error) {
+				if (!(error instanceof RangeError)) throw error;
+				lines = formatBoundedLines(extracted.cleanOutput, paint, w, () => "toolOutput", true, fp);
+			}
+		} else {
+			lines = formatBoundedLines(extracted.cleanOutput, paint, w, () => "toolOutput", true, fp);
+		}
 	} else if (extracted.shape === "diff") lines = formatBoundedLines(extracted.cleanOutput, paint, w, diffColor, false, fp);
 	else if (extracted.shape === "markdown") {
 		const safe = sanitizeTerminalText(extracted.cleanOutput);

@@ -116,7 +116,7 @@ test("image extraction and anchor placement handle 0, 1, and 8 images with saved
 	];
 	for (let i = 0; i < 8; i++) {
 		eightBlocks.push({ type: "text", text: `[Image saved to /tmp/frames/frame-${i + 1}.webp (image/webp, ${100 + i}KB)]` });
-		eightBlocks.push({ type: "image", data: `DATA${i}`, mimeType: "image/webp" });
+		eightBlocks.push({ type: "image", data: `DATA000${i}`, mimeType: "image/webp" });
 	}
 	const eight = extractCodemodeResult({ content: eightBlocks });
 	assert.equal(eight.images.length, 8);
@@ -142,8 +142,8 @@ test("image extraction and anchor placement handle 0, 1, and 8 images with saved
 	const noHint = extractCodemodeResult({
 		content: [
 			{ type: "text", text: "Script completed\nWall time 0.1s\nOutput:\n" },
-			{ type: "image", data: "BBB", mimeType: "image/png" },
-			{ type: "image", data: "CCC", mimeType: "image/jpeg" },
+			{ type: "image", data: "BBBB", mimeType: "image/png" },
+			{ type: "image", data: "CCCC", mimeType: "image/jpeg" },
 		],
 	});
 	assert.equal(noHint.images[0]?.savedPath, undefined);
@@ -587,4 +587,20 @@ test("security: hostile image savedPath hints are sanitized", () => {
 	assert.doesNotMatch(extracted.images[0]?.label ?? "", UNTRUSTED_ESCAPES);
 	assert.doesNotMatch(extracted.images[0]?.mimeType ?? "", UNTRUSTED_ESCAPES);
 	assert.equal(extracted.images[0]?.label, "shot.png");
+});
+
+test("security: invalid base64 image blocks are dropped and 5000-deep JSON falls back without RangeError", () => {
+	const badImg = extractCodemodeResult({
+		content: [
+			{ type: "text", text: "Script completed\nWall time 0.1s\nOutput:\nok" },
+			{ type: "image", data: "AAAA\x1b\\\x1b]52;c;evil\x07", mimeType: "image/png" },
+		],
+	});
+	assert.equal(badImg.images.length, 0, "invalid base64 image payload must be rejected");
+
+	const deepJson = "[".repeat(5000) + "1" + "]".repeat(5000);
+	const extracted = extractCodemodeResult({ content: [{ type: "text", text: deepJson }] });
+	const rendered = formatCodemodeOutput(extracted, { theme, paint, kit: baseKit(), width: 80, mode: "formatted" });
+	assert.ok(rendered.lines.length > 0, "deeply nested JSON falls back cleanly instead of throwing RangeError");
+	assertSafeTerminalLines(rendered.lines, 80, "deeply nested JSON fallback");
 });

@@ -124,6 +124,14 @@ export interface SheetTheme extends BandTheme {
 	bold(text: string): string;
 }
 
+interface OverlayLayoutLike {
+	readonly entry?: { readonly component?: unknown };
+	readonly row: number;
+	readonly col: number;
+	readonly width: number;
+	readonly height: number;
+}
+
 export interface SheetTui {
 	requestRender(): void;
 	terminal: { rows: number; columns: number; write?(data: string): void };
@@ -154,9 +162,93 @@ const TAB_SEP_WIDTH = 3;
 const IMAGE_CACHE_MAX = 32;
 const KITTY_PREFIX = "\x1b_G";
 const ITERM2_PREFIX = "\x1b]1337;File=";
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const UNSAFE_TERMINAL_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 function isGraphicLine(line: string): boolean {
 	return line.includes(KITTY_PREFIX) || line.includes(ITERM2_PREFIX);
+}
+
+/** Strips 7-bit ANSI/OSC/APC/DCS sequences, 8-bit C1 controls, control bytes, and bidi overrides. */
+function sanitizeSheetText(text: string): string {
+	return stripTerminalSequences(text)
+		.replace(/[\r\n\t]+/g, " ")
+		.replace(UNSAFE_TERMINAL_CHARS, "")
+		.trim();
+}
+
+/** Validates image data as strict base64 so untrusted payloads cannot inject terminal escape sequences. */
+function sanitizeImageBase64(data: string): string | undefined {
+	const compact = data.replace(/[ \t\r\n]+/g, "");
+	if (compact.length === 0 || compact.length % 4 !== 0 || !BASE64_PATTERN.test(compact)) return undefined;
+	return compact;
+}
+
+type CompositeOverlaysFn = (this: object, lines: string[], termWidth: number, termHeight: number) => string[];
+
+interface CompositePatchState {
+	orig: CompositeOverlaysFn;
+	hadOwn: boolean;
+	refs: number;
+}
+
+const compositePatches = new WeakMap<SheetTui, CompositePatchState>();
+
+function installOverlayImagePassThrough(tui: SheetTui): () => void {
+	const existingFn: unknown = Reflect.get(tui, "compositeOverlays");
+	if (typeof existingFn !== "function") return () => {};
+	const existing = compositePatches.get(tui);
+	if (existing) {
+		existing.refs++;
+	} else {
+		const orig = existingFn as CompositeOverlaysFn;
+		const hadOwn = Object.prototype.hasOwnProperty.call(tui, "compositeOverlays");
+		const state: CompositePatchState = { orig, hadOwn, refs: 1 };
+		compositePatches.set(tui, state);
+		const patched: CompositeOverlaysFn = function patchedCompositeOverlays(this: object, lines: string[], termWidth: number, termHeight: number): string[] {
+			const out = orig.call(this, lines, termWidth, termHeight);
+			const layouts: unknown = Reflect.get(this, "renderedOverlayLayouts");
+			if (!Array.isArray(layouts) || layouts.length === 0) return out;
+			const viewportStart = Math.max(0, out.length - termHeight);
+			for (let li = 0; li < layouts.length; li++) {
+				const layout = layouts[li] as OverlayLayoutLike | undefined;
+				if (!layout || !(layout.entry?.component instanceof Sheet)) continue;
+				if (layout.col !== 0 || layout.width !== termWidth) continue;
+				const graphicLines = layout.entry.component.graphicScreenLines();
+				if (graphicLines.size === 0) continue;
+				for (const [rowIndex, rawLine] of graphicLines) {
+					if (rowIndex < 0 || rowIndex >= layout.height) continue;
+					const screenRow = layout.row + rowIndex;
+					let covered = false;
+					for (let lj = li + 1; lj < layouts.length; lj++) {
+						const above = layouts[lj] as OverlayLayoutLike | undefined;
+						if (above && above.width > 0 && screenRow >= above.row && screenRow < above.row + above.height) {
+							covered = true;
+							break;
+						}
+					}
+					if (covered) continue;
+					const outIdx = viewportStart + screenRow;
+					if (outIdx >= 0 && outIdx < out.length) out[outIdx] = rawLine;
+				}
+			}
+			return out;
+		};
+		Reflect.set(tui, "compositeOverlays", patched);
+	}
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		const state = compositePatches.get(tui);
+		if (!state) return;
+		state.refs--;
+		if (state.refs <= 0) {
+			compositePatches.delete(tui);
+			if (state.hadOwn) Reflect.set(tui, "compositeOverlays", state.orig);
+			else Reflect.deleteProperty(tui, "compositeOverlays");
+		}
+	};
 }
 
 type Hover = { kind: "copy"; index: number } | { kind: "close" } | { kind: "bar" } | { kind: "tab"; index: number } | null;
@@ -179,7 +271,7 @@ interface Hits {
 }
 
 interface CachedSheetImage {
-	readonly image: Image;
+	readonly image: Image | null;
 	readonly lines: readonly string[];
 	readonly hasGraphic: boolean;
 	readonly protocol: "kitty" | "iterm2" | null;
@@ -223,6 +315,8 @@ export class Sheet implements Component, Focusable {
 	private bodyLineMap: readonly number[] | null = null;
 	private readonly imageCache = new Map<string, CachedSheetImage>();
 	private readonly activeKittyIds = new Set<number>();
+	private readonly placedGraphicLines = new Map<number, string>();
+	private releaseOverlayPassThrough: (() => void) | null = null;
 	private stopFrames: (() => void) | null = null;
 	private closed = false;
 	private readonly screen = new OnScreen();
@@ -244,6 +338,12 @@ export class Sheet implements Component, Focusable {
 	/** Pi's handle for this overlay, from `onHandle`. */
 	attach(handle: OverlayPresence): void {
 		this.screen.attach(handle);
+		if (!this.releaseOverlayPassThrough) this.releaseOverlayPassThrough = installOverlayImagePassThrough(this.tui);
+	}
+
+	/** Output rows from the last render that hold validated Kitty/iTerm2 image sequences. */
+	graphicScreenLines(): ReadonlyMap<number, string> {
+		return this.placedGraphicLines;
 	}
 
 	/** Set by Pi when the keyboard comes to or leaves this view. */
@@ -472,6 +572,9 @@ export class Sheet implements Component, Focusable {
 	dispose(): void {
 		this.closed = true;
 		this.stopTimer();
+		this.releaseOverlayPassThrough?.();
+		this.releaseOverlayPassThrough = null;
+		this.placedGraphicLines.clear();
 		this.clearActiveKittyImages();
 		this.imageCache.clear();
 	}
@@ -552,15 +655,21 @@ export class Sheet implements Component, Focusable {
 		const { rows: body, graphicRows } = this.body(w, bodyRows);
 		if (shows.rule) out.push(this.rule(w));
 		const bodyTop = out.length;
+		this.placedGraphicLines.clear();
+		for (const index of graphicRows) {
+			const screenIdx = bodyTop + index;
+			const rawLine = body[index];
+			if (screenIdx < h && rawLine !== undefined) this.placedGraphicLines.set(screenIdx, rawLine);
+		}
 		if (ground) {
-			out.push(...body.map((line, index) => (isGraphicLine(line) || graphicRows.has(index) ? line : (onBackground([line], w, ground)[0] ?? line))));
+			out.push(...body.map((line, index) => (graphicRows.has(index) ? line : (onBackground([line], w, ground)[0] ?? line))));
 		} else {
 			out.push(...body);
 		}
 		out.push(...onBackground(flush ? foot.map((line) => truncateToWidth(line, w, "…")) : foot.map(fit), w, gray));
 		if (shows.footer) out.push(...onBackground([this.footer(w, now)], w, chrome));
 		this.hits = { ...this.hits, title, tabRow, headTop, headRows: head.length, bodyTop, bodyRows };
-		return out.slice(0, h).map((line) => (isGraphicLine(line) ? line : truncateToWidth(line, w, "", true)));
+		return out.slice(0, h).map((line, idx) => (this.placedGraphicLines.has(idx) ? line : truncateToWidth(line, w, "", true)));
 	}
 
 	/** Behind the bars, the head and foot, and the body: the theme's grays, or the source's ground and a step above it. */
@@ -576,8 +685,8 @@ export class Sheet implements Component, Focusable {
 		const avail = Math.max(1, w - 2);
 		const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.active));
 		const items = tabs.map((tab, index) => {
-			const label = stripTerminalSequences(tab.label).replace(/[\r\n\t]+/g, " ").trim() || `Tab ${index + 1}`;
-			const badge = tab.badge ? stripTerminalSequences(tab.badge).replace(/[\r\n\t]+/g, " ").trim() : "";
+			const label = sanitizeSheetText(tab.label) || `Tab ${index + 1}`;
+			const badge = tab.badge ? sanitizeSheetText(tab.badge) : "";
 			const full = badge ? `${label} ${badge}` : label;
 			return { index, label, badge, width: visibleWidth(full), active: tab.active === true };
 		});
@@ -649,8 +758,15 @@ export class Sheet implements Component, Focusable {
 		const protocol = caps.images;
 		const maxWidthCells = Math.max(1, Math.min(innerWidth - 2, 80));
 		const maxHeightCells = Math.max(4, Math.min(viewportRows - 2, img.maxHeightRows ?? 24));
-		const filename = img.filename ?? img.label;
-		const cacheKey = `${protocol ?? "none"}\0${img.data}\0${img.mimeType}\0${filename ?? ""}\0${maxWidthCells}\0${maxHeightCells}`;
+		const safeMime = sanitizeSheetText(img.mimeType) || "image";
+		const rawFilename = img.filename ?? img.label;
+		const safeFilename = rawFilename ? sanitizeSheetText(rawFilename) : "";
+		const validData = sanitizeImageBase64(img.data);
+		if (!validData) {
+			const tag = safeFilename ? `[image: ${safeFilename} (${safeMime}, invalid data)]` : `[image (${safeMime}, invalid data)]`;
+			return { image: null, lines: [this.fg("dim", truncateToWidth(tag, innerWidth, "…"))], hasGraphic: false, protocol: null, dimsText: "" };
+		}
+		const cacheKey = `${protocol ?? "none"}\0${validData}\0${safeMime}\0${safeFilename}\0${maxWidthCells}\0${maxHeightCells}`;
 		const cached = this.imageCache.get(cacheKey);
 		if (cached) {
 			// Refresh LRU order
@@ -658,13 +774,13 @@ export class Sheet implements Component, Focusable {
 			this.imageCache.set(cacheKey, cached);
 			return cached;
 		}
-		const dims = getImageDimensions(img.data, img.mimeType);
+		const dims = getImageDimensions(validData, safeMime);
 		const dimsText = dims ? `${dims.widthPx}x${dims.heightPx}` : "";
 		const image = new Image(
-			img.data,
-			img.mimeType,
+			validData,
+			safeMime,
 			{ fallbackColor: (text: string) => this.fg("dim", text) },
-			{ maxWidthCells, maxHeightCells, ...(filename ? { filename } : {}) },
+			{ maxWidthCells, maxHeightCells, ...(safeFilename ? { filename: safeFilename } : {}) },
 			dims ?? undefined,
 		);
 		const lines = image.render(innerWidth);
@@ -693,7 +809,7 @@ export class Sheet implements Component, Focusable {
 			const bucket = anchors.get(anchor);
 			if (!bucket) return;
 			for (const img of bucket) {
-				const cleanLabel = img.label ? stripTerminalSequences(img.label).replace(/[\r\n\t]+/g, " ").trim() : "";
+				const cleanLabel = img.label ? sanitizeSheetText(img.label) : "";
 				if (cleanLabel) {
 					lines.push(this.fg("dim", cleanLabel));
 					sourceLineMap.push(-1);
@@ -705,12 +821,12 @@ export class Sheet implements Component, Focusable {
 						lines.push(rawLine);
 						sourceLineMap.push(-1);
 					}
-					const cleanFilename = img.filename ? stripTerminalSequences(img.filename).replace(/[\r\n\t]+/g, " ").trim() : "";
+					const cleanFilename = img.filename ? sanitizeSheetText(img.filename) : "";
 					const name = cleanLabel || cleanFilename || "image";
 					graphics.push({
 						startRow,
 						endRow: lines.length,
-						imageId: rendered.image.getImageId(),
+						imageId: rendered.image?.getImageId(),
 						protocol: rendered.protocol,
 						lines: rendered.lines,
 						name,
@@ -822,7 +938,10 @@ export class Sheet implements Component, Focusable {
 			}
 			for (let vrow = visStart; vrow < visEnd; vrow++) {
 				graphicAtRow.set(vrow, { graphic, fullInView, clipTop, clipBottom, visStart, visEnd });
-				if (fullInView) graphicRows.add(vrow - viewStart);
+				if (fullInView) {
+					const rawLine = graphic.lines[vrow - graphic.startRow] ?? "";
+					if (isGraphicLine(rawLine)) graphicRows.add(vrow - viewStart);
+				}
 			}
 		}
 		this.syncActiveKittyImages(visibleKittyIds);

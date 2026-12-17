@@ -6,7 +6,7 @@
  * band sits on the theme's tool gray, so a call reads as one block apart
  * from the conversation around it.
  */
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import type { Outcome, Seg } from "../band/band.ts";
 import { plainText, UNWRAPPED, type PopupSource } from "../band/popup.ts";
 import { draftPreview } from "../band/draft.ts";
@@ -78,6 +78,13 @@ export interface ToolSpec {
 	popupPickBody?(view: View, line: number, selected: number): boolean;
 }
 
+const IMAGE_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const UNSAFE_META_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+function cleanImageMeta(text: string): string {
+	return stripTerminalSequences(text).replace(/[\r\n\t]+/g, " ").replace(UNSAFE_META_CHARS, "").trim();
+}
+
 /** Extracts image content blocks from a tool result as SheetImage items anchored at `anchorLine`. */
 export function resultImages(
 	result: ResultInput | undefined,
@@ -87,18 +94,23 @@ export function resultImages(
 	if (!result || !Array.isArray(result.content)) return [];
 	const images: SheetImage[] = [];
 	const prefix = meta.idPrefix ?? "img";
+	const safeFilename = meta.filename ? cleanImageMeta(meta.filename) : "";
+	const safeLabel = meta.label ? cleanImageMeta(meta.label) : "";
 	for (const block of result.content) {
 		if (!block || typeof block !== "object") continue;
 		const candidate = block as { type?: unknown; data?: unknown; mimeType?: unknown };
-		if (candidate.type !== "image" || typeof candidate.data !== "string" || candidate.data.length === 0) continue;
-		if (typeof candidate.mimeType !== "string" || candidate.mimeType.length === 0) continue;
+		if (candidate.type !== "image" || typeof candidate.data !== "string") continue;
+		const compactData = candidate.data.replace(/[ \t\r\n]+/g, "");
+		if (compactData.length === 0 || compactData.length % 4 !== 0 || !IMAGE_BASE64_RE.test(compactData)) continue;
+		const safeMime = typeof candidate.mimeType === "string" ? cleanImageMeta(candidate.mimeType) : "";
+		if (safeMime.length === 0) continue;
 		images.push({
 			id: `${prefix}-${images.length}`,
 			line: anchorLine,
-			data: candidate.data,
-			mimeType: candidate.mimeType,
-			...(meta.filename ? { filename: meta.filename } : {}),
-			...(meta.label ? { label: meta.label } : {}),
+			data: compactData,
+			mimeType: safeMime,
+			...(safeFilename ? { filename: safeFilename } : {}),
+			...(safeLabel ? { label: safeLabel } : {}),
 		});
 	}
 	return images;

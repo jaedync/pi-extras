@@ -205,6 +205,8 @@ export default function subagents(pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (event, ctx) => {
+		clearDrill?.();
+		clearDrill = undefined;
 		await served?.close();
 		served = null;
 		unblock(ctx);

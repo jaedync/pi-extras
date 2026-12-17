@@ -4,11 +4,12 @@ import {
 	resetCapabilitiesCache,
 	setCapabilities,
 	stripTerminalSequences,
+	TuiAltScreen,
 	visibleWidth,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { PopupView, type PopupSource } from "../lib/band/popup.ts";
-import { Sheet, type SheetImage, type SheetSource, type SheetTab } from "../lib/band/sheet.ts";
+import { Sheet, SHEET_OVERLAY, type SheetImage, type SheetSource, type SheetTab } from "../lib/band/sheet.ts";
 import { readRenderers } from "../lib/tool-display/files.ts";
 import { foreignRenderers } from "../lib/tool-display/foreign.ts";
 import { quiet } from "./support/quiet-theme.ts";
@@ -516,6 +517,101 @@ test("foreign popup renders JPEG image natively on iTerm2", () => {
 		const s = makeSheet(new PopupView(quiet(), popup), { rows: 24, columns: 80 });
 		assert.ok(s.raw().some((l) => l.includes("\x1b]1337;File=")), "JPEG renders as iTerm2 inline image");
 		s.view.dispose();
+	} finally {
+		resetCapabilitiesCache();
+	}
+});
+
+test("security: Sheet rejects non-base64 image payloads, sanitizes image metadata and tab labels, and ignores spoofed graphic body lines", () => {
+	const png = makePngBase64(16, 16);
+	try {
+		for (const [proto, badData] of [
+			["kitty", `${png}\x1b\\\x1b]52;c;cHduZWQ=\x07`],
+			["iterm2", `${png}\x07\x1b]52;c;cHduZWQ=\x07`],
+		] as const) {
+			setCapabilities({ images: proto, trueColor: true, hyperlinks: false });
+			const s = makeSheet({
+				title: () => "t",
+				tabs: () => [{ key: "a", label: "Out\u009b31m\u202e", badge: "1\u009d2;x\x07", active: true }],
+				head: () => [],
+				body: () => ["ok", "spoof \x1b_Ga=T;bad\x1b\\ " + "x".repeat(120)],
+				images: () => [{ line: 0, data: badData, mimeType: "image/png" }],
+				keys: () => [],
+				live: () => false,
+			}, { rows: 24, columns: 80 });
+			const raw = s.raw();
+			const joined = raw.join("\n");
+			assert.ok(!joined.includes("\x1b]52;"), `${proto}: must block OSC 52 injection via image data`);
+			assert.ok(!joined.includes("\u009b") && !joined.includes("\u009d") && !joined.includes("\u202e"), "tabBar must strip C1 and bidi overrides");
+			const spoofRow = raw.find((l) => l.includes("spoof"));
+			assert.ok(spoofRow !== undefined && visibleWidth(spoofRow) <= 80, "spoofed body line must still be truncated to sheet width");
+			s.view.dispose();
+		}
+
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+		const s2 = makeSheet({
+			title: () => "t",
+			head: () => [],
+			body: () => ["ok"],
+			images: () => [{
+				line: 0,
+				data: "AAAA",
+				mimeType: "image/png\x1b]52;c;bWltZQ==\x07",
+				filename: "/tmp/a\x1b]52;c;cHdu\x07\u009b31m.png",
+				label: "cap\u202e\u009b31m",
+			}],
+			keys: () => [],
+			live: () => false,
+		}, { rows: 24, columns: 80 });
+		const out2 = s2.raw().join("\n");
+		assert.ok(!out2.includes("\x1b]52;"), "fallback image must strip OSC 52 in mimeType and filename");
+		assert.ok(!out2.includes("\u009b") && !out2.includes("\u202e"), "fallback image must strip C1 and bidi in filename and label");
+		s2.view.dispose();
+	} finally {
+		resetCapabilitiesCache();
+	}
+});
+
+test("TuiAltScreen overlay compositing preserves iTerm2 payload intact and avoids Kitty trailing space padding", () => {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+	try {
+		for (const proto of ["iterm2", "kitty"] as const) {
+			const writes: string[] = [];
+			const term: ConstructorParameters<typeof TuiAltScreen>[0] = {
+				columns: 80, rows: 24,
+				kittyProtocolActive: false,
+				start() {}, stop() {},
+				async drainInput() {},
+				write(d: string) { writes.push(d); },
+				moveBy() {}, hideCursor() {}, showCursor() {},
+				clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {},
+				setProgress() {}, setProgramStatus() {},
+			};
+			class TestAltScreen extends TuiAltScreen { flush() { this.doRender(); } }
+			const realTui = new TestAltScreen(term);
+			realTui.start();
+			setCapabilities({ images: proto, trueColor: true, hyperlinks: false });
+			const s = new Sheet(realTui, quiet(), {
+				title: () => "t",
+				head: () => [],
+				body: () => ["a", "b"],
+				images: () => [{ line: 1, data: png, mimeType: "image/png", maxHeightRows: 6 }],
+				keys: () => [],
+				live: () => false,
+			}, () => {});
+			s.attach(realTui.showOverlay(s, SHEET_OVERLAY));
+			realTui.flush();
+			const out = writes.join("");
+			assert.ok(out.includes(png), `${proto}: overlay compositing must keep full base64 payload intact`);
+			if (proto === "iterm2") {
+				assert.ok(!/\x1b\]1337;File=[^\x07]*\x1b\[0m/.test(out), "iTerm2 OSC 1337 must not be cut with SGR reset");
+			} else {
+				assert.ok(!/\x1b_G[^\x1b]*\x1b\\ {10,}/.test(out), "Kitty row must not be padded with trailing spaces");
+			}
+			s.dispose();
+			assert.equal(Object.prototype.hasOwnProperty.call(realTui, "compositeOverlays"), false, "dispose restores TUI compositeOverlays");
+			realTui.stop();
+		}
 	} finally {
 		resetCapabilitiesCache();
 	}
