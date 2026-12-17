@@ -12,6 +12,7 @@ import type { PopupSource, PopupTheme } from "../band/popup.ts";
 import type { ChainRun } from "../chain/run.ts";
 import type { LiveSleeps } from "../sleep-progress.ts";
 import { outputText, sanitize } from "./format.ts";
+import type { NestedDrillTarget } from "./codemode-output.ts";
 import type { CallSnapshot } from "./nested.ts";
 
 export interface Kit {
@@ -44,6 +45,8 @@ export interface Kit {
 	readonly watchNested?: (toolCallId: string, invalidate: () => void) => void;
 	/** Opens a row's popup; false when there is nowhere to show one. */
 	readonly openPopup: (source: PopupSource) => boolean;
+	/** Optional drill-down handler for nested subagent/swarm calls inside a codemode popup. */
+	readonly inspectNested?: (target: NestedDrillTarget) => boolean;
 }
 
 export type ThemeLike = PopupTheme;

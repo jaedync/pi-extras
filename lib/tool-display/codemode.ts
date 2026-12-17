@@ -14,23 +14,38 @@
  */
 import { SEP, CHARS_PER_TOKEN } from "../cc-phase.ts";
 import { stripVTControlCharacters } from "node:util";
-import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	decodeKittyPrintable,
+	getImageDimensions,
+	matchesKey,
+	stripTerminalSequences,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import type { Seg } from "../band/band.ts";
-import type { SheetCopy } from "../band/sheet.ts";
+import type { SheetCopy, SheetImage, SheetKey, SheetTab } from "../band/sheet.ts";
 import { formatTokens } from "../status-plus-render.ts";
 import { listLines } from "./calls-view.ts";
 import { foreignSpec, type ForeignTool } from "./foreign.ts";
-import { codeLines, more, plural, resultText, stringArg, textLines, wrapAll, type Kit } from "./kit.ts";
+import { codeLines, more, plural, resultText, shownPath, stringArg, textLines, wrapAll, type Kit } from "./kit.ts";
 import { NESTED_CALL_LIMIT, OMITTED_OUTPUT, readCalls, type CallSnapshot, type NestedCall } from "./nested.ts";
 import { BODY_INDENT, type RowState } from "./row.ts";
-import { digitsOf, numberedLine, numberLabel, type ShownState } from "./steps.ts";
+import { digitsOf } from "./steps.ts";
 import { toolRenderers, type ToolSpec, type View } from "./tool.ts";
-import { argGist, codemodeSummary, itemOf, needsEye, scriptResult, type ScriptError } from "./codemode-view.ts";
+import { codemodeSummary, itemOf, needsEye, scriptResult, type ScriptError } from "./codemode-view.ts";
+import {
+	detectNestedDrillTarget,
+	extractCodemodeResult,
+	formatCodemodeOutput,
+	formatNestedCallDetail,
+	invokeDrillTarget,
+	sanitizeTerminalText,
+	type ExtractedCodemodeResult,
+	type FormattedCodemodeOutput,
+} from "./codemode-output.ts";
 import { sanitize } from "./format.ts";
-import { timeSeg } from "../band/band.ts";
 
-const STATES: Record<NestedCall["status"], ShownState> = { running: "running", ok: "ok", error: "fail", cancelled: "aborted", unfinished: "unknown" };
-const WORDS = { running: "running", ok: "done", error: "failed", cancelled: "aborted", unfinished: "unfinished" } as const;
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 const rawCodeOf = (view: View) => stringArg(view.context.args, "code", "script", "source");
 const codeOf = (view: View) => sanitize(rawCodeOf(view) ?? "").trimEnd();
@@ -45,20 +60,24 @@ const SCRIPT_PREVIEW_LINES = 2;
 const COMPACT_AT = 3;
 const SCRIPT_PREVIEW_CHARS = 2_048;
 const writingSource = (view: View) => view.context.isPartial && !view.context.argsComplete && !view.context.executionStarted;
-const SOURCE_VIEW = 0;
-const RESULT_VIEW = 1;
-const CALL_VIEW_OFFSET = 2;
+const TAB_OUTPUT = 0;
+const TAB_SOURCE = 1;
+const TAB_CALLS = 2;
+const TAB_IMAGES = 3;
 const CLIPBOARD_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 const CLIPBOARD_C1 = /[\u0080-\u009f]/g;
 const CLIPBOARD_STRING_SEQUENCE = /\x1b[P\]X^_][\s\S]*?(?:\x07|\x1b\\|$)/g;
 
-function clipboardCodeOf(view: View): string | undefined {
-	const code = rawCodeOf(view);
-	if (code === undefined) return undefined;
+function clipboardClean(text: string): string {
 	// Bare C1 bytes also occur in mojibake. They must not swallow the remaining source.
-	const plain = code.replace(CLIPBOARD_C1, "");
+	const plain = text.replace(CLIPBOARD_C1, "");
 	// Older Pi's CSI stripper can consume ordinary source after a bracketed-paste marker.
 	return stripVTControlCharacters(plain.replace(CLIPBOARD_STRING_SEQUENCE, "")).replace(CLIPBOARD_CONTROL, "");
+}
+
+function clipboardCodeOf(view: View): string | undefined {
+	const code = rawCodeOf(view);
+	return code === undefined ? undefined : clipboardClean(code);
 }
 
 /** The last calls a row worked out, and what they came from: a frame asks several times, with nothing changed. */
@@ -101,29 +120,117 @@ function snapshotOf(view: View, observed: CallSnapshot | undefined): CallSnapsho
 }
 
 function stepKeys(view: View): readonly string[] {
+	const keys = ["codemode:output", "codemode:source", "codemode:calls"];
+	if (extractResult(view).images.length > 0) keys.push("codemode:images");
+	return keys;
+}
+
+const lastExtracted = new WeakMap<RowState, { result: unknown; isError: boolean; extracted: ExtractedCodemodeResult }>();
+
+function extractResult(view: View): ExtractedCodemodeResult {
+	const isError = view.context.isError === true;
+	const kept = lastExtracted.get(view.row);
+	if (kept && kept.result === view.result && kept.isError === isError) return kept.extracted;
+	const input = view.result
+		? { ...view.result, isError: isError || (view.result as { isError?: boolean }).isError === true }
+		: undefined;
+	const extracted = extractCodemodeResult(input);
+	lastExtracted.set(view.row, { result: view.result, isError, extracted });
+	return extracted;
+}
+
+const lastFormatted = new WeakMap<RowState, {
+	extracted: ExtractedCodemodeResult;
+	width: number;
+	mode: "formatted" | "raw";
+	code: string;
+	theme: unknown;
+	formatted: FormattedCodemodeOutput;
+}>();
+
+function formattedOutput(view: View, width: number): FormattedCodemodeOutput {
+	const extracted = extractResult(view);
+	const mode: "formatted" | "raw" = view.row.rawOutput === true ? "raw" : "formatted";
+	const code = codeOf(view);
+	const safeW = Math.max(1, Math.floor(width));
+	const kept = lastFormatted.get(view.row);
+	if (kept && kept.extracted === extracted && kept.width === safeW && kept.mode === mode && kept.code === code && kept.theme === view.theme) {
+		return kept.formatted;
+	}
+	const sourceSnippet = mode === "formatted" && extracted.scriptError && hasErrorSourceLine(view, extracted.scriptError)
+		? errorAt(view, extracted.scriptError, safeW)
+		: undefined;
+	const formatted = formatCodemodeOutput(extracted, {
+		theme: view.theme,
+		paint: view.paint,
+		kit: view.kit,
+		width: safeW,
+		mode,
+		...(sourceSnippet && sourceSnippet.length > 0 ? { sourceSnippet } : {}),
+	});
+	lastFormatted.set(view.row, { extracted, width: safeW, mode, code, theme: view.theme, formatted });
+	return formatted;
+}
+
+function callIdentities(calls: readonly NestedCall[]): string[] {
 	const occurrences = new Map<string, number>();
-	const keys = (callsOf(view)?.calls ?? []).map((call) => {
+	return calls.map((call) => {
 		const occurrence = occurrences.get(call.id) ?? 0;
 		occurrences.set(call.id, occurrence + 1);
-		return `codemode:call:${JSON.stringify([call.id, occurrence])}`;
+		return JSON.stringify([call.id, occurrence]);
 	});
-	return ["codemode:source", "codemode:result", ...keys];
 }
 
-interface CallLineOptions {
-	/** The arguments as a person reads them, not as JSON. */
-	readonly gist?: boolean;
+function setSelectedCall(view: View, calls: readonly NestedCall[], index: number): void {
+	if (calls.length === 0) {
+		view.row.selectedCallKey = undefined;
+		return;
+	}
+	const clamped = Math.max(0, Math.min(index, calls.length - 1));
+	view.row.selectedCallKey = callIdentities(calls)[clamped];
 }
 
-/** A call's line in the popup: numbered, with how it ended and its time. */
-function callLine(view: View, call: NestedCall, index: number, width: number, indent: number, digits: number, options: CallLineOptions = {}): string {
-	const ms = call.status === "running" && call.startedAt !== undefined ? view.now - call.startedAt : call.durationMs;
-	const color = call.status === "error" ? "error" : call.status === "ok" ? "muted" : "dim";
-	const rail: Seg[] = [{ text: WORDS[call.status], color }, ...(ms === undefined ? [] : [{ text: "  ", color: "dim" }, timeSeg(ms)])];
-	const label = numberLabel(index + 1, digits, "ƒ");
-	return numberedLine(view.theme, indent > 0 ? label.slice(1) : label, [
-		{ text: flat(call.name), color: "text", bold: true }, ...(call.args ? [{ text: ` ${flat((options.gist ? argGist(call.args) : undefined) ?? call.args)}`, color: "muted" }] : []),
-	], rail, STATES[call.status], width, { indent, now: view.now, motion: view.kit.motion() });
+function selectedCallIndex(view: View, calls: readonly NestedCall[]): number {
+	if (calls.length === 0) return -1;
+	const ids = callIdentities(calls);
+	const savedKey = typeof view.row.selectedCallKey === "string" ? view.row.selectedCallKey : undefined;
+	if (savedKey !== undefined) {
+		const found = ids.indexOf(savedKey);
+		if (found >= 0) return found;
+		view.row.selectedCallKey = ids[0];
+		return 0;
+	}
+	const initial = !view.context.isPartial ? Math.max(0, calls.findIndex(needsEye)) : 0;
+	view.row.selectedCallKey = ids[initial];
+	return initial;
+}
+
+function callIndexAtBodyLine(view: View, line: number): number {
+	const calls = callsOf(view)?.calls ?? [];
+	if (calls.length === 0 || line < 0) return -1;
+	const base = scriptStart(view, calls);
+	let cursor = 0;
+	for (let i = 0; i < calls.length; i++) {
+		const call = calls[i];
+		if (!call) continue;
+		const item = itemOf(call, base);
+		const span = item.note ? 2 : 1;
+		if (line >= cursor && line < cursor + span) return i;
+		cursor += span;
+	}
+	return -1;
+}
+
+function focusedImageIndex(view: View, count: number): number | undefined {
+	if (count <= 1) {
+		view.row.imageFocus = undefined;
+		return undefined;
+	}
+	const raw = view.row.imageFocus;
+	if (typeof raw !== "number" || !Number.isInteger(raw)) return undefined;
+	const clamped = ((raw % count) + count) % count;
+	view.row.imageFocus = clamped;
+	return clamped;
 }
 
 /** Columns a header keeps for its margin, the `{}` mark, the gaps and the rail's time. */
@@ -167,12 +274,12 @@ function visualColumnOf(view: View, lineIndex: number, column: number): number {
  * indent behind the line-number gutter so no script text is ever lost. When
  * `error` names a source line, its caret sits directly under that line here.
  */
-function sourceLines(view: View, width: number, error?: ScriptError): string[] {
+function sourceLines(view: View, width: number, error?: ScriptError, indent = BODY_INDENT): string[] {
 	const code = codeOf(view);
 	if (!code || width <= 0) return [];
 	const raw = code.split("\n");
 	const digits = digitsOf(raw.length);
-	const prefixWidth = BODY_INDENT + digits + 2;
+	const prefixWidth = indent + digits + 2;
 	const room = Math.max(1, width - prefixWidth);
 	const hanging = " ".repeat(prefixWidth);
 	const highlighted = codeLines(view.paint, view.kit, raw, "javascript");
@@ -187,7 +294,7 @@ function sourceLines(view: View, width: number, error?: ScriptError): string[] {
 		let rawPos = 0;
 		let caretDrawn = false;
 		segments.forEach((seg, segIndex) => {
-			const prefix = segIndex === 0 ? `${" ".repeat(BODY_INDENT)}${number}  ` : hanging;
+			const prefix = segIndex === 0 ? `${" ".repeat(indent)}${number}  ` : hanging;
 			out.push(truncateToWidth(`${prefix}${seg}`, width, ""));
 			if (targetVisualCol >= 0 && !caretDrawn) {
 				const plainSeg = stripTerminalSequences(seg);
@@ -351,29 +458,227 @@ function blankLines(count: number): string[] {
 	return Array.from({ length: Math.max(0, count) }, () => "");
 }
 
-function callOutput(view: View, call: NestedCall, selected: number, width: number): string[] {
-	const lines = [callLine(view, call, selected, width, 0, digitsOf(callsOf(view)?.calls.length ?? 1)), ...(call.args ? wrapAll([call.args], width) : [])];
-	const output = call.output ?? call.error;
-	return [...lines, ...wrapAll([output ?? (call.status === "running" ? "(no output yet)" : "(nested result not saved; see script result)")], width)];
-}
-
-function popupHead(view: View, width: number, selected: number): string[] {
-	const calls = callsOf(view)?.calls ?? [];
-	const callDigits = digitsOf(calls.length);
-	const labels = ["script source", "script result", ...calls.map((call, index) => `${`ƒ${index + 1}`.padEnd(callDigits + 1)} ${flat(call.name)}${SEP}${WORDS[call.status]}`)];
-	const digits = digitsOf(labels.length);
-	return labels.map((label, index) => {
-		const text = `${String(index + 1).padStart(digits)} ${label}`;
-		return truncateToWidth(view.paint.fg(index === selected ? "accent" : "muted", index === selected ? view.paint.bold(text) : text), width, "…");
-	});
-}
-
 function sourceOutput(view: View, width: number, fallback: ToolSpec): string[] {
+	const safeW = Math.max(1, Math.floor(width));
 	const code = codeOf(view);
-	const args = rawCodeOf(view) === undefined ? fallback.head?.(view, width, SOURCE_VIEW) ?? [] : [];
-	const lines = code ? wrapAll(codeLines(view.paint, view.kit, code.split("\n"), "javascript"), width)
-		: args.length ? args : [view.paint.fg("dim", "(no script source)")];
-	return lines.map((line) => truncateToWidth(line, width, "…"));
+	if (code) return sourceLines(view, safeW, extractResult(view).scriptError, 0);
+	const args = rawCodeOf(view) === undefined ? fallback.head?.(view, safeW, 0) ?? [] : [];
+	const lines = args.length ? args : [view.paint.fg("dim", "(no script source)")];
+	return lines.map((line) => truncateToWidth(line, safeW, "…"));
+}
+
+function outputTabLines(view: View, width: number): string[] {
+	const safeW = Math.max(1, Math.floor(width));
+	const extracted = extractResult(view);
+	if (view.context.isPartial && view.row.rawOutput !== true && extracted.shape === "empty" && extracted.images.length === 0 && !extracted.fullOutputPath) {
+		return [truncateToWidth(view.paint.fg("dim", "(no output yet)"), safeW, "…")];
+	}
+	return formattedOutput(view, safeW).lines.map((line) => truncateToWidth(line, safeW, ""));
+}
+
+function callsTabLines(view: View, width: number): string[] {
+	const safeW = Math.max(1, Math.floor(width));
+	const calls = callsOf(view)?.calls ?? [];
+	if (calls.length === 0) {
+		const msg = view.context.isPartial ? "(no nested calls yet)" : "(no nested calls)";
+		return [truncateToWidth(view.paint.fg("dim", msg), safeW, "…")];
+	}
+	const selectedIdx = selectedCallIndex(view, calls);
+	const base = scriptStart(view, calls);
+	const items = calls.map((call) => itemOf(call, base));
+	const prefixWidth = safeW > 2 ? 2 : 0;
+	const listWidth = Math.max(1, safeW - prefixWidth);
+	const rawList = listLines(view.theme, items, {
+		width: listWidth,
+		indent: 0,
+		nowMs: base === undefined ? 0 : view.now - base,
+		motion: view.kit.motion(),
+	});
+	const lines: string[] = [];
+	let rawCursor = 0;
+	for (let i = 0; i < items.length; i++) {
+		const item = items[i];
+		const main = rawList[rawCursor++] ?? "";
+		const prefix = prefixWidth > 0 ? (i === selectedIdx ? view.paint.fg("accent", "▸ ") : "  ") : "";
+		lines.push(truncateToWidth(`${prefix}${main}`, safeW, ""));
+		if (item?.note) {
+			const note = rawList[rawCursor++] ?? "";
+			const notePrefix = prefixWidth > 0 ? "  " : "";
+			lines.push(truncateToWidth(`${notePrefix}${note}`, safeW, ""));
+		}
+	}
+	const selectedCall = calls[selectedIdx];
+	if (selectedCall) {
+		lines.push(view.paint.fg("border", "─".repeat(safeW)));
+		for (const line of formatNestedCallDetail(selectedCall, safeW, view.paint, view.kit)) {
+			lines.push(truncateToWidth(line, safeW, ""));
+		}
+	}
+	return lines;
+}
+
+function imagesTabLayout(view: View, width: number, viewportRows: number): { readonly lines: string[]; readonly images: SheetImage[] } {
+	const safeW = Math.max(1, Math.floor(width));
+	const all = extractResult(view).images;
+	if (all.length === 0) {
+		return { lines: [truncateToWidth(view.paint.fg("dim", "(no images)"), safeW, "…")], images: [] };
+	}
+	const focus = focusedImageIndex(view, all.length);
+	const focused = focus !== undefined ? all[focus] : undefined;
+	const shown = focused ? [focused] : all;
+	const lines: string[] = [];
+	const images: SheetImage[] = [];
+	const maxHeightRows = Math.max(8, Math.floor(viewportRows) - 4);
+	shown.forEach((img, idx) => {
+		if (idx > 0) lines.push("");
+		const dims = getImageDimensions(img.data, img.mimeType);
+		const dimsText = dims ? `${dims.widthPx}×${dims.heightPx}` : "";
+		const counter = `${img.index + 1} / ${all.length}`;
+		const meta = [dimsText, img.mimeType].filter(Boolean).join("  ");
+		const header = `${view.paint.fg("muted", counter)}  ${view.paint.bold(view.paint.fg("text", img.label))}${meta ? `  ${view.paint.fg("dim", meta)}` : ""}`;
+		lines.push(truncateToWidth(header, safeW, "…"));
+		if (img.savedPath) {
+			lines.push(truncateToWidth(view.paint.fg("dim", shownPath(img.savedPath)), safeW, "…"));
+		}
+		images.push({
+			id: `codemode-img-${img.index}`,
+			line: lines.length,
+			data: img.data,
+			mimeType: img.mimeType,
+			filename: img.savedPath ?? img.label,
+			maxHeightRows,
+		});
+	});
+	return { lines, images };
+}
+
+function popupTabs(view: View, selected: number): readonly SheetTab[] {
+	const extracted = extractResult(view);
+	const calls = callsOf(view)?.calls ?? [];
+	const raw = view.row.rawOutput === true;
+	const outputBadge = raw ? "raw" : (extracted.isError || extracted.scriptError) ? "err" : undefined;
+	const tabs: SheetTab[] = [
+		{ key: "codemode:output", label: "Output", ...(outputBadge ? { badge: outputBadge } : {}), active: selected === TAB_OUTPUT },
+		{ key: "codemode:source", label: "Source", active: selected === TAB_SOURCE },
+		{ key: "codemode:calls", label: "Calls", ...(calls.length > 0 ? { badge: String(calls.length) } : {}), active: selected === TAB_CALLS },
+	];
+	if (extracted.images.length > 0) {
+		tabs.push({ key: "codemode:images", label: "Images", badge: String(extracted.images.length), active: selected === TAB_IMAGES });
+	}
+	return tabs;
+}
+
+function popupImages(view: View, width: number, viewportRows: number, selected: number): readonly SheetImage[] | undefined {
+	const extracted = extractResult(view);
+	if (extracted.images.length === 0) return undefined;
+	if (selected === TAB_OUTPUT) {
+		const formatted = formattedOutput(view, width);
+		return formatted.imageAnchors.flatMap((anchor) => {
+			const img = extracted.images[anchor.imageIndex];
+			if (!img) return [];
+			return [{
+				id: `codemode-out-img-${img.index}`,
+				line: anchor.line + 1,
+				data: img.data,
+				mimeType: img.mimeType,
+				filename: img.savedPath ?? img.label,
+			}];
+		});
+	}
+	if (selected === TAB_IMAGES) {
+		return imagesTabLayout(view, width, viewportRows).images;
+	}
+	return undefined;
+}
+
+function popupKey(view: View, data: string, selected: number): boolean {
+	const letter = decodeKittyPrintable(data) ?? data;
+	if (selected === TAB_OUTPUT) {
+		if (letter === "r") {
+			view.row.rawOutput = view.row.rawOutput !== true;
+			return true;
+		}
+		return false;
+	}
+	if (selected === TAB_CALLS) {
+		const calls = callsOf(view)?.calls ?? [];
+		if (calls.length === 0) return false;
+		const idx = selectedCallIndex(view, calls);
+		if (matchesKey(data, "enter")) {
+			const call = calls[idx];
+			const target = call ? detectNestedDrillTarget(call) : undefined;
+			if (!target) return false;
+			if (view.kit.inspectNested?.(target) === true) return true;
+			return invokeDrillTarget(target);
+		}
+		if (calls.length > 1) {
+			if (matchesKey(data, "up") || letter === "[") {
+				setSelectedCall(view, calls, (idx - 1 + calls.length) % calls.length);
+				return true;
+			}
+			if (matchesKey(data, "down") || letter === "]") {
+				setSelectedCall(view, calls, (idx + 1) % calls.length);
+				return true;
+			}
+		}
+		return false;
+	}
+	if (selected === TAB_IMAGES) {
+		const count = extractResult(view).images.length;
+		if (count <= 1) return false;
+		const current = focusedImageIndex(view, count);
+		if (letter === "n") {
+			view.row.imageFocus = current === undefined ? 0 : (current + 1) % count;
+			return true;
+		}
+		if (letter === "p") {
+			view.row.imageFocus = current === undefined ? count - 1 : (current - 1 + count) % count;
+			return true;
+		}
+		if (letter === "a" && current !== undefined) {
+			view.row.imageFocus = undefined;
+			return true;
+		}
+		return false;
+	}
+	return false;
+}
+
+function popupKeys(view: View, selected: number): readonly SheetKey[] {
+	if (selected === TAB_OUTPUT) {
+		return [{ key: "r", label: view.row.rawOutput === true ? "formatted" : "raw" }];
+	}
+	if (selected === TAB_CALLS) {
+		const calls = callsOf(view)?.calls ?? [];
+		const idx = selectedCallIndex(view, calls);
+		const selectedCall = idx >= 0 ? calls[idx] : undefined;
+		const target = selectedCall ? detectNestedDrillTarget(selectedCall) : undefined;
+		const keys: SheetKey[] = [];
+		if (target) keys.push({ key: "enter", label: target.kind === "swarm" ? "open swarm" : "inspect agent" });
+		if (calls.length > 1) {
+			keys.push({ key: "↑↓", label: "call" }, { key: "j/k", label: "scroll" });
+		}
+		return keys;
+	}
+	if (selected === TAB_IMAGES) {
+		const count = extractResult(view).images.length;
+		if (count <= 1) return [];
+		const focused = focusedImageIndex(view, count) !== undefined;
+		return [
+			{ key: "n/p", label: "next/prev" },
+			...(focused ? [{ key: "a", label: "all" }] : []),
+		];
+	}
+	return [];
+}
+
+function popupPickBody(view: View, line: number, selected: number): boolean {
+	if (selected !== TAB_CALLS) return false;
+	const calls = callsOf(view)?.calls ?? [];
+	const idx = callIndexAtBodyLine(view, line);
+	if (idx < 0) return false;
+	setSelectedCall(view, calls, idx);
+	return true;
 }
 
 /** The newest lines of a script the model writes now; the band says it is being written and how much. */
@@ -385,8 +690,10 @@ function scriptPreview(view: View, width: number): string[] {
 		.map((line) => truncateToWidth(" ".repeat(BODY_INDENT) + line, width, view.paint.fg("dim", "…")));
 }
 
-function retainedOutput(view: View, selected: number): string | undefined {
-	const call = callsOf(view)?.calls[selected - CALL_VIEW_OFFSET];
+function retainedCallOutput(view: View): string | undefined {
+	const calls = callsOf(view)?.calls ?? [];
+	const idx = selectedCallIndex(view, calls);
+	const call = idx >= 0 ? calls[idx] : undefined;
 	if (!call || call.output === OMITTED_OUTPUT) return undefined;
 	const output = call.output ?? call.error;
 	return output === undefined ? undefined : resultText({ content: [{ type: "text", text: output }] }) || undefined;
@@ -394,11 +701,35 @@ function retainedOutput(view: View, selected: number): string | undefined {
 
 function popupCopies(view: View, selected: number): readonly SheetCopy[] {
 	const script: SheetCopy = { label: "copy script", key: "c", text: () => clipboardCodeOf(view) };
-	if (selected === SOURCE_VIEW) return [script];
-	return [script, {
-		label: selected === RESULT_VIEW ? "copy result" : "copy preview", key: "o",
-		text: () => selected === RESULT_VIEW ? resultText(view.result) || undefined : retainedOutput(view, selected),
-	}];
+	if (selected === TAB_SOURCE) return [script];
+	if (selected === TAB_OUTPUT) {
+		return [
+			{
+				label: "copy output",
+				key: "o",
+				text: () => {
+					const clean = extractResult(view).cleanOutput;
+					return clean === "" ? undefined : clipboardClean(clean) || undefined;
+				},
+			},
+			{
+				label: "copy raw",
+				key: "w",
+				text: () => extractResult(view).rawModelText || undefined,
+			},
+			script,
+		];
+	}
+	if (selected === TAB_CALLS) {
+		return [
+			{ label: "copy output", key: "o", text: () => retainedCallOutput(view) },
+			script,
+		];
+	}
+	const paths = extractResult(view).images.flatMap((img) => (img.savedPath ? [img.savedPath] : []));
+	return paths.length > 0
+		? [{ label: "copy paths", key: "o", text: () => paths.join("\n") }, script]
+		: [script];
 }
 
 const unlistedDetails = new WeakMap<object, { clone: object; keys: readonly string[]; values: readonly unknown[] }>();
@@ -470,23 +801,46 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			const height = heightOf(view.row, view.context.expanded);
 			return view.context.isPartial ? own : [...own, ...blankLines(height.tallest - height.below - own.length)];
 		},
-		details: (view) => callsOf(view)?.complete === false ? `JavaScript${SEP}nested call record incomplete` : `JavaScript${SEP}call elapsed includes queue and permission waits`,
-		head: popupHead,
-		steps: (view) => (callsOf(view)?.calls.length ?? 0) + CALL_VIEW_OFFSET,
+		details: (view) => callsOf(view)?.complete === false ? "nested call record incomplete" : "",
+		head: () => [],
+		steps: (view) => extractResult(view).images.length > 0 ? 4 : 3,
 		firstStep: (view) => {
-			// A finished script with a call that did not end well opens on that call: the tap is most likely about it.
-			const calls = view.context.isPartial ? [] : callsOf(view)?.calls ?? [];
-			const index = calls.findIndex(needsEye);
-			return index >= 0 ? index + CALL_VIEW_OFFSET : SOURCE_VIEW;
+			const extracted = extractResult(view);
+			if (extracted.isError || extracted.scriptError) return TAB_OUTPUT;
+			if (!view.context.isPartial) {
+				const calls = callsOf(view)?.calls ?? [];
+				const failingIdx = calls.findIndex(needsEye);
+				if (failingIdx >= 0) {
+					setSelectedCall(view, calls, failingIdx);
+					return TAB_CALLS;
+				}
+			}
+			return TAB_OUTPUT;
 		},
 		stepKeys,
-		outputLabel: (view, selected) => selected === SOURCE_VIEW ? "script source" : selected === RESULT_VIEW ? "script result"
-			: `ƒ${selected - CALL_VIEW_OFFSET + 1} ${flat(callsOf(view)?.calls[selected - CALL_VIEW_OFFSET]?.name ?? "(not available)")}`,
+		popupTabs,
+		popupImages,
+		popupKey,
+		popupKeys,
+		popupPickBody,
+		outputLabel: (view, selected) => {
+			if (selected === TAB_OUTPUT) return view.row.rawOutput === true ? "output · raw" : "output";
+			if (selected === TAB_SOURCE) return "source";
+			if (selected === TAB_CALLS) {
+				const calls = callsOf(view)?.calls ?? [];
+				const idx = selectedCallIndex(view, calls);
+				const call = idx >= 0 ? calls[idx] : undefined;
+				return call ? `calls · ƒ${idx + 1} ${flat(sanitizeTerminalText(call.name))}` : "calls";
+			}
+			const count = extractResult(view).images.length;
+			const focus = focusedImageIndex(view, count);
+			return focus !== undefined ? `image ${focus + 1} of ${count}` : count > 0 ? `images (${count})` : "images";
+		},
 		output(view, width, selected) {
-			if (selected === SOURCE_VIEW) return sourceOutput(view, width, fallback);
-			if (selected === RESULT_VIEW) return fallback.output(view, width, selected);
-			const call = callsOf(view)?.calls[selected - CALL_VIEW_OFFSET];
-			return call ? callOutput(view, call, selected - CALL_VIEW_OFFSET, width) : [view.paint.fg("dim", "(nested call not available)")];
+			if (selected === TAB_OUTPUT) return outputTabLines(view, width);
+			if (selected === TAB_SOURCE) return sourceOutput(view, width, fallback);
+			if (selected === TAB_CALLS) return callsTabLines(view, width);
+			return imagesTabLayout(view, width, 24).lines;
 		},
 		copies: popupCopies,
 	};

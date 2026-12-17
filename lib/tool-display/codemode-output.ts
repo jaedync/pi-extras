@@ -19,7 +19,7 @@ export interface ExtractedCodemodeResult {
 	readonly rawModelText: string; readonly cleanOutput: string; readonly images: readonly ExtractedImage[]; readonly fullOutputPath?: string;
 	readonly isError: boolean; readonly scriptError?: ScriptError; readonly scriptAfter?: string; readonly shape: PayloadShape;
 }
-export interface FormatCodemodeOptions { readonly theme: ThemeLike; readonly paint: Paint; readonly kit: Pick<Kit, "highlight" | "diff">; readonly width: number; readonly mode: "formatted" | "raw"; readonly markdownTheme?: MarkdownTheme }
+export interface FormatCodemodeOptions { readonly theme: ThemeLike; readonly paint: Paint; readonly kit: Pick<Kit, "highlight" | "diff">; readonly width: number; readonly mode: "formatted" | "raw"; readonly markdownTheme?: MarkdownTheme; readonly sourceSnippet?: readonly string[] }
 export interface ImageAnchor { readonly line: number; readonly imageIndex: number }
 export interface FormattedCodemodeOutput { readonly lines: string[]; readonly imageAnchors: readonly ImageAnchor[] }
 export interface JsonFormatOptions { readonly paint: Paint; readonly kit: Pick<Kit, "highlight">; readonly width: number; readonly maxLines?: number; readonly maxStringChars?: number; readonly fullOutputPath?: string }
@@ -208,11 +208,12 @@ export function formatJsonValue(value: unknown, options: JsonFormatOptions): str
 	return [...wrapped.lines, ...truncationNotice(options.paint, w, detail, options.fullOutputPath)];
 }
 
-/** Formats a parsed codemode script error with location, details, and prior-calls warning. */
-export function formatScriptError(error: ScriptError, after: string | undefined, paint: Paint, width: number): string[] {
+/** Formats a parsed codemode script error with location, optional failing source line + caret, details, and prior-calls warning. */
+export function formatScriptError(error: ScriptError, after: string | undefined, paint: Paint, width: number, sourceSnippet?: readonly string[]): string[] {
 	const w = safeWidth(width);
 	const lines = wrapStyled([sanitizeTerminalText(error.message)], w, paint, "error");
 	if (error.line !== undefined) lines.push(...wrapStyled([`at codemode.js:${error.line}${error.column !== undefined ? `:${error.column}` : ""}`], w, paint, "muted"));
+	if (sourceSnippet && sourceSnippet.length > 0) lines.push("", ...sourceSnippet);
 	for (const detail of error.detail) lines.push(...wrapStyled([sanitizeTerminalText(detail)], w, paint, "error"));
 	if (after) lines.push("", ...wrapStyled([sanitizeTerminalText(after)], w, paint, "warning"));
 	return lines;
@@ -262,7 +263,7 @@ export function formatCodemodeOutput(extracted: ExtractedCodemodeResult, options
 	}
 	let lines: string[];
 	if (extracted.shape === "empty") lines = extracted.images.length > 0 ? [] : [truncateToWidth(paint.fg("dim", "(no output)"), w, "…"), ...footerLines(paint, w, fp)];
-	else if (extracted.shape === "error") lines = extracted.scriptError ? [...formatScriptError(extracted.scriptError, extracted.scriptAfter, paint, w), ...footerLines(paint, w, fp)] : formatBoundedLines(extracted.cleanOutput, paint, w, () => "error", true, fp);
+	else if (extracted.shape === "error") lines = extracted.scriptError ? [...formatScriptError(extracted.scriptError, extracted.scriptAfter, paint, w, options.sourceSnippet), ...footerLines(paint, w, fp)] : formatBoundedLines(extracted.cleanOutput, paint, w, () => "error", true, fp);
 	else if (extracted.shape === "json") {
 		const parsed = parseJsonSafe(extracted.cleanOutput.trim());
 		lines = parsed.ok ? formatJsonValue(parsed.value, { paint, kit, width: w, fullOutputPath: fp }) : formatBoundedLines(extracted.cleanOutput, paint, w, () => "toolOutput", true, fp);
@@ -338,4 +339,32 @@ export function detectNestedDrillTarget(call: Pick<NestedCall, "name"> & Partial
 		return id ? { kind: "swarm", id } : undefined;
 	}
 	return undefined;
+}
+
+export type CodemodeDrillHandler = (target: NestedDrillTarget) => boolean;
+
+const DRILL_HANDLER_SYMBOL = Symbol.for("pi-extras.codemode-drill.v1");
+
+/**
+ * Registers (or clears, when undefined) the process-wide drill-down handler
+ * for nested subagent/swarm calls in the codemode popup. Returns a disposer
+ * that clears the handler only if it is still the active registration.
+ */
+export function shareDrillHandler(handler: CodemodeDrillHandler | undefined): () => void {
+	const store = globalThis as Record<symbol, unknown>;
+	if (handler === undefined) {
+		delete store[DRILL_HANDLER_SYMBOL];
+		return () => {};
+	}
+	store[DRILL_HANDLER_SYMBOL] = handler;
+	return () => {
+		if (store[DRILL_HANDLER_SYMBOL] === handler) delete store[DRILL_HANDLER_SYMBOL];
+	};
+}
+
+/** Invokes the registered drill-down handler for a nested subagent or swarm target. */
+export function invokeDrillTarget(target: NestedDrillTarget): boolean {
+	const handler = (globalThis as Record<symbol, unknown>)[DRILL_HANDLER_SYMBOL];
+	if (typeof handler !== "function") return false;
+	return (handler as CodemodeDrillHandler)(target) === true;
 }

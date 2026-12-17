@@ -221,14 +221,16 @@ test("argument gists: the command or path of a call, and odd shapes as given", (
 	for (const odd of ["[1,2]", '{"command":"cut', "null", "plain text"]) assert.equal(argGist(odd), odd);
 });
 
-test("a tap on a script still running opens its source, even with a call already failed", () => {
+test("a tap on a script still running opens Output, even with a call already failed", () => {
 	const h = setup();
 	for (let i = 1; i <= 6; i++) h.calls.observe(start(`script/${i}`));
 	h.calls.observe(end("script/2", true));
 	h.script.update({ executionStarted: true, isPartial: true });
 	assert.ok(h.script.click());
-	const popup = h.popups[0]!;
-	assert.match(popup.outputLabel(popup.firstStep()), /script source/);
+	const popup = h.popups[0];
+	assert.ok(popup);
+	assert.equal(popup.firstStep(), 0);
+	assert.match(popup.outputLabel(popup.firstStep()), /output/);
 });
 
 test("live, the list is the only record of the calls: Pi's own renderer does not list them again below it", () => {
