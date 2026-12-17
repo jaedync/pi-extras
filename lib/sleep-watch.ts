@@ -15,7 +15,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import type { LiveSleeps, SeenSleep } from "./sleep-progress.ts";
 
 export const RUN_VARIABLE = "PI_EXTRAS_RUN";
@@ -63,12 +63,31 @@ export function parseEtime(text: string): number | undefined {
 	return (((days! * 24 + hours!) * 60 + minutes!) * 60 + seconds!) * 1_000;
 }
 
+/**
+ * One buffer for every /proc read. Node reads a file of unknown size, as /proc
+ * files are, into a new buffer each time: a scan of 500 processes every half
+ * second left 9 MB of array buffers, enough to force a full collection of
+ * Pi's heap on each scan.
+ */
+const SCRATCH = Buffer.allocUnsafe(64 * 1024);
+
 const readText = (path: string): string | undefined => {
+	let fd: number | undefined;
 	try {
-		return readFileSync(path, "latin1");
+		fd = openSync(path, "r");
+		let length = 0;
+		for (;;) {
+			const read = readSync(fd, SCRATCH, length, SCRATCH.length - length, null);
+			if (read === 0) return SCRATCH.toString("latin1", 0, length);
+			length += read;
+			// A file larger than the buffer (a long environment) is read whole the usual way.
+			if (length === SCRATCH.length) return readFileSync(path, "latin1");
+		}
 	} catch {
 		// Gone since the listing, or another user's: neither is ours to watch.
 		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
 };
 

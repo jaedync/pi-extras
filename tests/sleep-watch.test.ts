@@ -40,6 +40,35 @@ test("a fake /proc reads as sleeps with their group, start, length and run", () 
 	}
 });
 
+test("a scan of the real /proc reuses one buffer, so it leaves no array buffers for the collector", { skip: process.platform !== "linux" }, () => {
+	let grown = 0;
+	let found: SleepProcess[] = [];
+	// The most one of a few scans adds: a collection in the middle of one scan can only hide its growth, not make it.
+	for (let scan = 0; scan < 4; scan++) {
+		const before = process.memoryUsage().arrayBuffers;
+		found = linuxSleeps();
+		grown = Math.max(grown, process.memoryUsage().arrayBuffers - before);
+	}
+	// Node reads a file of unknown size, as /proc files are, into a new buffer each time: about 10 KB a process.
+	assert.ok(grown < 200_000, `a scan left ${(grown / 1e6).toFixed(2)} MB of array buffers`);
+	assert.ok(Array.isArray(found));
+});
+
+test("a /proc file longer than the shared buffer is still read whole", () => {
+	const proc = mkdtempSync(join(tmpdir(), "proc-"));
+	try {
+		writeFileSync(join(proc, "stat"), "cpu 1 2 3\nbtime 1000\n");
+		mkdirSync(join(proc, "40"));
+		writeFileSync(join(proc, "40", "comm"), "sleep\n");
+		writeFileSync(join(proc, "40", "cmdline"), "sleep\u000030\u0000");
+		writeFileSync(join(proc, "40", "stat"), "40 (sleep) S 1 39 39 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 250 0 0");
+		writeFileSync(join(proc, "40", "environ"), [...Array.from({ length: 4_000 }, (_, i) => `FILLER_${i}=${"x".repeat(40)}`), `${RUN_VARIABLE}=late`].join("\0") + "\0");
+		assert.equal(linuxSleeps(proc)[0]?.run, "late");
+	} finally {
+		rmSync(proc, { recursive: true, force: true });
+	}
+});
+
 function harness(list: SleepProcess[][]) {
 	let now = 0;
 	let tick: (() => void) | undefined;
