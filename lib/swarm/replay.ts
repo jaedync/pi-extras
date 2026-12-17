@@ -5,7 +5,8 @@
  *
  * - A call that was done there, with the same key (seq and hash), gets its
  *   saved result and starts no worker.
- * - A call that failed, stopped, was not run or was live there runs again.
+ * - A call that failed, stopped, was not run or was live there runs again,
+ *   and so does a done call that a cap told to wrap up (its reply may be cut).
  * - The first call whose key differs (its prompt, options or model changed,
  *   because the script or an earlier result changed), and every call after
  *   it, run again.
@@ -27,6 +28,8 @@ export interface SavedCall extends SavedWriter {
 	readonly key: CallKey;
 	readonly state: AgentState;
 	readonly result: unknown;
+	/** A cap or a stop told it to wrap up: its result may be cut short, so it runs again. */
+	readonly wrapped?: boolean;
 }
 
 export type Decision =
@@ -40,6 +43,9 @@ export interface ReplayCounts {
 	changed: number;
 	fresh: number;
 }
+
+/** A done call whose result is whole: one that wrapped up may be cut short. */
+const complete = (call: SavedCall): boolean => call.state === "done" && call.wrapped !== true;
 
 export class Replay {
 	/** The run whose journal answers. */
@@ -57,7 +63,7 @@ export class Replay {
 
 	/** Done calls the journal can answer, when the resumed run asks for them in the same way. */
 	reusable(): number {
-		return [...this.saved.values()].filter((call) => call.state === "done").length;
+		return [...this.saved.values()].filter(complete).length;
 	}
 
 	/** Saved calls that will run again: they failed, stopped or never ended. */
@@ -79,7 +85,7 @@ export class Replay {
 			this.changedAt = key.seq;
 			return this.live("changed");
 		}
-		if (saved.state !== "done") return this.live("rerun");
+		if (!complete(saved)) return this.live("rerun");
 		this.tally.reused++;
 		return { reuse: true, value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}) };
 	}
@@ -140,7 +146,7 @@ function savedCall(value: unknown): SavedCall | undefined {
 	const text = (item: unknown): string | undefined => (typeof item === "string" && item.length > 0 && item.length <= MAX_WRITER_CHARS ? item : undefined);
 	const worktree = text(value.worktree);
 	const apply = worktree === undefined ? undefined : text(value.apply);
-	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
+	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(value.wrapped === true ? { wrapped: true } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
 }
 
 export type ReadResult = { ok: true; journal: ResumeJournal } | { ok: false; error: string };

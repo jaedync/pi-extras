@@ -88,6 +88,7 @@ test("at the Go allowance cap, live workers wrap up and the rest are not run", a
 		assert.match(text, /Agents: 2 ran \(2 done, 0 failed\), 2 not run/);
 		assert.match(text, /Go allowance: 1\.100 units of its 1\.00-unit cap \(1\.100 reported by OpenCode, 0\.000 estimated/);
 		assert.equal(s.workers().length, 2, "no third worker started");
+		assert.deepEqual(s.run.agents.map((entry) => [entry.state, entry.wrapped === true]), [["done", true], ["done", true], ["not-run", false], ["not-run", false]], "M3: a wrapped-up reply is marked, so a resume runs it again");
 	} finally { await s.cleanup(); }
 });
 

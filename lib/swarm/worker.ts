@@ -120,9 +120,13 @@ export function stopWorkers(agents: readonly AgentEntry[], team: HostTeam | null
 	}
 }
 
-/** Tells each live worker to wrap up: tools blocked, then its reply. */
+/** Tells each live worker to wrap up: tools blocked, then its reply, which the entry marks as maybe cut short (M3). */
 export function wrapUpWorkers(agents: readonly AgentEntry[], team: HostTeam | null, why: string): void {
-	for (const entry of agents) if (entry.state === "live" && entry.name) team?.wrapUp(entry.name, why);
+	for (const entry of agents) {
+		if (entry.state !== "live" || !entry.name || !team) continue;
+		entry.wrapped = true;
+		team.wrapUp(entry.name, why);
+	}
 }
 
 /** Entries still live or queued when the run gives up waiting for them: failed, with why. */

@@ -50,6 +50,8 @@ export interface AgentEntry {
 	/** A writer's worktree and the line that applies its changes. */
 	worktree?: string;
 	apply?: string;
+	/** A cap or a stop told it to wrap up, so its reply may be cut short: a resume runs it again (M3). */
+	wrapped?: boolean;
 	/** What the agent() call resolved to, for the journal. */
 	result?: unknown;
 	/** Its call's seq and hash (M3), when the script's process gave a seq. */
@@ -180,7 +182,7 @@ function resumeLine(summary: RunSummary): string | undefined {
 /** A stopped run, an interrupted one too, can go on with /swarm resume (M3). */
 function resumeHint(summary: RunSummary): string | undefined {
 	if (summary.state !== "stopped") return undefined;
-	return `To go on, run /swarm resume ${summary.id}, or call the swarm tool with action resume: it starts again, and its ${count(summary.agents, "done")} done agent results are reused where their calls are the same.`;
+	return `To go on, run /swarm resume ${summary.id}, or call the swarm tool with action resume: it starts again, and its ${summary.agents.filter((agent) => agent.state === "done" && agent.wrapped !== true).length} done agent results are reused where their calls are the same.`;
 }
 
 /** What main reads. */

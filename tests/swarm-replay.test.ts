@@ -129,3 +129,18 @@ test("a reused writer keeps its worktree and apply line, so the resumed run's re
 	assert.equal(other.worktree, undefined);
 	assert.equal("apply" in other, false);
 });
+
+test("a done call that a cap told to wrap up may be cut short: a resume runs it again (review M3 round 1, M2)", () => {
+	const text = JSON.stringify({ id: "c-1", name: "c", state: "done", script: "return 1", args: null, agents: [
+		{ key: { seq: "1", hash: H(1) }, state: "done", result: "full" },
+		{ key: { seq: "2", hash: H(2) }, state: "done", result: "half", wrapped: true },
+	] });
+	const read = readJournal(text);
+	assert.ok(read.ok);
+	assert.deepEqual(read.journal.calls.map((saved) => saved.wrapped === true), [false, true]);
+	const replay = new Replay("c-1", read.journal.calls);
+	assert.equal(replay.reusable(), 1);
+	assert.equal(replay.unfinished(), 1);
+	assert.equal(replay.decide({ seq: "1", hash: H(1) }).reuse, true);
+	assert.deepEqual(replay.decide({ seq: "2", hash: H(2) }), { reuse: false, why: "rerun" });
+});
