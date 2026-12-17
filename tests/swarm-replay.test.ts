@@ -6,8 +6,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readJournal, Replay, type SavedCall } from "../lib/swarm/replay.ts";
-import type { AgentState } from "../lib/swarm/report.ts";
+import { readJournal, Replay, reusedEntry, type SavedCall } from "../lib/swarm/replay.ts";
+import type { AgentEntry, AgentState } from "../lib/swarm/report.ts";
 
 const call = (seq: string, hash: string, state: AgentState = "done", result: unknown = `r${seq}`): SavedCall => ({ key: { seq, hash }, state, result });
 const H = (n: number) => n.toString(16).padStart(32, "0");
@@ -106,4 +106,26 @@ test("a journal is read as data: its calls with a well-formed key, its script an
 	for (const bad of ["", "not json", "[]", JSON.stringify({ ...journal, script: 3 }), JSON.stringify({ ...journal, agents: "x" }), JSON.stringify({ ...journal, id: "" })]) {
 		assert.equal(readJournal(bad).ok, false, bad.slice(0, 40));
 	}
+});
+
+test("a reused writer keeps its worktree and apply line, so the resumed run's report still lists its changes", () => {
+	const text = JSON.stringify({ id: "w-1", name: "w", state: "stopped", script: "return 1", args: null, agents: [
+		{ key: { seq: "1", hash: H(1) }, state: "done", result: "fixed", worktree: "/repo/.worktrees/w-1-1", apply: "git merge w-1-1" },
+		{ key: { seq: "2", hash: H(2) }, state: "done", result: "x", worktree: 7, apply: ["no"] },
+	] });
+	const read = readJournal(text);
+	assert.ok(read.ok);
+	assert.deepEqual(read.journal.calls.map((saved) => [saved.worktree, saved.apply]), [["/repo/.worktrees/w-1-1", "git merge w-1-1"], [undefined, undefined]]);
+	const replay = new Replay("w-1", read.journal.calls);
+	const decision = replay.decide({ seq: "1", hash: H(1) });
+	assert.ok(decision.reuse);
+	const entry = { seq: 1, label: "fix", state: "queued" } as unknown as AgentEntry;
+	reusedEntry(entry, decision, 5);
+	assert.deepEqual([entry.state, entry.result, entry.worktree, entry.apply, entry.replay], ["done", "fixed", "/repo/.worktrees/w-1-1", "git merge w-1-1", "reused"]);
+	const plain = replay.decide({ seq: "2", hash: H(2) });
+	assert.ok(plain.reuse);
+	const other = { seq: 2, label: "read", state: "queued" } as unknown as AgentEntry;
+	reusedEntry(other, plain, 5);
+	assert.equal(other.worktree, undefined);
+	assert.equal("apply" in other, false);
 });

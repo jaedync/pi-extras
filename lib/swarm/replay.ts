@@ -17,14 +17,20 @@
 import { type CallKey, MAX_SEQ_CHARS } from "./keys.ts";
 import type { AgentEntry, AgentState, RunState } from "./report.ts";
 
-export interface SavedCall {
+/** A writer's worktree and the line that applies it, which a reuse carries into the new run's report. */
+export interface SavedWriter {
+	readonly worktree?: string;
+	readonly apply?: string;
+}
+
+export interface SavedCall extends SavedWriter {
 	readonly key: CallKey;
 	readonly state: AgentState;
 	readonly result: unknown;
 }
 
 export type Decision =
-	| { readonly reuse: true; readonly value: unknown }
+	| ({ readonly reuse: true; readonly value: unknown } & SavedWriter)
 	/** rerun: it failed, stopped or never ended there; changed: its key differs; after-change: an earlier key differed; new: the earlier run has no call there. */
 	| { readonly reuse: false; readonly why: "rerun" | "changed" | "after-change" | "new" };
 
@@ -75,7 +81,7 @@ export class Replay {
 		}
 		if (saved.state !== "done") return this.live("rerun");
 		this.tally.reused++;
-		return { reuse: true, value: saved.result };
+		return { reuse: true, value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}) };
 	}
 
 	private live(why: "rerun" | "changed" | "after-change" | "new"): Decision {
@@ -86,11 +92,13 @@ export class Replay {
 	}
 }
 
-/** An entry the journal answered: done at once, with no worker and no spend. */
-export function reusedEntry(entry: AgentEntry, value: unknown, now: number): void {
+/** An entry the journal answered: done at once, with no worker and no spend. A writer keeps its worktree, so the report still lists its changes. */
+export function reusedEntry(entry: AgentEntry, saved: { readonly value: unknown } & SavedWriter, now: number): void {
 	entry.replay = "reused";
 	entry.state = "done";
-	entry.result = value;
+	entry.result = saved.value;
+	if (saved.worktree !== undefined) entry.worktree = saved.worktree;
+	if (saved.apply !== undefined) entry.apply = saved.apply;
 	entry.startedAt = now;
 	entry.endedAt = now;
 }
@@ -120,6 +128,8 @@ const STATES: ReadonlySet<string> = new Set(["queued", "live", "done", "failed",
 const RUN_STATES: ReadonlySet<string> = new Set(["running", "stopping", "done", "failed", "stopped"]);
 const SAVED_SEQ = /^(?:\d+\.\d+\/)*\d+(?::\d+)?$/;
 const HASH = /^[0-9a-f]{32}$/;
+/** The longest worktree path or apply text a journal entry may give. */
+const MAX_WRITER_CHARS = 4096;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -127,7 +137,10 @@ function savedCall(value: unknown): SavedCall | undefined {
 	if (!isRecord(value) || !isRecord(value.key) || typeof value.state !== "string" || !STATES.has(value.state)) return undefined;
 	const { seq, hash } = value.key;
 	if (typeof seq !== "string" || seq.length > MAX_SEQ_CHARS + 4 || !SAVED_SEQ.test(seq) || typeof hash !== "string" || !HASH.test(hash)) return undefined;
-	return { key: { seq, hash }, state: value.state as AgentState, result: value.result };
+	const text = (item: unknown): string | undefined => (typeof item === "string" && item.length > 0 && item.length <= MAX_WRITER_CHARS ? item : undefined);
+	const worktree = text(value.worktree);
+	const apply = worktree === undefined ? undefined : text(value.apply);
+	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
 }
 
 export type ReadResult = { ok: true; journal: ResumeJournal } | { ok: false; error: string };

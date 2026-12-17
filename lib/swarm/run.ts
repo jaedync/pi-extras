@@ -218,7 +218,7 @@ export class SwarmRun {
 		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, options, plan.model.ref, this.deps.script.web) };
 		const saved = this.deps.replay?.decide(key);
 		if (saved?.reuse) {
-			reusedEntry(this.entry(plan, call.vote === true, prompt, key), saved.value, this.deps.now());
+			reusedEntry(this.entry(plan, call.vote === true, prompt, key), saved, this.deps.now());
 			this.journal.later();
 			return saved.value;
 		}
