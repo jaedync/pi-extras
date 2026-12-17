@@ -169,6 +169,28 @@ test("p holds new starts, x stops the selected agent, r restarts it, x x stops t
 	assert.match(lines().join("\n"), /Restarting agent 4; it counts against the agent cap\./);
 });
 
+test("a control that fails says why in the view, and leaves no unhandled rejection", async () => {
+	const run = fakeRun();
+	const controls = run.controls as unknown as Record<string, unknown>;
+	controls.stopAgent = async () => { throw new Error("the team is closed"); };
+	controls.restartAgent = async () => { throw new Error("no slot"); };
+	(run as { stop: unknown }).stop = async () => { throw new Error("already gone"); };
+	const unhandled: unknown[] = [];
+	const onUnhandled = (reason: unknown) => unhandled.push(reason);
+	process.on("unhandledRejection", onUnhandled);
+	try {
+		const { press, lines } = open([run]);
+		press("x", "x");
+		await until(() => /Can't stop swarm audit-routes: already gone/.test(lines().join("\n")), "the run stop's failure");
+		press(KEY.down, KEY.enter, KEY.down, KEY.down, "x");
+		await until(() => /Can't stop it: the team is closed/.test(lines().join("\n")), "the agent stop's failure");
+		press("r");
+		await until(() => /Can't restart it: no slot/.test(lines().join("\n")), "the restart's failure");
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepEqual(unhandled, []);
+	} finally { process.off("unhandledRejection", onUnhandled); }
+});
+
 test("every level lays out at 60, 80, 120 and 200 columns with no line too wide and no emoji", () => {
 	for (const columns of [60, 80, 120, 200]) {
 		const views = [open([fakeRun(), fakeRun({ id: "b", name: "second", state: "done", endedAt: NOW - 1_000 })], { columns })];

@@ -251,8 +251,10 @@ export class SwarmView implements SheetSource {
 		return false;
 	}
 
+	/** A notice in the footer; a control that settles later asks for its own redraw. */
 	private say(text: string, color = "muted"): void {
 		this.notified = { text, color, at: this.now() };
+		this.source.gate.request();
 	}
 
 	private back(escape: boolean): boolean {
@@ -307,15 +309,15 @@ export class SwarmView implements SheetSource {
 	private stop(): boolean {
 		const target = this.agent();
 		if (target) {
-			void target.run.controls.stopAgent(target.seq).then((refused) => this.say(refused ? `Can't stop it: ${refused}.` : `Stopped agent ${target.seq}.`, refused ? "warning" : "accent"));
+			this.settle(target.run.controls.stopAgent(target.seq), "Can't stop it", `Stopped agent ${target.seq}.`);
 			return true;
 		}
 		const run = this.current();
 		if (!run || (run.state !== "running" && run.state !== "stopping")) { this.say("No live swarm here to stop."); return true; }
 		if (this.armed?.run === run.id && this.now() - this.armed.at < CONFIRM_MS) {
 			this.armed = undefined;
-			void run.stop("the user stopped it in the swarm view");
 			this.say(`Stopping swarm ${run.name}; its report goes to main.`, "warning");
+			this.settle(run.stop("the user stopped it in the swarm view").then(() => undefined), `Can't stop swarm ${run.name}`);
 		} else {
 			this.armed = { run: run.id, at: this.now() };
 			this.say(`Press x again to stop swarm ${run.name} and all its agents.`, "warning");
@@ -326,8 +328,16 @@ export class SwarmView implements SheetSource {
 	private restart(): boolean {
 		const target = this.agent();
 		if (!target) { this.say("r restarts an agent: select one in a phase."); return true; }
-		void target.run.controls.restartAgent(target.seq).then((refused) => this.say(refused ? `Can't restart it: ${refused}.` : `Restarting agent ${target.seq}; it counts against the agent cap.`, refused ? "warning" : "accent"));
+		this.settle(target.run.controls.restartAgent(target.seq), "Can't restart it", `Restarting agent ${target.seq}; it counts against the agent cap.`);
 		return true;
+	}
+
+	/** Shows how a control ended: `done` once it did, or why it could not (a refusal or an error). */
+	private settle(action: Promise<string | undefined>, failed: string, done?: string): void {
+		action.then(
+			(refused) => { if (refused) this.say(`${failed}: ${refused}.`, "warning"); else if (done) this.say(done, "accent"); },
+			(error: unknown) => this.say(`${failed}: ${error instanceof Error ? error.message : String(error)}.`, "warning"),
+		);
 	}
 }
 
