@@ -776,10 +776,25 @@ the report file, and from there into the context of the parent.
 
 ### Swarm
 
-A swarm run starts only after a person approves its card in Pi's terminal UI.
-The model can only propose one. The `swarm` tool refuses in print, JSON and RPC
-mode and in every subagent, and children never get it. The script that the
-model writes runs in a separate Node process, inside a V8 context of its own
+A swarm run starts at once, with no approval prompt (owner decision,
+2026-12-16): an overnight session must never block on one. It starts in any
+mode (terminal, print, JSON, RPC). The `swarm` tool refuses in every subagent
+at any depth, and children never get it. With no person in the loop, the trust
+root is the caps and the sandbox:
+
+- A model can start a run that the user did not ask for. The caps below limit
+  what such a run spends, and the model list limits where it spends.
+- The sandbox and the read-only default limit what it can change: workers
+  read, and a writer changes only its own git worktree, which waits for one
+  merge step that the user does.
+- A run with `meta: { web: true }` gives its workers web tools, and a URL can
+  carry data out. The run's plan says when web is on.
+- The plan (phases, agents, models, allowance estimate, caps, args, sandbox,
+  web) stays on the run as data and in the tool result, and
+  `/swarm script <id>` shows the script, so a person can check a run after it
+  starts and stop it with `/swarm stop <id>`.
+
+The script that the model writes runs in a separate Node process, inside a V8 context of its own
 with only the swarm API. A vm context is not a security boundary (review found
 two ways out of it), so the process is the boundary:
 
@@ -803,7 +818,7 @@ two ways out of it), so the process is the boundary:
   under Pi's own cgroup, so limits that a unit puts on Pi (a CPU quota, an IP
   filter) do not reach the script's process.
 
-The card names what this host gives (for example "process + namespaces +
+The run's plan names what this host gives (for example "process + namespaces +
 cgroup") and each part that is missing.
 
 Only lines of text cross between Pi and the process. Pi holds the bridge's
@@ -816,8 +831,11 @@ writes, or a line that is not a message, ends the run at once. After a run
 ends, Pi parses no line still in the pipe. So Pi's main thread does a bounded
 amount of work. Inside the context, the
 script has no typed arrays, `ArrayBuffer`, `Atomics` or `Intl`, and it can't
-read stack frames. Pi reads the script's `meta` block as data before the card
-and never runs it. The card removes terminal control codes from model text.
+read stack frames. Pi reads the script's `meta` block as data before the run
+starts and never runs it. The plan removes terminal control codes from model
+text. The bridge builds each call's payload with no prototype, so a `toJSON`
+that the script puts on `Object.prototype` can't rewrite a call, and Pi checks
+vote()'s voter count itself.
 
 Workers are subagents with the same guards as any child, and these limits:
 
@@ -835,6 +853,18 @@ Each run has caps on agents, concurrent agents, wall time, turns and minutes
 for each worker, and half of one 5-hour window of each provider it uses. The
 journal (`<session>.swarm-<id>.json`, mode 0600) keeps the script, its
 `args`, each worker's result and the log lines.
+
+`/swarm resume <id>` reads a journal of this session as data. The id must have
+the shape of a run id, so no path comes in through it. The file must be a
+regular file under 64 MB (it opens without blocking, so a FIFO can't hang
+Pi), and its own id must be the id asked for. Only calls with a well-formed
+key count. A writer's worktree must be an absolute path that still exists, and
+its texts lose control codes. One live run at a time may resume a journal.
+
+Saved scripts load from `~/.pi/agent/swarms/`, and from
+`<project>/.pi/swarms/` only when Pi trusts the project. They are read as
+regular files under the size limit. A save never writes through a symlink: it
+refuses a link at the target and renames a new file into place.
 
 ## Tool Display
 
