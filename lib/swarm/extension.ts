@@ -9,7 +9,11 @@
 import { randomBytes } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { HostState } from "../subagents/contract.ts";
-import { goWindow, type GoWindow, readGoWindow, windowPct } from "./allowance.ts";
+import { join } from "node:path";
+import { estimateUnits, goWindow, type GoWindow, readGoWindow, windowPct } from "./allowance.ts";
+import { sharedLimitStore } from "../limit-store.ts";
+import { GoLedger, goLedgerDir } from "./go-ledger.ts";
+import { fileReading, freshest, type GoReading, goUse, guardRefusal, type GuardLimits, RunGoGate, storeReading, useText } from "./go-guard.ts";
 import { createSwarmBand } from "./band.ts";
 import { type PlaceContext, registerSwarmCommand, withSavedSwarms } from "./commands.ts";
 import { journalIds, journalPath, loadJournal } from "./journals.ts";
@@ -39,6 +43,9 @@ export interface SwarmAccess {
 	readonly sandbox?: () => SandboxLevel;
 	/** The machine's local slots; tests give a folder of their own. */
 	readonly localSlots?: () => LocalSlots;
+	/** The machine's Go ledger and the freshest OpenCode Go reading (M4); tests give their own. */
+	readonly goLedger?: () => GoLedger;
+	readonly goReading?: () => GoReading | undefined;
 }
 
 export { journalPath } from "./journals.ts";
@@ -61,12 +68,14 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	// One for this Pi: its claims are keyed by run, and the folder is the machine's (the owner's limit of 2 on the GPU host).
 	let slots: LocalSlots | undefined;
 	const localSlots = access.localSlots ?? (() => (slots ??= new LocalSlots(localSlotsDir(), HARD_MAX.local)));
+	const guard = goGuard(access, warn);
 	const launch = (input: Launch): string => {
 		const id = runId(input.script.name);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
+		const goGate = new RunGoGate({ run: id, ledger: guard.ledger(), reading: guard.reading, ...guard.limits(input.config, input.goWindow), now: Date.now, warn });
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, plan: input.plan, ...(input.replay ? { replay: input.replay } : {}),
-			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots: localSlots(),
+			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots: localSlots(), goGate,
 			deliver: ({ record, text }) => {
 				const host = access.host();
 				// The run wrote its journal, report included, before this (review M4).
@@ -79,7 +88,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	};
 	const start: StartDeps = {
 		served: () => access.host() !== null, config: access.config ?? (() => loadSwarmConfig()), goWindow: readWindow,
-		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch,
+		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch, goGuard: guard.view,
 	};
 	const journal = (id: string, sessionFile: string | undefined) => loadJournal(sessionFile, access.agentDir(), id);
 	pi.registerTool(swarmTool({ ...start, registry, journal }));
@@ -115,6 +124,37 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 			band.detach();
 		},
 	};
+}
+
+/**
+ * The Go window guard of this Pi (M4): one ledger for the machine, the
+ * freshest OpenCode Go reading (Status Plus's poll in this process, or the
+ * usage tool's file), each run's limits, and the view a run's plan shows.
+ */
+function goGuard(access: SwarmAccess, warn: (message: string) => void) {
+	let ledger: GoLedger | undefined;
+	const mine = access.goLedger ?? (() => (ledger ??= new GoLedger(goLedgerDir())));
+	const fromFile = (): GoReading | undefined => {
+		try { return fileReading(join(access.agentDir(), "usage-dollars", "window-readings.json")); } catch (error) {
+			// The ledger still counts swarm units; only the measured part is missing.
+			warn(`swarm: could not read the usage tool's window readings (${error instanceof Error ? error.message : String(error)}); the Go guard counts swarm runs only.`);
+			return undefined;
+		}
+	};
+	const reading = access.goReading ?? (() => freshest(Date.now(), [storeReading(sharedLimitStore().get("opencode-go")), fromFile()]));
+	const limits = (config: SwarmConfig, window: GoWindow): GuardLimits => ({ windowUnits: window.units, maxPct: config.windowMaxPct, perAgent: estimateUnits(1, config.maxTurns, window.multiplier) });
+	const view = (config: SwarmConfig, window: GoWindow, now: number): { text: string; refusal?: string } => {
+		const bounds = limits(config, window);
+		try {
+			const use = goUse(mine(), reading(), window.units, now);
+			const refusal = guardRefusal(use, bounds, now);
+			return { text: useText(use, bounds, now), ...(refusal ? { refusal } : {}) };
+		} catch (error) {
+			const why = `the Go ledger in ${mine().dir} can't be read, so the OpenCode Go 5-hour window is unknown: ${error instanceof Error ? error.message : String(error)}`;
+			return { text: why, refusal: why };
+		}
+	};
+	return { ledger: mine, reading, limits, view };
 }
 
 /** "s" in the view: saves run `id`'s script as the person's swarm of its name (M3). */

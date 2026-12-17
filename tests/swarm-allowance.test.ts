@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
-import { estimateUnits, goWindow, windowPct, workerUnits } from "../lib/swarm/allowance.ts";
+import { estimateUnits, goWindow, PEAK_RULES, windowPct } from "../lib/swarm/allowance.ts";
 
 const FLASH = "opencode-go/deepseek-v4.1-flash";
 const config = parseSwarmConfig({});
@@ -9,11 +9,11 @@ const NOW = Date.parse("2026-12-16T20:00:00Z");
 
 test("the Go window is 20% of the monthly allowance: list dollars times 0.6", () => {
 	const catalog = { readAtMs: NOW, models: { "deepseek-v4.1-flash": { monthly: { go: 100, "go-plus": 200 } } } };
-	assert.deepEqual(goWindow(config, FLASH, { catalog, plan: "go", caps: {}, now: NOW }), { units: 12, source: "model list", multiplier: 1 });
+	assert.deepEqual(goWindow(config, FLASH, { catalog, plan: "go", caps: {}, now: NOW }), { units: 12, source: "model list", multiplier: 1, rules: PEAK_RULES });
 	assert.equal(goWindow(config, FLASH, { catalog, plan: "go-plus", caps: {}, now: NOW }).units, 24);
-	assert.deepEqual(goWindow(config, FLASH, { plan: "go", caps: {}, now: NOW }), { units: 12, source: "built-in table", multiplier: 1 });
+	assert.deepEqual(goWindow(config, FLASH, { plan: "go", caps: {}, now: NOW }), { units: 12, source: "built-in table", multiplier: 1, rules: PEAK_RULES });
 	assert.deepEqual(goWindow(config, "opencode-go/unknown-model", { plan: "go", caps: {}, now: NOW }), { units: 12, source: "default", multiplier: 1 });
-	assert.deepEqual(goWindow(parseSwarmConfig({ goWindowUnits: 9 }), FLASH, { plan: "go", caps: {}, now: NOW }), { units: 9, source: "config", multiplier: 1 });
+	assert.deepEqual(goWindow(parseSwarmConfig({ goWindowUnits: 9 }), FLASH, { plan: "go", caps: {}, now: NOW }), { units: 9, source: "config", multiplier: 1, rules: PEAK_RULES });
 });
 
 test("peak hours double the price factor", () => {
@@ -22,11 +22,9 @@ test("peak hours double the price factor", () => {
 	assert.equal(goWindow(config, FLASH, { catalog, plan: "go", caps: {}, now: NOW }).multiplier, 2);
 });
 
-test("a worker's units are what its responses reported, else an estimate from its cost", () => {
-	assert.deepEqual(workerUnits({ model: FLASH, allowance: 0.004, usage: { cost: 1 } }), { units: 0.004, measured: true });
-	assert.deepEqual(workerUnits({ model: FLASH, usage: { cost: 0.01 } }), { units: 0.006, measured: false });
-	assert.deepEqual(workerUnits({ model: FLASH, usage: { cost: 0.01 } }, 2), { units: 0.012, measured: false });
+test("the plan's estimate is about 0.0008 units a turn", () => {
 	assert.ok(Math.abs(estimateUnits(20, 12) - 0.192) < 1e-9);
+	assert.ok(Math.abs(estimateUnits(20, 12, 2) - 0.384) < 1e-9);
 });
 
 test("the 5-hour window percent comes from the limit store, if fresh", () => {

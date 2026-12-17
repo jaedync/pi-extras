@@ -72,3 +72,10 @@ test("text that cannot be pretty-printed still shows, and a failed run's row err
 	assert.equal(record.error, "its script stopped with an error");
 	assert.match(reportText(failed), /cut at 12000 characters/);
 });
+
+test("a capped run with agents not run names /swarm resume, so the rest can run once there is room (M4)", () => {
+	const capped = reportText(summary({ stopReason: "the OpenCode Go 5-hour window would pass 90%: 95% used; it resets at 09:12 UTC", agents: [agent(1), agent(2, { state: "not-run", reason: "the OpenCode Go 5-hour window would pass 90%" })] }));
+	assert.match(capped, /To run the rest later, run \/swarm resume swarm-1, or call the swarm tool with action resume: its 1 done agent results are reused where their calls are the same\./);
+	assert.doesNotMatch(reportText(summary({ stopReason: "it reached its cap of 64 agents" })), /swarm resume/, "nothing was left out");
+	assert.doesNotMatch(reportText(summary()), /swarm resume/);
+});

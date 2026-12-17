@@ -45,6 +45,8 @@ export interface SwarmConfig {
 	readonly fallbackCostUsd: number;
 	/** Run scripts even below Node 25.3, where nothing keeps the network and local sockets from the script's process. */
 	readonly allowReducedSandbox: boolean;
+	/** Go allowance units this run may use, when its script's meta.caps set a lower cap than the window share (M4); never from pi-extras.json. */
+	readonly maxGoUnits?: number;
 	/** What parsing dropped, for a notice. */
 	readonly warnings: readonly string[];
 }
@@ -137,6 +139,17 @@ export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig 
 		fallbackCostUsd: positive(section.fallbackCostUsd) ? Math.min(section.fallbackCostUsd, HARD_MAX.fallbackCostUsd) : SWARM_DEFAULTS.fallbackCostUsd,
 		allowReducedSandbox: section.allowReducedSandbox === true,
 		warnings,
+	};
+}
+
+/** The run's config with the caps its script lowered (meta.caps, M4): the lower of each, so a script can never raise one. */
+export function lowerCaps(config: SwarmConfig, caps: { readonly maxAgents?: number; readonly maxConcurrent?: number; readonly maxWallMinutes?: number; readonly goUnits?: number } | undefined): SwarmConfig {
+	if (!caps) return config;
+	const lower = (current: number, wanted: number | undefined): number => (wanted === undefined ? current : Math.min(current, wanted));
+	const goUnits = caps.goUnits === undefined ? config.maxGoUnits : Math.min(config.maxGoUnits ?? Number.POSITIVE_INFINITY, caps.goUnits);
+	return {
+		...config, maxAgents: lower(config.maxAgents, caps.maxAgents), maxConcurrent: lower(config.maxConcurrent, caps.maxConcurrent),
+		maxWallMinutes: lower(config.maxWallMinutes, caps.maxWallMinutes), ...(goUnits !== undefined ? { maxGoUnits: goUnits } : {}),
 	};
 }
 

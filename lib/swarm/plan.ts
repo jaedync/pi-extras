@@ -6,7 +6,8 @@
  * the transcript and /swarm can show what the card showed. Every string in
  * it is plain text: model text loses its terminal escapes (plainText).
  */
-import { estimateUnits, type GoWindow } from "./allowance.ts";
+import { estimateUnits, type GoWindow, peakText } from "./allowance.ts";
+import { goCapUnits } from "./caps.ts";
 import { HARD_MAX, type SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
 import type { SandboxLevel } from "./sandbox-level.ts";
@@ -42,6 +43,8 @@ export interface PlanInput {
 	readonly origin?: string;
 	/** The args the script reads, shown cut (review M3 round 1, M1). */
 	readonly args?: unknown;
+	/** The Go window guard's line across runs and sessions (M4, go-guard.ts useText), shown when the run uses Go. */
+	readonly goGuard?: string;
 }
 
 /** What the run will do, as plain text for each part: stable data for the transcript row and /swarm. */
@@ -66,6 +69,8 @@ export interface RunPlan {
 	/** What a resume reuses, and where a saved or bundled script came from (M3). */
 	readonly resume?: string;
 	readonly origin?: string;
+	/** The OpenCode Go 5-hour window across runs and sessions, and the percent past which no Go agent starts (M4); absent when the run uses no Go model. */
+	readonly window?: string;
 }
 
 /** The most characters of the args that a plan shows. */
@@ -93,8 +98,14 @@ function agentsText(input: PlanInput): string {
 	return `${about}, cap ${input.config.maxAgents}`;
 }
 
+/** The models a run may use, without the ones it can't (start.ts: a run of Go models only). */
+export const runModels = (input: Pick<PlanInput, "script" | "config" | "mainModel">): WorkerModel[] => modelsOf(input).models;
+
+/** Units as the plan shows them: two places, or two significant digits below 0.1 (a script's small cap, M4). */
+const unitsText = (units: number): string => (units >= 0.1 ? units.toFixed(2) : String(Number(units.toPrecision(2))));
+
 /** The models the run may use: those the script names, and the default. */
-function modelsOf(input: PlanInput): { models: WorkerModel[]; problems: string[] } {
+function modelsOf(input: Pick<PlanInput, "script" | "config" | "mainModel">): { models: WorkerModel[]; problems: string[] } {
 	const models: WorkerModel[] = [];
 	const problems: string[] = [];
 	for (const query of [...input.script.models, input.config.defaultModel]) {
@@ -109,9 +120,12 @@ function modelLine(model: WorkerModel, input: PlanInput): string {
 	const name = model.label === model.ref ? model.ref : `${model.label} (${model.ref})`;
 	const { config } = input;
 	if (model.kind === "go") {
-		const cap = input.goWindow.units * config.allowanceShare;
+		const share = input.goWindow.units * config.allowanceShare;
+		const cap = goCapUnits(config, input.goWindow.units);
 		const units = estimateUnits(expectedAgents(input), config.maxTurns, input.goWindow.multiplier);
-		return `${name}: Go allowance up to about ${units.toFixed(2)} units; cap ${cap.toFixed(2)} units (${Math.round(config.allowanceShare * 100)}% of a ${input.goWindow.units.toFixed(1)}-unit 5-hour window, from the ${input.goWindow.source})`;
+		const of = `${Math.round(config.allowanceShare * 100)}% of ${cap < share ? "the" : "a"} ${input.goWindow.units.toFixed(1)}-unit 5-hour window, from the ${input.goWindow.source}`;
+		const why = cap < share ? `the script's meta.caps; ${of}, is ${share.toFixed(2)}` : of;
+		return `${name}: Go allowance up to about ${units.toFixed(2)} units; cap ${unitsText(cap)} units (${why})`;
 	}
 	if (model.kind === "local") {
 		const open = localOpen(input.now, config.local) ? "open now" : "closed now: local agents are refused";
@@ -138,7 +152,9 @@ export function buildPlan(input: PlanInput): RunPlan {
 	const warnings = [...config.warnings.map((warning) => `pi-extras.json swarm: ${warning}`), ...problems.map((problem) => `${problem} That call fails.`)];
 	// Only a run that config let through without a network guard gets here with one open (start.ts).
 	if (!input.sandbox.network) warnings.push(`reduced sandbox (swarm.allowReducedSandbox): ${input.sandbox.gaps.join("; ")}`);
-	if (models.some((model) => model.kind === "go") && input.goWindow.multiplier > 1) warnings.push(`OpenCode peak hours now: Go counts each token ${input.goWindow.multiplier} times.`);
+	const go = models.some((model) => model.kind === "go");
+	const peak = go ? peakText(input.goWindow, input.now, config.maxWallMinutes) : undefined;
+	if (peak) warnings.push(peak);
 	const writes = WRITES.test(stripCode(script.body));
 	const args = argsText(input.args);
 	return {
@@ -147,13 +163,14 @@ export function buildPlan(input: PlanInput): RunPlan {
 		phases: script.phases.map(plainText),
 		agents: agentsText(input),
 		models: models.map((model) => plainText(modelLine(model, input))),
-		caps: `${config.maxAgents} agents, ${config.maxConcurrent} at once, ${config.maxWallMinutes} min; each agent at most ${config.maxTurns} turns and ${config.workerMaxMinutes} min`,
+		caps: `${config.maxAgents} agents, ${config.maxConcurrent} at once, ${config.maxWallMinutes} min; each agent at most ${config.maxTurns} turns and ${config.workerMaxMinutes} min${script.caps ? "; lowered by the script's meta.caps" : ""}`,
 		files: writes ? "some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step" : "read-only",
 		web: script.web ? "on: workers may search and fetch web pages (meta web: true); a URL can carry data out" : "off: workers get no web tools",
 		sandbox: `${input.sandbox.text} (${input.sandbox.detail})`,
 		warnings: warnings.map(plainText),
 		...(args !== undefined ? { args: plainText(args) } : {}),
 		...(input.resume ? { resume: plainText(resumeText(input.resume)) } : {}), ...(input.origin ? { origin: plainText(input.origin) } : {}),
+		...(go && input.goGuard ? { window: plainText(input.goGuard) } : {}),
 	};
 }
 
@@ -167,6 +184,7 @@ export function planText(plan: RunPlan): string {
 		`Phases: ${plan.phases.length ? plan.phases.join(" → ") : "none named"}`,
 		`Agents: ${plan.agents}`,
 		"Models:", ...plan.models.map((line) => `  ${line}`),
+		...(plan.window ? [`Go window: ${plan.window}`] : []),
 		`Caps: ${plan.caps}`,
 		`Files: ${plan.files}`,
 		`Web: ${plan.web}`,

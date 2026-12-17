@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HARD_MAX, SWARM_DEFAULTS, loadSwarmConfig, parseSwarmConfig } from "../lib/swarm/config.ts";
+import { HARD_MAX, SWARM_DEFAULTS, loadSwarmConfig, parseSwarmConfig, lowerCaps } from "../lib/swarm/config.ts";
 
 test("swarm config defaults to the owner's three worker models and caps", () => {
 	const config = parseSwarmConfig({});
@@ -76,4 +76,29 @@ test("loadSwarmConfig reads the swarm section of pi-extras.json", () => {
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("lowerCaps takes the lower of config and the script's meta.caps, never a higher one (M4)", () => {
+	const base = parseSwarmConfig({ maxAgents: 20, maxConcurrent: 4, maxWallMinutes: 30 });
+	assert.equal(lowerCaps(base, undefined), base);
+	const low = lowerCaps(base, { maxAgents: 6, maxConcurrent: 8, maxWallMinutes: 90, goUnits: 0.005 });
+	assert.deepEqual([low.maxAgents, low.maxConcurrent, low.maxWallMinutes, low.maxGoUnits], [6, 4, 30, 0.005]);
+	assert.equal(lowerCaps(low, { goUnits: 1 }).maxGoUnits, 0.005);
+});
+
+test("no Fast model entry: only the refusal names deepseek-v4.1-flash-fast in the package's code (M4, owner decision)", () => {
+	const root = join(import.meta.dirname, "..");
+	const found: string[] = [];
+	const walk = (dir: string): void => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const path = join(dir, entry.name);
+			if (entry.isDirectory()) walk(path);
+			else if (/\.(ts|mts|js|mjs|json)$/.test(entry.name) && readFileSync(path, "utf8").includes("deepseek-v4.1-flash-fast")) found.push(path.slice(root.length + 1));
+		}
+	};
+	for (const dir of ["extensions", "lib"]) walk(join(root, dir));
+	assert.deepEqual(found, ["lib/swarm/config.ts"]);
+	const configured = parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash-fast"], aliases: { fast: "opencode-go/deepseek-v4.1-flash-fast" } });
+	assert.ok(!configured.models.includes("opencode-go/deepseek-v4.1-flash-fast"));
+	assert.equal(configured.aliases.fast, undefined);
 });

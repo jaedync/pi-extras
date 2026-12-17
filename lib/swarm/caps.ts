@@ -31,15 +31,33 @@ export interface CapLimits {
 	readonly fallbackCostUsd?: number;
 	/** The machine's local slots, which every run and session shares (local-slots.ts); none in tests that leave them out. */
 	readonly machine?: MachineSlots;
+	/** The Go window guard across runs and sessions (M4); none in tests that leave it out. */
+	readonly goGate?: GoGate;
 }
 
+/** The Go units a run may use: its share of the window, or the lower cap its script set (M4). */
+export const goCapUnits = (config: Pick<SwarmConfig, "allowanceShare" | "maxGoUnits">, windowUnits: number): number => Math.min(windowUnits * config.allowanceShare, config.maxGoUnits ?? Number.POSITIVE_INFINITY);
+
 /** A run's limits from its config: its share of the Go window, the local hours, and the machine's local slots when there are any. */
-export function capLimits(config: SwarmConfig, startedAt: number, windowUnits: number, machine?: MachineSlots): CapLimits {
+export function capLimits(config: SwarmConfig, startedAt: number, windowUnits: number, machine?: MachineSlots, goGate?: GoGate): CapLimits {
 	return {
 		maxAgents: config.maxAgents, maxConcurrent: config.maxConcurrent, deadline: startedAt + config.maxWallMinutes * 60_000,
-		goUnits: windowUnits * config.allowanceShare, windowRise: config.windowRisePct, windowMax: config.windowMaxPct, localMax: config.local.maxConcurrent,
-		localOpen: (now) => localOpen(now, config.local), fallbackCostUsd: config.fallbackCostUsd, ...(machine ? { machine } : {}),
+		goUnits: goCapUnits(config, windowUnits), windowRise: config.windowRisePct, windowMax: config.windowMaxPct, localMax: config.local.maxConcurrent,
+		localOpen: (now) => localOpen(now, config.local), fallbackCostUsd: config.fallbackCostUsd, ...(machine ? { machine } : {}), ...(goGate ? { goGate } : {}),
 	};
+}
+
+/**
+ * The Go window guard across runs and sessions (M4, go-guard.ts): asked
+ * before each Go start, and told the run's live Go agents and its spend.
+ */
+export interface GoGate {
+	/** Why no Go agent may start now, or undefined. */
+	refusal(now: number): string | undefined;
+	/** The run's live Go agents now. */
+	live(count: number): void;
+	/** Go units the run used. */
+	spent(units: number): void;
 }
 
 /** This run's view of the machine's local slots, by job id: true once the job holds one, or why it can't use them. */
@@ -113,7 +131,16 @@ export class RunCaps {
 		if (reason) return { verdict: "stopped", reason };
 		if (slot.kind === "local" && !this.limits.localOpen(now)) return { verdict: "refuse", reason: "the local model runs only in its hours" };
 		if (this.live.size >= this.limits.maxConcurrent) return { verdict: "wait" };
+		if (slot.kind === "go") return this.admitGo(now);
 		return slot.kind === "local" ? this.admitLocal(job) : { verdict: "start" };
+	}
+
+	/** A Go agent, if the window across runs and sessions has room for it (M4); a refusal stops the run, as a spend cap does. */
+	private admitGo(now: number): Admission {
+		const reason = this.limits.goGate?.refusal(now);
+		if (reason === undefined) return { verdict: "start" };
+		this.stopReason = reason;
+		return { verdict: "stopped", reason };
 	}
 
 	/** A local agent within this run's local limit, then within the machine's (M2). */
@@ -141,16 +168,22 @@ export class RunCaps {
 		this.started++;
 		this.live.set(id, slot);
 		this.claiming.delete(id);
+		if (slot.kind === "go") this.limits.goGate?.live(this.liveOf("go"));
 	}
 
 	end(id: number): void {
-		if (this.live.get(id)?.kind === "local") this.limits.machine?.release(id);
+		const kind = this.live.get(id)?.kind;
+		if (kind === "local") this.limits.machine?.release(id);
 		this.live.delete(id);
+		if (kind === "go") this.limits.goGate?.live(this.liveOf("go"));
 	}
 
 	/** Go allowance units that came in; returns the cap the run crossed, if one. */
 	addUnits(units: number, now: number): string | undefined {
-		if (Number.isFinite(units) && units > 0) this.goUsed += units;
+		if (Number.isFinite(units) && units > 0) {
+			this.goUsed += units;
+			this.limits.goGate?.spent(units);
+		}
 		return this.check(now);
 	}
 

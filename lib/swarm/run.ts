@@ -15,7 +15,7 @@ import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
 import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
 import { RunControls } from "./controls.ts";
 import { type LocalSlots, machineSlots } from "./local-slots.ts";
-import { capLimits, RunCaps } from "./caps.ts";
+import { capLimits, type GoGate, RunCaps } from "./caps.ts";
 import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
 import { JournalWriter, REAL_TIMERS, type Timers } from "./journal.ts";
@@ -27,9 +27,8 @@ import type { RunPlan } from "./plan.ts";
 import type { ParsedScript } from "./script.ts";
 import { drainAgents, newEntry, runWithRestarts, settleEntry, stopWorkers, wrapUpWorkers } from "./worker.ts";
 export { JOURNAL_MS, type Timers } from "./journal.ts";
-/** agent() and vote() calls a run takes in all; past it the run stops (review H3). */
-export { MAX_CALLS } from "./sandbox.ts";
 export { workerName } from "./worker.ts";
+export { MAX_CALLS } from "./sandbox.ts";
 
 /** After the wall cap, live workers get this long to wrap up before the run stops them. */
 export const WALL_GRACE_MS = 5 * 60_000;
@@ -67,6 +66,8 @@ export interface RunDeps {
 	readonly localSlots?: LocalSlots;
 	/** A resumed run's earlier journal, which answers the calls whose keys match (M3). */
 	readonly replay?: Replay;
+	/** The Go window guard across runs and sessions (M4, go-guard.ts); at the run's end it holds back nothing, and its spend stays for 5 hours. */
+	readonly goGate?: GoGate & { close(): void };
 }
 
 export class SwarmRun {
@@ -119,7 +120,7 @@ export class SwarmRun {
 		this.phases = [...deps.script.phases];
 		this.startedAt = deps.now();
 		this.timers = deps.timers ?? REAL_TIMERS;
-		this.caps = new RunCaps(capLimits(deps.config, this.startedAt, deps.goWindow.units, deps.localSlots ? machineSlots(deps.localSlots, deps.id, deps.warn) : undefined));
+		this.caps = new RunCaps(capLimits(deps.config, this.startedAt, deps.goWindow.units, deps.localSlots ? machineSlots(deps.localSlots, deps.id, deps.warn) : undefined, deps.goGate));
 		this.scheduler = new Scheduler<unknown>(this.caps, { now: deps.now, onStop: (reason) => this.capped(reason), retry: () => this.retryLater() });
 		this.meter = new RunMeter({ caps: this.caps, goWindow: deps.goWindow, windowPct: deps.windowPct, now: deps.now });
 		this.journal = new JournalWriter(deps.journalFile, this.timers, () => this.journalData(), deps.warn);
@@ -132,7 +133,7 @@ export class SwarmRun {
 		this.meter.baseline(this.deps.script.models, this.deps.config, this.deps.mainModel, this.startedAt);
 		const team = this.deps.team();
 		if (!team) throw new Error("This session's subagents are not open, and swarm workers are subagents.");
-		this.cleanups.push(team.onChange((record) => { if (record?.swarm === this.id) this.workerChanged(record); }));
+		this.cleanups.push(team.onChange((record) => { if (record?.swarm === this.id) this.workerChanged(record); }), () => this.deps.goGate?.close());
 		if (this.deps.subscribeReadings) this.cleanups.push(this.deps.subscribeReadings(() => this.readingsChanged()));
 		const wall = this.deps.config.maxWallMinutes * 60_000;
 		this.handles.push(this.timers.set(() => this.recheck(), wall), this.timers.set(() => void this.stop("it ran past its wall-time cap and grace"), wall + WALL_GRACE_MS));

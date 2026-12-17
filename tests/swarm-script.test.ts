@@ -116,3 +116,15 @@ return 1`);
 	assert.deepEqual(ok.script.phases, ["A", "B"]);
 	assert.equal(({} as Record<string, unknown>).own, undefined);
 });
+
+test("meta.caps may lower a run's caps; anything else in it is refused (M4)", () => {
+	const ok = parseScript('export const meta = { name: "s", caps: { goUnits: 0.005, maxAgents: 6, maxConcurrent: 2, maxWallMinutes: 5 } }\nreturn 1');
+	assert.ok(ok.ok, ok.ok ? "" : ok.error);
+	assert.deepEqual(ok.script.caps, { goUnits: 0.005, maxAgents: 6, maxConcurrent: 2, maxWallMinutes: 5 });
+	assert.equal((parseScript('export const meta = { name: "s" }\nreturn 1') as { script: { caps?: unknown } }).script.caps, undefined);
+	for (const bad of ['caps: 3', 'caps: { goUnits: 0 }', 'caps: { maxAgents: 2.5 }', 'caps: { maxAgents: -1 }', 'caps: { maxTurns: 3 }', 'caps: { goUnits: "1" }', 'caps: [1]']) {
+		const parsed = parseScript(`export const meta = { name: "s", ${bad} }\nreturn 1`);
+		assert.ok(!parsed.ok, bad);
+		assert.match(parsed.error, /meta\.caps/, bad);
+	}
+});

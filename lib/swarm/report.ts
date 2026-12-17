@@ -179,10 +179,12 @@ function resumeLine(summary: RunSummary): string | undefined {
 	return `Resumed from ${summary.resumedFrom}: ${by("reused")} agent results reused from its journal; ${live} agents ran live (${by("rerun")} failed, stopped or unfinished there, ${by("changed")} changed or after a change, ${by("new")} new).`;
 }
 
-/** A stopped run, an interrupted one too, can go on with /swarm resume (M3). */
+/** A stopped run, an interrupted one too, can go on with /swarm resume (M3); so can a capped run that left agents not run, such as at the Go window guard (M4). */
 function resumeHint(summary: RunSummary): string | undefined {
-	if (summary.state !== "stopped") return undefined;
-	return `To go on, run /swarm resume ${summary.id}, or call the swarm tool with action resume: it starts again, and its ${summary.agents.filter((agent) => agent.state === "done" && agent.wrapped !== true).length} done agent results are reused where their calls are the same.`;
+	const done = summary.agents.filter((agent) => agent.state === "done" && agent.wrapped !== true).length;
+	if (summary.state === "stopped") return `To go on, run /swarm resume ${summary.id}, or call the swarm tool with action resume: it starts again, and its ${done} done agent results are reused where their calls are the same.`;
+	if (summary.state !== "done" || !summary.stopReason || !summary.agents.some((agent) => agent.state === "not-run")) return undefined;
+	return `To run the rest later, run /swarm resume ${summary.id}, or call the swarm tool with action resume: its ${done} done agent results are reused where their calls are the same.`;
 }
 
 /** What main reads. */

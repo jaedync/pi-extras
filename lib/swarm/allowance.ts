@@ -12,6 +12,11 @@
  *
  * Other providers: the 5-hour window percent that Status Plus keeps in the
  * shared limit store.
+ *
+ * Peak hours (M4): OpenCode's model list gives each model's price factor by
+ * time (`cost.multipliers`); for DeepSeek it is 2 on weekdays from 01:00 to
+ * 04:00 and from 06:00 to 10:00 UTC. A list without them falls back to the
+ * same rules for DeepSeek models (PEAK_RULES).
  */
 import { join } from "node:path";
 import { readSection } from "../extras-config.ts";
@@ -38,6 +43,46 @@ export interface GoWindow {
 	readonly source: "config" | "model list" | "built-in table" | "default";
 	/** The peak-hour price factor now (2 during OpenCode's peak hours). */
 	readonly multiplier: number;
+	/** The price-factor rules in the model list's grammar, when known (M4): the factor at another time, and the plan's warning. */
+	readonly rules?: readonly unknown[];
+}
+
+/** OpenCode's peak hours for DeepSeek, as its model list gave them on 2026-12-16: weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC, 2x. */
+export const PEAK_RULES: readonly unknown[] = [{
+	when: { utc_days: { in: ["mon", "tue", "wed", "thu", "fri"] }, any: [{ all: [{ utc_hours: { gte: "01:00" } }, { utc_hours: { lt: "04:00" } }] }, { all: [{ utc_hours: { gte: "06:00" } }, { utc_hours: { lt: "10:00" } }] }] },
+	factor: 2,
+}];
+const PEAK_SCHEDULE = "weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC";
+const MINUTE = 60_000;
+
+/** The rules for `id`: the model list's, else the built-in DeepSeek ones. */
+const rulesFor = (id: string, listed: unknown[] | undefined): readonly unknown[] | undefined => listed ?? (id.startsWith("deepseek-") ? PEAK_RULES : undefined);
+
+/** The price factor at `now`: from the rules when known, else the factor at the run's start. */
+export function multiplierAt(window: GoWindow, now: number): number {
+	return window.rules ? activeMultiplier([...window.rules], now) ?? window.multiplier : window.multiplier;
+}
+
+const clock = (ms: number): string => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
+
+/** The first minute from `from` to `to` whose factor `test` accepts, or undefined. */
+function firstMinute(window: GoWindow, from: number, to: number, test: (factor: number) => boolean): number | undefined {
+	for (let at = Math.ceil(from / MINUTE) * MINUTE; at <= to; at += MINUTE) if (test(multiplierAt(window, at))) return at;
+	return undefined;
+}
+
+/** The plan's peak-hour warning (M4): in peak hours now and until when, or their start inside the run's wall-time cap; undefined otherwise. */
+export function peakText(window: GoWindow, now: number, wallMinutes: number): string | undefined {
+	const factor = multiplierAt(window, now);
+	if (!window.rules) return factor > 1 ? `OpenCode peak hours now: Go counts each token ${factor} times.` : undefined;
+	const schedule = JSON.stringify(window.rules) === JSON.stringify(PEAK_RULES) ? ` (${PEAK_SCHEDULE})` : " (from OpenCode's model list)";
+	if (factor > 1) {
+		const end = firstMinute(window, now + 1, now + 24 * 60 * MINUTE, (at) => at <= 1);
+		return `OpenCode peak hours now${schedule}: Go counts each token ${factor} times${end === undefined ? "" : ` until ${clock(end)}`}.`;
+	}
+	const start = firstMinute(window, now + 1, now + wallMinutes * MINUTE, (at) => at > 1);
+	if (start === undefined) return undefined;
+	return `OpenCode peak hours start at ${clock(start)}, in ${Math.round((start - now) / MINUTE)} min, inside this run's ${wallMinutes}-minute cap${schedule}: Go then counts each token ${multiplierAt(window, start)} times.`;
 }
 
 const modelId = (ref: string): string => ref.slice(ref.indexOf("/") + 1);
@@ -47,13 +92,15 @@ export const ratioFor = (ref: string): number => ALLOWANCE_PER_LIST_DOLLAR[model
 export function goWindow(config: Pick<SwarmConfig, "goWindowUnits">, model: string, known: { catalog?: GoCatalog; plan: string; caps: Record<string, number>; now: number }): GoWindow {
 	const id = modelId(model);
 	const listed = known.catalog?.models[id];
-	const multiplier = activeMultiplier(listed?.multipliers, known.now) ?? 1;
-	if (config.goWindowUnits !== undefined) return { units: config.goWindowUnits, source: "config", multiplier };
+	const rules = rulesFor(id, listed?.multipliers);
+	const multiplier = activeMultiplier(rules ? [...rules] : undefined, known.now) ?? 1;
+	const peak = { multiplier, ...(rules ? { rules } : {}) };
+	if (config.goWindowUnits !== undefined) return { units: config.goWindowUnits, source: "config", ...peak };
 	const fromList = known.caps[id] ?? listed?.monthly[known.plan];
 	const table = fromList === undefined ? openCodeGoMonthlyCap(id, known.plan === "go-plus" ? "go-plus" : "go", known.caps) : undefined;
 	const monthly = fromList ?? table;
-	if (monthly === undefined) return { units: FALLBACK_MONTHLY_UNITS * WINDOW_SHARE, source: "default", multiplier };
-	return { units: monthly * ratioFor(model) * WINDOW_SHARE, source: fromList !== undefined ? "model list" : "built-in table", multiplier };
+	if (monthly === undefined) return { units: FALLBACK_MONTHLY_UNITS * WINDOW_SHARE, source: "default", ...peak };
+	return { units: monthly * ratioFor(model) * WINDOW_SHARE, source: fromList !== undefined ? "model list" : "built-in table", ...peak };
 }
 
 /** The window for `model` as this machine knows it: the plan from usageDollars, the model list from its daily file. */
@@ -62,14 +109,6 @@ export async function readGoWindow(agentDir: string, config: SwarmConfig, model:
 	const source = createGoCatalogSource({ file: join(agentDir, "usage-dollars", "opencode-go-models.json"), fetch: fetchImpl });
 	const loaded = await source.load(now);
 	return goWindow(config, model, { ...(loaded.catalog ? { catalog: loaded.catalog } : {}), plan: openCodeGo.plan, caps: openCodeGo.caps, now });
-}
-
-export interface UnitsUse { readonly model: string; readonly allowance?: number; readonly usage: { readonly cost: number } }
-
-/** A Go worker's units: what its responses reported, else its list cost times the ratio and the peak factor. */
-export function workerUnits(record: UnitsUse, multiplier = 1): { units: number; measured: boolean } {
-	if (record.allowance !== undefined && record.allowance > 0) return { units: record.allowance, measured: true };
-	return { units: record.usage.cost * ratioFor(record.model) * multiplier, measured: false };
 }
 
 /** The plan's estimate for `agents` workers of up to `maxTurns` replies each. */

@@ -13,6 +13,7 @@ import type { HostState } from "../../lib/subagents/contract.ts";
 import type { MainDelivery } from "../../lib/subagents/types.ts";
 import { parseSwarmConfig } from "../../lib/swarm/config.ts";
 import { installSwarm, type SwarmAccess } from "../../lib/swarm/extension.ts";
+import { GoLedger } from "../../lib/swarm/go-ledger.ts";
 import { planText } from "../../lib/swarm/plan.ts";
 import { teamHarness } from "./team-harness.ts";
 
@@ -37,9 +38,11 @@ export function setup(access: Partial<SwarmAccess> = {}) {
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	const pi = { registerTool: (tool: never) => tools.push(tool), registerCommand: (name: string, command: never) => commands.set(name, command) };
 	const dir = mkdtempSync(join(tmpdir(), "swarm-ext-"));
+	let ledger: GoLedger | undefined;
 	const swarm = installSwarm(pi as never, {
 		host: () => (open ? host : null), agentDir: () => dir, warn: (message) => warnings.push(message), config: () => parseSwarmConfig({}),
-		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }), windowPct: () => undefined, ...access,
+		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }), windowPct: () => undefined,
+		goLedger: () => (ledger ??= new GoLedger(join(dir, "go-ledger"))), goReading: () => undefined, ...access,
 	});
 	const widgets: unknown[] = [];
 	const notes: string[] = [];

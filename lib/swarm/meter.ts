@@ -4,7 +4,7 @@
  * the rise cap counts from.
  */
 import type { AgentRecord, Usage } from "../subagents/types.ts";
-import { type GoWindow, workerUnits } from "./allowance.ts";
+import { type GoWindow, multiplierAt, ratioFor } from "./allowance.ts";
 import type { RunCaps } from "./caps.ts";
 import type { SwarmConfig } from "./config.ts";
 import { resolveWorkerModel } from "./models.ts";
@@ -25,6 +25,8 @@ export interface WindowUse { readonly provider: string; readonly start: number |
 export class RunMeter {
 	private readonly deps: MeterDeps;
 	private readonly windowStart = new Map<string, number | undefined>();
+	/** Each worker's list cost and estimated units at its last update, so new cost is priced at the peak factor of its own time (M4). */
+	private readonly estimates = new Map<string, { cost: number; units: number }>();
 	private goTotal = 0;
 
 	constructor(deps: MeterDeps) {
@@ -57,7 +59,7 @@ export class RunMeter {
 			this.deps.caps.addCost(entry.provider, spent, this.deps.now());
 		}
 		if (entry.kind !== "go") return;
-		const use = workerUnits(record, this.deps.goWindow.multiplier);
+		const use = this.workerUnits(record);
 		entry.units = (prior?.units ?? 0) + use.units;
 		entry.measured = use.measured;
 		const total = agents.filter((agent) => agent.kind === "go").reduce((sum, agent) => sum + agent.units, 0);
@@ -66,6 +68,17 @@ export class RunMeter {
 			this.deps.caps.addUnits(total - this.goTotal, this.deps.now());
 			this.goTotal = total;
 		}
+	}
+
+	/** A Go worker's units: what its responses reported, else its new list cost times the ratio and the peak factor now, added to what it had. */
+	private workerUnits(record: AgentRecord): { units: number; measured: boolean } {
+		if (record.allowance !== undefined && record.allowance > 0) return { units: record.allowance, measured: true };
+		const last = this.estimates.get(record.name);
+		// A lower cost is a new record under the same name: it starts again from nothing.
+		const base = last && record.usage.cost >= last.cost ? last : { cost: 0, units: 0 };
+		const units = base.units + (record.usage.cost - base.cost) * ratioFor(record.model) * multiplierAt(this.deps.goWindow, this.deps.now());
+		this.estimates.set(record.name, { cost: record.usage.cost, units });
+		return { units, measured: false };
 	}
 
 	/** New window readings for the providers the run uses. */

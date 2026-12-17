@@ -5,7 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildPlan, MAX_ARGS_SHOWN, planText, expectedAgents, type PlanInput } from "../lib/swarm/plan.ts";
-import { parseSwarmConfig } from "../lib/swarm/config.ts";
+import { lowerCaps, parseSwarmConfig } from "../lib/swarm/config.ts";
+import { goWindow } from "../lib/swarm/allowance.ts";
 import { parseScript } from "../lib/swarm/script.ts";
 import { sandboxLevel } from "../lib/swarm/sandbox-level.ts";
 
@@ -82,4 +83,34 @@ test("the plan shows the args the script reads, cut, so a resumed or saved run's
 	const long = buildPlan(input({ args: { blob: "x".repeat(2000) } }));
 	assert.equal(long.args?.length, MAX_ARGS_SHOWN + " (2011 characters)".length + 1);
 	assert.match(long.args ?? "", /… \(2011 characters\)$/);
+});
+
+test("the plan warns about peak hours with their schedule: now, or when they start inside the run's cap (M4)", () => {
+	const rules = goWindow(parseSwarmConfig({}), "opencode-go/deepseek-v4.1-flash", { plan: "go", caps: {}, now: Date.UTC(2026, 11, 17, 7) });
+	const now = planText(buildPlan(input({ goWindow: rules, now: Date.UTC(2026, 11, 17, 7) })));
+	assert.match(now, /Warning: OpenCode peak hours now \(weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC\): Go counts each token 2 times until 10:00 UTC\./);
+	const soon = planText(buildPlan(input({ goWindow: { ...rules, multiplier: 1 }, now: Date.UTC(2026, 11, 17, 5, 30) })));
+	assert.match(soon, /Warning: OpenCode peak hours start at 06:00 UTC, in 30 min, inside this run's 60-minute cap/);
+	const later = planText(buildPlan(input({ goWindow: { ...rules, multiplier: 1 }, now: Date.UTC(2026, 11, 17, 11) })));
+	assert.doesNotMatch(later, /peak/);
+	// A run with no Go model gets no Go warning.
+	const haiku = parseScript('export const meta = { name: "h" }\nreturn agent("a", { model: "haiku" })');
+	assert.ok(haiku.ok);
+	assert.doesNotMatch(planText(buildPlan(input({ script: haiku.script, config: parseSwarmConfig({ defaultModel: "haiku" }), goWindow: rules, now: Date.UTC(2026, 11, 17, 7) }))), /peak/);
+});
+
+test("the plan shows the Go window guard's line when the run uses Go (M4)", () => {
+	const plan = buildPlan(input({ goGuard: "34.5% used (OpenCode's usage reading of 34%, 2 min old, plus 0.06 swarm units since); no Go agent starts once one would pass 90%" }));
+	assert.equal(plan.window, "34.5% used (OpenCode's usage reading of 34%, 2 min old, plus 0.06 swarm units since); no Go agent starts once one would pass 90%");
+	assert.match(planText(plan), /\nGo window: 34\.5% used .*would pass 90%\nCaps:/);
+	assert.equal(buildPlan(input()).window, undefined);
+});
+
+test("a script's meta.caps lowers the run's caps, and the plan says so (M4)", () => {
+	const parsed = parseScript('export const meta = { name: "small", caps: { goUnits: 0.005, maxAgents: 6, maxConcurrent: 3, maxWallMinutes: 10 } }\nreturn agent("a")');
+	assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
+	const config = lowerCaps(parseSwarmConfig({}), parsed.script.caps);
+	const text = planText(buildPlan(input({ script: parsed.script, config })));
+	assert.match(text, /Caps: 6 agents, 3 at once, 10 min; each agent at most 12 turns and 10 min; lowered by the script's meta\.caps/);
+	assert.match(text, /cap 0\.005 units \(the script's meta\.caps; 50% of the 12\.0-unit 5-hour window, from the model list, is 6\.00\)/);
 });
