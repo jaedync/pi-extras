@@ -16,13 +16,18 @@
  * the axis ends at a round time ahead of the slowest call (1s, 2s, 5s, …),
  * so bars move in steps instead of shrinking on every frame.
  */
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { truncateStart } from "../ansi.ts";
 import { formatTime, SLOW_MS, stateGlyph, type BandPhase, type Motion, type Seg } from "../band/band.ts";
 import { BULLET_GLYPH, glyphAt, JOB_ANIMATION } from "../band/glyph.ts";
 import type { BandTheme } from "../band/palette.ts";
+import { sanitize } from "./format.ts";
 
 /** Hollow dot for queued / not-run items, distinct from filled done bullets. */
 export const QUEUED_GLYPH = "○";
+
+const cleanText = (text: string): string => sanitize(stripTerminalSequences(text)).replace(/\s+/g, " ").trim();
+const finite = (value: number | undefined): value is number => typeof value === "number" && Number.isFinite(value);
 
 export type ItemState = "queued" | "running" | "ok" | "error" | "cancelled" | "unfinished";
 
@@ -101,23 +106,32 @@ export function barWidth(width: number): number {
 
 /** The round time at or after `ms`, for a live axis. */
 export function axisEnd(ms: number): number {
-	return AXIS_STEPS.find((step) => step >= ms) ?? Math.ceil(ms / 3_600_000) * 3_600_000;
+	const safe = Number.isFinite(ms) && ms > 0 ? ms : 1;
+	return AXIS_STEPS.find((step) => step >= safe) ?? Math.ceil(safe / 3_600_000) * 3_600_000;
 }
 
-const endOf = (item: ListItem, nowMs: number): number | undefined =>
-	item.startMs === undefined ? undefined : item.endMs ?? (item.state === "running" || item.state === "queued" ? nowMs : item.startMs + (item.durationMs ?? 0));
+const endOf = (item: ListItem, nowMs: number): number | undefined => {
+	if (!finite(item.startMs)) return undefined;
+	if (finite(item.endMs)) return item.endMs;
+	if (item.state === "running" || item.state === "queued") return finite(nowMs) ? nowMs : item.startMs;
+	return item.startMs + (finite(item.durationMs) ? item.durationMs : 0);
+};
 
 const durationOf = (item: ListItem, nowMs: number): number | undefined => {
-	if (item.state === "running") return item.startMs === undefined ? undefined : Math.max(0, nowMs - item.startMs);
-	if (item.startMs !== undefined && item.endMs !== undefined) return Math.max(0, item.endMs - item.startMs);
-	return item.durationMs;
+	if (item.state === "running") return finite(item.startMs) && finite(nowMs) ? Math.max(0, nowMs - item.startMs) : undefined;
+	if (finite(item.startMs) && finite(item.endMs)) return Math.max(0, item.endMs - item.startMs);
+	return finite(item.durationMs) ? Math.max(0, item.durationMs) : undefined;
 };
 
 /** True when at least two timed calls ran at the same time (overlap > 0ms, or 2+ running now). */
 export function hasOverlap(items: readonly ListItem[], nowMs: number): boolean {
-	if (items.filter((item) => item.state === "running" && item.startMs !== undefined).length >= 2) return true;
+	if (items.filter((item) => item.state === "running" && finite(item.startMs)).length >= 2) return true;
 	const spans = items
-		.flatMap((item) => (item.startMs === undefined ? [] : [{ start: item.startMs, end: endOf(item, nowMs) ?? item.startMs }]))
+		.flatMap((item) => {
+			if (!finite(item.startMs)) return [];
+			const end = endOf(item, nowMs);
+			return finite(end) ? [{ start: item.startMs, end }] : [];
+		})
 		.sort((a, b) => a.start - b.start || a.end - b.end);
 	if (spans.length < 2) return false;
 	let maxEnd = spans[0]?.end ?? 0;
@@ -170,6 +184,9 @@ function timeOf(item: ListItem, nowMs: number, stats: DurationStats): Seg | unde
  * right half, on a faint track. A call always shows at least half a cell.
  */
 export function barText(startMs: number, endMs: number, axisMs: number, cells: number): { track: string; bar: string; from: number; to: number } {
+	if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !Number.isFinite(axisMs) || !Number.isFinite(cells) || cells <= 0) {
+		return { track: "─", bar: "", from: 0, to: 0 };
+	}
 	const halves = cells * 2;
 	const scale = axisMs > 0 ? halves / axisMs : 0;
 	const a = Math.min(halves - 1, Math.max(0, Math.floor(startMs * scale)));
@@ -186,7 +203,7 @@ export function barText(startMs: number, endMs: number, axisMs: number, cells: n
 			bar += left && right ? "━" : left ? "╸" : "╺";
 		}
 	}
-	return { track: "─", bar, from, to };
+	return from < 0 ? { track: "─", bar: "", from: 0, to: 0 } : { track: "─", bar, from, to };
 }
 
 const paint = (theme: BandTheme, color: string, text: string): string => {
@@ -194,15 +211,12 @@ const paint = (theme: BandTheme, color: string, text: string): string => {
 	try { return theme.fg(color, text); } catch { return text; }
 };
 
-/** `text` cut to `room` columns; from the start when `fromStart`, so a path keeps its file's name. */
+/** `text` cut to `room` columns; from the start when `fromStart`, so a path keeps its file's name without splitting surrogate pairs. */
 function fit(text: string, room: number, fromStart = false): string {
 	if (room <= 0) return "";
 	if (visibleWidth(text) <= room) return text;
 	if (room === 1) return "…";
-	if (!fromStart) return truncateToWidth(text, room, "…");
-	let kept = text;
-	while (kept.length > 0 && visibleWidth(kept) > room - 1) kept = kept.slice(1);
-	return `…${kept}`;
+	return fromStart ? truncateStart(text, room, "…") : truncateToWidth(text, room, "…");
 }
 
 interface Columns {
@@ -215,57 +229,60 @@ interface Columns {
 }
 
 function columnsOf(items: readonly ListItem[], options: ListOptions): Columns {
-	const timed = items.filter((item) => item.startMs !== undefined);
-	const ends = timed.map((item) => endOf(item, options.nowMs) ?? 0);
+	const nowMs = finite(options.nowMs) ? options.nowMs : 0;
+	const timed = items.filter((item) => finite(item.startMs) && finite(endOf(item, nowMs)));
+	const ends = timed.map((item) => endOf(item, nowMs) ?? 0).filter(finite);
 	const live = items.some((item) => item.state === "running" || item.state === "queued");
 	const last = Math.max(1, ...ends);
-	const axisMs = live ? axisEnd(Math.max(last, options.nowMs)) : last;
-	const name = Math.min(NAME_MAX, Math.max(1, ...items.map((item) => visibleWidth(item.name))));
-	const tag = Math.max(0, ...items.map((item) => (item.tag ? visibleWidth(item.tag.text) : 0)));
-	const anyTime = items.some((item) => item.startMs !== undefined || item.durationMs !== undefined);
+	const axisMs = live ? axisEnd(Math.max(last, nowMs)) : last;
+	const name = Math.min(NAME_MAX, Math.max(1, ...items.map((item) => visibleWidth(cleanText(item.name)))));
+	const tag = Math.max(0, ...items.map((item) => (item.tag ? visibleWidth(cleanText(item.tag.text)) : 0)));
+	const anyTime = items.some((item) => durationOf(item, nowMs) !== undefined);
 	// Show waterfall bars only when at least two calls actually overlap; single or sequential calls give that width to the target.
-	let bar = hasOverlap(timed, options.nowMs) ? barWidth(options.width) : 0;
+	let bar = hasOverlap(timed, nowMs) ? barWidth(options.width) : 0;
 	// The target keeps at least a third of the line; the bar gives way first, then the tag.
 	const fixed = () => options.indent + 2 + name + 2 + (tag ? tag + TAG_GAP : 0) + (bar ? bar + 2 : 0) + (anyTime ? TIME_WIDTH : 0);
 	if (bar > 0 && options.width - fixed() < options.width / 3) bar = 0;
-	return { name, tag: options.width - fixed() < 8 ? 0 : tag, bar, time: anyTime ? TIME_WIDTH : 0, axisMs, stats: durationStats(items, options.nowMs) };
+	return { name, tag: options.width - fixed() < 8 ? 0 : tag, bar, time: anyTime ? TIME_WIDTH : 0, axisMs, stats: durationStats(items, nowMs) };
 }
 
 function itemGlyph(theme: BandTheme, item: ListItem, options: ListOptions): Seg {
+	const nowMs = finite(options.nowMs) ? options.nowMs : 0;
 	// All running rows share one synced spinner driven by the list's clock; queued rows use a distinct hollow circle.
 	if (item.state === "running") {
-		return { text: options.motion === "full" ? glyphAt(JOB_ANIMATION, options.nowMs) : BULLET_GLYPH, color: "accent" };
+		return { text: options.motion === "full" ? glyphAt(JOB_ANIMATION, nowMs) : BULLET_GLYPH, color: "accent" };
 	}
 	if (item.state === "queued") return { text: QUEUED_GLYPH, color: "dim" };
-	return stateGlyph(theme, STATE_PHASE[item.state](0), options.motion, item.name);
+	return stateGlyph(theme, STATE_PHASE[item.state](0), options.motion, cleanText(item.name));
 }
 
 function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: ListOptions): string {
+	const nowMs = finite(options.nowMs) ? options.nowMs : 0;
 	const glyph = itemGlyph(theme, item, options);
 	const pad = " ".repeat(options.indent);
-	const name = fit(item.name, columns.name);
+	const name = fit(cleanText(item.name), columns.name);
 	const right: string[] = [];
 	let rightWidth = 0;
 	if (columns.tag > 0) {
-		const tag = item.tag ? fit(item.tag.text, columns.tag) : "";
+		const tag = item.tag ? fit(cleanText(item.tag.text), columns.tag) : "";
 		right.push(" ".repeat(columns.tag - visibleWidth(tag)) + paint(theme, item.tag?.color ?? "dim", tag) + " ".repeat(TAG_GAP));
 		rightWidth += columns.tag + TAG_GAP;
 	}
 	if (columns.bar > 0) {
-		const end = endOf(item, options.nowMs);
-		if (item.startMs !== undefined && end !== undefined) {
+		const end = endOf(item, nowMs);
+		if (finite(item.startMs) && finite(end)) {
 			const drawn = barText(item.startMs, end, columns.axisMs, columns.bar);
-			right.push(paint(theme, "border", drawn.track.repeat(drawn.from)) + paint(theme, BAR_COLOR[item.state], drawn.bar) + paint(theme, "border", drawn.track.repeat(columns.bar - drawn.to)) + "  ");
+			right.push(paint(theme, "border", drawn.track.repeat(drawn.from)) + paint(theme, BAR_COLOR[item.state], drawn.bar) + paint(theme, "border", drawn.track.repeat(Math.max(0, columns.bar - drawn.to))) + "  ");
 		} else right.push(" ".repeat(columns.bar + 2));
 		rightWidth += columns.bar + 2;
 	}
 	if (columns.time > 0) {
-		const time = timeOf(item, options.nowMs, columns.stats);
+		const time = timeOf(item, nowMs, columns.stats);
 		right.push(" ".repeat(Math.max(0, columns.time - visibleWidth(time?.text ?? ""))) + (time ? paint(theme, time.color, time.text) : ""));
 		rightWidth += columns.time;
 	}
 	const room = options.width - options.indent - 2 - columns.name - 2 - rightWidth - 1;
-	const target = fit((item.target ?? "").replace(/\s+/g, " ").trim(), room, item.cutStart === true);
+	const target = fit(cleanText(item.target ?? ""), room, item.cutStart === true);
 	const gap = Math.max(0, room - visibleWidth(target));
 	const quiet = item.state === "cancelled" || item.state === "queued";
 	const line = pad + paint(theme, glyph.color, glyph.text) + " "
@@ -277,7 +294,7 @@ function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: L
 function noteLines(theme: BandTheme, note: Seg, options: ListOptions): string[] {
 	const lead = " ".repeat(options.indent + 2);
 	const room = Math.max(1, options.width - visibleWidth(lead) - 2 - 1);
-	const clean = note.text.replace(/\s+/g, " ").trim();
+	const clean = cleanText(note.text);
 	if (options.wrapNotes) {
 		const wrapped = wrapTextWithAnsi(clean, room);
 		return wrapped.map((part, index) => truncateToWidth(
@@ -292,14 +309,16 @@ function noteLines(theme: BandTheme, note: Seg, options: ListOptions): string[] 
 /** Half-cell steps of the union of the items' times, as one bar. */
 function mergedBar(items: readonly ListItem[], columns: Columns, nowMs: number): { text: string; color: string } | undefined {
 	const cells = columns.bar;
-	const timed = items.filter((item) => item.startMs !== undefined);
-	if (cells === 0 || timed.length === 0) return undefined;
+	const safeNow = finite(nowMs) ? nowMs : 0;
+	const timed = items.filter((item) => finite(item.startMs) && finite(endOf(item, safeNow)));
+	if (cells === 0 || timed.length === 0 || !finite(columns.axisMs)) return undefined;
 	const halves = new Array<boolean>(cells * 2).fill(false);
 	const scale = columns.axisMs > 0 ? (cells * 2) / columns.axisMs : 0;
 	for (const item of timed) {
 		const startMs = item.startMs ?? 0;
+		const endMs = endOf(item, safeNow) ?? startMs;
 		const a = Math.min(cells * 2 - 1, Math.max(0, Math.floor(startMs * scale)));
-		const b = Math.min(cells * 2, Math.max(a + 1, Math.ceil((endOf(item, nowMs) ?? startMs) * scale)));
+		const b = Math.min(cells * 2, Math.max(a + 1, Math.ceil(endMs * scale)));
 		for (let half = a; half < b; half++) halves[half] = true;
 	}
 	let text = "";
@@ -363,7 +382,7 @@ function summaryLine(theme: BandTheme, hidden: readonly ListItem[], others: numb
 	const timeColor = slow !== undefined && isSlowOutlier(slow.ms, columns.stats) ? "mdHeading" : "muted";
 	const rightWidth = (columns.tag ? columns.tag + TAG_GAP : 0) + (columns.bar ? columns.bar + 2 : 0) + columns.time;
 	const room = options.width - options.indent - 2 - rightWidth - 1;
-	const slowText = slow && hidden.length > 1 ? ` · slowest ${slow.item.name}${slow.item.target ? ` ${slow.item.target.replace(/\s+/g, " ").trim()}` : ""}` : "";
+	const slowText = slow && hidden.length > 1 ? ` · slowest ${cleanText(slow.item.name)}${slow.item.target ? ` ${cleanText(slow.item.target)}` : ""}` : "";
 	const words = fit(`${count}${slowText}`, room);
 	const right = (columns.tag ? " ".repeat(columns.tag + TAG_GAP) : "")
 		+ (columns.bar ? (bar ? paint(theme, bar.color, bar.text) : " ".repeat(columns.bar)) + "  " : "")

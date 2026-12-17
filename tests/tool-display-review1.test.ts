@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { listLines, type ListItem } from "../lib/tool-display/calls-view.ts";
+import { argGist, failureOf, itemOf, targetOf } from "../lib/tool-display/codemode-view.ts";
+import { swarmLines, swarmTitle, type SwarmRunView } from "../lib/tool-display/swarm-view.ts";
+import type { NestedCall } from "../lib/tool-display/nested.ts";
+import { theme } from "./support/tool-rows.ts";
+
+const hasControl = (text: string) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
+
+test("F1: codemode-view and calls-view strip ANSI/OSC escapes decoded by JSON.parse", () => {
+	// JSON.parse turns \\u001b and \\u0007 into raw ESC/BEL (OSC 52 / CSI injection).
+	const injectedArgs = JSON.stringify({
+		command: "\x1b]52;c;cHdu\x07\x1b[31mrm -rf /\x1b[0m",
+	});
+	const target = targetOf("bash", injectedArgs);
+	assert.equal(hasControl(target.text ?? ""), false, `targetOf leaked escapes: ${JSON.stringify(target.text)}`);
+	assert.equal(target.text, "rm -rf /");
+
+	const gist = argGist(injectedArgs);
+	assert.equal(hasControl(gist ?? ""), false, `argGist leaked escapes: ${JSON.stringify(gist)}`);
+
+	// Also test path, subagent, message, and calls-view direct item sanitization.
+	const item = itemOf({
+		id: "1",
+		name: "bash\x1b[31m",
+		status: "error",
+		args: JSON.stringify({ command: "\x1b]0;pwned\x07ls" }),
+		error: "\x1b]52;c;abc\x07bad\nCommand exited with code 2",
+	}, undefined);
+	assert.equal(hasControl(item.name), false);
+	assert.equal(hasControl(item.target ?? ""), false);
+	assert.equal(hasControl(item.note?.text ?? ""), false);
+
+	const direct: ListItem[] = [{
+		key: "x",
+		state: "error",
+		name: "\x1b[31mbash\x1b[0m",
+		target: "\x1b]52;c;abc\x07echo hi",
+		tag: { text: "\x1b[31mfailed\x1b[0m", color: "error" },
+		note: { text: "\x1b]8;;https://evil.test\x07click\x1b]8;;\x07", color: "error" },
+		startMs: 0,
+		endMs: 100,
+	}];
+	const rendered = listLines(theme, direct, { width: 100, indent: 4, nowMs: 100, motion: "full" }).join("\n");
+	// stripTerminalSequences removes theme's own SGR; raw OSC or injected payload must never be present.
+	assert.doesNotMatch(rendered, /52;c;|evil\.test|pwned/);
+	assert.equal(hasControl(stripTerminalSequences(rendered)), false);
+});
+
+test("F2: swarm-view strips ANSI/OSC escapes and compactModel does not break on ANSI '['", () => {
+	const run: SwarmRunView = {
+		id: "s-inj",
+		name: "\x1b]52;c;pwn\x07audit\x1b[31m",
+		state: "done",
+		phase: "Scout",
+		phases: ["\x1b[31mScout\x1b[0m"],
+		startedAt: 1_000,
+		endedAt: 2_000,
+		stopReason: "\x1b]0;title\x07done",
+		agents: [{
+			seq: 1,
+			label: "\x1b]52;c;x\x07check route",
+			phase: "\x1b[31mScout\x1b[0m",
+			model: "\x1b[31mflash\x1b[0m",
+			modelLabel: "\x1b[31mflash\x1b[0m",
+			vote: false,
+			state: "failed",
+			reason: "\x1b]52;c;y\x07provider 429",
+			units: 0.01,
+			startedAt: 1_000,
+			endedAt: 1_500,
+		}],
+		plan: {
+			name: "\x1b[31maudit\x1b[0m",
+			agents: "1 agent",
+			phases: ["Scout"],
+			models: ["\x1b[32mflash\x1b[0m ×12 (provider/flash) ≈ 0.1 units"],
+			caps: "10 agents",
+			files: "read-only",
+			web: "web off",
+			sandbox: "strict",
+			warnings: ["\x1b]52;c;z\x07watch out"],
+		},
+		counts: () => ({ done: 0, total: 1, live: 0 }),
+		total: () => 1,
+		goUse: () => ({ units: 0.01, cap: 1 }),
+	};
+	const title = swarmTitle(run).map((seg) => seg.text).join("");
+	assert.equal(hasControl(title), false, `swarmTitle leaked: ${JSON.stringify(title)}`);
+	assert.doesNotMatch(title, /52;c;/);
+
+	const out = swarmLines(theme, run, { width: 80, indent: 4, now: 2_000, motion: "full", expanded: false }).join("\n");
+	assert.doesNotMatch(out, /52;c;|\]0;title/);
+	assert.equal(hasControl(stripTerminalSequences(out)), false);
+	assert.match(stripTerminalSequences(out), /models +flash×12/, stripTerminalSequences(out));
+});
+
+test("F6: listLines does not throw RangeError on NaN or Infinity timestamps", () => {
+	const items: ListItem[] = [
+		{ key: "1", state: "ok", name: "bash", target: "a", startMs: Number.NaN, endMs: 100 },
+		{ key: "2", state: "ok", name: "bash", target: "b", startMs: 0, endMs: Number.NaN },
+		{ key: "3", state: "running", name: "bash", target: "c", startMs: Number.POSITIVE_INFINITY },
+		{ key: "4", state: "ok", name: "bash", target: "d", durationMs: Number.NaN },
+	];
+	assert.doesNotThrow(() => listLines(theme, items, { width: 100, indent: 4, nowMs: Number.NaN, motion: "full" }));
+	assert.doesNotThrow(() => listLines(theme, items, { width: 100, indent: 4, nowMs: 1_000, motion: "full", compactAt: 1 }));
+});
+
+test("F7: calls-view fit(fromStart=true) does not split UTF-16 surrogate pairs on emoji paths", () => {
+	const items: ListItem[] = [{
+		key: "1",
+		state: "ok",
+		name: "read",
+		target: "/home/user/projects/🔥🚀🎉/subdir/file-name.ts",
+		cutStart: true,
+		startMs: 0,
+		endMs: 40,
+	}];
+	for (let width = 20; width <= 55; width++) {
+		const rendered = stripTerminalSequences(listLines(theme, items, { width, indent: 4, nowMs: 100, motion: "full" })[0] ?? "");
+		// Lone high or low surrogates must never appear.
+		assert.equal(/[\ud800-\udfff]/.test(rendered.replace(/\p{Extended_Pictographic}/gu, "")), false, `width ${width} split surrogate: ${JSON.stringify(rendered)}`);
+		assert.ok(visibleWidth(rendered) <= width, `width ${width}: ${visibleWidth(rendered)}`);
+	}
+});
+
+test("F10: swarmLines guards width <= 0 and never overflows narrow widths", () => {
+	const run: SwarmRunView = {
+		id: "s-narrow",
+		name: "audit",
+		state: "done",
+		phase: "Scout",
+		phases: ["Scout"],
+		startedAt: 0,
+		endedAt: 1_000,
+		stopReason: "finished cleanly",
+		agents: [],
+		plan: {
+			name: "audit",
+			agents: "4 agents",
+			phases: ["Scout"],
+			models: ["flash ×4"],
+			caps: "4 agents",
+			files: "read-only",
+			web: "web off",
+			sandbox: "strict",
+			warnings: ["warning text"],
+		},
+		counts: () => ({ done: 4, total: 4, live: 0 }),
+		total: () => 4,
+		goUse: () => ({ units: 0.1, cap: 1 }),
+	};
+	assert.deepEqual(swarmLines(theme, run, { width: 0, indent: 4, now: 1_000, motion: "full", expanded: false }), []);
+	assert.deepEqual(swarmLines(theme, run, { width: -5, indent: 4, now: 1_000, motion: "full", expanded: true }), []);
+	for (const width of [1, 3, 8, 12, 20]) {
+		for (const expanded of [false, true]) {
+			const lines = swarmLines(theme, run, { width, indent: 4, now: 1_000, motion: "full", expanded });
+			assert.ok(lines.every((line) => visibleWidth(line) <= width), `width ${width} expanded=${expanded}:\n${lines.map(stripTerminalSequences).join("\n")}`);
+		}
+	}
+});
+
+test("F12: failureOf falls back to call.output when call.error is empty string", () => {
+	const call = { id: "1", name: "bash", status: "error", error: "", output: "permission denied\nCommand exited with code 1" } as NestedCall;
+	assert.deepEqual(failureOf(call), {
+		tag: { text: "failed · exit 1", color: "error" },
+		note: { text: "permission denied", color: "error" },
+	});
+});

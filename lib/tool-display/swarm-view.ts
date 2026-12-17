@@ -12,8 +12,9 @@
  */
 import { formatTime, type Motion, type Seg } from "../band/band.ts";
 import type { BandTheme } from "../band/palette.ts";
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { listLines, type ItemState, type ListItem } from "./calls-view.ts";
+import { sanitize } from "./format.ts";
 
 export type SwarmRunState = "running" | "stopping" | "done" | "failed" | "stopped";
 export type SwarmAgentState = "queued" | "live" | "done" | "failed" | "stopped" | "not-run";
@@ -98,7 +99,7 @@ const COMPACT_AT = 3;
 
 export const isLive = (run: Pick<SwarmRunView, "state">): boolean => run.state === "running" || run.state === "stopping";
 
-const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+const flat = (text: string) => sanitize(stripTerminalSequences(text)).replace(/\s+/g, " ").trim();
 /** Two decimals under ten units, so a small spend shows; four beside a cap under 0.1. */
 const units = (value: number, cap: number) => value.toFixed(cap < 0.1 ? 4 : value < 10 ? 2 : 1);
 const rateText = (rate: number) => (rate >= 1_000 ? `${(rate / 1_000).toFixed(1)}k` : String(Math.round(rate)));
@@ -133,15 +134,18 @@ export function swarmLead(run: SwarmRunView, rate = 0): Seg[] {
 
 /** One label and its text, the label in a column of its own; cut to `maxLines` (default 1) collapsed, or wrapped in full expanded. */
 function field(theme: BandTheme, label: string, text: string, options: SwarmLineOptions, color = "toolOutput", maxLines = 1): string[] {
+	if (options.width <= 0) return [];
+	const clean = flat(text);
 	const lead = `${" ".repeat(options.indent)}${label.padEnd(LABEL_WIDTH)}`;
-	const room = Math.max(1, options.width - visibleWidth(lead));
+	const leadWidth = visibleWidth(lead);
+	const room = Math.max(1, options.width - leadWidth);
 	let parts: string[];
-	if (visibleWidth(text) <= room) {
-		parts = [text];
+	if (visibleWidth(clean) <= room) {
+		parts = [clean];
 	} else if (options.expanded) {
-		parts = wrapTextWithAnsi(text, room);
+		parts = wrapTextWithAnsi(clean, room);
 	} else if (maxLines > 1) {
-		const wrapped = wrapTextWithAnsi(text, room);
+		const wrapped = wrapTextWithAnsi(clean, room);
 		if (wrapped.length <= maxLines) {
 			parts = wrapped;
 		} else {
@@ -149,9 +153,9 @@ function field(theme: BandTheme, label: string, text: string, options: SwarmLine
 			parts = [...wrapped.slice(0, maxLines - 1), truncateToWidth(tail, room, "…")];
 		}
 	} else {
-		parts = [truncateToWidth(text, room, "…")];
+		parts = [truncateToWidth(clean, room, "…")];
 	}
-	return parts.map((part, index) => `${paint(theme, "dim", index === 0 ? lead : " ".repeat(visibleWidth(lead)))}${paint(theme, color, part)}`);
+	return parts.map((part, index) => truncateToWidth(`${paint(theme, "dim", index === 0 ? lead : " ".repeat(leadWidth))}${paint(theme, color, part)}`, options.width, ""));
 }
 
 const LABEL_WIDTH = 9;
@@ -176,6 +180,7 @@ function compactModel(model: string): string {
  * resume reuses, and every warning. Expanded: every part in full, wrapped.
  */
 export function planLines(theme: BandTheme, plan: SwarmPlanView, options: SwarmLineOptions): string[] {
+	if (options.width <= 0) return [];
 	const models = options.expanded
 		? plan.models.flatMap((model, index) => field(theme, index === 0 ? "models" : "", flat(model), options))
 		: plan.models.length > 0 ? field(theme, "models", plan.models.map(compactModel).join(" · "), options) : [];
@@ -207,7 +212,7 @@ function phaseCounts(run: SwarmRunView, phase: string): { done: number; total: n
 
 /** One or more indented lines for the phases: each with progress, current marker, and compact verified/refuted/unverified vote counts. */
 export function phaseLines(theme: BandTheme, run: SwarmRunView, options: SwarmLineOptions): string[] {
-	if (run.phases.length === 0) return [];
+	if (run.phases.length === 0 || options.width <= 0) return [];
 	const current = run.phase ? run.phases.indexOf(run.phase) : -1;
 	const parts = run.phases.map((phase, index) => {
 		const count = phaseCounts(run, phase);
@@ -287,6 +292,7 @@ function findingsText(run: SwarmRunView): string | undefined {
 
 /** The lines under a swarm row's band: the plan, the phases, the agents, findings summary, and how the run ended. */
 export function swarmLines(theme: BandTheme, run: SwarmRunView, options: SwarmLineOptions): string[] {
+	if (options.width <= 0) return [];
 	const plan = run.plan ? planLines(theme, run.plan, options) : [];
 	const phases = phaseLines(theme, run, options);
 	const agents = listLines(theme, run.agents.map((agent) => agentItem(agent, run.startedAt)), {

@@ -4,12 +4,16 @@
  * failure, the line that says why; the script's own result without
  * codemode's envelope; and a script error's message and source position.
  */
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { Seg } from "../band/band.ts";
 import type { ListItem } from "./calls-view.ts";
 import { keyArg } from "./foreign.ts";
+import { sanitize } from "./format.ts";
 import { shownPath } from "./kit.ts";
 import { OMITTED_OUTPUT, type NestedCall } from "./nested.ts";
+
+/** Strips terminal sequences and control characters before display (JSON.parse can decode \\u001b / \\u0007). */
+const clean = (value: string): string => sanitize(stripTerminalSequences(value));
 
 /** Calls that did not end well: failed, stopped, or never ended. */
 export const needsEye = (call: NestedCall): boolean => call.status === "error" || call.status === "cancelled" || call.status === "unfinished";
@@ -28,12 +32,13 @@ const parse = (args: string | undefined): unknown => {
 /** A call's arguments as a person reads them, by the rule foreign rows use: `ls -la` for `{"command":"ls -la"}`; other shapes stay as given. */
 export function argGist(args: string | undefined): string | undefined {
 	const parsed = parse(args);
-	return parsed === undefined ? args : keyArg(parsed) ?? args;
+	const raw = parsed === undefined ? args : keyArg(parsed) ?? args;
+	return raw === undefined ? undefined : clean(raw);
 }
 
 /** A tool's own name, without an MCP bridge's prefix: `browser_navigate` for `mcp__playwright__browser_navigate`. */
 export function shortName(name: string): string {
-	const flat = name.replace(/\s+/g, " ").trim();
+	const flat = clean(name).replace(/\s+/g, " ").trim();
 	return flat.startsWith("mcp__") ? flat.split("__").at(-1) || flat : flat;
 }
 
@@ -52,8 +57,14 @@ const SAID_KEYS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const text = (value: unknown): string | undefined => {
-	if (typeof value === "string" && value.trim()) return value.replace(/\s+/g, " ").trim();
-	if (Array.isArray(value) && typeof value[0] === "string") return `${value[0]}${value.length > 1 ? ` +${value.length - 1}` : ""}`;
+	if (typeof value === "string") {
+		const cleaned = clean(value).replace(/\s+/g, " ").trim();
+		return cleaned || undefined;
+	}
+	if (Array.isArray(value) && typeof value[0] === "string") {
+		const head = clean(value[0]).replace(/\s+/g, " ").trim();
+		return head ? `${head}${value.length > 1 ? ` +${value.length - 1}` : ""}` : undefined;
+	}
 	return undefined;
 };
 
@@ -61,13 +72,16 @@ const text = (value: unknown): string | undefined => {
 export function targetOf(name: string, args: string | undefined): { text?: string; cutStart: boolean } {
 	const tool = shortName(name);
 	const parsed = parse(args) as Record<string, unknown> | undefined;
-	if (!parsed || typeof parsed !== "object") return { ...(args ? { text: args.replace(/\s+/g, " ").trim() } : {}), cutStart: false };
+	if (!parsed || typeof parsed !== "object") {
+		const fallback = args ? clean(args).replace(/\s+/g, " ").trim() : "";
+		return { ...(fallback ? { text: fallback } : {}), cutStart: false };
+	}
 	const keys = TARGET_KEYS[tool] ?? [];
 	const found = keys.map((key) => text(parsed[key])).find((value) => value !== undefined);
-	if (tool === "grep" && found && typeof parsed.path === "string") return { text: `${found} in ${shownPath(parsed.path)}`, cutStart: false };
+	if (tool === "grep" && found && typeof parsed.path === "string") return { text: `${found} in ${shownPath(clean(parsed.path))}`, cutStart: false };
 	const said = (SAID_KEYS[tool] ?? []).map((key) => text(parsed[key])).find((value) => value !== undefined);
 	if (tool === "subagent") {
-		const action = typeof parsed.action === "string" && parsed.action !== "start" ? `${parsed.action} ` : "";
+		const action = typeof parsed.action === "string" && parsed.action !== "start" ? `${clean(parsed.action).replace(/\s+/g, " ").trim()} ` : "";
 		const waits = parsed.wait === true ? " · awaited" : "";
 		const words = `${action}${found ?? ""}${waits}`.trim();
 		return { text: [words, said].filter(Boolean).join(" · ") || undefined, cutStart: false };
@@ -75,7 +89,8 @@ export function targetOf(name: string, args: string | undefined): { text?: strin
 	if (found !== undefined && said !== undefined) return { text: `${found} · ${said}`, cutStart: false };
 	if (found !== undefined) return PATH_TOOLS.has(tool) ? { text: shownPath(found), cutStart: true } : { text: found, cutStart: false };
 	// No argument says it in words: the arguments as given, as JSON.
-	const words = keyArg(parsed) ?? args?.replace(/\s+/g, " ").trim();
+	const raw = keyArg(parsed) ?? args;
+	const words = raw ? clean(raw).replace(/\s+/g, " ").trim() : "";
 	return { ...(words ? { text: words } : {}), cutStart: false };
 }
 
@@ -96,10 +111,10 @@ function telling(lines: readonly string[]): Seg | undefined {
  */
 export function failureOf(call: NestedCall): { tag?: Seg; note?: Seg } {
 	if (call.status !== "error") return {};
-	const raw = call.error ?? call.output ?? "";
+	const raw = call.error || call.output || "";
 	// The live cache's note says nothing about the failure; the popup's script result has it.
 	if (raw === OMITTED_OUTPUT) return {};
-	const lines = raw.split("\n").map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("… nested output truncated"));
+	const lines = clean(raw).split("\n").map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("… nested output truncated"));
 	const last = lines.at(-1) ?? "";
 	const exit = /^Command exited with code (\d+)$/.exec(last);
 	if (exit) return { tag: { text: `failed · exit ${exit[1]}`, color: "error" }, ...optional("note", telling(lines.slice(0, -1))) };
