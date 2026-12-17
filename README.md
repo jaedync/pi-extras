@@ -3236,146 +3236,68 @@ skipped.
 
 ### Swarm
 
-The `swarm` tool runs one job as many small workers in the background, from a
-short JavaScript script. The run starts at once: there is no approval prompt,
-so a session that runs overnight never waits on one. This works in every mode,
-also print, JSON and RPC. A subagent at any depth gets a refusal, and a child
-never gets the tool. The tool is registered once at load and its description
-does not change, so the prompt cache holds. It works from `codemode` scripts.
+The `swarm` tool runs one job as many small worker agents in the background,
+from a short JavaScript script, and returns one report. The full reference is
+[docs/swarm.md](docs/swarm.md).
+
+A run starts at once: there is no approval prompt, so a session that runs
+overnight never waits on one. It starts from the tool, `/swarm run <name>`,
+`/swarm resume <id>` and `/swarm-research <question>`, in every mode. A print
+or JSON session waits for its live run, up to the run's wall-time cap. A
+subagent at any depth gets a refusal, and a child never gets the tool. The
+tool is registered once at load and its description does not change, so the
+prompt cache holds. It works from `codemode` scripts.
 
 What holds a run is its limits, not a person:
 
-- the model allowlist (`swarm.models`);
-- the caps on agents, concurrent agents, wall time, turns and each provider's
-  allowance, and the local limit across the machine;
+- the model allowlist (`swarm.models`): `flash`
+  (`opencode-go/deepseek-v4.1-flash`, the default), `local`
+  (`fw01/qwen3.8-flash-next`), `haiku` (`anthropic/claude-haiku-5-5`) and
+  `synth` (main's model); `deepseek-v4.1-flash-fast` is always refused;
+- the caps for each run: 64 agents, 12 at once, 60 minutes, 12 turns and
+  10 minutes for each worker, and half of one 5-hour window of each provider
+  it uses (Go in allowance units from each DeepSeek response);
+- the Go window guard: no Go agent starts once the OpenCode Go 5-hour window,
+  counted across every run and session on the machine, would pass 90%;
+- the local-model limit: 2 at once on the machine, 09:00 to 17:00 US Central;
 - the sandbox of the script's process (no run starts where that process could
   reach the network, unless `swarm.allowReducedSandbox` is true);
-- read-only workers by default, and writers only in their own worktrees.
+- read-only workers by default, and writers only in their own git worktrees.
 
-The call returns the run id and the run's plan at once. The plan holds the
-phases, the agent estimate, each model with its allowance estimate and cap,
-the run caps, the args, whether workers only read or some write, whether they
-have the web, and the sandbox level. It is plain text, with no terminal
-control codes. The run keeps the plan as data (`plan` in its summary and
-journal, and in the tool result's details). `/swarm script <id>` shows the
-script. The run's one report reaches main as a message when it ends. The
-workers' own reports never reach main.
+The call returns the run id and the run's plan at once: the phases, the agent
+estimate, each model with its allowance estimate and cap, the Go window, the
+caps, the args, the file mode, web on or off, the sandbox level and warnings
+(OpenCode's peak hours, weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC, when
+Go counts each DeepSeek token twice). The run keeps the plan as data. At a cap
+no agent starts, live workers wrap up, and later `agent()` calls resolve
+`null`.
 
-A script is the body of an async function, with top-level `await` and
-`return`. It may start with `export const meta = { name, description, phases }`.
-It has these globals and nothing else:
+```js
+export const meta = { name: "audit-routes", phases: ["Audit", "Synthesize"], caps: { maxAgents: 30 } };
+const findings = await pipeline(args.files, (file) => agent("Audit " + file + " for missing auth checks.", { label: file }));
+phase("Synthesize");
+return await agent("Write one ranked report from: " + JSON.stringify(findings), { model: "synth" });
+```
 
-- `agent(prompt, { model, schema, label, readOnly, shell, isolation, maxTurns })`
-  resolves to the worker's reply, or with a JSON schema to the checked value.
-  A reply that misses its schema gets one correction. It resolves to `null`
-  when the worker failed or did not run.
-- `vote(n, prompt, options)` asks 1 to 9 voters and resolves to
-  `{ verdict, votes, unverified }`. A failed voter counts as unverified, never
-  as a refute. A tie gives `verdict: null`.
-- `parallel(thunks)` and `pipeline(items, fn)` give the results in order,
-  with `null` for each failure.
-- `phase(title)`, `log(text)` and `args`.
-
-The script runs in a separate Node process, in a V8 context of its own. The
-process runs under Node's permission model with no grant, and on Linux in its
-own user, network and process namespaces where the host allows them (see
-[docs/security.md](docs/security.md)). Below Node 25.3 the permission model does
-not close the network and Unix sockets, so Pi refuses the run unless
-`swarm.allowReducedSandbox` is true. It starts in about 30 ms. The script has
-no imports, files, shell, network, timers, typed arrays or `Intl`. `Date.now()`,
-`Math.random()` and `new Date()` with no argument throw, so a run can be
-replayed from its journal. Only plain data crosses into the script. The
-`meta` block must be a plain literal; Pi reads it as data and never runs it.
-A run stops after 10,000 `agent` and `vote` calls. Calls past the agent cap
-resolve `null` at once, and the report counts them. A prompt can have at most
-30,000 characters, and one call's arguments at most 100,000 characters as
-JSON. At most 128 calls wait on Pi at once; the others wait in the process. The
-result can have at most 2,000,000 characters as JSON, and every value at most
-256 levels of nesting. A worker reply longer than 200,000 characters fails its
-schema check.
-
-**Workers.** Each worker is a subagent of main that gets one narrow task, a
-short preamble, the `clock` tool and at most `maxTurns` replies (default 12).
-It has no `message` or `subagent` tool, and nothing but its run can message
-it. Workers are read-only by default. `shell: true` adds the read-only bash
-sandbox. A writer needs `readOnly: false` and `isolation: "worktree"`. It gets the
-read-only tools and the edit and write tools, and no other tool: no shell and
-no MCP or extension tool, so it can't push or publish. The
-report lists its worktree with the line that applies it. A worker never gets
-artifact, Postbox or intercom tools. Workers take no subagent slot; the run's
-own caps limit them. Their rows stay off the agents widget; the run has one
-band line above the editor:
+The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log` and
+`args`, and no imports, files, shell, network, timers, clock or randomness.
+`meta.web: true` gives workers the web tools, and `meta.caps` can lower the
+run's caps. Each running swarm has a band line above the editor:
 
 ```
 swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s
 ```
 
-**Models.** `swarm.models` lists the worker models. The default is
-`opencode-go/deepseek-v4.1-flash` (`flash`, the default), `fw01/qwen3.8-flash-next`
-(`local`) and `anthropic/claude-haiku-5-5` (`haiku`). `synth` is main's model,
-for a final synthesis. Every other model is refused with the allowed list;
-`deepseek-v4.1-flash-fast` is always refused. The local model runs only from
-09:00 to 17:00 US Central, two at a time.
-
-**Caps.** For each run: 64 agents, 12 at once, 60 minutes, 12 turns and
-10 minutes for each worker, and half of one 5-hour window of each provider the
-run uses. Go counts allowance units from `usage.opencode.allowance` in each
-DeepSeek response, else from the list cost times 0.6. The window size comes
-from the Go model list (monthly allowance x 0.6 x 0.2), or
-`swarm.goWindowUnits`. Another provider stops starting agents when its 5-hour
-window rose 50 points during the run or reached 90%. At the first cap crossed
-no agent starts, live workers wrap up (their tools stop, then one final
-reply), and the rest resolve `null` as not run. The report says which cap.
-
-**Commands.** `/swarm` lists the session's runs. `/swarm stop <id>` or
-`stop all` stops runs, `/swarm log <id>` shows a run's log lines, and
-`/swarm script <id>` shows its script. The tool
-takes `action: "status"`, `action: "stop"` and `action: "resume"` too. Each run's
-journal sits beside the session as `<session>.swarm-<id>.json`. A `/reload` or
-the end of the session interrupts running swarms; each still reports to main,
-and the report names `/swarm resume <id>`. A worker that does not end within
-30 s after its run ends is marked failed, and the report goes without it.
-
-**Resume.** `/swarm resume <id>` (or the tool's `action: "resume"` with `id`)
-runs a stopped or interrupted run of this session again, at once. Its plan has
-a Resume line. The journal keeps a key for each call: its seq (its
-place in the script, counted inside each `parallel()` or `pipeline()` task, so
-workers that end in another order keep their seqs) and a hash of its prompt,
-options, model and web setting. The resumed run makes its calls again, and the
-rules of Claude Code apply. A call that was done with the same key gets its
-saved result and starts no worker. A call that failed, stopped or never ended
-runs again. So does a done call whose reply a run cap, a time budget or a
-window cut short; a reply at the worker's own turn limit is kept. A reused
-writer keeps its worktree, and a writer whose worktree is gone runs again.
-The first call whose key differs, and every call after it, run again. The
-report says how many results it reused and how many agents ran live. The
-resume is a new run with its own id and journal; the earlier journal stays.
-Only one live run at a time may go on from a journal. With `script`, the tool
-resumes with an edited script.
-
-**Saved swarms.** In `/swarm`, `s` saves the selected run's script to
-`~/.pi/agent/swarms/<name>.js`. It refuses a symlink at that path, and a second
-`s` replaces another script of the same name. Scripts in
-`<project>/.pi/swarms/` load only when Pi trusts the project, and a project
-script wins over yours of the same name. `/swarm run <name> [args as JSON]`
-starts a saved script. Each saved name shows in the `/` list as
-`/swarm run <name>`, and `/swarm run ` completes the names too.
-
-**Research.** `/swarm-research <question>` starts a bundled script (web on):
-one flash worker plans up to 4 search angles, one flash worker researches each
-angle and returns claims with a URL and a quote for each, three flash voters
-check each claim against its cited pages (at most 16 claims), and `synth`
-writes a short answer from the claims that stayed. The report lists each
-claim with its source numbers. A claim is verified only when at least 2 of
-its 3 voters confirm it. A claim with more refutes than confirms is removed.
-Any other claim, for example one that no voter could check, is marked
-unverified.
-
-**Settings.** `swarm` in `pi-extras.json`: `models`, `aliases`,
-`defaultModel`, `maxAgents` (hard limit 256), `maxConcurrent` (32),
-`maxWallMinutes` (240), `allowanceShare`, `maxTurns` (100),
-`workerMaxMinutes` (60), `windowRisePct`, `windowMaxPct`,
-`local: { maxConcurrent, startHour, endHour, timeZone }` and `goWindowUnits`. A refused model in `models` is dropped, and the run's plan says so. Any other value that is not valid falls back to its default.
+`/swarm` opens the swarm view (runs, phases with a hive grid, agents, agent
+detail; `p` pauses new starts, `x` stops, `r` restarts, `s` saves the
+script). `/swarm stop <id>`, `/swarm log <id>` and `/swarm script <id>` work
+without a terminal. `/swarm resume <id>` runs a stopped, interrupted or
+capped run again and reuses its done results. Saved scripts live in
+`~/.pi/agent/swarms/` (and `<project>/.pi/swarms/` in a trusted project).
+`/swarm-research <question>` returns a cited answer whose claims three voters
+checked. Settings are in the `swarm` section of `pi-extras.json`; see
+[docs/swarm.md](docs/swarm.md#settings). The threat model and the sandbox are
+in [docs/security.md](docs/security.md#swarm).
 
 ## Computer use
 

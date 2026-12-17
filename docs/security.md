@@ -850,8 +850,27 @@ Workers are subagents with the same guards as any child, and these limits:
   to main marks the result as worker output.
 
 Each run has caps on agents, concurrent agents, wall time, turns and minutes
-for each worker, and half of one 5-hour window of each provider it uses. The
-journal (`<session>.swarm-<id>.json`, mode 0600) keeps the script, its
+for each worker, and half of one 5-hour window of each provider it uses. A
+script's `meta.caps` can lower its own run's caps, never raise them. Caps for
+each run add up when a model starts several runs, so a guard across runs and
+sessions watches the OpenCode Go 5-hour window: no Go agent starts once the
+window would pass `swarm.windowMaxPct` (90%). It counts OpenCode's own reading
+(the usage endpoint, through Status Plus or the usage tool's file) plus the
+swarm units since it, or the swarm units of the last 5 hours from a ledger
+that every Pi on the machine shares, whichever is higher. The guard asks no
+person and holds nothing open: the run stops starting agents, as at a spend
+cap. The ledger is `~/.local/state/pi-extras/swarm/go-ledger/` (folder 0700,
+files 0600), one file for each run, written only by its own process through a
+rename. A file that is not a run file is skipped, a run of a Pi that is gone
+holds back nothing, and a folder that can't be read stops the run. Go use
+outside swarms shows only in OpenCode's next reading, and runs on other
+machines only there. See [swarm.md](swarm.md#the-go-window-guard).
+
+A print or JSON session waits while its swarm run is live, up to the run's
+wall-time cap and grace, so a headless call that starts a swarm can take that
+long.
+
+The journal (`<session>.swarm-<id>.json`, mode 0600) keeps the script, its
 `args`, each worker's result and the log lines.
 
 `/swarm resume <id>` reads a journal of this session as data. The id must have

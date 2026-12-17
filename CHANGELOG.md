@@ -2,6 +2,44 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Added
+
+- Swarm: the `swarm` tool runs one job as many small worker agents in the
+  background, from a short JavaScript script (`agent`, `vote`, `parallel`,
+  `pipeline`, `phase`, `log`, `args`), and returns one report to main. See
+  [docs/swarm.md](docs/swarm.md).
+  - A run starts at once, with no approval prompt, from the tool,
+    `/swarm run <name>`, `/swarm resume <id>` or `/swarm-research`, in every
+    mode. A print or JSON session waits for its live run, up to the run's
+    wall-time cap. Only the main session can start a run.
+  - The caps and the sandbox are the trust root: the worker model allowlist
+    (`swarm.models`: `flash`, `local`, `haiku` and `synth`;
+    `deepseek-v4.1-flash-fast` is always refused), caps on agents, agents at
+    once, wall time, turns and half of each provider's 5-hour window (Go in
+    the allowance units that each response reports), the local model at 2 on
+    the machine, read-only workers, and writers only in their own worktrees.
+  - A guard across runs and sessions starts no Go agent once the OpenCode Go
+    5-hour window would pass 90% (`swarm.windowMaxPct`). It counts OpenCode's
+    usage reading and a ledger that every Pi on the machine shares.
+  - The script runs in its own process under Node's permission model, with
+    namespaces and a cgroup on Linux. No run starts where that process could
+    reach the network, unless `swarm.allowReducedSandbox` is true.
+  - The tool result carries the run's plan: phases, agents, models with their
+    allowance estimates, caps, the Go window, the sandbox level, and a warning
+    for OpenCode's peak hours (weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC,
+    2x). A script's `meta.caps` can lower its own caps.
+- Swarm: `/swarm` opens a view of runs, phases with a hive grid, agents and
+  agent detail, with pause, stop, restart and save. `/swarm stop`, `log`,
+  `script`, `resume` and `run` work without a terminal. A resume reuses the
+  done results of a stopped, interrupted or capped run from its journal.
+  Saved scripts load from `~/.pi/agent/swarms/`, and from
+  `<project>/.pi/swarms/` in a trusted project.
+- Swarm: `/swarm-research <question>` fans web research out to flash workers,
+  checks each claim with three voters, and returns a cited answer that drops
+  refuted claims and marks unverified ones.
+
 ## 0.49.7 - 2026-12-13
 
 ### Added
