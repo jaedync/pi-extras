@@ -70,8 +70,6 @@ export class SwarmRun {
 	readonly id: string;
 	readonly name: string;
 	readonly description: string | undefined;
-	/** The script as proposed, meta block included: what "s" in the view saves (M3). */
-	readonly source: string;
 	readonly startedAt: number;
 	readonly agents: AgentEntry[] = [];
 	readonly phases: string[];
@@ -102,8 +100,6 @@ export class SwarmRun {
 	private closing = false;
 	private calls = 0;
 	private extraNotRun = 0;
-	/** Entries the journal answered: they started no worker, so the agent cap does not count them (M3). */
-	private reused = 0;
 	private readonly journal: JournalWriter;
 	private report: string | undefined;
 	private finished: Promise<void> | undefined;
@@ -118,7 +114,6 @@ export class SwarmRun {
 		this.name = deps.script.name;
 		this.description = deps.script.description === undefined ? undefined : oneLine(deps.script.description);
 		this.phases = [...deps.script.phases];
-		this.source = deps.script.source;
 		this.startedAt = deps.now();
 		this.timers = deps.timers ?? REAL_TIMERS;
 		this.caps = new RunCaps(capLimits(deps.config, this.startedAt, deps.goWindow.units, deps.localSlots ? machineSlots(deps.localSlots, deps.id, deps.warn) : undefined));
@@ -193,6 +188,9 @@ export class SwarmRun {
 		return this.agents.reduce((sum, entry) => sum + entry.usage.output, 0);
 	}
 
+	/** The script as proposed, meta block included: what "s" in the view saves (M3). */
+	get source(): string { return this.deps.script.source; }
+
 	get journalFile(): string | undefined {
 		return this.deps.journalFile;
 	}
@@ -220,13 +218,12 @@ export class SwarmRun {
 		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, options, plan.model.ref, this.deps.script.web) };
 		const saved = this.deps.replay?.decide(key);
 		if (saved?.reuse) {
-			this.reused++;
 			reusedEntry(this.entry(plan, call.vote === true, prompt, key), saved.value, this.deps.now());
 			this.journal.later();
 			return saved.value;
 		}
-		// Past the one that meets the cap, a call can never start: it is counted, with no entry or journal write.
-		if (this.agents.length - this.reused > this.caps.limits.maxAgents) {
+		// Past the one that meets the cap, a call can never start: it is counted, with no entry or journal write. Reused entries started no worker (M3).
+		if (this.agents.filter((entry) => entry.replay !== "reused").length > this.caps.limits.maxAgents) {
 			this.extraNotRun++;
 			return null;
 		}
