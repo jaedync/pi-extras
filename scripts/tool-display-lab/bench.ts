@@ -9,6 +9,8 @@
  * frame: one animation tick: the live row redraws, then Pi's container draws
  *        the transcript (folded mode draws every row on every frame).
  */
+import { renameSync, writeFileSync } from "node:fs";
+import { Session } from "node:inspector";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Container, type Component } from "@earendil-works/pi-tui";
 import { codemodeRenderers } from "../../lib/tool-display/codemode.ts";
@@ -77,6 +79,26 @@ rows.push(live.component);
 const chat = new Container();
 chat.children = rows;
 
+/** Bytes one run of `fn` allocates, from V8's sampling heap profiler with collected objects kept. */
+async function allocatedPer(fn: () => void, runs: number): Promise<number> {
+	const session = new Session();
+	session.connect();
+	const post = (method: string, params?: object) => new Promise<unknown>((resolve, reject) => session.post(method, params, (error, value) => (error ? reject(error) : resolve(value))));
+	await post("HeapProfiler.enable");
+	await post("HeapProfiler.startSampling", { samplingInterval: 512, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+	for (let i = 0; i < runs; i++) fn();
+	const { profile } = await post("HeapProfiler.stopSampling") as { profile: { head: HeapNode } };
+	session.disconnect();
+	const out = process.env.BENCH_HEAP;
+	if (out) {
+		writeFileSync(`${out}.tmp`, JSON.stringify(profile));
+		renameSync(`${out}.tmp`, out);
+	}
+	const sum = (node: HeapNode): number => node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
+	return sum(profile.head) / runs;
+}
+interface HeapNode { selfSize: number; children: HeapNode[] }
+
 /** The value at fraction `at` of the sorted values (0.5: the median). */
 const rank = (values: readonly number[], at: number) => values.toSorted((a, b) => a - b)[Math.floor(values.length * at)] ?? Number.NaN;
 const time = (fn: () => void, runs: number) => {
@@ -93,13 +115,15 @@ const time = (fn: () => void, runs: number) => {
 const full = time(() => { chat.invalidate(); chat.render(WIDTH); }, 40);
 const frame = time(() => { s.advance(120); s.tick(); chat.render(WIDTH); }, 200);
 const liveRow = time(() => { s.advance(120); live.update({ executionStarted: true }); live.render(WIDTH); }, 400);
+const frameBytes = await allocatedPer(() => { s.advance(120); s.tick(); chat.render(WIDTH); }, 400);
 const lines = chat.render(WIDTH).length;
 undo();
-const result = { rows: rows.length, lines, fullMs: full, frameMs: frame, liveRowMs: liveRow };
+const result = { rows: rows.length, lines, fullMs: full, frameMs: frame, liveRowMs: liveRow, frameBytes };
 if (process.argv.includes("--json")) console.log(JSON.stringify(result));
 else {
 	console.log(`transcript: ${result.rows} rows, ${lines} lines at ${WIDTH} columns`);
 	console.log(`full render   median ${full.median.toFixed(2)} ms  p90 ${full.p90.toFixed(2)} ms`);
 	console.log(`live frame    median ${frame.median.toFixed(3)} ms  p90 ${frame.p90.toFixed(3)} ms`);
 	console.log(`live row only median ${liveRow.median.toFixed(3)} ms  p90 ${liveRow.p90.toFixed(3)} ms`);
+	console.log(`live frame    allocates ${(frameBytes / 1024).toFixed(1)} KiB (sampled, collected objects included)`);
 }
