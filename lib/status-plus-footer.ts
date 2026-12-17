@@ -221,12 +221,13 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 	if (statuses.length === 0 || lines.length === 0 || width <= 0) return { lines: [...lines], rows: [] };
 	const free = lines.map((line) => width - visibleWidth(line));
 	const want = statuses.reduce((sum, status, index) => sum + visibleWidth(status.text) + (index > 0 ? STATUS_JOIN.length : 0), 0);
-	const most = (indices: readonly number[]) => indices.reduce((best, index) => (free[index]! > free[best]! ? index : best), indices[0]!);
+	const freeAt = (index: number) => free[index] ?? 0;
+	const most = (indices: readonly number[]) => indices.reduce((best, index) => (freeAt(index) > freeAt(best) ? index : best), indices[0] ?? 0);
 	const all = lines.map((_, index) => index);
 	const roomy = most(all);
 	const victims = providerRows > 0 ? all.slice(-providerRows) : all.length > 1 ? all.slice(1) : all;
-	const y = free[roomy]! - STATUS_GAP >= want ? roomy : most(victims);
-	const cell = Math.max(0, Math.min(want, width, Math.max(free[y]! - STATUS_GAP, STATUS_MIN)));
+	const y = freeAt(roomy) - STATUS_GAP >= want ? roomy : most(victims);
+	const cell = Math.max(0, Math.min(want, width, Math.max(freeAt(y) - STATUS_GAP, STATUS_MIN)));
 	const x0 = width - cell;
 	const rows: StatusRow[] = [];
 	let x = x0;
@@ -241,7 +242,7 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 		x = start + visibleWidth(status.text);
 	}
 	const shown = truncateVisible(text, cell, paint.fg("dim", ELLIPSIS));
-	const own = lines[y]!;
+	const own = lines[y] ?? "";
 	const kept = visibleWidth(own) + STATUS_GAP <= x0 ? own : truncateVisible(own, Math.max(0, x0 - STATUS_GAP), paint.fg("dim", ELLIPSIS));
 	const out = [...lines];
 	out[y] = padEndVisible(kept, x0) + shown;
