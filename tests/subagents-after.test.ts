@@ -163,14 +163,16 @@ test("the run's time budget starts when it starts, not while it waits", async ()
 	await h.team.close();
 });
 
-test("an idle report that a waiting spawn of the same parent picks up does not wake that parent; a failure does", async () => {
+test("a report that a waiting spawn of the same parent picks up still wakes that parent; so does a failure", async () => {
 	const h = teamHarness();
 	const impl = h.spawn("impl", { name: "impl" });
 	h.spawn("review", { name: "review", after: [impl] });
 	await tick();
 	h.lastCall(impl).finish("Implemented.");
 	await tick();
-	assert.equal(reports(h.main).at(-1)?.quiet, true, "review takes it up; main reads it at its next turn");
+	// The owner's decision (2026-12-17): a report that starts the next agent is news too; main slept 62 min through one.
+	assert.equal(reports(h.main).at(-1)?.record.name, impl);
+	assert.equal(reports(h.main).at(-1)?.quiet, undefined, "main wakes; review starts with the report as well");
 	const broken = h.spawn("broken", { name: "broken" });
 	h.spawn("fix", { name: "fix", after: [broken] });
 	await tick();

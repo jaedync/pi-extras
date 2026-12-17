@@ -28,8 +28,17 @@ export function shortTime(ms: number): string {
 	return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+/**
+ * The agents in `ended` that the first run of `record` waited for: a delivery
+ * from them is what started it (after.ts), so its line says so.
+ */
+function startedAfter(record: AgentRecord, ended: readonly string[]): string[] {
+	if (record.runs !== 1 || record.state === "queued") return [];
+	return (record.after ?? []).filter((name) => ended.includes(name));
+}
+
 /** What it waits on, in a few words; nothing while it just works. */
-function doing(record: AgentRecord, get: Lookup): string {
+function doing(record: AgentRecord, get: Lookup, ended: readonly string[] = []): string {
 	switch (record.state) {
 		case "queued": {
 			// A run that waits for a ChatGPT plan reset says until when (plan-wait.ts).
@@ -41,21 +50,26 @@ function doing(record: AgentRecord, get: Lookup): string {
 		case "asking": return `waiting on ${record.askingWho ?? "an answer"}`;
 		case "waiting": return record.owed?.length ? `waiting on ${record.owed.join(", ")}` : "waiting on its subagents";
 		case "interrupted": return "interrupted";
-		default: return record.activity?.startsWith("check: ") ? "checking" : "";
+		default: {
+			if (record.activity?.startsWith("check: ")) return "checking";
+			const after = startedAfter(record, ended);
+			return after.length > 0 ? `started after ${after.join(", ")}` : "";
+		}
 	}
 }
 
 /**
  * One agent: `impl 37m $17.20 ctx 84k`, `review queued after impl`. Time and
  * cost are those of its current run; the context size tells main what a
- * follow-up to it would re-read.
+ * follow-up to it would re-read. `ended`: the agents a delivery comes from;
+ * an agent whose first run waited for them reads `started after <them>`.
  */
-export function agentStatus(record: AgentRecord, get: Lookup, now: number): string {
+export function agentStatus(record: AgentRecord, get: Lookup, now: number, ended: readonly string[] = []): string {
 	const working = LIVE_STATES.has(record.state) && record.state !== "queued";
 	const time = working && record.startedAt !== undefined ? shortTime(now - record.startedAt) : "";
 	const cost = working ? record.usage.cost - (record.runCost ?? 0) : 0;
 	const context = working && record.contextTokens ? `ctx ${formatTokens(record.contextTokens)}` : "";
-	return [record.name, doing(record, get), time, cost > 0 ? `$${formatMoney(cost)}` : "", context].filter(Boolean).join(" ");
+	return [record.name, doing(record, get, ended), time, cost > 0 ? `$${formatMoney(cost)}` : "", context].filter(Boolean).join(" ");
 }
 
 function bounded(parts: readonly string[]): string {
@@ -66,7 +80,7 @@ function bounded(parts: readonly string[]): string {
 export function stillWorking(records: readonly AgentRecord[], except: readonly string[], now: number): string | undefined {
 	const get = byName(records);
 	const others = records.filter((record) => LIVE_STATES.has(record.state) && !except.includes(record.name));
-	return others.length > 0 ? `Still working: ${bounded(others.map((record) => agentStatus(record, get, now)))}` : undefined;
+	return others.length > 0 ? `Still working: ${bounded(others.map((record) => agentStatus(record, get, now, except)))}` : undefined;
 }
 
 /** The roster main's `message` and `stop_subagent` results end with: live and interrupted agents, and a count of the ended ones. */

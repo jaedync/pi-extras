@@ -147,14 +147,6 @@ export function busyInGroup(records: readonly AgentRecord[], group: string, exce
 }
 
 /**
- * Whether a spawn of the same parent waits to start after `record`: the
- * parent hears of it through that spawn's report, so this one need not wake it.
- */
-export function awaited(record: AgentRecord, records: readonly AgentRecord[]): boolean {
-	return records.some((other) => other.parent === record.parent && other.state === "queued" && other.runs === 0 && other.after?.includes(record.name) === true);
-}
-
-/**
  * Why an agent can't ask `target` a question: `target` waits to start for its
  * after agents, and a message can't start it. The asker's report would wait
  * for the answer, and when the asker is, or waits through others on, one of

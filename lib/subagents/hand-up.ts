@@ -4,7 +4,6 @@
  * answer get how its run ended; anyone else waiting on its answer stops
  * waiting. A peer's run that ended quietly does not wake its parent.
  */
-import { awaited } from "./after.ts";
 import { checkFailed } from "./checks.ts";
 import { panelText, reportText } from "./format.ts";
 import { MAIN } from "./names.ts";
@@ -32,11 +31,12 @@ export function handUp(host: HandUpHost, record: AgentRecord, silent: boolean): 
 	const { owedMain, peerRun } = host.routing.ended(name);
 	const { parentAsked, unanswered } = payOwed(host, record);
 	// A peer's run that ended quietly is news for the parent's next turn, unless it answers the parent or main.
-	// So is one that a spawn of the same parent waits for: the parent hears of it through that spawn's report.
 	// A check that did not pass is news either way, and so is any report to a parent whose run waits on its subagents.
+	// A report that a spawn of the same parent waits for wakes the parent too (owner's decision, 2026-12-17): main
+	// slept through one for an hour. Its still-working line names the spawn it starts (status.ts).
 	const parentWaits = host.get(record.parent)?.state === "waiting";
 	// So is a report written at the budget: the work may be incomplete.
-	const quiet = (peerRun || awaited(record, host.list())) && record.state === "idle" && !record.budgetEnd && !checkFailed(record) && !parentAsked && !owedMain && !parentWaits;
+	const quiet = peerRun && record.state === "idle" && !record.budgetEnd && !checkFailed(record) && !parentAsked && !owedMain && !parentWaits;
 	// A parent waiting on this child's answer gets the report as that answer.
 	const asked = parentQuestion(host, record);
 	if (asked) asked.resolve(reportText(record, host.now()));

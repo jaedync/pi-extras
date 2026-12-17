@@ -2623,7 +2623,8 @@ agents that still work, for example
 `Still working: impl 37m $17.20 ctx 84k, review queued after impl`. This
 applies to reports, notes, questions, answers and relays. For each agent, the
 line gives the time and cost of its current run, its context size (`ctx`,
-after its first reply), and the agent it waits for. It shows 8 agents at most, then `+3 more`. Subagents makes the line
+after its first reply), and the agent it waits for. A child whose first run
+waited for the agent that sent the message reads `started after <name>`. It shows 8 agents at most, then `+3 more`. Subagents makes the line
 when Pi gets the message, not when the message goes into the queue. When no
 other agent works, the message has no line. The results of main's `message`
 and `stop_subagent` calls end with `Team now:`. It gives the agents that work
@@ -2803,11 +2804,10 @@ child that waits for one of these. `index.json` keeps the names, so a restore
 or a `/reload` keeps the wait. A restore resumes a queued child after the
 agents it waits for. So when one of these agents resumes too, the child waits
 for it again. An agent that stays paused counts as ended. Only the first run
-waits; a resume does not. A stop removes a queued child before it starts. When
-a run ends normally and a queued child of the same parent waits for it, its
-report does not wake the parent. The parent reads it with the report of the
-queued child. A run that fails, is stopped or has a failed check still wakes
-the parent. A child can't ask a queued child a question, because the answer
+waits; a resume does not. A stop removes a queued child before it starts. The
+report of a run that a queued child waits for wakes the parent, as other
+reports do. Its `Still working` line names the child it starts, for example
+`review started after impl 2s`. A child can't ask a queued child a question, because the answer
 can come only after the start. Such a question could also make a loop of
 agents that wait for each other. A note is possible, and the queued child
 reads it when it starts. For the same reason, a child can't ask a question to

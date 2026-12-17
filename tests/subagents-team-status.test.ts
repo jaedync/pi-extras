@@ -41,6 +41,17 @@ test("a working agent shows its context size; one that ended or has no reading y
 	assert.equal(teamNow([record("impl", { contextTokens: 140_000 }), record("done", { state: "idle", contextTokens: 200_000 })], NOW), "Team now: impl 37m $17.20 ctx 140k; 1 ended.");
 });
 
+test("the still-working line says which agent a report starts: a first run that waited for the reporting agent", () => {
+	const impl = record("impl", { state: "idle" });
+	const review = record("review", { after: ["impl", "docs"], startedAt: NOW - 2_000, usage: NO_USAGE });
+	const docs = record("docs", { state: "idle" });
+	const again = record("again", { after: ["impl"], runs: 2, startedAt: NOW - 60_000, usage: NO_USAGE });
+	assert.equal(stillWorking([impl, docs, review, again], ["impl"], NOW), "Still working: review started after impl 2s, again 1m", "a later run did not start with this report");
+	assert.equal(stillWorking([impl, docs, review], ["impl", "docs"], NOW), "Still working: review started after impl, docs 2s");
+	assert.equal(stillWorking([impl, docs, review], ["other"], NOW), "Still working: review 2s", "a delivery from another agent says nothing about it");
+	assert.equal(teamNow([review], NOW), "Team now: review 2s.", "the roster in tool results keeps its shape");
+});
+
 test("the still-working line names the other live agents, capped, and is absent when none is live", () => {
 	const records = [record("impl"), record("review", { startedAt: NOW - 4 * 60_000, usage: { ...NO_USAGE, cost: 1.85 } }), record("done", { state: "idle" })];
 	assert.equal(stillWorking(records, ["done"], NOW), "Still working: impl 37m $17.20, review 4m $1.85");
