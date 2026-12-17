@@ -41,7 +41,9 @@ export function setup(access: Partial<SwarmAccess> = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "swarm-ext-"));
 	let ledger: GoLedger | undefined;
 	const swarm = installSwarm(pi as never, {
-		host: () => (open ? host : null), agentDir: () => dir, warn: (message) => warnings.push(message), config: () => parseSwarmConfig({}),
+		host: () => (open ? host : null), agentDir: () => dir, warn: (message) => warnings.push(message),
+		// CI runs on Node 22/24 (< 25.3); sandbox refusal itself is tested in swarm-tool.test.ts and swarm-sandbox-level.test.ts.
+		config: () => parseSwarmConfig({ allowReducedSandbox: true }),
 		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }), windowPct: () => undefined,
 		goLedger: () => (ledger ??= new GoLedger(join(dir, "go-ledger"))), goReading: () => undefined, ...access,
 	});

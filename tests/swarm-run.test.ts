@@ -297,7 +297,8 @@ test("after the agent cap, a spend cap still cuts the live workers short", async
 });
 
 test("a result nested too deep still ends in one report and a journal (review round 2, H-A)", async () => {
-	const s = setup("let v = 0\nfor (let i = 0; i < 5000; i++) v = [v]\nreturn v");
+	// 500 > MAX_DEPTH (256) without tripping Node 24's JSON.stringify recursion limit before the parent depth check.
+	const s = setup("let v = 0\nfor (let i = 0; i < 500; i++) v = [v]\nreturn v");
 	try {
 		await s.run.start();
 		assert.equal(s.delivered.length, 1);
