@@ -157,10 +157,11 @@ export class SwarmRun {
 
 	/** Stops the run because Pi reloads or the session ends: its report and journal say so, and offer /swarm resume (M3). */
 	interrupt(why: string): Promise<void> {
-		// A person's stop under way stays theirs (review M3 round 1, L4). The journal is written now: Pi may end before the run's last write (L3).
-		if (!this.halting && (this.state === "running" || this.state === "stopping")) this.interrupted = true;
+		// A person's stop under way stays theirs (review M3 round 1, L4). The journal is written now: Pi may end before the run's last write (L3; round 2, L2).
+		const live = this.state === "running" || this.state === "stopping";
+		if (live && !this.halting) this.interrupted = true;
 		const stopping = this.stop(why);
-		if (this.interrupted) this.journal.now();
+		if (live) this.journal.now();
 		return stopping;
 	}
 
@@ -198,9 +199,7 @@ export class SwarmRun {
 	get journalFile(): string | undefined { return this.deps.journalFile; }
 
 	/** The Go units the run used, and its cap. */
-	goUse(): { units: number; cap: number | undefined } {
-		return { units: this.meter.units, cap: this.caps.limits.goUnits };
-	}
+	goUse(): { units: number; cap: number | undefined } { return { units: this.meter.units, cap: this.caps.limits.goUnits }; }
 
 	/** Counts a call; past the limit the run stops (review H3), also for refused calls (review round 2, M-a). */
 	private overCalls(): boolean {

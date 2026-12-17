@@ -124,7 +124,14 @@ test("an interrupt writes the journal at once, before the run's end, and a perso
 		assert.equal(readJournal(JSON.stringify(early)).ok, true, "a journal written then can be resumed");
 		await done;
 	} finally { await s.cleanup(); }
-	const { raw, report } = await stoppedRun(async (run) => { const stopping = run.stop("the user stopped it"); await run.interrupt("the session ended"); await stopping; });
+	const { raw, report } = await stoppedRun(async (run) => {
+		const stopping = run.stop("the user stopped it");
+		const interrupting = run.interrupt("the session ended");
+		const early = JSON.parse(readFileSync(run.journalFile ?? "", "utf8"));
+		assert.equal(early.stopReason, "the user stopped it", "a person's stop is on disk at once too (round 2, L2)");
+		await interrupting;
+		await stopping;
+	});
 	assert.equal(raw.interrupted, undefined);
 	assert.match(report, /^Swarm test-run was stopped after .*: the user stopped it./);
 });

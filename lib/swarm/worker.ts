@@ -102,6 +102,8 @@ export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): voi
 	const ended = record.state === "idle" && problem === undefined;
 	entry.state = ended ? "done" : record.state === "stopped" ? "stopped" : "failed";
 	entry.endedAt = record.endedAt ?? now;
+	// The team wrapped it up at its turn limit, time budget or window: its reply may be cut short, so a resume runs it again (review M3 round 2, M1).
+	if (ended && record.budgetEnd) entry.wrapped = true;
 	if (entry.state === "stopped") entry.reason = `stopped: ${record.stopReason ?? "its run stopped it"}`;
 	// A worker that failed says why itself; "no reply" is only what that left behind.
 	else if (!ended) entry.reason = (record.state !== "idle" ? record.error : undefined) ?? problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;

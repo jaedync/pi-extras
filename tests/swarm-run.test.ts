@@ -370,3 +370,18 @@ test("a worker that never ends after its run ends does not hold back the report 
 	assert.match(run.agents[0]?.reason ?? "", /did not end within 30 s/);
 	for (const record of h.team.list()) await h.team.stop(record.name);
 });
+
+test("a worker that the team wraps up at its own turn limit is marked, so a resume runs it again (review M3 round 2, M1)", async () => {
+	const s = setup("return await agent('long task', { maxTurns: 1 })");
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const name = s.running()[0]?.name ?? "";
+		s.h.hooks.get(name)?.update({ usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.001 } });
+		await until(() => /^wrapping up/.test(s.h.team.get(name)?.activity ?? ""), "the team's wrap-up");
+		s.h.lastCall(name).finish("half of it");
+		await done;
+		assert.equal(s.h.team.get(name)?.budgetEnd, "at its 1-turn limit");
+		assert.deepEqual(s.run.agents.map((entry) => [entry.state, entry.wrapped === true]), [["done", true]]);
+	} finally { await s.cleanup(); }
+});

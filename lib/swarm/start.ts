@@ -60,6 +60,8 @@ export interface StartRequest {
 	readonly replay?: Replay;
 	readonly resume?: ResumeNote;
 	readonly origin?: string;
+	/** Why it can't start now, asked again just before the start: a resume that another call started meanwhile (review M3 round 2, L1). */
+	readonly blocked?: () => string | undefined;
 }
 
 export const sessionFileOf = (ctx: StartContext): string | undefined => ctx.sessionManager?.getSessionFile?.();
@@ -86,6 +88,8 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	const plan = buildPlan({ script: request.script, config, mainModel, goWindow, ...counted, ...(request.agentsFrom ? { expectedFrom: request.agentsFrom } : {}), now, windowPct: deps.windowPct, sandbox,
 		...(request.resume ? { resume: request.resume } : {}), ...(request.origin ? { origin: request.origin } : {}), args: request.args });
 	if (signal?.aborted) throw new Error("The swarm call was aborted before its run started: no run started.");
+	const blocked = request.blocked?.();
+	if (blocked) throw new Error(blocked);
 	const expected = expectedAgents({ script: request.script, config, ...counted });
 	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), plan, ...(request.replay ? { replay: request.replay } : {}) });
 	return { id, plan };
@@ -94,11 +98,21 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 /** The session's runs, as a resume reads them. */
 export type RunsLike = ReadonlyArray<{ readonly id: string; readonly state: string; readonly resumedFrom?: string | undefined }>;
 
+/** Whether `run` resumed `id`, also through runs between them that this session knows (review M3 round 2, L3). */
+function resumes(runs: RunsLike, run: RunsLike[number], id: string): boolean {
+	const seen = new Set<string>();
+	for (let from = run.resumedFrom; from !== undefined && !seen.has(from); from = runs.find((other) => other.id === from)?.resumedFrom) {
+		if (from === id) return true;
+		seen.add(from);
+	}
+	return false;
+}
+
 /** Why run `id` can't be resumed now: it still runs, or a live run already resumes it (review M3 round 1, L5). */
 export function resumeBlocked(runs: RunsLike, id: string): string | undefined {
 	const live = runs.filter((run) => run.state === "running" || run.state === "stopping");
 	if (live.some((run) => run.id === id)) return `Swarm ${id} is still running. Stop it first (/swarm stop ${id}), or wait for its report.`;
-	const resuming = live.find((run) => run.resumedFrom === id);
+	const resuming = live.find((run) => resumes(runs, run, id));
 	return resuming ? `Swarm ${resuming.id} is already resuming ${id}. Stop it first (/swarm stop ${resuming.id}), or wait for its report.` : undefined;
 }
 
@@ -106,8 +120,8 @@ export function resumeBlocked(runs: RunsLike, id: string): string | undefined {
 const withWorktree = (call: SavedCall): SavedCall => (call.worktree === undefined || existsSync(call.worktree) ? call : { key: call.key, state: "not-run", result: null });
 
 /** What a resume of run `id` starts: its journal's script (or an edited one) and args, and a replay of its results. Throws why it can't be resumed. */
-export function resumeRequest(id: string, lookup: JournalLookup, runs: RunsLike, edited?: string): StartRequest {
-	const blocked = resumeBlocked(runs, id);
+export function resumeRequest(id: string, lookup: JournalLookup, runs: () => RunsLike, edited?: string): StartRequest {
+	const blocked = resumeBlocked(runs(), id);
 	if (blocked) throw new Error(blocked);
 	if (!lookup.ok) throw new Error(lookup.error);
 	const { journal } = lookup;
@@ -116,5 +130,5 @@ export function resumeRequest(id: string, lookup: JournalLookup, runs: RunsLike,
 	const replay = new Replay(journal.id, journal.calls.map(withWorktree));
 	const resume: ResumeNote = { from: journal.id, state: journal.interrupted ? "interrupted" : journal.state, reusable: replay.reusable(), unfinished: replay.unfinished(), edited: edited !== undefined };
 	const agents = journal.calls.length > 0 ? { agents: journal.calls.length, agentsFrom: { text: `as many as ${journal.id} asked for` } } : {};
-	return { script: parsed.script, args: journal.args, ...agents, replay, resume };
+	return { script: parsed.script, args: journal.args, ...agents, replay, resume, blocked: () => resumeBlocked(runs(), id) };
 }

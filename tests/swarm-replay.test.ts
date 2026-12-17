@@ -167,11 +167,18 @@ test("a resume runs a writer again when its worktree is gone, and only one live 
 			{ key: { seq: "1", hash: H(1) }, state: "done" as const, result: "kept", worktree: dir, apply: "merge kept" },
 			{ key: { seq: "2", hash: H(2) }, state: "done" as const, result: "gone", worktree: join(dir, "removed"), apply: "merge gone" },
 		] };
-		const request = resumeRequest("w-3", { ok: true, journal, file: join(dir, "j.json") }, []);
+		const request = resumeRequest("w-3", { ok: true, journal, file: join(dir, "j.json") }, () => []);
 		assert.equal(request.replay?.decide({ seq: "1", hash: H(1) }).reuse, true);
 		assert.deepEqual(request.replay?.decide({ seq: "2", hash: H(2) }), { reuse: false, why: "rerun" });
 		assert.deepEqual(request.resume && [request.resume.reusable, request.resume.unfinished], [1, 1]);
-		assert.throws(() => resumeRequest("w-3", { ok: true, journal, file: "" }, [{ id: "w-4", state: "running", resumedFrom: "w-3" }]), /Swarm w-4 is already resuming w-3/);
+		assert.throws(() => resumeRequest("w-3", { ok: true, journal, file: "" }, () => [{ id: "w-4", state: "running", resumedFrom: "w-3" }]), /Swarm w-4 is already resuming w-3/);
+		const runs: Array<{ id: string; state: string; resumedFrom?: string }> = [];
+		const later = resumeRequest("w-3", { ok: true, journal, file: "" }, () => runs);
+		assert.equal(later.blocked?.(), undefined);
+		runs.push({ id: "w-5", state: "running", resumedFrom: "w-3" });
+		assert.match(later.blocked?.() ?? "", /Swarm w-5 is already resuming w-3/, "asked again at the start: a resume that started meanwhile blocks it (round 2, L1)");
+		assert.match(resumeBlocked([{ id: "w-6", state: "done", resumedFrom: "w-3" }, { id: "w-7", state: "running", resumedFrom: "w-6" }], "w-3") ?? "", /Swarm w-7 is already resuming w-3/, "a chain of resumes (round 2, L3)");
+		assert.equal(resumeBlocked([{ id: "a", state: "running", resumedFrom: "b" }, { id: "b", state: "done", resumedFrom: "a" }], "w-3"), undefined, "a loop ends");
 		assert.match(resumeBlocked([{ id: "w-3", state: "stopping" }], "w-3") ?? "", /still running/);
 		assert.equal(resumeBlocked([{ id: "w-4", state: "done", resumedFrom: "w-3" }], "w-3"), undefined, "a resume that ended blocks nothing");
 	} finally { rmSync(dir, { recursive: true, force: true }); }

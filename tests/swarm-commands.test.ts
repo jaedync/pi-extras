@@ -127,3 +127,18 @@ test("a session end or a reload interrupts a live run, and its report offers /sw
 		} finally { await s.cleanup(); }
 	}
 });
+
+test("two resume calls of one journal in the same reply start one run (review M3 round 2, L1)", async () => {
+	const s = setup();
+	try {
+		const id = await stopped(s);
+		const both = await Promise.allSettled([1, 2].map((n) => s.tools[0]?.execute(`p${n}`, { action: "resume", id }, undefined, undefined, s.ctx) ?? Promise.reject(new Error("no tool"))));
+		assert.deepEqual(both.map((one) => one.status).sort(), ["fulfilled", "rejected"]);
+		const refused = both.find((one) => one.status === "rejected");
+		assert.match(String(refused?.status === "rejected" ? refused.reason : ""), new RegExp(`is already resuming ${id}`));
+		assert.equal(s.swarm.registry.list().length, 2);
+		await until(() => s.workers().length === 2, "the resumed workers");
+		for (const record of s.workers()) s.h.lastCall(record.name).finish("ok");
+		await until(() => s.delivered.length === 2, "the resumed run's report");
+	} finally { await s.cleanup(); }
+});
