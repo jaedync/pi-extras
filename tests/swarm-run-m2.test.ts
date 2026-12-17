@@ -76,6 +76,18 @@ test("the report lists each failed or stopped agent with its label, model and re
 	} finally { await s.cleanup(); }
 });
 
+test("the progress bar counts toward the estimate while the run lives, and the agents that ran once it ends", async () => {
+	const s = setup("return await agent('one')", { deps: { expected: 10 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		assert.equal(s.run.total(), 10);
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
+		await done;
+		assert.equal(s.run.total(), 1);
+	} finally { await s.cleanup(); }
+});
+
 test("stopping a queued agent keeps it from starting; the others run", async () => {
 	const s = setup("return await pipeline([1, 2], (n) => agent('task ' + n))", { config: { maxConcurrent: 1 } });
 	try {

@@ -4,7 +4,7 @@
  * level returns its lines for a width, where the selected item sits (so the
  * view keeps it in sight), and which item each line is (for a click).
  */
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatTime } from "../band/band.ts";
 import { describeTool } from "../subagents/child.ts";
 import { bandParts } from "./band.ts";
@@ -61,14 +61,18 @@ export function countsText(paint: ViewPaint, entries: readonly AgentEntry[]): st
 	return stateCounts(entries).map(({ state, count }) => `${paintCell(paint, state, CELL_GLYPH[state], 100)} ${paint.fg("text", String(count))}`).join("  ");
 }
 
-/** The run's header under the title: progress, live agents, rate with a sparkline, units, time, and pause. */
+/** The fewest sparkline cells worth drawing; with less room the header leaves it out. */
+const MIN_SPARK = 8;
+
+/** The run's header under the title: progress, live agents, rate with a sparkline (when it fits), units, time, and pause. */
 export function runHeader(run: ViewRun, paint: ViewPaint, width: number, now: number, rates: RunRates | undefined): string {
 	const parts = bandParts(run, now, rates?.rate() ?? 0).slice(1);
-	const cells = width >= 200 ? 60 : width >= 120 ? 30 : width >= 80 ? 15 : 0;
+	const room = width - 1 - visibleWidth(parts.join("  ")) - 2;
+	const cells = Math.min(width >= 200 ? 60 : 30, room);
 	const painted = parts.map((part) => paint.fg(part.startsWith("▕") ? "text" : part === "paused" ? "warning" : "muted", part));
-	if (cells > 0 && run.state === "running") {
+	if (cells >= MIN_SPARK && run.state === "running") {
 		const at = parts.findIndex((part) => part.endsWith("tok/s"));
-		painted.splice(at >= 0 ? at + 1 : Math.min(painted.length, 2), 0, paint.fg("accent", sparkline(rates?.history() ?? [], cells)));
+		painted.splice(at >= 0 ? at + 1 : Math.min(painted.length, 2), 0, paint.fg("accent", sparkline(rates?.smoothed() ?? [], cells)));
 	}
 	return truncateToWidth(` ${painted.join("  ")}`, width, "…");
 }
@@ -152,7 +156,7 @@ function elapsed(entry: AgentEntry, now: number): string {
 
 /** The agent list's columns at this width: the narrower, the fewer. */
 function columns(width: number): { model: boolean; tokens: boolean; spend: boolean; tools: boolean } {
-	return { model: width >= 72, tokens: width >= 80, spend: width >= 96, tools: width >= 110 };
+	return { model: width >= 66, tokens: width >= 76, spend: width >= 90, tools: width >= 104 };
 }
 
 /** One row of the agent list. */
@@ -179,6 +183,15 @@ export function agentLines(entries: readonly AgentEntry[], selected: number, pai
 	return { lines, items: entries.map((_, index) => index), focus: { line: Math.max(0, selected), rows: 1 } };
 }
 
+/** A tool call in a few words; a codemode call names the tools its code calls, with counts. */
+export function describeCall(name: string, args: unknown): string {
+	const code = name === "codemode" && args && typeof args === "object" ? (args as { code?: unknown }).code : undefined;
+	if (typeof code !== "string") return describeTool(name, args);
+	const counts = new Map<string, number>();
+	for (const match of code.matchAll(/\btools\.(\w+)\s*\(/g)) counts.set(match[1] ?? "", (counts.get(match[1] ?? "") ?? 0) + 1);
+	return counts.size ? `codemode: ${[...counts].map(([tool, count]) => (count > 1 ? `${tool} ×${count}` : tool)).join(", ")}` : "codemode";
+}
+
 export interface ToolCallLine { readonly label: string; readonly state: "running" | "ok" | "error" }
 
 /** The agent's tool calls, newest last, from its session's messages. */
@@ -189,7 +202,7 @@ export function toolCalls(messages: readonly unknown[], limit = 12): ToolCallLin
 		if (message?.role === "assistant" && Array.isArray(message.content)) {
 			for (const part of message.content as Array<{ type?: string; id?: string; name?: string; arguments?: unknown }>) {
 				if (part?.type !== "toolCall" || !part.id) continue;
-				const call = { id: part.id, label: describeTool(String(part.name ?? "tool"), part.arguments), state: "running" as ToolCallLine["state"] };
+				const call = { id: part.id, label: describeCall(String(part.name ?? "tool"), part.arguments), state: "running" as ToolCallLine["state"] };
 				calls.push(call);
 				byId.set(part.id, call);
 			}
@@ -209,14 +222,10 @@ function section(paint: ViewPaint, title: string, width: number): string {
 	return `${paint.fg("border", "─")} ${paint.fg("muted", title)} ${paint.fg("border", "─".repeat(Math.max(0, width - visibleWidth(title) - 3)))}`;
 }
 
+/** Text wrapped at words to `width`, at most `maxLines` lines; a cut ends with an ellipsis line. */
 function wrapped(text: string, width: number, maxLines: number): string[] {
-	const out: string[] = [];
-	for (const raw of clean(text).split("\n")) {
-		let line = raw;
-		do { out.push(line.slice(0, width)); line = line.slice(width); } while (line.length > 0 && out.length < maxLines);
-		if (out.length >= maxLines) break;
-	}
-	return out;
+	const out = clean(text).split("\n").flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width)) : [""]));
+	return out.length > maxLines ? [...out.slice(0, maxLines - 1), `… ${out.length - maxLines + 1} more lines`] : out;
 }
 
 /** One agent: its prompt, its recent tool calls with their state, and its result or why it ended. */
@@ -237,12 +246,13 @@ export function detailLines(entry: AgentEntry, messages: readonly unknown[], pai
 	return { lines, items: lines.map(() => undefined) };
 }
 
-/** The facts line of one agent, for the view's head. */
-export function detailFacts(entry: AgentEntry, paint: ViewPaint, now: number): string[] {
+/** The facts line of one agent, for the view's head: the model's full reference only when it fits. */
+export function detailFacts(entry: AgentEntry, paint: ViewPaint, now: number, width = Number.POSITIVE_INFINITY): string[] {
 	const state = cellState(entry);
-	const model = entry.modelLabel && entry.modelLabel !== entry.model ? `${entry.modelLabel} (${entry.model})` : entry.model;
 	const usage = `${tokens(entry.usage.input + entry.usage.cacheRead)} in, ${tokens(entry.usage.output)} out`;
-	const parts = [paint.fg(state === "live" ? "accent" : "muted", STATE_WORD[state]), model, elapsed(entry, now), usage, spendText(entry), `${entry.toolCalls} tool calls`,
-		...(entry.restarts ? [`restarted ${entry.restarts}×`] : [])];
-	return [`${paint.bold(paint.fg("text", entry.label))}  ${paint.fg("dim", `agent ${entry.seq}`)}`, parts.map((part) => paint.fg("muted", part)).join(paint.fg("dim", " · "))];
+	const facts = (model: string) => [STATE_WORD[state], model, elapsed(entry, now), usage, spendText(entry), `${entry.toolCalls} tool calls`, ...(entry.restarts ? [`restarted ${entry.restarts}×`] : [])];
+	const full = entry.modelLabel && entry.modelLabel !== entry.model ? `${entry.modelLabel} (${entry.model})` : entry.model;
+	const parts = visibleWidth(facts(full).join(" · ")) + 1 <= width ? facts(full) : facts(entry.modelLabel ?? entry.model);
+	const line = parts.map((part, index) => paint.fg(index === 0 && state === "live" ? "accent" : "muted", part)).join(paint.fg("dim", " · "));
+	return [`${paint.bold(paint.fg("text", entry.label))}  ${paint.fg("dim", `agent ${entry.seq}`)}`, line];
 }

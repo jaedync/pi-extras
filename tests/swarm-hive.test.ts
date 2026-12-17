@@ -72,6 +72,7 @@ test("run rates keep a minute of per-second rates and each live agent's own", ()
 	rates.sample(1_000, [entry(1, "live", 100), entry(2, "live", 20)]);
 	rates.sample(2_000, [entry(1, "live", 300), entry(2, "done", 20)]);
 	assert.deepEqual(rates.history(), [120, 200]);
+	assert.deepEqual(rates.smoothed(), [120, 160], "each sparkline value is the mean of up to five seconds");
 	assert.equal(rates.rate(), 160);
 	assert.equal(rates.agentRate(1), 150);
 	assert.equal(rates.agentRate(2), 0, "an agent that ended has no rate");

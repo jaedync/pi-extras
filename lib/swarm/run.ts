@@ -177,8 +177,9 @@ export class SwarmRun {
 	}
 
 	/** The agents the band counts toward: those asked for, or the card's estimate while it is larger. */
+	/** The agents the progress bar counts toward: the model's estimate while it runs, the ones that ran once it ended. */
 	total(): number {
-		return Math.max(this.agents.length, this.deps.expected ?? 0);
+		return this.endedAt === undefined ? Math.max(this.agents.length, this.deps.expected ?? 0) : this.agents.length;
 	}
 
 	/** Output tokens all its workers wrote so far. */

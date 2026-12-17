@@ -9,6 +9,8 @@ import type { AgentEntry } from "./report.ts";
 export const HISTORY_SECONDS = 60;
 const AGENT_WINDOW_MS = 10_000;
 const RATE_SECONDS = 10;
+/** Seconds each sparkline value averages: a worker's tokens arrive in bursts, at the end of each reply. */
+const SMOOTH_SECONDS = 5;
 
 interface Sample { readonly at: number; readonly tokens: number }
 
@@ -37,6 +39,14 @@ export class RunRates {
 	/** Tokens a second for each of the last (up to) sixty seconds, oldest first. */
 	history(): readonly number[] {
 		return this.perSecond;
+	}
+
+	/** The history, each second the mean of it and the seconds before it, for a sparkline that shows a trend, not each burst. */
+	smoothed(): readonly number[] {
+		return this.perSecond.map((_, index) => {
+			const part = this.perSecond.slice(Math.max(0, index - SMOOTH_SECONDS + 1), index + 1);
+			return part.reduce((sum, value) => sum + value, 0) / part.length;
+		});
 	}
 
 	/** The run's rate over the last ten seconds. */

@@ -14,7 +14,7 @@ import type { AgentEntry } from "../lib/swarm/report.ts";
 import { noColor } from "../lib/swarm/hive.ts";
 import { colorless, openSwarmView, SwarmView, type SwarmViewSource } from "../lib/swarm/view.ts";
 import type { ViewRun } from "../lib/swarm/view-lines.ts";
-import { toolCalls } from "../lib/swarm/view-lines.ts";
+import { describeCall, toolCalls } from "../lib/swarm/view-lines.ts";
 import { quiet } from "./support/quiet-theme.ts";
 import { setup, until } from "./support/swarm-run-harness.ts";
 
@@ -120,7 +120,7 @@ test("enter goes in, esc and left come back; f filters; the detail shows prompt,
 	assert.equal(footer(), "j/k ↑↓ scroll · ←/esc back · x stop agent · r restart · p pause");
 	assert.match(lines()[0]!, /swarm audit-routes › Audit › file 4/);
 	assert.match(text, /file 4 {2}agent 4/);
-	assert.match(text, /live · flash \(opencode-go\/deepseek-v4\.1-flash\) · 30\.0s · 1\.0k in, 400 out · 0\.012 u · 0 tool calls/);
+	assert.match(text, /live · flash · 30\.0s · 1\.0k in, 400 out · 0\.012 u · 0 tool calls/, "the model's full reference does not fit 100 columns");
 	assert.match(text, /─ prompt ─+/);
 	assert.match(text, /Audit file 4 for unchecked input\./);
 	assert.match(text, /✓ read lib\/routes\.ts/);
@@ -201,6 +201,24 @@ test("with NO_COLOR the view draws no color at all, and glyphs still tell the st
 	const text = open([fakeRun()], { theme: colorless(theme) }).lines().join("\n");
 	for (const glyph of ["✓", "·", "✗", "■", "◆"]) assert.ok(text.includes(glyph), glyph);
 	assert.match(text, /› Scout/, "the selection mark carries the selection");
+});
+
+test("a codemode call names the tools its code calls; a long prompt wraps at words", () => {
+	assert.equal(describeCall("codemode", { code: "const a = await tools.read({ path: 'x' });\nawait tools.read({ path: 'y' }); await tools.bash({ command: 'rg' })" }), "codemode: read ×2, bash");
+	assert.equal(describeCall("codemode", { code: "return 1" }), "codemode");
+	assert.equal(describeCall("read", { path: "lib/a/b/c.ts" }), "read …/b/c.ts");
+	const run = fakeRun();
+	(run.agents[3] as { prompt?: string }).prompt = "Read the TypeScript file lib/subagents/placement.ts and audit it for unchecked errors only, then report each finding with its line.";
+	const wide = open([run], { columns: 120 });
+	wide.press(KEY.down, KEY.enter, KEY.down, KEY.down, KEY.enter);
+	const shown = wide.lines().join("\n");
+	assert.match(shown, /live · flash \(opencode-go\/deepseek-v4\.1-flash\) · 30\.0s/, "the full reference fits 120 columns");
+	const narrow = open([run], { columns: 60 });
+	narrow.press(KEY.down, KEY.enter, KEY.down, KEY.down, KEY.enter);
+	const lines = narrow.lines().map((line) => line.trim()).filter((line) => /TypeScript|unchecked|finding/.test(line));
+	assert.ok(lines.length >= 2);
+	for (const line of lines) assert.match(line, /(?:^|\s)\S+$/, "no word is cut");
+	assert.ok(lines.every((line) => !/unchecke$|placeme$/.test(line)), lines.join("\n"));
 });
 
 test("tool calls come from the session's messages, newest last, with their state", () => {

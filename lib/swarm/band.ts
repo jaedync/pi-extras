@@ -129,7 +129,7 @@ export function createSwarmBand(registry: Pick<SwarmRegistry, "list">, now: () =
 		gate.bind(() => tui?.requestRender());
 		const themed = painter(theme);
 		const paint: Paint = noColor(env) ? { fg: (_key, text) => text, bold: themed.bold } : themed;
-		return { render: (width: number) => visible().map((run) => bandLine(run, now(), rates.get(run.id)?.rate() ?? 0, paint, width, rates.get(run.id)?.history())), invalidate: () => undefined };
+		return { render: (width: number) => visible().map((run) => bandLine(run, now(), rates.get(run.id)?.rate() ?? 0, paint, width, rates.get(run.id)?.smoothed())), invalidate: () => undefined };
 	};
 	const setWidget = (content: unknown) => {
 		try {

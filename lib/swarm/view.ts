@@ -153,7 +153,7 @@ export class SwarmView implements SheetSource {
 			return [`${this.paint.bold(this.paint.fg("text", level.phase))}  ${countsText(this.paint, all)}`, this.paint.fg("dim", `${filter} (f to filter)`), ...stop];
 		}
 		const entry = run.agents[level.seq - 1];
-		return entry ? detailFacts(entry, this.paint, this.now()) : [];
+		return entry ? detailFacts(entry, this.paint, this.now(), width) : [];
 	}
 
 	bodyLabel(): string {
