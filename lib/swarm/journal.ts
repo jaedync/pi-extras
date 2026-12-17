@@ -42,6 +42,14 @@ export class JournalWriter {
 		}, JOURNAL_MS);
 	}
 
+	/** Writes at once, in place of a write that waits (M3: a run that Pi interrupts as it ends). */
+	now(): void {
+		if (!this.file || this.closed) return;
+		if (this.timer !== undefined) this.timers.clear(this.timer);
+		this.timer = undefined;
+		this.write();
+	}
+
 	/** The last write, at the run's end: nothing waits after it. */
 	close(): void {
 		this.closed = true;

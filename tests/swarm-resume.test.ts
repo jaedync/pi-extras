@@ -110,6 +110,25 @@ test("a run interrupted by a reload says so, keeps it in its journal, and offers
 	assert.match(report, /To go on, run \/swarm resume swarm-test, or call the swarm tool with action resume: it starts again, and its 2 done agent results are reused where their calls are the same\./);
 });
 
+test("an interrupt writes the journal at once, before the run's end, and a person's stop under way stays a stop (review M3 round 1, L3, L4)", async () => {
+	const s = setup(FOUR);
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 4, "four workers");
+		for (const record of s.running().slice(0, 2)) s.h.lastCall(record.name).finish(`clean: ${record.task}`);
+		await until(() => s.run.agents.filter((entry) => entry.state === "done").length === 2, "two done");
+		void s.run.interrupt("the session ended");
+		const early = JSON.parse(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
+		assert.equal(early.interrupted, true, "on disk before the run ended");
+		assert.equal(early.stopReason, "the session ended");
+		assert.equal(readJournal(JSON.stringify(early)).ok, true, "a journal written then can be resumed");
+		await done;
+	} finally { await s.cleanup(); }
+	const { raw, report } = await stoppedRun(async (run) => { const stopping = run.stop("the user stopped it"); await run.interrupt("the session ended"); await stopping; });
+	assert.equal(raw.interrupted, undefined);
+	assert.match(report, /^Swarm test-run was stopped after .*: the user stopped it./);
+});
+
 test("a stopped run also offers /swarm resume; a run that ended well does not", async () => {
 	const { report } = await stoppedRun((run) => run.stop("the user stopped it"));
 	assert.match(report, /To go on, run \/swarm resume swarm-test/);
