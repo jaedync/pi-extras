@@ -5,6 +5,7 @@
  * (M3): a person's command starts nothing without the card either.
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 import { statusText } from "./band.ts";
 import type { JournalLookup } from "./journals.ts";
 import { type Offer, type OfferContext, type OfferDeps, offerRun, resumeOffer, sessionFileOf } from "./offer.ts";
@@ -76,6 +77,36 @@ export function swarmCompletions(deps: Pick<CommandDeps, "registry" | "journalId
 	}
 	const words = ["stop", "log", "resume", "run", ...deps.registry.list().map((run) => run.id)];
 	return words.filter((word) => word.startsWith(text.trim())).map((word) => ({ value: word, label: word }));
+}
+
+/** "/swarm run <name>" for each saved name that the word after "/" starts (M3: saved names appear in the "/" list). */
+function savedItems(places: SavedPlaces, word: string): AutocompleteItem[] {
+	return listSaved(places)
+		.filter((script) => script.name.startsWith(word) || `swarm run ${script.name}`.startsWith(word))
+		.map((script) => ({ value: `swarm run ${script.name}`, label: `swarm run ${script.name}`, description: script.scope === "project" ? "project swarm" : "saved swarm" }));
+}
+
+/** Pi's editor completions, with each saved swarm in the "/" list; Pi's own completion puts "/swarm run <name> " in the editor. */
+export function withSavedSwarms(base: AutocompleteProvider, places: () => SavedPlaces): AutocompleteProvider {
+	const provider: AutocompleteProvider = {
+		getSuggestions: async (lines, line, col, options) => {
+			const found = await base.getSuggestions(lines, line, col, options);
+			const text = (lines[line] ?? "").slice(0, col).trimStart();
+			if (options.force || !/^\/\S*$/.test(text) || (found && found.prefix !== text)) return found;
+			let extra: AutocompleteItem[];
+			try { extra = savedItems(places(), text.slice(1)); } catch {
+				// A folder Pi can't read leaves the list as Pi made it; /swarm run names the error.
+				return found;
+			}
+			const have = new Set(found?.items.map((item) => item.value));
+			const items = [...(found?.items ?? []), ...extra.filter((item) => !have.has(item.value))];
+			return items.length ? { items, prefix: text } : null;
+		},
+		applyCompletion: (lines, line, col, item, prefix) => base.applyCompletion(lines, line, col, item, prefix),
+	};
+	if (base.triggerCharacters) provider.triggerCharacters = base.triggerCharacters;
+	if (base.shouldTriggerFileCompletion) provider.shouldTriggerFileCompletion = (lines, line, col) => base.shouldTriggerFileCompletion?.(lines, line, col) ?? true;
+	return provider;
 }
 
 export function registerSwarmCommand(pi: ExtensionAPI, deps: CommandDeps): void {

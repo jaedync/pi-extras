@@ -11,7 +11,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { HostState } from "../subagents/contract.ts";
 import { goWindow, type GoWindow, readGoWindow, windowPct } from "./allowance.ts";
 import { createSwarmBand } from "./band.ts";
-import { type PlaceContext, registerSwarmCommand } from "./commands.ts";
+import { type PlaceContext, registerSwarmCommand, withSavedSwarms } from "./commands.ts";
 import { journalIds, journalPath, loadJournal } from "./journals.ts";
 import type { Launch, OfferDeps } from "./offer.ts";
 import { registerResearch } from "./research.ts";
@@ -91,6 +91,13 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		return { agentDir: access.agentDir(), ...(here.cwd ? { cwd: here.cwd } : {}), ...(here.trusted !== undefined ? { trusted: here.trusted } : {}) };
 	};
 	const save = (id: string, replace: boolean) => saved(registry, access.agentDir(), id, replace);
+	// Each terminal context gets the saved names in its "/" list once; a session switch brings a new one.
+	const completing = new WeakSet<object>();
+	const completeSaved = (ui: ExtensionContext["ui"]): void => {
+		if (completing.has(ui) || typeof ui.addAutocompleteProvider !== "function") return;
+		completing.add(ui);
+		ui.addAutocompleteProvider((base) => withSavedSwarms(base, () => places()));
+	};
 	registerSwarmCommand(pi, { registry, offer, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView: viewOpener(registry, band, team, warn, save) });
 	registerResearch(pi, offer);
 	return {
@@ -98,7 +105,10 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		attach(ctx: ExtensionContext): void {
 			const trust = (ctx as Partial<Pick<ExtensionContext, "isProjectTrusted">>).isProjectTrusted;
 			session = { ...(ctx.sessionManager?.getSessionFile?.() ? { file: ctx.sessionManager.getSessionFile() } : {}), cwd: ctx.cwd, ...(typeof trust === "function" ? { trusted: trust.call(ctx) } : {}) };
-			if (ctx.hasUI && ctx.mode === "tui") band.attach(ctx.ui);
+			if (ctx.hasUI && ctx.mode === "tui") {
+				band.attach(ctx.ui);
+				completeSaved(ctx.ui);
+			}
 		},
 		/** Interrupts every run (a /reload too) and gives their reports to main, before the host parks or closes; each offers /swarm resume (M3). */
 		async close(reason: string): Promise<void> {

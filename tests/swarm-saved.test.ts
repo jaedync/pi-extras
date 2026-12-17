@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { Sheet, type SheetTheme } from "../lib/band/sheet.ts";
+import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
+import { withSavedSwarms } from "../lib/swarm/commands.ts";
 import { RedrawGate } from "../lib/swarm/redraw.ts";
 import { listSaved, readSaved, saveScript } from "../lib/swarm/saved.ts";
 import { SwarmView, type SwarmViewSource } from "../lib/swarm/view.ts";
@@ -135,4 +137,61 @@ test("/swarm run reads the command's own project and trust: a project script run
 		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), /Script project script .*proj\.js/);
 		await until(() => s.workers().length === 1, "the project's worker");
 	} finally { await s.cleanup(); }
+});
+
+/** Pi's own "/" list, as a stub: two commands, and a file list after @. */
+function baseProvider(): AutocompleteProvider {
+	const commands: AutocompleteItem[] = [{ value: "swarm", label: "swarm" }, { value: "settings", label: "settings" }];
+	return {
+		getSuggestions: async (lines, line, col) => {
+			const text = (lines[line] ?? "").slice(0, col);
+			if (text.startsWith("@")) return { items: [{ value: "@a.ts", label: "a.ts" }], prefix: text };
+			if (!/^\/\S*$/.test(text)) return null;
+			const items = commands.filter((item) => item.value.startsWith(text.slice(1)));
+			return items.length ? { items, prefix: text } : null;
+		},
+		applyCompletion: (_lines, line, col, item, prefix) => ({ lines: [`/${item.value} `], cursorLine: line, cursorCol: item.value.length + 2 + col - prefix.length }),
+	};
+}
+
+test('saved names appear in the "/" list as /swarm run <name>; a project\'s only when Pi trusts it', async () => {
+	const { dir, done } = folder();
+	try {
+		const agentDir = join(dir, "agent");
+		const repo = join(dir, "repo");
+		mkdirSync(join(agentDir, "swarms"), { recursive: true });
+		mkdirSync(join(repo, ".pi", "swarms"), { recursive: true });
+		writeFileSync(join(agentDir, "swarms", "audit.js"), "return 1");
+		writeFileSync(join(repo, ".pi", "swarms", "proj.js"), "return 2");
+		let trusted = false;
+		const provider = withSavedSwarms(baseProvider(), () => ({ agentDir, cwd: repo, trusted }));
+		const ask = async (text: string) => (await provider.getSuggestions([text], 0, text.length, { signal: new AbortController().signal }))?.items.map((item) => item.value) ?? null;
+		assert.deepEqual(await ask("/"), ["swarm", "settings", "swarm run audit"]);
+		assert.deepEqual(await ask("/au"), ["swarm run audit"]);
+		assert.deepEqual(await ask("/proj"), null);
+		trusted = true;
+		assert.deepEqual(await ask("/s"), ["swarm", "settings", "swarm run audit", "swarm run proj"]);
+		assert.deepEqual(await ask("/swarm stop"), null, "after a space, the command's own completions answer");
+		assert.deepEqual(await ask("@a"), ["@a.ts"]);
+		const twice = withSavedSwarms(provider, () => ({ agentDir, cwd: repo, trusted }));
+		const again = await twice.getSuggestions(["/au"], 0, 3, { signal: new AbortController().signal });
+		assert.deepEqual(again?.items.map((item) => item.value), ["swarm run audit"], "a second wrapper adds no copies");
+		const item = again?.items[0];
+		assert.ok(item);
+		assert.deepEqual(twice.applyCompletion(["/au"], 0, 3, item, "/au").lines, ["/swarm run audit "]);
+	} finally { done(); }
+});
+
+test("the extension adds the saved-name list to the editor once for each terminal", () => {
+	const s = setup();
+	try {
+		const added: Array<(base: AutocompleteProvider) => AutocompleteProvider> = [];
+		const ctx = { ...s.ctx, ui: { ...s.ctx.ui, addAutocompleteProvider: (factory: (base: AutocompleteProvider) => AutocompleteProvider) => added.push(factory) } };
+		s.swarm.attach(ctx as never);
+		s.swarm.attach(ctx as never);
+		assert.equal(added.length, 1);
+		s.swarm.attach({ ...ctx, ui: { ...ctx.ui } } as never);
+		assert.equal(added.length, 2, "a new terminal context after a session switch gets it again");
+		s.swarm.attach(s.ctx as never);
+	} finally { void s.cleanup(); }
 });
