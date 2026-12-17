@@ -2,6 +2,14 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.49.8 - 2026-12-17
+
+### Fixed
+
+- Subagents: a finished subagent report now wakes the parent session even when
+  it starts a queued `after` spawn, and the report names only the spawn it
+  started (instead of waiting quietly for the downstream run).
+
 ## 0.49.7 - 2026-12-13
 
 ### Added
