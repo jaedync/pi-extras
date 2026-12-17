@@ -128,3 +128,18 @@ test("swarm.close still clears swarmSource even if registry.stopAll rejects", as
 		await env.cleanup();
 	}
 });
+
+test("swarm.open opens the /swarm overlay for a known run id and returns false for an unknown id", async () => {
+	const env = setup({ runSuffix: () => "dr01" });
+	try {
+		const def = env.tools.find((t) => t.name === "swarm")!;
+		const script = "export const meta = { name: 'drill-run', phases: ['Scan'] }; phase('Scan'); await agent('work', { label: 'w1' }); return 'ok';";
+		const started = await def.execute("tc-open", { script, agents: 1 }, new AbortController().signal, undefined, env.ctx) as { details?: { id?: string } };
+		const id = started.details!.id!;
+		assert.equal(env.swarm.open(env.ctx.ui as never, "missing-id"), false);
+		assert.equal(env.swarm.open(env.ctx.ui as never, id), true);
+		assert.ok(env.screens.length >= 1, "swarm.open must open the overlay");
+	} finally {
+		await env.cleanup();
+	}
+});

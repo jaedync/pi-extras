@@ -45,6 +45,7 @@ import { listLabel } from "../lib/subagents/rows.ts";
 import { awaitChildren, isHeadless } from "../lib/subagents/headless.ts";
 import { watchMotion } from "../lib/extras-config.ts";
 import { installSwarm } from "../lib/swarm/extension.ts";
+import { shareDrillHandler } from "../lib/tool-display/codemode-output.ts";
 
 const markdown = () => sdk.getMarkdownTheme();
 
@@ -101,6 +102,7 @@ export default function subagents(pi: ExtensionAPI) {
 	/** Main's decision on its project's `.pi/`, which decides the inspector's look as it does main's. */
 	let inspectorTrusted: boolean | undefined;
 	let inspected: ShownOverlay | undefined;
+	let clearDrill: (() => void) | undefined;
 
 	/**
 	 * One at a time, as the other sheets are; one Pi took off screen without
@@ -292,9 +294,20 @@ export default function subagents(pi: ExtensionAPI) {
 		inspectorUi = ctx.hasUI && ctx.mode === "tui" ? ctx.ui as unknown as InspectorHost : null;
 		inspectorCwd = ctx.cwd;
 		inspectorTrusted = mainTrust(ctx);
+		clearDrill?.();
+		clearDrill = undefined;
 		if (ctx.hasUI && ctx.mode === "tui") {
 			// A swarm's workers show on its band line, not as rows of their own.
 			widget.attach(ctx.ui as never, () => ({ records: current.host().team.list().filter((record) => !record.swarm), pending: current.host().mail.pending() }), inspect, () => viewAll());
+			clearDrill = shareDrillHandler((target) => {
+				if (!inspectorUi) return false;
+				if (target.kind === "subagent") {
+					if (!host()?.team.get(target.name)) return false;
+					inspect(target.name);
+					return true;
+				}
+				return swarm.open(inspectorUi as never, target.id);
+			});
 		}
 		swarm.attach(ctx);
 		if (current.adopted) {
@@ -370,6 +383,8 @@ export default function subagents(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		clearDrill?.();
+		clearDrill = undefined;
 		// First, while the host still takes mail: each run stopped here sends main its report.
 		await swarm.close(event.reason);
 		if (reconcileTimer) clearInterval(reconcileTimer);

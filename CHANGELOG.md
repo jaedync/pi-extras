@@ -52,10 +52,24 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Tool Display: redesigned codemode blocks, tool rows and thinking tails for
   clarity and lower CPU usage.
   - Codemode blocks summarize tool calls in plain words (stating failures),
-    show an aligned live waterfall list of nested calls with timing bars for
-    overlapping calls, surface failures inline with exit codes, show script
-    errors with `codemode.js:LINE:COL` and an aligned caret, and soft-wrap
+    scroll to show the latest 3 calls with pinned failures (`⋯ N earlier`
+    above) at fixed live height, draw timing bars for overlapping calls,
+    surface failures inline with exit codes, show script errors with
+    `codemode.js:LINE:COL` and an aligned caret, and soft-wrap
     syntax-highlighted numbered source on `ctrl+o`.
+  - Fullscreen tool popups (`Sheet`) add a 1-line horizontal tab bar
+    (`Output | Source | Calls | Images`), render real Kitty and iTerm2 inline
+    images inside the scrollable viewport (with ghost-image cleanup on scroll
+    and close), open codemode directly on human-readable Output (Markdown,
+    pretty highlighted JSON, diffs, and `r` toggle for exact raw model
+    payload), remove duplicated call lists and headers across tool popups,
+    and support direct `Enter` drill-down into nested `subagent` and `swarm`
+    views.
+  - Unified `ctrl+t`, `ctrl+o`, and folded mode: `ctrl+t` toggles thinking
+    everywhere (including inside closed fold groups), `ctrl+o` controls tool
+    folds without hijacking thinking, open single-tool fold groups drop
+    redundant summary headers, and closed fold groups show an image badge
+    when hidden tool rows carry images.
   - Thinking tails step a screen at a time without per-token reflow.
   - Shared 120 ms animation grid (at most 10 redraws/s), cached footer and
     band painting, and shared `/proc` read buffer cut live CPU usage 2.4x to

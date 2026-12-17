@@ -137,10 +137,16 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		completing.add(ui);
 		ui.addAutocompleteProvider((base) => withSavedSwarms(base, () => places()));
 	};
-	registerSwarmCommand(pi, { registry, start, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView: viewOpener(registry, band, team, warn, save) });
+	const openView = viewOpener(registry, band, team, warn, save);
+	registerSwarmCommand(pi, { registry, start, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView });
 	registerResearch(pi, start);
 	return {
 		registry,
+		open(ui: ViewHost, id: string): boolean {
+			if (!registry.get(id)) return false;
+			openView(ui, id);
+			return true;
+		},
 		/** Whether a run is live: main's headless wait keeps waiting through the gaps between its workers (review M3 round 2, H1). */
 		busy: (): boolean => registry.live().length > 0,
 		attach(ctx: ExtensionContext): void {
