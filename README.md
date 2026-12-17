@@ -3268,7 +3268,9 @@ It has these globals and nothing else:
 The script runs in a separate Node process, in a V8 context of its own. The
 process runs under Node's permission model with no grant, and on Linux in its
 own user, network and process namespaces where the host allows them (see
-[docs/security.md](docs/security.md)). It starts in about 30 ms. The script has
+[docs/security.md](docs/security.md)). Below Node 25 the permission model does
+not close the network, so Pi refuses the run unless `swarm.allowReducedSandbox`
+is true. It starts in about 30 ms. The script has
 no imports, files, shell, network, timers, typed arrays or `Intl`. `Date.now()`,
 `Math.random()` and `new Date()` with no argument throw, so a run can be
 replayed from its journal. Only plain data crosses into the script. The

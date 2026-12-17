@@ -4,10 +4,12 @@
  * permission model) is always there; namespaces and the cgroup need Linux
  * with unprivileged user namespaces and a user systemd (sandbox.ts).
  *
- * The network is the one part that must be closed for a run to start: by the
- * network namespace, or by the permission model of Node 25 and later. Where
- * neither holds, the run is refused unless `swarm.allowReducedSandbox` says
- * otherwise (M2, fail closed).
+ * The network is the one part that must be closed for a run to start, and
+ * only the permission model of Node 25 and later closes it. A network
+ * namespace closes IP and abstract sockets, but not a Unix socket with a path,
+ * such as the user's D-Bus, through which escaped code could ask systemd to
+ * start any command (review M2 round 1, H1). Below Node 25 the run is refused
+ * unless `swarm.allowReducedSandbox` says otherwise (M2, fail closed).
  */
 import { cgroupMemoryMb, DEFAULT_MEMORY_MB, type HostPrograms, SCRIPT_TASKS_MAX } from "./sandbox.ts";
 
@@ -23,6 +25,8 @@ export interface SandboxLevel {
 	readonly network: boolean;
 	/** What this host's sandbox lacks, for card warnings. */
 	readonly gaps: readonly string[];
+	/** The Node major version the script's process runs. */
+	readonly node: number;
 }
 
 const major = (version: string): number => Number(version.split(".")[0]) || 0;
@@ -40,13 +44,13 @@ export function sandboxLevel(programs: HostPrograms, platform: string = process.
 	const gaps = [
 		...(namespaces ? [] : ["no namespaces: code that escaped the script's context shares this host's process list"]),
 		...(cgroup ? [] : ["no cgroup: memory outside the script's heap has no limit"]),
-		...(nodeNet ? [] : [`Node ${node}'s permission model does not cover the network`]),
+		...(nodeNet ? [] : [`Node ${node}'s permission model does not cover the network or local sockets (such as the user's D-Bus)`]),
 	];
-	return { text: ["process", ...(namespaces ? ["namespaces"] : []), ...(cgroup ? ["cgroup"] : [])].join(" + "), detail: detail.join("; "), network: namespaces || nodeNet, gaps };
+	return { text: ["process", ...(namespaces ? ["namespaces"] : []), ...(cgroup ? ["cgroup"] : [])].join(" + "), detail: detail.join("; "), network: nodeNet, gaps, node };
 }
 
 /** Why a run may not start on this host, or undefined when it may. */
 export function reducedSandboxRefusal(level: SandboxLevel, allowReduced: boolean): string | undefined {
 	if (level.network || allowReduced) return undefined;
-	return `This host has neither namespaces nor Node ${NODE_NETWORK_PERMISSION} or later, so the swarm script's process could reach the network (sandbox: ${level.text}). Run Pi on Node ${NODE_NETWORK_PERMISSION} or later, or on Linux with user namespaces. To run anyway, set swarm.allowReducedSandbox to true in pi-extras.json.`;
+	return `This Pi runs Node ${level.node}, so the swarm script's process could reach the network and local sockets such as the user's D-Bus (sandbox: ${level.text}). Run Pi on Node ${NODE_NETWORK_PERMISSION} or later. To run anyway, set swarm.allowReducedSandbox to true in pi-extras.json.`;
 }

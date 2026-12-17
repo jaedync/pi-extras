@@ -791,7 +791,11 @@ two ways out of it), so the process is the boundary:
 - No environment, the file system root as its folder, and no `process.kill`,
   `getBuiltinModule`, `require` or similar functions left in its realm.
 - On Linux where unprivileged user namespaces work, new user, network and
-  process namespaces: no network at all and no other process to signal.
+  process namespaces: no IP or abstract sockets, and no other process to
+  signal. A network namespace does not close a Unix socket with a path (the
+  user's D-Bus, for example), so a run needs Node 25 or later, whose
+  permission model refuses those too, unless `swarm.allowReducedSandbox` is
+  true.
   `setpriv --pdeathsig` ends it when Pi ends, also when Pi is killed.
 - A core limit of 0, so a script that runs out of memory writes no core file.
 
