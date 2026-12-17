@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as tick, setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as tick } from "node:timers/promises";
 import { MainMail } from "../lib/subagents/deliver.ts";
 import { afterBlock, busyInGroup, isLinePlace, linePlace } from "../lib/subagents/after.ts";
 import { ChildIndex } from "../lib/subagents/restore.ts";
@@ -271,9 +271,10 @@ test("with a group wait, a report goes out at once when the only busy member is 
 		await tick();
 		await tick();
 		const report = reports(h.main).find((delivery) => delivery.record.name === impl)!;
-		mail.deliver(report);
-		await sleep(30);
 		assert.equal(h.team.get(review)!.state, "running");
+		mail.deliver(report);
+		// The batch goes out now; a report held for its group would not.
+		mail.flush();
 		assert.equal(wakes.length, 1, "impl's report does not wait the 60 s group wait for review");
 		assert.match(wakes[0]!, /Implemented\./);
 	} finally { mail.dispose(); await h.done(); }
