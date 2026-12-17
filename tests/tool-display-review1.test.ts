@@ -3,9 +3,11 @@ import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { listLines, type ListItem } from "../lib/tool-display/calls-view.ts";
 import { argGist, failureOf, itemOf, targetOf } from "../lib/tool-display/codemode-view.ts";
-import { swarmLines, swarmTitle, type SwarmRunView } from "../lib/tool-display/swarm-view.ts";
+import { swarmSpec } from "../lib/tool-display/swarm.ts";
+import { swarmLines, swarmTitle, type SwarmRunState, type SwarmRunView } from "../lib/tool-display/swarm-view.ts";
+import { bandOf, toolRenderers } from "../lib/tool-display/tool.ts";
 import type { NestedCall } from "../lib/tool-display/nested.ts";
-import { theme } from "./support/tool-rows.ts";
+import { harness, row, text, theme } from "./support/tool-rows.ts";
 
 const hasControl = (text: string) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
 
@@ -168,4 +170,88 @@ test("F12: failureOf falls back to call.output when call.error is empty string",
 		tag: { text: "failed · exit 1", color: "error" },
 		note: { text: "permission denied", color: "error" },
 	});
+});
+
+test("F3: background swarm row keeps animating after agent turn ends (busy=false) and stops once swarm ends", () => {
+	let busy = true;
+	let state: SwarmRunState = "running";
+	let endedAt: number | undefined;
+	const run: SwarmRunView = {
+		id: "bg-1",
+		name: "audit",
+		get state() { return state; },
+		phase: "Scout",
+		phases: ["Scout"],
+		startedAt: 1_000,
+		get endedAt() { return endedAt; },
+		agents: [],
+		counts: () => ({ done: 0, total: 4, live: state === "running" ? 2 : 0 }),
+		total: () => 4,
+		goUse: () => ({ units: 0.1, cap: 1 }),
+	};
+	const h = harness();
+	h.advance(1_000 - h.now());
+	const kit = { ...h.kit, busy: () => busy };
+	const spec = swarmSpec({ name: "swarm" }, { runOf: (id) => (id === "bg-1" ? run : undefined) });
+	const script = row(toolRenderers(kit, spec), { script: "…" }, "swarm-bg");
+	script.update({ executionStarted: true });
+	h.advance(40);
+	script.update({ executionStarted: true, isPartial: false, result: text("Started.", { id: "bg-1" }) });
+	script.lines(80);
+	assert.equal(h.running(), true, "animates while busy");
+	// Agent turn ends: busy becomes false, but background swarm still runs.
+	busy = false;
+	h.advance(120);
+	h.tick();
+	assert.equal(h.running(), true, "background swarm must not freeze when agent turn ends");
+	// Once swarm ends, even without another render, the next tick stops frames cleanly.
+	state = "done";
+	endedAt = 2_000;
+	h.advance(120);
+	h.tick();
+	assert.equal(h.running(), false, "stops frames once background swarm finishes");
+});
+
+test("F4: background swarm that later fails or stops updates its band outcome from ok to fail/aborted", () => {
+	let state: SwarmRunState = "running";
+	let endedAt: number | undefined;
+	const run: SwarmRunView = {
+		id: "bg-2",
+		name: "audit",
+		get state() { return state; },
+		phase: "Scout",
+		phases: ["Scout"],
+		startedAt: 1_000,
+		get endedAt() { return endedAt; },
+		stopReason: "script error",
+		agents: [],
+		counts: () => ({ done: 0, total: 4, live: state === "running" ? 1 : 0 }),
+		total: () => 4,
+		goUse: () => ({ units: 0.1, cap: 1 }),
+	};
+	const h = harness();
+	h.advance(1_000 - h.now());
+	const spec = swarmSpec({ name: "swarm" }, { runOf: (id) => (id === "bg-2" ? run : undefined) });
+	const script = row(toolRenderers(h.kit, spec), { script: "…" }, "swarm-fail");
+	script.update({ executionStarted: true });
+	h.advance(40);
+	// Tool call itself succeeded (isError: false) while swarm started running.
+	script.update({ executionStarted: true, isPartial: false, isError: false, result: text("Started.", { id: "bg-2" }) });
+	script.lines(80);
+	// Later, background swarm fails without renderResult being called again.
+	state = "failed";
+	endedAt = 5_000;
+	h.advance(5_000);
+	const view = {
+		kit: h.kit,
+		context: { args: { script: "…" }, toolCallId: "swarm-fail", state: {}, lastComponent: undefined, cwd: "/tmp", executionStarted: true, argsComplete: true, isPartial: false, expanded: false, isError: false, invalidate() {} },
+		row: { startedAt: 1_000, endedAt: 1_040, outcome: "ok" as const },
+		theme,
+		paint: { fg: (_k: string, s: string) => s, bold: (s: string) => s },
+		result: text("Started.", { id: "bg-2" }),
+		now: 6_000,
+	};
+	assert.deepEqual(bandOf(spec, view, 80).phase, { kind: "done", outcome: "fail", sinceMs: 4_960 });
+	state = "stopped";
+	assert.deepEqual(bandOf(spec, view, 80).phase, { kind: "done", outcome: "aborted", sinceMs: 4_960 });
 });

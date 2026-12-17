@@ -32,6 +32,8 @@ export interface RowState {
 	context?: RenderContext;
 	theme?: ThemeLike;
 	stopFrames?: () => void;
+	/** Work that outlives its agent turn (e.g. background swarm): stays alive while true, stops once false. */
+	keepAlive?: () => boolean;
 	/** Tool-specific data the renderers keep between the call and result slots. */
 	[key: string]: unknown;
 }
@@ -117,8 +119,9 @@ export function rail(phase: BandPhase, took: number | undefined, options: { lead
  * Keeps a row redrawing while its band (or `alsoMoving`, the row's own lines)
  * moves, and stops once it settles; a `margined` band also spins while written.
  */
-export function animate(row: RowState, kit: Kit, phase: BandPhase, alsoMoving = false, margined = false): void {
+export function animate(row: RowState, kit: Kit, phase: BandPhase, alsoMoving = false, margined = false, keepAlive?: () => boolean): void {
 	row.drawnAs = phase.kind;
+	row.keepAlive = keepAlive;
 	const moving = alsoMoving || isAnimated(phase, kit.motion(), margined);
 	if (moving && !row.stopFrames) row.stopFrames = kit.clock.add(() => (outlived(row, kit) ? stopFrames(row) : row.context?.invalidate()));
 	else if (!moving && row.stopFrames) stopFrames(row);
@@ -133,9 +136,11 @@ function stopFrames(row: RowState): void {
  * A row whose frames outlived it. Only drawing a row stops its frames, and
  * Pi rebuilds the transcript on some settings changes mid-run, so a row it
  * dropped still reads as written after its message ended, or as running
- * after the run did.
+ * after the run did. Work with its own background clock (a swarm) stays alive
+ * past the agent turn until its own work ends.
  */
 function outlived(row: RowState, kit: Kit): boolean {
+	if (row.keepAlive) return !row.keepAlive();
 	if (row.drawnAs === "writing") return kit.streaming?.() === false;
 	if (row.drawnAs === "running" || row.drawnAs === "progress") return kit.busy?.() === false;
 	return false;

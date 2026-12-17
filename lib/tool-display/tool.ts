@@ -76,7 +76,16 @@ function viewOf(kit: Kit, row: RowState): View | undefined {
 export function bandOf(spec: ToolSpec, view: View, width?: number): { segs: Seg[]; rail: Seg[]; phase: BandPhase; marginPhase?: BandPhase; toolName: string } {
 	const clock = spec.ownClock?.(view);
 	const called = phaseOf(view.row, view.context, view.now, spec.timeoutMs?.(view), view.kit.written?.(view.context.toolCallId) === true);
-	const base: BandPhase = clock?.live && called.kind === "done" ? { kind: "running", elapsedMs: clock.elapsedMs } : called;
+	let base: BandPhase;
+	if (clock?.live && called.kind === "done") {
+		base = { kind: "running", elapsedMs: clock.elapsedMs };
+	} else if (clock && !clock.live && called.kind === "done") {
+		// Background work (e.g. a swarm) can fail or stop after its tool call already returned ok.
+		const outcome = spec.outcome?.(view);
+		base = outcome ? { ...called, outcome } : called;
+	} else {
+		base = called;
+	}
 	const progress = base.kind === "running" ? spec.progress?.(view) : undefined;
 	const phase: BandPhase = progress?.share !== undefined ? { kind: "progress", share: progress.share } : base;
 	const failure = spec.failure?.(view);
@@ -138,7 +147,10 @@ export function toolRenderers(kit: Kit, spec: ToolSpec) {
 				const margin = rowMargin(kit, row, drawn.phase);
 				// A call no longer written now (its message ended) keeps no clock.
 				const input = margin === "blank" ? { ...drawn, phase: { kind: "writing" } as const, rail: [] } : drawn;
-				animate(row, kit, input.phase, spec.moving?.(view) ?? false, margin === true);
+				const keepAlive = !view.context.isPartial && (spec.ownClock || spec.moving)
+					? () => { const current = viewOf(kit, row); return current !== undefined && (spec.ownClock?.(current)?.live === true || spec.moving?.(current) === true); }
+					: undefined;
+				animate(row, kit, input.phase, spec.moving?.(view) ?? false, margin === true, keepAlive);
 				const own = spec.below?.(view, width) ?? [];
 				// A row that draws nothing of its own while written shows the newest lines of what the model writes.
 				const draft = own.length === 0 && input.phase.kind === "writing" && margin === true && row.draft
