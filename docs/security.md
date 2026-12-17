@@ -832,8 +832,10 @@ ends, Pi parses no line still in the pipe. So Pi's main thread does a bounded
 amount of work. Inside the context, the
 script has no typed arrays, `ArrayBuffer`, `Atomics` or `Intl`, and it can't
 read stack frames. Pi reads the script's `meta` block as data before the run
-starts and never runs it. The plan removes terminal control codes from model
-text. The bridge builds each call's payload with no prototype, so a `toJSON`
+starts and never runs it. The plan, the view and the report remove terminal
+control codes and bidi controls from model and script text. The report ends
+the script's result and error at a line that is new for each report, and a
+failed agent's reason never quotes its reply. The bridge builds each call's payload with no prototype, so a `toJSON`
 that the script puts on `Object.prototype` can't rewrite a call, and Pi checks
 vote()'s voter count itself.
 

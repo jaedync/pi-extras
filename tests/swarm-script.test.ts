@@ -128,3 +128,15 @@ test("meta.caps may lower a run's caps; anything else in it is refused (M4)", ()
 		assert.match(parsed.error, /meta\.caps/, bad);
 	}
 });
+
+test("a meta.caps key is shown as plain text, and phases are cut as the run cuts them (review M4 round 2, L1 and L3)", () => {
+	const bad = parseScript('export const meta = { name: "c", caps: { "bad\\x1b]52;c;aGVsbG8=\\x07key": 1 } }\nreturn 1');
+	assert.ok(!bad.ok);
+	assert.doesNotMatch(bad.error, /[\x1b\x07]/);
+	assert.match(bad.error, /It has badkey\.$/);
+	const titles = Array.from({ length: 60 }, (_, index) => `"${String(index).padStart(2, "0")}${"p".repeat(100)}"`);
+	const many = parseScript(`export const meta = { name: "p", phases: [${titles.join(", ")}] }\nphase("extra")\nreturn 1`);
+	assert.ok(many.ok);
+	assert.equal(many.script.phases.length, 50);
+	assert.ok(many.script.phases.every((phase) => phase.length === 80));
+});

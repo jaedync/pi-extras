@@ -10,7 +10,7 @@
  */
 import vm from "node:vm";
 import { parseLiteral } from "./literal.ts";
-import { oneLine } from "./text.ts";
+import { MAX_PHASE_CHARS, MAX_PHASES, oneLine } from "./text.ts";
 
 export interface ParsedScript {
 	readonly name: string;
@@ -48,7 +48,7 @@ function checkCaps(value: unknown): { ok: true; caps: ScriptCaps } | { ok: false
 	const caps: Record<string, number> = {};
 	for (const [key, cap] of Object.entries(value)) {
 		const whole = (INT_CAPS as readonly string[]).includes(key);
-		if (!whole && key !== "goUnits") return { ok: false, error: `${CAPS_HELP} It has ${key}.` };
+		if (!whole && key !== "goUnits") return { ok: false, error: `${CAPS_HELP} It has ${oneLine(key).slice(0, 40)}.` };
 		if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0 || (whole && (!Number.isInteger(cap) || cap < 1))) return { ok: false, error: `${CAPS_HELP} Its ${key} is not one.` };
 		caps[key] = cap;
 	}
@@ -186,7 +186,11 @@ export function parseScript(source: string, name?: string): ParseResult {
 	if (problem) return { ok: false, error: problem };
 	// One line of plain text, as the run keeps the titles phase() names (run.ts).
 	const phases: string[] = [];
-	for (const title of [...(meta.meta.phases ?? []), ...literals(meta.body, code, /\bphase\s*\(\s*(["'])((?:\\.|(?!\1)[^\\\n])*)\1\s*\)/g)].map(oneLine)) if (!phases.includes(title)) phases.push(title);
+	// Cut as the run cuts the titles that phase() adds (report.ts addPhase): the plan and the view list at most MAX_PHASES (review M4 round 2, L3).
+	for (const title of [...(meta.meta.phases ?? []), ...literals(meta.body, code, /\bphase\s*\(\s*(["'])((?:\\.|(?!\1)[^\\\n])*)\1\s*\)/g)].map((text) => oneLine(text).slice(0, MAX_PHASE_CHARS))) {
+		if (phases.length >= MAX_PHASES) break;
+		if (!phases.includes(title)) phases.push(title);
+	}
 	return { ok: true, script: {
 		name: slugName(meta.meta.name ?? name ?? "swarm"),
 		...(meta.meta.description ? { description: meta.meta.description } : {}),

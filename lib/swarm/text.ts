@@ -6,7 +6,11 @@
  */
 
 const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g;
-const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+// Also bidi controls, which can show a line in another order, and invisible marks; joiners stay for emoji and scripts (review M4 round 2, L2).
+const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+/** The most phase titles a run keeps, and their length: the plan, the view and the report list them. */
+export const MAX_PHASES = 50, MAX_PHASE_CHARS = 80;
 
 /** Text with no escapes and no control characters but line breaks; tabs become two spaces. */
 export const plainText = (text: string): string => text.replace(/\t/g, "  ").replace(ESCAPES, "").replace(CONTROLS, "");

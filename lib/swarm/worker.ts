@@ -57,8 +57,13 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 			checked = resultOf(record.report, plan);
 		}
 	}
-	return checked.ok ? { record, value: checked.value } : { record, problem: checked.error, value: null };
+	if (checked.ok) return { record, value: checked.value };
+	// The checker's words quote the reply (its keys, its JSON), and the reason goes into main's report as a fact; the worker got them in its correction (review M4 round 2, M1).
+	return { record, problem: plan.schema && record.report?.trim() ? SCHEMA_MISS : checked.error, value: null };
 }
+
+/** Why an agent whose reply missed its schema failed, in the runtime's own words. */
+export const SCHEMA_MISS = "its reply did not match its schema";
 
 export interface Restarts {
 	/** Whether a person asked to restart agent `seq`; asking is used up. */

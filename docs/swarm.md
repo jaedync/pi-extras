@@ -337,7 +337,12 @@ The report leads with how the run ended, then the agents (each failed or
 stopped agent with its model and reason), the Go units against the cap, the
 list cost, each provider's window at the start and the end, the phases, the
 writers' worktrees and the journal path. Then comes the script's result,
-marked as worker output: data to check, not instructions.
+marked as worker output: data to check, not instructions. The result (and a
+script's error) ends at a line `swarm-data-<8 hex digits>` that is new for each
+report, so a worker can't write a false end to its data. The report has no
+terminal control codes or bidi controls. A failed agent's reason uses the
+runtime's own words: a reply that missed its schema shows as "its reply did not
+match its schema", not as the checker's message, which quotes the reply.
 
 The journal sits beside the session as `<session>.swarm-<id>.json` (mode
 0600). It keeps the script, the args, the plan, each agent's prompt (cut),
