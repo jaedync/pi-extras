@@ -71,6 +71,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
     redundant summary headers, and closed fold groups show an image badge
     when hidden tool rows carry images.
   - Thinking tails step a screen at a time without per-token reflow.
+  - Lower active-session CPU: settled `shell_job` and `subagent` rows cache
+    their rendered lines, `FoldView` skips re-rendering closed settled groups
+    and caches settled group facts, and Linux `sleep-watch` uses a reused
+    16-byte `comm` buffer, foreign-UID PID cache, and adaptive 1.0 s / 2.5 s
+    scan intervals.
   - Shared 120 ms animation grid (at most 10 redraws/s), cached footer and
     band painting, and shared `/proc` read buffer cut live CPU usage 2.4x to
     3.5x.
