@@ -184,6 +184,27 @@ test("a stack overflow inside the bridge gives the script no object of the worke
 	}
 });
 
+test("a stack overflow inside a fan-out's task path gives the script no object of the process's realm (M3)", async () => {
+	const code = `
+		const out = [];
+		const thrown = [];
+		function deep(n) {
+			try { deep(n + 1); } catch (e) {}
+			if (out.length >= 2000) return;
+			try { out.push(pipeline([n], (x) => agent("x" + x))); out.push(parallel([() => agent("y")])); } catch (e) { thrown.push(e); }
+		}
+		deep(0);
+		const settled = await Promise.allSettled(out);
+		const foreign = [...settled.filter((r) => r.status === "rejected").map((r) => r.reason), ...thrown].filter((e) => !(e instanceof Error));
+		let escaped = "no";
+		for (const e of foreign) { try { escaped = String(e.constructor.constructor("return typeof process")()); } catch (x) { escaped = "blocked"; } }
+		return { foreign: foreign.length, escaped };`;
+	for (let round = 0; round < 3; round++) {
+		const outcome = await runScript(code, undefined, host(async () => null).value).done;
+		assert.deepEqual(outcome, { ok: true, value: { foreign: 0, escaped: "no" } });
+	}
+});
+
 test("a script can't get stack frames, so no function of the worker's realm (review round 3, C1)", async () => {
 	const code = `
 		const E = Error;

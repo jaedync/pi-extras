@@ -16,9 +16,9 @@ export { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_RESULT_JSON };
 
 /** What the script asks the host for. */
 export interface ScriptHost {
-	/** One agent() call; resolves to the JSON-safe result, or rejects for a call the runtime refuses. */
-	agent(request: { prompt: string; options: Record<string, unknown> }): Promise<unknown>;
-	vote(request: { n: number; prompt: string; options: Record<string, unknown> }): Promise<unknown>;
+	/** One agent() call; resolves to the JSON-safe result, or rejects for a call the runtime refuses. `site` is its seq as the script's process sent it (M3): data to check. */
+	agent(request: { prompt: string; options: Record<string, unknown>; site?: unknown }): Promise<unknown>;
+	vote(request: { n: number; prompt: string; options: Record<string, unknown>; site?: unknown }): Promise<unknown>;
 	phase(title: string): void;
 	log(text: string): void;
 }
@@ -338,8 +338,8 @@ type Reply = (id: number, call: () => Promise<unknown>) => void;
 function handle(message: FromScript, host: ScriptHost, reply: Reply, finish: (outcome: ScriptOutcome) => void): void {
 	try {
 		switch (message.kind) {
-			case "agent": return reply(message.id, () => host.agent(parsed(message.json, "agent") as { prompt: string; options: Record<string, unknown> }));
-			case "vote": return reply(message.id, () => host.vote(parsed(message.json, "vote") as { n: number; prompt: string; options: Record<string, unknown> }));
+			case "agent": return reply(message.id, () => host.agent(parsed(message.json, "agent") as { prompt: string; options: Record<string, unknown>; site?: unknown }));
+			case "vote": return reply(message.id, () => host.vote(parsed(message.json, "vote") as { n: number; prompt: string; options: Record<string, unknown>; site?: unknown }));
 			case "phase": return host.phase(String(parsed(message.json, "phase")));
 			case "log": return host.log(String(parsed(message.json, "log")));
 			case "done": return finish(doneOutcome(message.json));

@@ -10,14 +10,15 @@ import { type AgentPlan, correction, resultOf, workerTask } from "./calls.ts";
 import { HARD_MAX } from "./config.ts";
 import { oneLine } from "./text.ts";
 import type { Timers } from "./journal.ts";
+import type { CallKey } from "./keys.ts";
 import { type AgentEntry, PROMPT_KEEP } from "./report.ts";
 
 /** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
 export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - String(HARD_MAX.agents).length).replace(/-+$/, "")}-${seq}`;
 
-export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean, prompt = ""): AgentEntry {
+export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean, prompt = "", key?: CallKey): AgentEntry {
 	return { seq, label: (plan.label && oneLine(plan.label)) || `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
-		...(prompt ? { prompt: prompt.slice(0, PROMPT_KEEP) } : {}),
+		...(prompt ? { prompt: prompt.slice(0, PROMPT_KEEP) } : {}), ...(key ? { key } : {}),
 		state: "queued", units: 0, measured: false, usage: NO_USAGE, toolCalls: 0 };
 }
 
@@ -108,6 +109,20 @@ export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): voi
 		entry.worktree = record.worktree.path;
 		entry.apply = record.worktreeReport ?? worktreeFooter(record.worktree);
 	}
+}
+
+/** Stops each live worker once (`sent` keeps the names); with no team left, there is none to stop. */
+export function stopWorkers(agents: readonly AgentEntry[], team: HostTeam | null, sent: Set<string>, reason?: string): void {
+	for (const entry of agents) {
+		if (entry.state !== "live" || !entry.name || !team || sent.has(entry.name)) continue;
+		sent.add(entry.name);
+		void team.stop(entry.name, { by: MAIN, ...(reason ? { reason } : {}) });
+	}
+}
+
+/** Tells each live worker to wrap up: tools blocked, then its reply. */
+export function wrapUpWorkers(agents: readonly AgentEntry[], team: HostTeam | null, why: string): void {
+	for (const entry of agents) if (entry.state === "live" && entry.name) team?.wrapUp(entry.name, why);
 }
 
 /** Entries still live or queued when the run gives up waiting for them: failed, with why. */

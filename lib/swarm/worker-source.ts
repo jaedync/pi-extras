@@ -23,7 +23,7 @@ export const MAX_PHASES = 200;
 
 /** Runs inside the script's context, before the script. Returns the control function the worker calls with primitives only. */
 const PRELUDE = String.raw`"use strict";
-(function (send, argsJson) {
+(function (send, argsJson, enter, where) {
 	// Taken before the script runs: it may replace any built-in method, and the bridge must not call its versions (review round 3).
 	const stringify = JSON.stringify, parse = JSON.parse, apply = Reflect.apply, promiseThen = Promise.prototype.then, slice = String.prototype.slice;
 	const PromiseCtor = Promise, isArray = Array.isArray, RealDate = Date, RealString = String, mapCtor = Map, RealError = Error, define = Object.defineProperty;
@@ -63,8 +63,28 @@ const PRELUDE = String.raw`"use strict";
 		mapSet(waiting, tail++, id);
 		pump();
 	});
+	// Each call's seq (M3): its count inside its parallel() or pipeline() task, whose path the process's AsyncLocalStorage carries across awaits,
+	// so workers that end in another order leave every seq as it was. enter and where are the process's functions: what they throw stays here.
+	const counts = new mapCtor(), MAX_SITE = 400;
+	const here = () => { try { const path = where(); return typeof path === "string" ? path : ""; } catch (ignored) { return undefined; } };
+	const site = () => {
+		const path = here();
+		if (path === undefined) return undefined;
+		const n = (mapGet(counts, path) || 0) + 1;
+		mapSet(counts, path, n);
+		const value = path + n;
+		return value.length > MAX_SITE ? undefined : value;
+	};
 	const orNull = (value) => then(PromiseCtor.resolve(value), (result) => result, (error) => { note("an agent task failed, so its result is null: " + text(error && error.message || error)); return null; });
 	const attempt = (fn, ...items) => { try { return orNull(fn(...items)); } catch (error) { return orNull(PromiseCtor.reject(error)); } };
+	// One task of a fan-out, under its path: path + "." + index + "/".
+	const within = (path, fn, items) => {
+		if (path === undefined) return attempt(fn, ...items);
+		let out;
+		try { enter(path, () => { out = attempt(fn, ...items); }); } catch (ignored) { out = undefined; }
+		return out === undefined ? orNull(PromiseCtor.reject(new RangeError("a parallel() or pipeline() task could not start; the script's stack may be too deep."))) : out;
+	};
+	const fanOut = () => { const at = site(); return (index) => (at === undefined ? undefined : at + "." + index + "/"); };
 	const blocked = (what) => function () { throw new Error(what + " is not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp or seed in args."); };
 	const MAX_ITEMS = 4096, MAX_LOGS = ${MAX_LOGS}, MAX_PHASES = ${MAX_PHASES}, MAX_PROMPT = 30000, MAX_ERROR = 10000;
 	let logs = 0, phases = 0;
@@ -86,20 +106,25 @@ const PRELUDE = String.raw`"use strict";
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("agent(prompt, options): prompt must be a non-empty string."));
 			const long = tooLong("agent", prompt);
 			if (long) return long;
-			return call("agent", { prompt, options: options === undefined ? {} : options });
+			return call("agent", { prompt, options: options === undefined ? {} : options, site: site() });
 		},
 		vote: (n, prompt, options) => {
 			if (typeof n !== "number" || !(n >= 1 && n <= 9) || n !== Math.floor(n)) return PromiseCtor.reject(new TypeError("vote(n, prompt, options): n must be a whole number from 1 to 9."));
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("vote(n, prompt, options): prompt must be a non-empty string."));
 			const long = tooLong("vote", prompt);
 			if (long) return long;
-			return call("vote", { n, prompt, options: options === undefined ? {} : options });
+			return call("vote", { n, prompt, options: options === undefined ? {} : options, site: site() });
 		},
-		parallel: (tasks) => { list("parallel", tasks); return PromiseCtor.all(tasks.map((task) => (typeof task === "function" ? attempt(task) : orNull(task)))); },
+		parallel: (tasks) => {
+			list("parallel", tasks);
+			const path = fanOut();
+			return PromiseCtor.all(tasks.map((task, index) => (typeof task === "function" ? within(path(index), task, []) : orNull(task))));
+		},
 		pipeline: (items, fn) => {
 			list("pipeline", items);
 			if (typeof fn !== "function") throw new TypeError("pipeline(items, fn): fn must be a function.");
-			return PromiseCtor.all(items.map((item, index) => attempt(fn, item, index)));
+			const path = fanOut();
+			return PromiseCtor.all(items.map((item, index) => within(path(index), fn, [item, index])));
 		},
 		phase: (title) => { if (phases++ < MAX_PHASES) post("phase", 0, stringify(cut(text(title), 80))); },
 		log: (...parts) => note(parts.map(text).join(" ")),
@@ -163,6 +188,11 @@ const PRELUDE = String.raw`"use strict";
 export const SCRIPT_PROCESS_SOURCE = `"use strict";
 const vm = require("node:vm");
 const fs = require("node:fs");
+const { AsyncLocalStorage } = require("node:async_hooks");
+// The path of the parallel() or pipeline() task that a call comes from, across awaits (M3). The prelude gets only enter and where.
+const tasks = new AsyncLocalStorage();
+const enter = (path, fn) => { tasks.run(String(path), fn); };
+const where = () => tasks.getStore();
 // Code that escapes the script's context reaches this realm (review round 4: import() and stack formatting throw this realm's errors).
 // The permission model refuses files, processes, workers, addons and the network; these would still signal other processes or load modules.
 for (const name of ["kill", "_kill", "_debugProcess", "_debugEnd", "getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve", "loadEnvFile", "chdir",
@@ -202,7 +232,7 @@ function begin(start) {
 	try {
 		// No contextified sandbox object, which a setter on globalThis would hand to the script (review round 4, L1).
 		const context = vm.createContext(vm.constants.DONT_CONTEXTIFY, { name: "swarm script", codeGeneration: { strings: false, wasm: false } });
-		control = vm.runInContext(${JSON.stringify(PRELUDE)}, context, { filename: "swarm-prelude.js" })(send, typeof start.args === "string" ? start.args : undefined);
+		control = vm.runInContext(${JSON.stringify(PRELUDE)}, context, { filename: "swarm-prelude.js" })(send, typeof start.args === "string" ? start.args : undefined, enter, where);
 		const run = vm.runInContext("(async () => {\\n" + String(start.body) + "\\n})", context, { filename: "swarm-script.js", lineOffset: -1 });
 		control("start", run);
 	} catch (error) {

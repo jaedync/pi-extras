@@ -7,11 +7,12 @@
  * reply), and later calls resolve null as not run; the script goes on to its
  * end with what it has. A stop ends the workers and the script at once.
  */
-import { MAIN } from "../subagents/names.ts";
 import type { HostTeam } from "../subagents/contract.ts";
 import type { AgentRecord } from "../subagents/types.ts";
 import type { GoWindow } from "./allowance.ts";
 import { type AgentPlan, planAgent, runVote } from "./calls.ts";
+import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
+import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
 import { RunControls } from "./controls.ts";
 import { type LocalSlots, machineSlots } from "./local-slots.ts";
 import { capLimits, RunCaps } from "./caps.ts";
@@ -19,11 +20,11 @@ import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
 import { JournalWriter, REAL_TIMERS, type Timers } from "./journal.ts";
 import { RunMeter } from "./meter.ts";
-import { type AgentEntry, type RunState, type RunSummary, reportRecord, reportText } from "./report.ts";
+import { type AgentEntry, agentCounts, addLog, addPhase, type RunState, type RunSummary, reportRecord, safeReport } from "./report.ts";
 import { MAX_CALLS, runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
 import { Scheduler } from "./scheduler.ts";
 import type { ParsedScript } from "./script.ts";
-import { drainAgents, newEntry, runWithRestarts, settleEntry } from "./worker.ts";
+import { drainAgents, newEntry, runWithRestarts, settleEntry, stopWorkers, wrapUpWorkers } from "./worker.ts";
 export { JOURNAL_MS, type Timers } from "./journal.ts";
 /** agent() and vote() calls a run takes in all; past it the run stops (review H3). */
 export { MAX_CALLS } from "./sandbox.ts";
@@ -37,7 +38,6 @@ export const IDLE_MS = 15_000;
 export const END_WAIT_MS = 30_000;
 /** How often a local agent asks again for a machine slot that other sessions hold (M2). */
 export const LOCAL_RETRY_MS = 2_000;
-const MAX_LOGS = 200, MAX_PHASES = 50, MAX_LOG_CHARS = 500;
 
 export interface RunDeps {
 	readonly id: string;
@@ -62,6 +62,8 @@ export interface RunDeps {
 	readonly expected?: number;
 	/** The machine's local slots, shared by every run and session (M2). */
 	readonly localSlots?: LocalSlots;
+	/** A resumed run's earlier journal, which answers the calls whose keys match (M3). */
+	readonly replay?: Replay;
 }
 
 export class SwarmRun {
@@ -74,6 +76,8 @@ export class SwarmRun {
 	readonly logs: string[] = [];
 	readonly caps: RunCaps;
 	state: RunState = "running";
+	/** Stopped by a /reload or the session's end (M3). */
+	interrupted = false;
 	phase: string | undefined;
 	endedAt: number | undefined;
 	stopReason: string | undefined;
@@ -96,6 +100,8 @@ export class SwarmRun {
 	private closing = false;
 	private calls = 0;
 	private extraNotRun = 0;
+	/** Entries the journal answered: they started no worker, so the agent cap does not count them (M3). */
+	private reused = 0;
 	private readonly journal: JournalWriter;
 	private report: string | undefined;
 	private finished: Promise<void> | undefined;
@@ -130,8 +136,8 @@ export class SwarmRun {
 		const wall = this.deps.config.maxWallMinutes * 60_000;
 		this.handles.push(this.timers.set(() => this.recheck(), wall), this.timers.set(() => void this.stop("it ran past its wall-time cap and grace"), wall + WALL_GRACE_MS));
 		this.script = runScript(this.deps.script.body, this.deps.args, {
-			agent: (request) => this.agent(request.prompt, request.options),
-			vote: (request) => this.vote(request.n, request.prompt, request.options),
+			agent: (request) => this.agent(request.prompt, request.options, { seq: scriptSeq(request.site) }),
+			vote: (request) => this.vote(request.n, request.prompt, request.options, scriptSeq(request.site)),
 			phase: (title) => this.enterPhase(title),
 			log: (text) => this.log(text),
 		});
@@ -148,11 +154,17 @@ export class SwarmRun {
 		return this.stopping;
 	}
 
+	/** Stops the run because Pi reloads or the session ends: its report and journal say so, and offer /swarm resume (M3). */
+	interrupt(why: string): Promise<void> {
+		if (this.state === "running" || this.state === "stopping") this.interrupted = true;
+		return this.stop(why);
+	}
+
 	private async halt(why: string): Promise<void> {
 		this.halting = true;
 		this.stopReason ??= why;
 		this.scheduler.stop(why);
-		this.stopLive();
+		stopWorkers(this.agents, this.deps.team(), this.stopSent);
 		await this.script?.stop(`stopped: ${why}`);
 	}
 
@@ -165,8 +177,7 @@ export class SwarmRun {
 
 	/** Agents that ended, of all asked for so far. */
 	counts(): { done: number; total: number; live: number } {
-		const ended = this.agents.filter((entry) => entry.state === "done" || entry.state === "failed" || entry.state === "stopped" || entry.state === "not-run").length;
-		return { done: ended, total: this.agents.length, live: this.agents.filter((entry) => entry.state === "live").length };
+		return agentCounts(this.agents);
 	}
 
 	/** The agents the progress bar counts toward: the model's estimate while it runs, the ones that ran once it ended. */
@@ -195,20 +206,29 @@ export class SwarmRun {
 		return true;
 	}
 
-	private async agent(prompt: string, options: Record<string, unknown>, vote = false): Promise<unknown> {
+	private async agent(prompt: string, options: Record<string, unknown>, call: { vote?: boolean; seq?: string | undefined } = {}): Promise<unknown> {
 		if (this.overCalls()) return null;
 		const planned = planAgent(prompt, options, this.deps.config, this.deps.mainModel);
 		if (!planned.ok) {
 			this.log(`agent() refused: ${planned.error}`);
 			throw new Error(planned.error);
 		}
+		const { plan } = planned;
+		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, options, plan.model.ref, this.deps.script.web) };
+		const saved = this.deps.replay?.decide(key);
+		if (saved?.reuse) {
+			this.reused++;
+			reusedEntry(this.entry(plan, call.vote === true, prompt, key), saved.value, this.deps.now());
+			this.journal.later();
+			return saved.value;
+		}
 		// Past the one that meets the cap, a call can never start: it is counted, with no entry or journal write.
-		if (this.agents.length > this.caps.limits.maxAgents) {
+		if (this.agents.length - this.reused > this.caps.limits.maxAgents) {
 			this.extraNotRun++;
 			return null;
 		}
-		const { plan } = planned;
-		const entry = this.entry(plan, vote, prompt);
+		const entry = this.entry(plan, call.vote === true, prompt, key);
+		if (saved) replayedEntry(entry, saved.why, this.deps.replay?.from ?? "", (text) => this.log(text));
 		const { id, result: job } = this.scheduler.submitJob({ kind: plan.model.kind, provider: plan.model.provider }, () => this.work(entry, prompt, plan));
 		this.controls.queued(entry.seq, id);
 		this.track(job);
@@ -227,17 +247,18 @@ export class SwarmRun {
 		return value;
 	}
 
-	private async vote(n: number, prompt: string, options: Record<string, unknown>): Promise<unknown> {
+	private async vote(n: number, prompt: string, options: Record<string, unknown>, seq: string | undefined): Promise<unknown> {
 		if (this.overCalls()) return null;
 		const { config, mainModel } = this.deps;
 		const phase = this.phase;
-		const result = await runVote(n, prompt, options, { config, mainModel, agent: (task, voter) => this.agent(task, voter, true), log: (text) => this.log(text) });
+		const voter = (task: string, ballot: Record<string, unknown>, index: number) => this.agent(task, ballot, { vote: true, seq: seq === undefined ? undefined : voterSeq(seq, index) });
+		const result = await runVote(n, prompt, options, { config, mainModel, agent: voter, log: (text) => this.log(text) });
 		this.controls.voted(phase, result.verdict);
 		return result;
 	}
 
-	private entry(plan: AgentPlan, vote: boolean, prompt: string): AgentEntry {
-		const entry = newEntry(this.agents.length + 1, plan, this.phase, vote, prompt);
+	private entry(plan: AgentPlan, vote: boolean, prompt: string, key: CallKey | undefined): AgentEntry {
+		const entry = newEntry(this.agents.length + 1, plan, this.phase, vote, prompt, key);
 		this.agents.push(entry);
 		this.changed();
 		return entry;
@@ -298,22 +319,19 @@ export class SwarmRun {
 
 	private wrapUpLive(why: string): void {
 		this.wrapped = true;
-		const team = this.deps.team();
-		for (const entry of this.agents) if (entry.state === "live" && entry.name) team?.wrapUp(entry.name, why);
+		wrapUpWorkers(this.agents, this.deps.team(), why);
 		this.changed();
 	}
 
 	private enterPhase(title: string): void {
-		const phase = oneLine(title).slice(0, 80);
-		if (!this.phases.includes(phase) && this.phases.length >= MAX_PHASES) return;
+		const phase = addPhase(this.phases, title);
+		if (phase === undefined) return;
 		this.phase = phase;
-		if (!this.phases.includes(phase)) this.phases.push(phase);
 		this.changed();
 	}
 
 	private log(text: string): void {
-		this.logs.push(oneLine(text).slice(0, MAX_LOG_CHARS));
-		if (this.logs.length > MAX_LOGS) this.logs.splice(0, this.logs.length - MAX_LOGS);
+		addLog(this.logs, text);
 	}
 
 	private track(promise: Promise<unknown>): void {
@@ -338,7 +356,7 @@ export class SwarmRun {
 		// A stop ends the script with the stop's own words, which the report already leads with.
 		else if (!this.halting) this.error = outcome.error;
 		this.closing = true;
-		this.stopLive("its swarm script ended without waiting for it");
+		stopWorkers(this.agents, this.deps.team(), this.stopSent, "its swarm script ended without waiting for it");
 		this.scheduler.stop(this.stopReason ?? "the script ended before it was asked for");
 		await drainAgents(this.inFlight, this.timers, END_WAIT_MS, this.agents);
 		this.endedAt = this.deps.now();
@@ -346,35 +364,16 @@ export class SwarmRun {
 		for (const handle of [...this.handles, this.idleTimer]) if (handle !== undefined) this.timers.clear(handle);
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		this.deps.localSlots?.releaseWhere(`${this.id}:`);
-		const { summary, text } = this.finalReport();
+		const { summary, text } = safeReport(() => this.summary(), (error) => {
+			this.result = undefined;
+			this.error = `its report could not be built: ${error}`;
+			this.state = "failed";
+		});
 		this.report = text;
 		// Written before the delivery, so a report that finds no host to take it is still on disk.
 		this.journal.close();
 		this.deps.deliver({ record: reportRecord(summary, text), text });
 		this.changed();
-	}
-
-	/** The report, or one that says why it could not be built: the run always reports (review round 2, H-A). */
-	private finalReport(): { summary: RunSummary; text: string } {
-		const build = () => { const summary = this.summary(); return { summary, text: reportText(summary) }; };
-		try {
-			return build();
-		} catch (error) {
-			this.result = undefined;
-			this.error = `its report could not be built: ${error instanceof Error ? error.message : String(error)}`;
-			this.state = "failed";
-			return build();
-		}
-	}
-
-	/** Stops each live worker once; with no team left, there is none to stop. */
-	private stopLive(reason?: string): void {
-		const team = this.deps.team();
-		for (const entry of this.agents) {
-			if (entry.state !== "live" || !entry.name || !team || this.stopSent.has(entry.name)) continue;
-			this.stopSent.add(entry.name);
-			void team.stop(entry.name, { by: MAIN, ...(reason ? { reason } : {}) });
-		}
 	}
 
 	private summary(): RunSummary {
@@ -387,11 +386,12 @@ export class SwarmRun {
 			agents: this.agents, phases: this.phases, maxAgents: config.maxAgents, ...(this.caps.limits.goUnits !== undefined ? { goCap: this.caps.limits.goUnits } : {}),
 			windows, ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}), ...(this.extraNotRun > 0 ? { extraNotRun: this.extraNotRun } : {}),
 			...(this.caps.costCaps().length > 0 ? { costCaps: this.caps.costCaps() } : {}),
+			...(this.interrupted ? { interrupted: true } : {}), ...(this.deps.replay ? { resumedFrom: this.deps.replay.from } : {}),
 		};
 	}
 
 	private journalData(): unknown {
-		return { version: 1, ...this.summary(), script: this.deps.script.source, args: this.deps.args, logs: this.logs, ...(this.report ? { report: this.report } : {}) };
+		return { version: 2, ...this.summary(), script: this.deps.script.source, args: this.deps.args, logs: this.logs, ...(this.report ? { report: this.report } : {}) };
 	}
 
 	private changed(): void {
