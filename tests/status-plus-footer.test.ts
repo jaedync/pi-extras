@@ -608,3 +608,25 @@ test("statuses with no room to show in full each still show their start, in a ro
 		}
 	}
 });
+
+test("a status cut to fit keeps its last word, where a download or a recorder puts its figure", () => {
+	const extensionStatuses = [
+		{ key: "auto-update", text: "auto-update: downloading pi 1.11.0 40%" },
+		{ key: "voice", text: "voice: recording 0:05" },
+	];
+	for (const width of [80, 120]) {
+		for (const base of [model(), model({ rows: [] })]) {
+			const layout = footerLayout({ ...base, extensionStatuses }, width, paint);
+			const text = layout.lines.map(stripAnsi);
+			for (const row of layout.statusRows) {
+				const shown = text[row.y]!.slice(row.x0, row.x1);
+				const status = extensionStatuses.find((entry) => entry.key === row.key)!;
+				if (shown === status.text) continue;
+				const last = status.text.split(" ").at(-1)!;
+				assert.ok(shown.endsWith(` ${last}`), `${width}: "${shown}" keeps "${last}"`);
+				assert.ok(shown.startsWith(status.text.split(" ")[0]!), `${width}: "${shown}" keeps its name`);
+				assert.ok(shown.includes("…"), `${width}: "${shown}" shows the cut`);
+			}
+		}
+	}
+});

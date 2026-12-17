@@ -255,7 +255,7 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 			const join = shown ? STATUS_JOIN : "";
 			const start = x + join.length;
 			rows.push({ y, x0: start, x1: start + share, key: status.key });
-			shown += paint.fg("dim", join) + truncateVisible(status.text, share, paint.fg("dim", ELLIPSIS));
+			shown += paint.fg("dim", join) + cutStatus(status.text, share, paint);
 			x = start + share;
 		}
 		const own = lines[y] ?? "";
@@ -519,6 +519,22 @@ function shown(row: FooterRow): boolean {
  */
 export function footerKey(model: FooterModel): string {
 	return JSON.stringify({ ...model, nowMs: Math.floor(model.nowMs / 1_000) });
+}
+
+/**
+ * A status cut to `width`. Plain text keeps its last word (a download's
+ * `40%`, a recorder's `0:05`) and is cut before it; colored text, or a
+ * last word too long to keep, is cut at its end.
+ */
+function cutStatus(text: string, width: number, paint: Painter): string {
+	const mark = paint.fg("dim", ELLIPSIS);
+	if (visibleWidth(text) <= width || text.includes("\x1b")) return truncateVisible(text, width, mark);
+	const space = text.lastIndexOf(" ");
+	const last = space > 0 ? text.slice(space + 1) : "";
+	const lastWidth = visibleWidth(last);
+	const head = width - lastWidth - 1;
+	if (!last || lastWidth > Math.max(4, Math.floor(width / 3)) || head < 6) return truncateVisible(text, width, mark);
+	return `${truncateVisible(text.slice(0, space), head, mark)} ${last}`;
 }
 
 /** Columns for each width out of `room`: a narrow one takes what it needs, the rest share what is left evenly. */
