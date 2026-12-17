@@ -72,7 +72,8 @@ test("a live swarm run keeps main waiting between its workers, until its report 
 	f.finish();
 	// The wait looks again on its own timer: after two more looks with no worker live, it still waits.
 	const seen = asked;
-	while (asked < seen + 2) await sleep(25);
+	for (let looks = 0; asked < seen + 2 && looks < 200; looks++) await sleep(25);
+	assert.ok(asked >= seen + 2, "the wait looked again on its own");
 	assert.equal(settled, false, "no worker is live between two agent() calls, but the run still runs");
 	running = false;
 	f.mailArrives();

@@ -179,6 +179,9 @@ test("a resume runs a writer again when its worktree is gone, and only one live 
 		assert.match(later.blocked?.() ?? "", /Swarm w-5 is already resuming w-3/, "asked again at the start: a resume that started meanwhile blocks it (round 2, L1)");
 		assert.match(resumeBlocked([{ id: "w-6", state: "done", resumedFrom: "w-3" }, { id: "w-7", state: "running", resumedFrom: "w-6" }], "w-3") ?? "", /Swarm w-7 is already resuming w-3/, "a chain of resumes (round 2, L3)");
 		assert.equal(resumeBlocked([{ id: "a", state: "running", resumedFrom: "b" }, { id: "b", state: "done", resumedFrom: "a" }], "w-3"), undefined, "a loop ends");
+		assert.match(resumeBlocked([{ id: "A", state: "stopped" }, { id: "B", state: "stopped", resumedFrom: "A" }, { id: "C", state: "running", resumedFrom: "A" }], "B") ?? "", /Swarm C is live and also goes on from A, as B does/, "a sibling in a chain (round 3, L1)");
+		assert.match(resumeBlocked([{ id: "C", state: "running", resumedFrom: "A" }], "B", "A") ?? "", /goes on from A/, "a target from an earlier Pi names its parent from its journal");
+		assert.equal(resumeBlocked([{ id: "C", state: "running", resumedFrom: "X" }], "B", "A"), undefined, "an unrelated live run blocks nothing");
 		assert.match(resumeBlocked([{ id: "w-3", state: "stopping" }], "w-3") ?? "", /still running/);
 		assert.equal(resumeBlocked([{ id: "w-4", state: "done", resumedFrom: "w-3" }], "w-3"), undefined, "a resume that ended blocks nothing");
 	} finally { rmSync(dir, { recursive: true, force: true }); }

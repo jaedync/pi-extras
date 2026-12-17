@@ -98,22 +98,28 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 /** The session's runs, as a resume reads them. */
 export type RunsLike = ReadonlyArray<{ readonly id: string; readonly state: string; readonly resumedFrom?: string | undefined }>;
 
-/** Whether `run` resumed `id`, also through runs between them that this session knows (review M3 round 2, L3). */
-function resumes(runs: RunsLike, run: RunsLike[number], id: string): boolean {
-	const seen = new Set<string>();
-	for (let from = run.resumedFrom; from !== undefined && !seen.has(from); from = runs.find((other) => other.id === from)?.resumedFrom) {
-		if (from === id) return true;
-		seen.add(from);
-	}
-	return false;
+/** `id` and the runs it resumed, nearest first, through the runs this session knows; `parent` is its own journal's resumedFrom. */
+function lineage(runs: RunsLike, id: string, parent?: string): string[] {
+	const line = [id];
+	for (let from = parent ?? runs.find((run) => run.id === id)?.resumedFrom; from !== undefined && !line.includes(from); from = runs.find((run) => run.id === from)?.resumedFrom) line.push(from);
+	return line;
 }
 
-/** Why run `id` can't be resumed now: it still runs, or a live run already resumes it (review M3 round 1, L5). */
-export function resumeBlocked(runs: RunsLike, id: string): string | undefined {
+/**
+ * Why run `id` can't be resumed now: it still runs, or a live run shares its
+ * line of resumes, so both would reuse the same results and writer worktrees
+ * (review M3 round 1, L5; round 2, L3; round 3, L1).
+ */
+export function resumeBlocked(runs: RunsLike, id: string, parent?: string): string | undefined {
 	const live = runs.filter((run) => run.state === "running" || run.state === "stopping");
 	if (live.some((run) => run.id === id)) return `Swarm ${id} is still running. Stop it first (/swarm stop ${id}), or wait for its report.`;
-	const resuming = live.find((run) => resumes(runs, run, id));
-	return resuming ? `Swarm ${resuming.id} is already resuming ${id}. Stop it first (/swarm stop ${resuming.id}), or wait for its report.` : undefined;
+	const mine = lineage(runs, id, parent);
+	for (const run of live) {
+		const shared = lineage(runs, run.id).find((one) => mine.includes(one));
+		if (shared === id) return `Swarm ${run.id} is already resuming ${id}. Stop it first (/swarm stop ${run.id}), or wait for its report.`;
+		if (shared !== undefined) return `Swarm ${run.id} is live and also goes on from ${shared}, as ${id} does, so both would reuse the same results. Stop it first (/swarm stop ${run.id}), or wait for its report.`;
+	}
+	return undefined;
 }
 
 /** A saved writer's result without its worktree is a claim about changes that are gone: the writer runs again. */
@@ -121,7 +127,8 @@ const withWorktree = (call: SavedCall): SavedCall => (call.worktree === undefine
 
 /** What a resume of run `id` starts: its journal's script (or an edited one) and args, and a replay of its results. Throws why it can't be resumed. */
 export function resumeRequest(id: string, lookup: JournalLookup, runs: () => RunsLike, edited?: string): StartRequest {
-	const blocked = resumeBlocked(runs(), id);
+	const parent = lookup.ok ? lookup.journal.resumedFrom : undefined;
+	const blocked = resumeBlocked(runs(), id, parent);
 	if (blocked) throw new Error(blocked);
 	if (!lookup.ok) throw new Error(lookup.error);
 	const { journal } = lookup;
@@ -130,5 +137,5 @@ export function resumeRequest(id: string, lookup: JournalLookup, runs: () => Run
 	const replay = new Replay(journal.id, journal.calls.map(withWorktree));
 	const resume: ResumeNote = { from: journal.id, state: journal.interrupted ? "interrupted" : journal.state, reusable: replay.reusable(), unfinished: replay.unfinished(), edited: edited !== undefined };
 	const agents = journal.calls.length > 0 ? { agents: journal.calls.length, agentsFrom: { text: `as many as ${journal.id} asked for` } } : {};
-	return { script: parsed.script, args: journal.args, ...agents, replay, resume, blocked: () => resumeBlocked(runs(), id) };
+	return { script: parsed.script, args: journal.args, ...agents, replay, resume, blocked: () => resumeBlocked(runs(), id, parent) };
 }

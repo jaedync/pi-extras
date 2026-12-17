@@ -96,14 +96,18 @@ export async function drainAgents(inFlight: ReadonlySet<Promise<unknown>>, timer
 	markUnended(agents, `it did not end within ${ms / 1000} s after its run ended`);
 }
 
+/** The team's words for a run that ended at its own turn limit (subagents/team.ts countTurn); tests/swarm-run.test.ts pins them. */
+const turnLimitReason = (maxTurns: number | undefined): string | undefined => (maxTurns === undefined ? undefined : `at its ${maxTurns}-turn limit`);
+
 /** An ended worker's record into its entry. */
 export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): void {
 	const { record, problem } = end;
 	const ended = record.state === "idle" && problem === undefined;
 	entry.state = ended ? "done" : record.state === "stopped" ? "stopped" : "failed";
 	entry.endedAt = record.endedAt ?? now;
-	// The team wrapped it up at its turn limit, time budget or window: its reply may be cut short, so a resume runs it again (review M3 round 2, M1).
-	if (ended && record.budgetEnd) entry.wrapped = true;
+	// The team cut it at a time budget or a window: its reply may be short, so a resume runs it again (review M3 round 2, M1). Its own
+	// turn limit is the budget the script gave it, and the preamble asks for the result in the last reply; the hash covers maxTurns (round 3, M1).
+	if (ended && record.budgetEnd && record.budgetEnd !== turnLimitReason(record.maxTurns)) entry.wrapped = true;
 	if (entry.state === "stopped") entry.reason = `stopped: ${record.stopReason ?? "its run stopped it"}`;
 	// A worker that failed says why itself; "no reply" is only what that left behind.
 	else if (!ended) entry.reason = (record.state !== "idle" ? record.error : undefined) ?? problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;

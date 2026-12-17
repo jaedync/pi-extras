@@ -9,6 +9,9 @@ import { join } from "node:path";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, MAX_CALLS, SwarmRun } from "../lib/swarm/run.ts";
 import { parseScript } from "../lib/swarm/script.ts";
+import type { AgentEntry } from "../lib/swarm/report.ts";
+import { settleEntry } from "../lib/swarm/worker.ts";
+import type { AgentRecord } from "../lib/subagents/types.ts";
 import { teamHarness } from "./support/team-harness.ts";
 import { manualTimers, setup, until } from "./support/swarm-run-harness.ts";
 
@@ -371,7 +374,7 @@ test("a worker that never ends after its run ends does not hold back the report 
 	for (const record of h.team.list()) await h.team.stop(record.name);
 });
 
-test("a worker that the team wraps up at its own turn limit is marked, so a resume runs it again (review M3 round 2, M1)", async () => {
+test("a worker that ends at its own turn limit keeps its result for a resume: the limit is its declared budget, and the hash covers maxTurns (review M3 round 3, M1)", async () => {
 	const s = setup("return await agent('long task', { maxTurns: 1 })");
 	try {
 		const done = s.run.start();
@@ -381,7 +384,26 @@ test("a worker that the team wraps up at its own turn limit is marked, so a resu
 		await until(() => /^wrapping up/.test(s.h.team.get(name)?.activity ?? ""), "the team's wrap-up");
 		s.h.lastCall(name).finish("half of it");
 		await done;
-		assert.equal(s.h.team.get(name)?.budgetEnd, "at its 1-turn limit");
-		assert.deepEqual(s.run.agents.map((entry) => [entry.state, entry.wrapped === true]), [["done", true]]);
+		assert.equal(s.h.team.get(name)?.budgetEnd, "at its 1-turn limit", "the team's words, which settleEntry tells apart");
+		assert.deepEqual(s.run.agents.map((entry) => [entry.state, entry.wrapped === true]), [["done", false]]);
 	} finally { await s.cleanup(); }
+});
+
+test("settleEntry marks a reply that the team cut at a time budget or window, not one at the worker's own turn limit (review M3 rounds 2 and 3, M1)", () => {
+	const entry = (): AgentEntry => ({ seq: 1, label: "a", phase: undefined, model: "m", kind: "go", provider: "opencode-go", vote: false, state: "live", units: 0, measured: false, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, toolCalls: 0 });
+	const end = (budgetEnd: string | undefined, maxTurns = 12) => ({ record: { state: "idle", maxTurns, ...(budgetEnd ? { budgetEnd } : {}) } as unknown as AgentRecord, value: "r" });
+	const cases: Array<[string | undefined, number, boolean]> = [
+		[undefined, 12, false],
+		["at its 12-turn limit", 12, false],
+		["at its 1-turn limit", 1, false],
+		["at its 10-minute budget", 12, true],
+		["anthropic 5-hour window at 91% (limit 90%)", 12, true],
+		["at its 3-turn limit", 12, true],
+	];
+	for (const [budgetEnd, maxTurns, wrapped] of cases) {
+		const one = entry();
+		settleEntry(one, end(budgetEnd, maxTurns), 5);
+		assert.equal(one.wrapped === true, wrapped, String(budgetEnd));
+		assert.equal(one.state, "done");
+	}
 });
