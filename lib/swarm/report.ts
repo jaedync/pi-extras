@@ -19,6 +19,8 @@ export type RunState = "running" | "stopping" | "done" | "failed" | "stopped";
 export type AgentState = "queued" | "live" | "done" | "failed" | "stopped" | "not-run";
 /** Agents the report names one by one when they failed or stopped; the journal has the rest. */
 export const MAX_FAILED_LINES = 20;
+/** The part of each agent's prompt the run keeps for the /swarm view and the journal. */
+export const PROMPT_KEEP = 2_000;
 
 export interface AgentEntry {
 	readonly seq: number;
@@ -30,6 +32,8 @@ export interface AgentEntry {
 	readonly kind: ProviderKind;
 	readonly provider: string;
 	readonly vote: boolean;
+	/** Its task, cut to PROMPT_KEEP characters, for the /swarm view's detail. */
+	readonly prompt?: string;
 	state: AgentState;
 	/** Its name in the team, once it started. */
 	name?: string;

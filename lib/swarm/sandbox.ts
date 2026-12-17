@@ -121,11 +121,11 @@ export function scriptProcessCommand(memoryMb: number, source: string, platform:
 	const linux = platform === "linux";
 	if (linux && programs.unshare) argv = [programs.unshare, ...NAMESPACES, "--", ...argv];
 	if (platform !== "win32" && programs.env) argv = [programs.env, "-i", ...argv];
-	const scoped = linux && programs.systemdRun !== undefined && programs.runtimeDir !== undefined;
-	if (scoped) argv = [programs.systemdRun!, ...scopeArgs(cgroupMemoryMb(memoryMb)), ...argv];
+	const scope = linux && programs.systemdRun !== undefined && programs.runtimeDir !== undefined ? { run: programs.systemdRun, dir: programs.runtimeDir } : undefined;
+	if (scope) argv = [scope.run, ...scopeArgs(cgroupMemoryMb(memoryMb)), ...argv];
 	if (linux && programs.setpriv) argv = [programs.setpriv, "--pdeathsig", "SIGKILL", "--", ...argv];
 	if (platform !== "win32" && programs.sh) argv = [programs.sh, "-c", "ulimit -c 0 && exec \"$@\"", "swarm-script", ...argv];
-	return { command: argv[0] ?? process.execPath, args: argv.slice(1), env: scoped ? { XDG_RUNTIME_DIR: programs.runtimeDir! } : {} };
+	return { command: argv[0] ?? process.execPath, args: argv.slice(1), env: scope ? { XDG_RUNTIME_DIR: scope.dir } : {} };
 }
 
 /** The script's process gets the file system root as its folder, so it learns no path of Pi's; `env -i` clears the one setting systemd-run needs. */

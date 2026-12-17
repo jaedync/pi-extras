@@ -27,6 +27,9 @@ import { join } from "node:path";
 export type SlotOp = { kind: "create"; name: string } | { kind: "remove"; name: string } | { kind: "list" };
 type Steps<T> = Generator<SlotOp, T, unknown>;
 
+/** A failed system call's code, such as ENOENT; undefined for anything else thrown. */
+const codeOf = (error: unknown): unknown => (typeof error === "object" && error !== null && "code" in error ? error.code : undefined);
+
 export interface ClaimId { readonly pid: number; readonly start: string; readonly nonce: string; readonly text: string }
 
 const CHOOSING = "choosing-";
@@ -88,10 +91,11 @@ export function processStart(pid: number): string | undefined {
 	try {
 		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
 		return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-	} catch {
-		// No /proc (the Mac), or no such process.
-		return undefined;
+	} catch (error) {
+		// No /proc (the Mac), or no such process: no start time to compare. Anything else is a real fault.
+		if (codeOf(error) !== "ENOENT" && codeOf(error) !== "ESRCH") throw error;
 	}
+	return undefined;
 }
 
 /** Whether the claim's owner still runs: its pid answers, and where start times can be read, with the same one. */
@@ -99,7 +103,7 @@ export function ownerAlive(owner: ClaimId, startOf: (pid: number) => string | un
 	try {
 		process.kill(owner.pid, 0);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
+		if (codeOf(error) !== "EPERM") return false;
 	}
 	const start = startOf(owner.pid);
 	return start === undefined || owner.start === "0" || start === owner.start;
@@ -122,14 +126,14 @@ function runSteps<T>(dir: string, steps: Steps<T>): T {
 function apply(dir: string, op: SlotOp): unknown {
 	if (op.kind === "list") return readdirSync(dir);
 	if (op.kind === "remove") {
-		try { unlinkSync(join(dir, op.name)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+		try { unlinkSync(join(dir, op.name)); } catch (error) { if (codeOf(error) !== "ENOENT") throw error; }
 		return undefined;
 	}
 	try {
 		closeSync(openSync(join(dir, op.name), "wx"));
 		return true;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+		if (codeOf(error) === "EEXIST") return false;
 		throw error;
 	}
 }
@@ -143,13 +147,16 @@ export interface SlotOwner {
 }
 
 /** A run's view of the machine's slots, by job (caps.ts `MachineSlots`): a folder that can't be used refuses the agent, with why. */
-export function machineSlots(slots: LocalSlots, run: string): { ask(job: number): boolean | string; release(job: number): void } {
+export function machineSlots(slots: LocalSlots, run: string, warn: (message: string) => void = () => undefined): { ask(job: number): boolean | string; release(job: number): void } {
 	return {
 		ask: (job) => {
 			try { return slots.ask(`${run}:${job}`); } catch (error) { return `the machine's local slot folder ${slots.dir} can't be used: ${error instanceof Error ? error.message : String(error)}`; }
 		},
 		release: (job) => {
-			try { slots.release(`${run}:${job}`); } catch { /* its owner's end frees it: the next check finds the owner gone */ }
+			try { slots.release(`${run}:${job}`); } catch (error) {
+				// The claim stays until this Pi ends; then the next check finds its owner gone and frees it.
+				warn(`swarm ${run}: could not free a local slot in ${slots.dir} (${error instanceof Error ? error.message : String(error)}); it frees when this Pi ends.`);
+			}
 		},
 	};
 }

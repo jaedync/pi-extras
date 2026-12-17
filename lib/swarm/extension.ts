@@ -19,6 +19,8 @@ import { LocalSlots, localSlotsDir } from "./local-slots.ts";
 import { scriptIsolation } from "./sandbox.ts";
 import { type SandboxLevel, sandboxLevel } from "./sandbox-level.ts";
 import { type Launch, swarmTool } from "./tool.ts";
+import type { ShownOverlay } from "../band/modal.ts";
+import { openSwarmView, type ViewHost } from "./view.ts";
 
 export interface SwarmAccess {
 	/** The session's subagent host now, or null while it is not open. */
@@ -78,13 +80,22 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		windowPct: readPct, now: Date.now, approve: approveCard, launch,
 	}));
 	pi.registerCommand("swarm", {
-		description: "See this session's swarm runs (/swarm), stop one (stop <id> | stop all), or read a run's log lines (log <id>)",
+		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), or read a run's log lines (log <id>)",
 		getArgumentCompletions: (prefix: string) => {
 			const words = ["stop", "log", ...registry.list().map((run) => run.id)];
 			return words.filter((word) => word.startsWith(prefix.trim())).map((word) => ({ value: word, label: word }));
 		},
-		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(registry, args, ctx),
+		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(registry, args, ctx, ctx.hasUI && ctx.mode === "tui" ? (run) => openView(ctx.ui, run) : undefined),
 	});
+	let shown: ShownOverlay | undefined;
+	const openView = (ui: ViewHost, run: string | undefined): void => {
+		if (shown?.isOpen()) return;
+		shown = openSwarmView(ui, {
+			runs: () => registry.list(), rates: (id) => band.rates(id), gate: band.gate, ...(run ? { run } : {}),
+			messages: (name) => team()?.messages(name) ?? [],
+		});
+		shown.closed.then(() => { shown = undefined; }, (error: unknown) => { shown = undefined; warn(`swarm: the /swarm view failed: ${error instanceof Error ? error.message : String(error)}`); });
+	};
 	return {
 		registry,
 		attach(ctx: ExtensionContext): void {
@@ -98,8 +109,14 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	};
 }
 
-export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" | "stop" | "stopAll">, args: string, ctx: Pick<ExtensionCommandContext, "ui">): Promise<void> {
+/**
+ * /swarm: with a terminal, no words (or a run's id) open the view over the
+ * terminal; without one, they print each run's status. stop and log work in
+ * both.
+ */
+export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" | "stop" | "stopAll">, args: string, ctx: Pick<ExtensionCommandContext, "ui">, view?: (run: string | undefined) => void): Promise<void> {
 	const [verb, id] = args.trim().split(/\s+/);
+	if (view && (!verb || registry.get(verb))) return view(verb || undefined);
 	if (verb === "stop") {
 		if (!id) return ctx.ui.notify("Usage: /swarm stop <id>, or /swarm stop all", "info");
 		if (id === "all") return registry.stopAll("the user stopped it");

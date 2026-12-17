@@ -51,6 +51,16 @@ test("the bar, the rate and the status text", () => {
 	assert.match(text, /Stop reason: it reached its cap of 64 agents\nJournal: \/s\/main\.swarm-audit-routes-1a2b\.json\nLast log lines:\n  found 3/);
 });
 
+test("a paused run says so, and a wide band line draws the last minute's tok/s (M2)", () => {
+	assert.ok(bandParts(fakeRun({ controls: { paused: true } }), 0, 0).includes("paused"));
+	assert.ok(!bandParts(fakeRun({ controls: { paused: true }, state: "done", endedAt: 1 }), 0, 0).includes("paused"));
+	const history = [0, 10, 40, 90, 120, 60];
+	const wide = bandLine(fakeRun(), 134_000, 4_900, plain, 160, history);
+	assert.match(wide, /4\.9k tok\/s  [▁▂▃▄▅▆▇█]{12}  1\.83\/6\.00 units/);
+	assert.doesNotMatch(bandLine(fakeRun(), 134_000, 4_900, plain, 100, history), /[▁▂▃▄▅▆▇]/, "no sparkline under 120 columns");
+	assert.doesNotMatch(bandLine(fakeRun({ state: "done", endedAt: 1 }), 0, 0, plain, 160, history), /[▁▂▃▄▅▆▇]/, "an ended run draws none");
+});
+
 test("the widget shows while a run is visible and leaves after it ended", () => {
 	let now = 0;
 	const runs = [fakeRun()];

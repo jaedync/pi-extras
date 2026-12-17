@@ -68,6 +68,7 @@ export interface RunDeps {
 export class SwarmRun {
 	readonly id: string;
 	readonly name: string;
+	readonly description: string | undefined;
 	readonly startedAt: number;
 	readonly agents: AgentEntry[] = [];
 	readonly phases: string[];
@@ -108,6 +109,7 @@ export class SwarmRun {
 		this.deps = deps;
 		this.id = deps.id;
 		this.name = deps.script.name;
+		this.description = deps.script.description;
 		this.phases = [...deps.script.phases];
 		this.startedAt = deps.now();
 		this.timers = deps.timers ?? REAL_TIMERS;
@@ -116,7 +118,7 @@ export class SwarmRun {
 		this.caps = new RunCaps({
 			maxAgents: config.maxAgents, maxConcurrent: config.maxConcurrent, deadline: this.startedAt + config.maxWallMinutes * 60_000,
 			goUnits, windowRise: config.windowRisePct, windowMax: config.windowMaxPct, localMax: config.local.maxConcurrent,
-			localOpen: (now) => localOpen(now, config.local), fallbackCostUsd: config.fallbackCostUsd, ...(deps.localSlots ? { machine: machineSlots(deps.localSlots, deps.id) } : {}),
+			localOpen: (now) => localOpen(now, config.local), fallbackCostUsd: config.fallbackCostUsd, ...(deps.localSlots ? { machine: machineSlots(deps.localSlots, deps.id, deps.warn) } : {}),
 		});
 		this.scheduler = new Scheduler<unknown>(this.caps, { now: deps.now, onStop: (reason) => this.capped(reason), retry: () => this.retryLater() });
 		this.meter = new RunMeter({ caps: this.caps, goWindow: deps.goWindow, windowPct: deps.windowPct, now: deps.now });
@@ -213,7 +215,7 @@ export class SwarmRun {
 			return null;
 		}
 		const { plan } = planned;
-		const entry = this.entry(plan, vote);
+		const entry = this.entry(plan, vote, prompt);
 		const { id, result: job } = this.scheduler.submitJob({ kind: plan.model.kind, provider: plan.model.provider }, () => this.work(entry, prompt, plan));
 		this.controls.queued(entry.seq, id);
 		this.track(job);
@@ -241,8 +243,8 @@ export class SwarmRun {
 		return result;
 	}
 
-	private entry(plan: AgentPlan, vote: boolean): AgentEntry {
-		const entry = newEntry(this.agents.length + 1, plan, this.phase, vote);
+	private entry(plan: AgentPlan, vote: boolean, prompt: string): AgentEntry {
+		const entry = newEntry(this.agents.length + 1, plan, this.phase, vote, prompt);
 		this.agents.push(entry);
 		this.changed();
 		return entry;

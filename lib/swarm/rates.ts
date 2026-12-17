@@ -1,0 +1,56 @@
+/**
+ * How fast a swarm run writes: its output tokens a second, sampled once a
+ * second for the last minute (the view's sparkline and the band's rate), and
+ * each live agent's own rate over the last ten seconds (a hive cell's
+ * brightness).
+ */
+import type { AgentEntry } from "./report.ts";
+
+export const HISTORY_SECONDS = 60;
+const AGENT_WINDOW_MS = 10_000;
+const RATE_SECONDS = 10;
+
+interface Sample { readonly at: number; readonly tokens: number }
+
+export class RunRates {
+	private last: Sample | undefined;
+	private readonly perSecond: number[] = [];
+	private readonly agents = new Map<number, Sample[]>();
+
+	/** One sample of the run's totals and its live agents' at `at`. */
+	sample(at: number, entries: readonly Pick<AgentEntry, "seq" | "state" | "usage">[]): void {
+		const tokens = entries.reduce((sum, entry) => sum + entry.usage.output, 0);
+		if (this.last && at > this.last.at) {
+			this.perSecond.push(Math.max(0, (tokens - this.last.tokens) / ((at - this.last.at) / 1000)));
+			if (this.perSecond.length > HISTORY_SECONDS) this.perSecond.splice(0, this.perSecond.length - HISTORY_SECONDS);
+		}
+		this.last = { at, tokens };
+		for (const entry of entries) {
+			if (entry.state !== "live") { this.agents.delete(entry.seq); continue; }
+			const samples = this.agents.get(entry.seq) ?? [];
+			samples.push({ at, tokens: entry.usage.output });
+			while (samples.length > 2 && (samples[1]?.at ?? at) <= at - AGENT_WINDOW_MS) samples.shift();
+			this.agents.set(entry.seq, samples);
+		}
+	}
+
+	/** Tokens a second for each of the last (up to) sixty seconds, oldest first. */
+	history(): readonly number[] {
+		return this.perSecond;
+	}
+
+	/** The run's rate over the last ten seconds. */
+	rate(): number {
+		const recent = this.perSecond.slice(-RATE_SECONDS);
+		return recent.length ? recent.reduce((sum, value) => sum + value, 0) / recent.length : 0;
+	}
+
+	/** A live agent's rate over the last ten seconds. */
+	agentRate(seq: number): number {
+		const samples = this.agents.get(seq);
+		const first = samples?.[0];
+		const last = samples?.[samples.length - 1];
+		if (!first || !last || last.at <= first.at) return 0;
+		return Math.max(0, (last.tokens - first.tokens) / ((last.at - first.at) / 1000));
+	}
+}

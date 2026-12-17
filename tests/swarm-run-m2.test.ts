@@ -100,7 +100,8 @@ test("a pause holds new starts while live agents go on, and a resume starts them
 		assert.equal(s.run.controls.paused, true);
 		s.h.lastCall(s.running()[0]?.name ?? "").finish("one");
 		await until(() => s.run.agents[0]?.state === "done", "the first to end");
-		await new Promise((resolve) => setTimeout(resolve, 30));
+		// The scheduler grants a slot in the same turn that frees it; a few turns let any start that slipped through show.
+		for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
 		assert.equal(s.running().length, 0, "nothing new starts while paused");
 		assert.equal(s.run.agents[1]?.state, "queued");
 		s.run.controls.resume();

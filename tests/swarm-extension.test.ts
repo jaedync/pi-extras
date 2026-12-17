@@ -79,8 +79,10 @@ test("the tool is registered at load; an approved run reports once through main'
 		assert.equal(delivery?.kind, "swarm");
 		assert.match(delivery?.kind === "swarm" ? delivery.text : "", /^Swarm audit finished in/);
 		assert.match(delivery?.kind === "swarm" ? delivery.text : "", new RegExp(`Journal: ${journalPath(join(s.dir, "main.jsonl"), s.dir, id).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-		await s.commands.get("swarm")?.handler("", s.ctx);
+		await s.commands.get("swarm")?.handler("", { ...s.ctx, hasUI: false });
 		assert.match(s.notes.at(-1) ?? "", new RegExp(`^${id}: `));
+		await s.commands.get("swarm")?.handler("", s.ctx);
+		assert.match(s.cards.at(-1) ?? "", new RegExp(`swarm audit[\\s\\S]*start +✓ 2 +done`), "in a terminal, /swarm opens the view at the only run");
 	} finally { s.cleanup(); }
 });
 
@@ -122,6 +124,24 @@ test("/swarm: stop, log and unknown words", async () => {
 	assert.match(notes.at(-1) ?? "", /Unknown \/swarm command frobnicate/);
 	assert.equal(runId("audit-routes-and-more-of-the-things", "1a2b"), "audit-routes-and-more-of-1a2b");
 	assert.equal(journalPath(undefined, "/agent", "x-1"), "/agent/swarms/runs/x-1.json");
+});
+
+test("/swarm in a terminal opens the view, at a run when given its id; stop and log still print (M2)", async () => {
+	const notes: string[] = [];
+	const ctx = { ui: { notify: (text: string) => notes.push(text) } };
+	const opened: Array<string | undefined> = [];
+	const run = { id: "a-1", logs: ["one"], state: "running" };
+	const registry = { list: () => [run] as never, get: (id: string) => (id === "a-1" ? run : undefined) as never, stop: async () => true, stopAll: async () => undefined };
+	const view = (id: string | undefined) => { opened.push(id); };
+	await swarmCommand(registry, "", ctx as never, view);
+	await swarmCommand(registry, "a-1", ctx as never, view);
+	assert.deepEqual(opened, [undefined, "a-1"]);
+	assert.equal(notes.length, 0);
+	await swarmCommand(registry, "log a-1", ctx as never, view);
+	assert.equal(notes.at(-1), "Log of a-1:\none");
+	await swarmCommand(registry, "b-2", ctx as never, view);
+	assert.match(notes.at(-1) ?? "", /Unknown \/swarm command b-2/);
+	assert.equal(opened.length, 2);
 });
 
 test("a report with no host to take it is told, and kept in the journal (review M4)", async () => {
