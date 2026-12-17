@@ -3318,11 +3318,39 @@ reply), and the rest resolve `null` as not run. The report says which cap.
 
 **Commands.** `/swarm` lists the session's runs. `/swarm stop <id>` or
 `stop all` stops runs, and `/swarm log <id>` shows a run's log lines. The tool
-takes `action: "status"` and `action: "stop"` too. Each run's journal sits beside
-the session as `<session>.swarm-<id>.json`. In this version a `/reload` or the
-end of the session stops running swarms, and each still reports to main. A
-worker that does not end within 30 s after its run ends is marked failed, and
-the report goes without it.
+takes `action: "status"`, `action: "stop"` and `action: "resume"` too. Each run's
+journal sits beside the session as `<session>.swarm-<id>.json`. A `/reload` or
+the end of the session interrupts running swarms; each still reports to main,
+and the report names `/swarm resume <id>`. A worker that does not end within
+30 s after its run ends is marked failed, and the report goes without it.
+
+**Resume.** `/swarm resume <id>` (or the tool's `action: "resume"` with `id`)
+runs a stopped or interrupted run of this session again. It shows the card
+first, with a Resume line. The journal keeps a key for each call: its seq (its
+place in the script, counted inside each `parallel()` or `pipeline()` task, so
+workers that end in another order keep their seqs) and a hash of its prompt,
+options, model and web setting. The resumed run makes its calls again, and the
+rules of Claude Code apply. A call that was done with the same key gets its
+saved result and starts no worker. A call that failed, stopped or never ended
+runs again. The first call whose key differs, and every call after it, run
+again. The report says how many results it reused and how many agents ran
+live. The resume is a new run with its own id and journal; the earlier
+journal stays. With `script`, the tool resumes with an edited script.
+
+**Saved swarms.** In `/swarm`, `s` saves the selected run's script to
+`~/.pi/agent/swarms/<name>.js`. It refuses a symlink at that path, and a second
+`s` replaces another script of the same name. Scripts in
+`<project>/.pi/swarms/` load only when Pi trusts the project, and a project
+script wins over yours of the same name. `/swarm run <name> [args as JSON]`
+offers a saved script on its card; `/swarm run ` completes the saved names.
+
+**Research.** `/swarm-research <question>` offers a bundled script (web on):
+one flash worker plans up to 4 search angles, one flash worker researches each
+angle and returns claims with a URL and a quote for each, three flash voters
+check each claim against its cited pages (at most 16 claims), and `synth`
+writes a short answer from the claims that stayed. The report lists each
+claim with its source numbers: a claim the voters refuted is removed, and a
+claim no voter could check is marked unverified.
 
 **Settings.** `swarm` in `pi-extras.json`: `models`, `aliases`,
 `defaultModel`, `maxAgents` (hard limit 256), `maxConcurrent` (32),
