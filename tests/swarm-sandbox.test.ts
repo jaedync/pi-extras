@@ -293,7 +293,7 @@ test("the script's process may not read or write files, start processes or worke
 		"attempt('worker', () => new (require('node:worker_threads').Worker)('1', { eval: true }));",
 		"attempt('eval', () => eval('1'));",
 		"attempt('binding', () => process.binding('fs'));",
-		"out.env = Object.keys(process.env).filter((name) => name !== 'SHLVL').concat(process.cwd());",
+		"out.env = Object.keys(process.env).filter((name) => name !== 'SHLVL' && name !== '__CF_USER_TEXT_ENCODING').concat(process.cwd());",
 		"out.net = process.permission ? process.permission.has('net') : 'no permission model';",
 		"process.stdout.write(JSON.stringify(out));",
 	].join("\n");
