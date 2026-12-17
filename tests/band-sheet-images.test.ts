@@ -657,3 +657,53 @@ test("higher overlays overlapping middle rows of a multi-row Sheet image suppres
 		resetCapabilitiesCache();
 	}
 });
+
+test("zero-height and side-by-side higher overlays never emit broken iTerm2 OSC 1337 or space-padded Kitty rows", () => {
+	const png = makePngBase64(16, 16);
+	try {
+		for (const proto of ["kitty", "iterm2"] as const) {
+			for (const mode of ["empty", "beside"] as const) {
+				const writes: string[] = [];
+				const term: ConstructorParameters<typeof TuiAltScreen>[0] = {
+					columns: 100, rows: 24, kittyProtocolActive: false,
+					start() {}, stop() {}, async drainInput() {},
+					write(d: string) { writes.push(d); },
+					moveBy() {}, hideCursor() {}, showCursor() {},
+					clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {},
+					setProgress() {}, setProgramStatus() {},
+				};
+				class TestAltScreen extends TuiAltScreen { flush() { this.doRender(); } }
+				const tui = new TestAltScreen(term);
+				tui.start();
+				setCapabilities({ images: proto, trueColor: true, hyperlinks: false });
+				const s = new Sheet(tui, quiet(), {
+					title: () => "t",
+					head: () => [],
+					body: () => ["a", "b"],
+					images: () => [{ line: 0, data: png, mimeType: "image/png", maxHeightRows: 14 }],
+					keys: () => [],
+					live: () => false,
+				}, () => {});
+				s.attach(tui.showOverlay(s, SHEET_OVERLAY));
+				if (mode === "empty") {
+					tui.showOverlay({ render: () => [], invalidate() {} }, { anchor: "top-left", row: 3, width: 40, nonCapturing: true });
+				} else {
+					tui.showOverlay({ render: () => ["+----+", "|SIDE|", "+----+"], invalidate() {} }, { anchor: "center", width: 40, maxHeight: 4, nonCapturing: true });
+				}
+				tui.flush();
+				const out = writes.join("");
+				assert.equal(/\x1b\]1337;File=[^\x07]*\x1b\[0m/.test(out), false, `${proto}/${mode}: must never emit truncated iTerm2 OSC 1337`);
+				assert.equal(/\x1b_Ga=T[^\x1b]*\x1b\\ {10,}/.test(out), false, `${proto}/${mode}: must never emit space-padded Kitty line`);
+				if (mode === "empty") {
+					assert.ok(out.includes(png), `${proto}/empty: zero-height overlay must preserve full image`);
+				} else {
+					assert.ok(out.includes("|SIDE|"), `${proto}/beside: side overlay text must stay intact`);
+				}
+				s.dispose();
+				tui.stop();
+			}
+		}
+	} finally {
+		resetCapabilitiesCache();
+	}
+});

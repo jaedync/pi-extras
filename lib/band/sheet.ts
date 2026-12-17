@@ -231,14 +231,21 @@ function installOverlayImagePassThrough(tui: SheetTui): () => void {
 					let covered = false;
 					for (let lj = li + 1; lj < layouts.length; lj++) {
 						const above = layouts[lj] as OverlayLayoutLike | undefined;
-						if (above && above.width > 0 && endScreen > above.row && startScreen < above.row + above.height) {
+						if (above && above.width > 0 && above.height > 0 && endScreen > above.row && startScreen < above.row + above.height) {
 							covered = true;
 							break;
 						}
 					}
-					if (covered) continue;
 					const outIdx = viewportStart + layout.row + span.row;
-					if (outIdx >= 0 && outIdx < out.length) out[outIdx] = span.rawLine;
+					if (outIdx < 0 || outIdx >= out.length) continue;
+					if (covered) {
+						const cur = out[outIdx];
+						if (cur && isGraphicLine(cur)) {
+							out[outIdx] = cur.replace(/(?:\x1b\[\d+A)?(?:\x1b_G[^\x1b]*(?:\x1b\\|$)|\x1b\]1337;File=[^\x07\x1b]*(?:\x07)?)/g, (m) => " ".repeat(visibleWidth(m)));
+						}
+						continue;
+					}
+					out[outIdx] = span.rawLine;
 				}
 			}
 			return out;
