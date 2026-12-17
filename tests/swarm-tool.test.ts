@@ -139,3 +139,13 @@ test("a script's meta.caps reaches the run's config (M4)", async () => {
 	assert.equal(launched[0]?.config.maxAgents, 6);
 	assert.equal(launched[0]?.config.maxGoUnits, 0.005);
 });
+
+test("args that come as a string of a JSON object or list reach the script parsed; other strings stay strings (Found-by: test, M4)", async () => {
+	for (const [given, expected] of [
+		['{"files":["a.ts"]}', { files: ["a.ts"] }], [' [1, 2] ', [1, 2]], ["plain words", "plain words"], ['"quoted"', '"quoted"'], ["{not json", "{not json"], ["42", "42"],
+	] as const) {
+		const { d, launched } = deps();
+		await call(d, { script: VALID, args: given }, context(true, "tui", false));
+		assert.deepEqual(launched[0]?.args, expected, JSON.stringify(given));
+	}
+});

@@ -55,6 +55,22 @@ export type ToolContextLike = StartContext;
 
 const text = (body: string, details: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text: body }], details });
 
+/**
+ * The args as the script gets them. Some models send an object as a string
+ * of JSON (a live run with haiku as main did, M4): a string that parses to an
+ * object or a list is that value; any other string stays a string.
+ */
+export function scriptArgs(args: unknown): unknown {
+	if (typeof args !== "string" || !/^\s*[[{]/.test(args)) return args;
+	try {
+		const parsed: unknown = JSON.parse(args);
+		return parsed !== null && typeof parsed === "object" ? parsed : args;
+	} catch (error) {
+		if (error instanceof SyntaxError) return args;
+		throw error;
+	}
+}
+
 /** Why the script or its args can't run, or the parsed script. */
 function checkProposal(params: Params): { ok: true; script: ParsedScript } | { ok: false; error: string } {
 	if (typeof params.script !== "string") return { ok: false, error: "action run needs script: the swarm script." };
@@ -82,7 +98,7 @@ async function run(deps: SwarmToolDeps, params: Params, signal: AbortSignal | un
 	admit(deps, ctx);
 	const checked = checkProposal(params);
 	if (!checked.ok) throw new Error(checked.error);
-	return started(await startRun(deps, { script: checked.script, args: params.args, ...(params.agents !== undefined ? { agents: params.agents } : {}) }, signal, ctx));
+	return started(await startRun(deps, { script: checked.script, args: scriptArgs(params.args), ...(params.agents !== undefined ? { agents: params.agents } : {}) }, signal, ctx));
 }
 
 /** action resume (M3): the run's journal starts it again. */
