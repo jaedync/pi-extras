@@ -39,6 +39,12 @@ export interface ToolSpec {
 	timeoutMs?(view: View): number | undefined;
 	/** How far a running call has got, when that is known (a sleep): the band fills linearly and the rail says what is left. */
 	progress?(view: View): Progress | undefined;
+	/**
+	 * Work that outlives its call (a swarm run goes on after the tool returns):
+	 * its own time, and whether it still runs. The band then runs and times
+	 * with the work, not with the call.
+	 */
+	ownClock?(view: View): { readonly elapsedMs: number; readonly live: boolean } | undefined;
 	/** Rail text before the time, e.g. `2 of 3`. */
 	lead?(view: View, phase: BandPhase): Seg[];
 	/** How a failure reads in the rail, e.g. `exit 1`; the default is `failed`. */
@@ -68,13 +74,15 @@ function viewOf(kit: Kit, row: RowState): View | undefined {
 }
 
 export function bandOf(spec: ToolSpec, view: View, width?: number): { segs: Seg[]; rail: Seg[]; phase: BandPhase; marginPhase?: BandPhase; toolName: string } {
-	const base = phaseOf(view.row, view.context, view.now, spec.timeoutMs?.(view), view.kit.written?.(view.context.toolCallId) === true);
+	const clock = spec.ownClock?.(view);
+	const called = phaseOf(view.row, view.context, view.now, spec.timeoutMs?.(view), view.kit.written?.(view.context.toolCallId) === true);
+	const base: BandPhase = clock?.live && called.kind === "done" ? { kind: "running", elapsedMs: clock.elapsedMs } : called;
 	const progress = base.kind === "running" ? spec.progress?.(view) : undefined;
 	const phase: BandPhase = progress?.share !== undefined ? { kind: "progress", share: progress.share } : base;
 	const failure = spec.failure?.(view);
 	const segs = spec.title(view, width);
 	const parts = phase.kind === "progress" ? progress!.parts.map((text): Seg => ({ text, color: "text" })) : [];
-	const railSegs = rail(phase, tookMs(view.row, view.now), { lead: spec.lead?.(view, phase) ?? [], parts, ...(failure ? { failure } : {}) });
+	const railSegs = rail(phase, clock ? clock.elapsedMs : tookMs(view.row, view.now), { lead: spec.lead?.(view, phase) ?? [], parts, ...(failure ? { failure } : {}) });
 	// The margin keeps the running spinner while the band shows progress.
 	return { segs, rail: railSegs, phase, ...(phase !== base ? { marginPhase: base } : {}), toolName: spec.name ?? "" };
 }

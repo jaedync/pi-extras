@@ -1,0 +1,234 @@
+/**
+ * A swarm run in the transcript, in the grammar of a codemode row: the band
+ * names the run and carries its live facts (phase, progress, live agents,
+ * tok/s, allowance), then the plan the run started with (phases, agent
+ * estimate, models with their allowance estimates, caps, sandbox, web, the
+ * files it may touch, its warnings), one line for the phases, and the agents
+ * as the shared aligned list (calls-view.ts): model, task, a word when it
+ * did not end well, a bar on the run's time axis and its time.
+ *
+ * The types here are the part of lib/swarm (feat/swarm, design 4.5) that the
+ * row reads, by shape, so this file needs no import from the swarm.
+ */
+import { formatTime, type Motion, type Seg } from "../band/band.ts";
+import type { BandTheme } from "../band/palette.ts";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { listLines, type ItemState, type ListItem } from "./calls-view.ts";
+
+export type SwarmRunState = "running" | "stopping" | "done" | "failed" | "stopped";
+export type SwarmAgentState = "queued" | "live" | "done" | "failed" | "stopped" | "not-run";
+
+/** AgentEntry (lib/swarm/report.ts), the fields the row reads. */
+export interface SwarmAgentView {
+	readonly seq: number;
+	readonly label: string;
+	readonly phase: string | undefined;
+	readonly model: string;
+	readonly modelLabel?: string;
+	readonly vote: boolean;
+	readonly prompt?: string;
+	readonly state: SwarmAgentState;
+	readonly name?: string;
+	readonly reason?: string;
+	readonly units: number;
+	readonly startedAt?: number;
+	readonly endedAt?: number;
+	readonly wrapped?: boolean;
+	readonly replay?: "reused" | "rerun" | "changed" | "new";
+	readonly restarts?: number;
+}
+
+/** RunPlan (lib/swarm/plan.ts): plain text, one field for each part of the plan. */
+export interface SwarmPlanView {
+	readonly name: string;
+	readonly description?: string;
+	readonly phases: readonly string[];
+	readonly agents: string;
+	readonly models: readonly string[];
+	readonly caps: string;
+	readonly files: string;
+	readonly web: string;
+	readonly sandbox: string;
+	readonly warnings: readonly string[];
+	readonly args?: string;
+	readonly resume?: string;
+	readonly origin?: string;
+	readonly window?: string;
+}
+
+/** SwarmRun (lib/swarm/run.ts), read only. */
+export interface SwarmRunView {
+	readonly id: string;
+	readonly name: string;
+	readonly description?: string;
+	readonly state: SwarmRunState;
+	readonly phase: string | undefined;
+	readonly phases: readonly string[];
+	readonly startedAt: number;
+	readonly endedAt?: number;
+	readonly stopReason?: string;
+	readonly interrupted?: boolean;
+	readonly agents: readonly SwarmAgentView[];
+	readonly plan?: SwarmPlanView;
+	counts(): { done: number; total: number; live: number };
+	total(): number;
+	goUse(): { units: number; cap?: number };
+	readonly controls?: { readonly paused: boolean; tally?(phase: string): { verified: number; refuted: number; unverified: number } };
+}
+
+export interface SwarmLineOptions {
+	readonly width: number;
+	/** Columns before each line. */
+	readonly indent: number;
+	readonly now: number;
+	readonly motion: Motion;
+	/** Pi's expand key: the whole plan and every agent. */
+	readonly expanded: boolean;
+}
+
+// An agent a cap kept from starting is not a failure to look at: it waits in the summary line, and the phases line counts it.
+const AGENT_STATE: Record<SwarmAgentState, ItemState> = { queued: "queued", live: "running", done: "ok", failed: "error", stopped: "cancelled", "not-run": "queued" };
+const AGENT_WORD: Partial<Record<SwarmAgentState, Seg>> = {
+	failed: { text: "failed", color: "error" },
+	stopped: { text: "stopped", color: "muted" },
+	"not-run": { text: "not run", color: "dim" },
+};
+/** A collapsed row lists this many agents one per line, as a codemode row lists its calls. */
+const COMPACT_AT = 3;
+
+export const isLive = (run: Pick<SwarmRunView, "state">): boolean => run.state === "running" || run.state === "stopping";
+
+const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Two decimals under ten units, so a small spend shows; four beside a cap under 0.1. */
+const units = (value: number, cap: number) => value.toFixed(cap < 0.1 ? 4 : value < 10 ? 2 : 1);
+const rateText = (rate: number) => (rate >= 1_000 ? `${(rate / 1_000).toFixed(1)}k` : String(Math.round(rate)));
+
+/** The band's title: what kind of row, then the run's name. */
+export function swarmTitle(run: Pick<SwarmRunView, "name">): Seg[] {
+	return [{ text: "swarm ", color: "accent", bold: true }, { text: flat(run.name), color: "text", bold: true }];
+}
+
+/**
+ * The rail before the time: progress, live agents, rate, allowance, and a
+ * word when the run is paused or ended. The phase is on the phases line, so
+ * the rail leaves the run's name room at 80 columns.
+ */
+export function swarmLead(run: SwarmRunView, rate = 0): Seg[] {
+	const { done, live } = run.counts();
+	const total = run.total();
+	const go = run.goUse();
+	const parts: Seg[] = [
+		{ text: `${done}/${total}`, color: "text" },
+		...(live > 0 ? [{ text: `${live} live`, color: "accent" }] : []),
+		...(run.controls?.paused && run.state === "running" ? [{ text: "paused", color: "warning" }] : []),
+		...(live > 0 && rate > 0 ? [{ text: `${rateText(rate)} tok/s`, color: "muted" }] : []),
+		...(go.cap !== undefined && (go.units > 0 || isLive(run)) ? [{ text: `${units(go.units, go.cap)}/${units(go.cap, go.cap)} units`, color: go.units >= go.cap ? "warning" : "muted" }] : []),
+		...(run.state === "stopping" ? [{ text: "stopping", color: "warning" }] : []),
+		...(run.state === "done" && run.stopReason ? [{ text: "ended at a cap", color: "warning" }] : []),
+		...(run.state === "stopped" ? [{ text: run.interrupted ? "interrupted" : "stopped", color: "muted" }] : []),
+		...(run.state === "failed" ? [{ text: "failed", color: "error" }] : []),
+	];
+	return parts.flatMap((part, at) => (at === 0 ? [part] : [{ text: "  ", color: "dim" }, part]));
+}
+
+/** One label and its text, the label in a column of its own; the text is cut to the line, or wrapped under itself when expanded. */
+function field(theme: BandTheme, label: string, text: string, options: SwarmLineOptions, color = "toolOutput"): string[] {
+	const lead = `${" ".repeat(options.indent)}${label.padEnd(LABEL_WIDTH)}`;
+	const room = Math.max(1, options.width - visibleWidth(lead));
+	const parts = !options.expanded || visibleWidth(text) <= room ? [visibleWidth(text) > room ? truncateToWidth(text, room, "…") : text] : wrapTextWithAnsi(text, room);
+	return parts.map((part, index) => `${paint(theme, "dim", index === 0 ? lead : " ".repeat(visibleWidth(lead)))}${paint(theme, color, part)}`);
+}
+
+const LABEL_WIDTH = 8;
+
+const paint = (theme: BandTheme, color: string, text: string): string => {
+	if (!text) return "";
+	try { return theme.fg(color, text); } catch { return text; }
+};
+
+/**
+ * The plan the run started with. Collapsed: how big it is and what it may
+ * touch (agents, files, web) on one line, the models with their allowance
+ * estimates and caps, what a resume reuses, and every warning. Expanded:
+ * every part, wrapped.
+ */
+export function planLines(theme: BandTheme, plan: SwarmPlanView, options: SwarmLineOptions): string[] {
+	const lines = [
+		// The phases have a line of their own below; this one says how big the run is and what it may touch.
+		...field(theme, "plan", [flat(plan.agents), flat(plan.files), flat(plan.web)].filter(Boolean).join(" · "), options),
+		...plan.models.flatMap((model, index) => field(theme, index === 0 ? "models" : "", flat(model), options)),
+		// A resume says what it reuses even collapsed: the counts on the band are this run's.
+		...(plan.resume ? field(theme, "resume", flat(plan.resume), options) : []),
+	];
+	const more = options.expanded ? [
+		...field(theme, "caps", flat(plan.caps), options),
+		...field(theme, "sandbox", flat(plan.sandbox), options),
+		...(plan.window ? field(theme, "window", flat(plan.window), options) : []),
+		...(plan.args ? field(theme, "args", flat(plan.args), options) : []),
+		...(plan.origin ? field(theme, "from", flat(plan.origin), options) : []),
+		...(plan.description ? field(theme, "about", flat(plan.description), options) : []),
+	] : [];
+	const warnings = plan.warnings.flatMap((warning) => field(theme, "", `⚠ ${flat(warning)}`, options, "warning"));
+	return [...lines, ...more, ...warnings];
+}
+
+/** Agents of one phase by how they stand. */
+function phaseCounts(run: SwarmRunView, phase: string): { done: number; total: number; failed: number; stopped: number; notRun: number } {
+	const agents = run.agents.filter((agent) => agent.phase === phase);
+	const count = (state: SwarmAgentState) => agents.filter((agent) => agent.state === state).length;
+	return { total: agents.length, done: count("done"), failed: count("failed"), stopped: count("stopped"), notRun: count("not-run") };
+}
+
+/** One line for the phases: each with how far it got, the current one marked, a vote phase with its tally. */
+export function phaseLine(theme: BandTheme, run: SwarmRunView, options: SwarmLineOptions): string | undefined {
+	if (run.phases.length === 0) return undefined;
+	const current = run.phase ? run.phases.indexOf(run.phase) : -1;
+	const parts = run.phases.map((phase, index) => {
+		const count = phaseCounts(run, phase);
+		const tally = run.controls?.tally?.(phase);
+		const votes = tally && tally.verified + tally.refuted > 0 ? ` ${tally.verified} verified ${tally.refuted} refuted` : "";
+		const now = index === current && isLive(run);
+		// A phase no agent reached, ahead of a live run or left by an ended one.
+		const unreached = count.total === 0 && !now;
+		const bad = [count.failed && `${count.failed} failed`, count.stopped && `${count.stopped} stopped`, count.notRun && `${count.notRun} not run`].filter(Boolean).join(" ");
+		const glyph = unreached ? "○" : now ? "◆" : "✓";
+		const color = unreached ? "dim" : now ? "accent" : "muted";
+		const figures = count.total > 0 ? ` ${count.done}/${count.total}` : "";
+		return paint(theme, color, `${glyph} ${flat(phase)}`) + paint(theme, now ? "text" : "dim", figures)
+			+ (bad ? paint(theme, count.failed ? "error" : "warning", ` ${bad}`) : "") + paint(theme, "muted", votes);
+	});
+	const lead = " ".repeat(options.indent) + paint(theme, "dim", "phases".padEnd(LABEL_WIDTH));
+	return truncateToWidth(lead + parts.join(paint(theme, "dim", "  ")), options.width, paint(theme, "dim", "…"));
+}
+
+/** One agent as a line of the list: its model, its task, a word when it did not end well, its time on the run's axis. */
+export function agentItem(agent: SwarmAgentView, runStart: number): ListItem {
+	const startMs = agent.startedAt !== undefined ? Math.max(0, agent.startedAt - runStart) : undefined;
+	const endMs = startMs !== undefined && agent.endedAt !== undefined && agent.state !== "live" ? Math.max(startMs, agent.endedAt - runStart) : undefined;
+	const word = AGENT_WORD[agent.state]
+		?? (agent.wrapped ? { text: "wrapped", color: "warning" } : agent.replay === "reused" ? { text: "reused", color: "dim" }
+			: agent.restarts ? { text: `restarted ×${agent.restarts}`, color: "muted" } : undefined);
+	const task = flat(agent.label);
+	return {
+		key: String(agent.seq), state: AGENT_STATE[agent.state], name: flat(agent.modelLabel ?? agent.model), cutStart: false,
+		...(task ? { target: task } : {}),
+		...(startMs !== undefined ? { startMs } : {}),
+		...(endMs !== undefined ? { endMs } : {}),
+		...(word ? { tag: word } : {}),
+		...(agent.reason && agent.state !== "done" ? { note: { text: flat(agent.reason), color: agent.state === "failed" ? "error" : "muted" } } : {}),
+	};
+}
+
+/** The lines under a swarm row's band: the plan, the phases, the agents, and how the run ended. */
+export function swarmLines(theme: BandTheme, run: SwarmRunView, options: SwarmLineOptions): string[] {
+	const plan = run.plan ? planLines(theme, run.plan, options) : [];
+	const phases = phaseLine(theme, run, options);
+	const agents = listLines(theme, run.agents.map((agent) => agentItem(agent, run.startedAt)), {
+		width: options.width, indent: options.indent, nowMs: (run.endedAt ?? options.now) - run.startedAt, motion: options.motion,
+		noun: ["agent", "agents"], ...(options.expanded ? {} : { compactAt: COMPACT_AT }),
+	});
+	const ended = !isLive(run) && run.stopReason
+		? [...field(theme, run.state === "done" ? "ended" : run.interrupted ? "stopped" : run.state, `${flat(run.stopReason)}${run.endedAt ? ` after ${formatTime(run.endedAt - run.startedAt)}` : ""}`, options, run.state === "failed" ? "error" : "muted")]
+		: [];
+	return [...plan, ...(phases ? [phases] : []), ...(agents.length > 0 ? ["", ...agents] : []), ...ended];
+}

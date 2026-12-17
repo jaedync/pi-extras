@@ -10,6 +10,9 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent";
 import { codemodeRenderers } from "../../lib/tool-display/codemode.ts";
+import { swarmSpec } from "../../lib/tool-display/swarm.ts";
+import { toolRenderers } from "../../lib/tool-display/tool.ts";
+import { SWARM_RUNS, T0 } from "./swarm-fixtures.ts";
 import { installThinkingTail, renderThinkingTail, thoughtLabel } from "../../lib/tool-display/thinking.ts";
 import { assistantMessage, stage, text, theme, toolRow } from "./env.ts";
 
@@ -174,6 +177,29 @@ export function sceneStates(scene: Scene): Array<{ state: string; width: number;
 	return out;
 }
 
+/** The swarm tool's row for each fixture run, collapsed and expanded, at 80 and 120 columns. */
+export function swarmStates(): Array<{ scene: string; state: string; width: number; lines: string[] }> {
+	const out: Array<{ scene: string; state: string; width: number; lines: string[] }> = [];
+	for (const { name, run, now } of SWARM_RUNS) {
+		for (const width of [80, 120]) {
+			for (const expanded of [false, true]) {
+				const s = stage(T0);
+				const renderers = toolRenderers(s.kit, swarmSpec({ name: "swarm" }, { runOf: (id) => (id === run.id ? run : undefined), rateOf: () => 4_870 }));
+				const row = toolRow(renderers, { script: "export const meta = { name: 'audit-routes' };" }, `swarm-${run.id}`);
+				s.at(0);
+				row.update({ executionStarted: true });
+				s.at(40);
+				const done = { executionStarted: true, isPartial: false, expanded, result: text(`Started swarm ${run.name} (${run.id}).`, { id: run.id, plan: run.plan }) };
+				row.update(done);
+				s.at(now - T0);
+				row.update(done);
+				out.push({ scene: name, state: expanded ? "expanded" : run.state, width, lines: [...row.render(width)] });
+			}
+		}
+	}
+	return out;
+}
+
 const SHORT_THOUGHT = "The user wants the footer to keep its height. The status line from auto-update adds a row today, so the screen moves. Put it in the right cell of row two instead.";
 const LONG_THOUGHT = Array.from({ length: 14 }, (_, i) => `Step ${i + 1}: check how the nested call list folds when a script has many calls. The p90 script has five calls and the p99 has nine, so the list must fold past eight while it keeps every failure in view and the newest running call.`).join("\n\n");
 
@@ -211,6 +237,9 @@ if (import.meta.main) {
 	for (const scene of SCENES) {
 		if (only.length > 0 && !only.includes(scene.name)) continue;
 		for (const shot of sceneStates(scene)) write(scene.name, shot.state, shot.width, shot.lines);
+	}
+	if (only.length === 0 || only.some((name) => name.startsWith("swarm"))) {
+		for (const shot of swarmStates()) if (only.length === 0 || only.includes(shot.scene)) write(shot.scene, shot.state, shot.width, shot.lines);
 	}
 	if (only.length === 0 || only.some((name) => name.startsWith("thinking"))) {
 		for (const shot of thinkingStates()) write(shot.scene, shot.state, shot.width, shot.lines);

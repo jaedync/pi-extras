@@ -8,7 +8,7 @@
  *   UPDATE_GOLDEN=1 node --test tests/tool-display-golden.test.ts
  */
 import test from "node:test";
-import { SCENES, sceneStates, thinkingStates } from "../scripts/tool-display-lab/scenes.ts";
+import { SCENES, sceneStates, swarmStates, thinkingStates } from "../scripts/tool-display-lab/scenes.ts";
 import { theme } from "../scripts/tool-display-lab/env.ts";
 import { capped, golden, noColor, slotTagged } from "./support/golden.ts";
 
@@ -35,5 +35,10 @@ for (const scene of SCENES) {
 
 test("thinking blocks match their golden files", () => {
 	const shots = thinkingStates();
+	for (const scene of [...new Set(shots.map((shot) => shot.scene))]) golden(`tool-display/${scene}`, file(shots.filter((shot) => shot.scene === scene)));
+});
+
+test("swarm rows match their golden files", () => {
+	const shots = swarmStates();
 	for (const scene of [...new Set(shots.map((shot) => shot.scene))]) golden(`tool-display/${scene}`, file(shots.filter((shot) => shot.scene === scene)));
 });

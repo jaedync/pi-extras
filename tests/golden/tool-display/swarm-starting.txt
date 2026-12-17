@@ -1,0 +1,99 @@
+## running at 80 columns, NO_COLOR
+● swarm audit-routes           0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
+    plan    about 52 agents, at most 60 · read-only · web off
+    models  flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+            opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+            ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases  ◆ Scout 0/8  ○ Verify  ○ Synthesize
+
+    ⠦ flash  scout billing/webhook                            ──╺━━━━━━─    1.3s
+    ⋯ 7 more agents, 5 running · slowest flash scout auth/lo… ─╺━━━━━━━─    1.5s
+
+## running at 120 columns, NO_COLOR
+● swarm audit-routes                                                   0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
+    plan    about 52 agents, at most 60 · read-only · web off
+    models  flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+            opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+            ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases  ◆ Scout 0/8  ○ Verify  ○ Synthesize
+
+    ⠦ flash  scout billing/webhook                                                          ─────━━━━━━━━━━━━━──    1.3s
+    ⋯ 7 more agents, 5 running · slowest flash scout auth/login                             ───━━━━━━━━━━━━━━━──    1.5s
+
+## running at 120 columns, theme slots
+‹accent›‹/b›● ‹accent›‹b›swarm ‹text›‹b›audit-routes‹›‹/b›        ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b›                   ‹text›‹/b›0/52‹dim›‹/b›  ‹accent›‹/b›6 live‹dim›‹/b›  ‹muted›‹/b›4.9k tok/s‹dim›‹/b›  ‹muted›‹/b›0.01/3.00 units‹dim›‹/b›   ‹text›‹/b›1.8s‹›‹/b›
+‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
+‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
+‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
+‹dim›            ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
+    ‹dim›phases  ‹›‹accent›◆ Scout‹›‹text› 0/8‹›‹dim›  ‹›‹dim›○ Verify‹›‹dim›  ‹›‹dim›○ Synthesize‹›
+
+    ⠦ ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹border›─────‹›‹accent›━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ‹dim›⋯‹› ‹muted›7 more agents, 5 running · slowest flash scout auth/login‹›                             ‹accent›───━━━━━━━━━━━━━━━──‹›    ‹muted›1.5s‹›
+
+## expanded at 80 columns, NO_COLOR
+● swarm audit-routes           0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
+    plan    about 52 agents, at most 60 · read-only · web off
+    models  flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+            opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+    caps    60 agents · 8 live · 3.0 Go units · $4.00 Anthropic · 20 turns an
+            agent
+    sandbox process + namespaces + cgroup (Node 26.13 permission model with no
+            network; cgroup of 512 MB and 64 tasks)
+    window  Go window 41% full across runs and sessions; no Go agent starts past
+            85%
+    about   Check every route handler for a missing auth guard, then verify each
+            finding with two voters.
+            ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases  ◆ Scout 0/8  ○ Verify  ○ Synthesize
+
+    ⠇ flash  scout auth/login                                 ─╺━━━━━━━─    1.5s
+    ⠇ flash  scout auth/logout                                ─╺━━━━━━━─    1.4s
+    ⠧ flash  scout users/:id                                  ─╺━━━━━━━─    1.4s
+    ⠧ flash  scout users/:id/roles                            ──━━━━━━━─    1.3s
+    ⠦ flash  scout billing/invoices                           ──━━━━━━━─    1.3s
+    ⠦ flash  scout billing/webhook                            ──╺━━━━━━─    1.3s
+    ● flash  scout admin/flags
+    ● flash  scout admin/audit
+
+## expanded at 120 columns, NO_COLOR
+● swarm audit-routes                                                   0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
+    plan    about 52 agents, at most 60 · read-only · web off
+    models  flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+            opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+    caps    60 agents · 8 live · 3.0 Go units · $4.00 Anthropic · 20 turns an agent
+    sandbox process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)
+    window  Go window 41% full across runs and sessions; no Go agent starts past 85%
+    about   Check every route handler for a missing auth guard, then verify each finding with two voters.
+            ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases  ◆ Scout 0/8  ○ Verify  ○ Synthesize
+
+    ⠇ flash  scout auth/login                                                               ───━━━━━━━━━━━━━━━──    1.5s
+    ⠇ flash  scout auth/logout                                                              ───━━━━━━━━━━━━━━━──    1.4s
+    ⠧ flash  scout users/:id                                                                ───╺━━━━━━━━━━━━━━──    1.4s
+    ⠧ flash  scout users/:id/roles                                                          ────━━━━━━━━━━━━━━──    1.3s
+    ⠦ flash  scout billing/invoices                                                         ────╺━━━━━━━━━━━━━──    1.3s
+    ⠦ flash  scout billing/webhook                                                          ─────━━━━━━━━━━━━━──    1.3s
+    ● flash  scout admin/flags
+    ● flash  scout admin/audit
+
+## expanded at 120 columns, theme slots
+‹accent›‹/b›● ‹accent›‹b›swarm ‹text›‹b›audit-routes‹›‹/b›        ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b› ‹›‹/b›                   ‹text›‹/b›0/52‹dim›‹/b›  ‹accent›‹/b›6 live‹dim›‹/b›  ‹muted›‹/b›4.9k tok/s‹dim›‹/b›  ‹muted›‹/b›0.01/3.00 units‹dim›‹/b›   ‹text›‹/b›1.8s‹›‹/b›
+‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
+‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
+‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
+‹dim›    caps    ‹›‹toolOutput›60 agents · 8 live · 3.0 Go units · $4.00 Anthropic · 20 turns an agent‹›
+‹dim›    sandbox ‹›‹toolOutput›process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)‹›
+‹dim›    window  ‹›‹toolOutput›Go window 41% full across runs and sessions; no Go agent starts past 85%‹›
+‹dim›    about   ‹›‹toolOutput›Check every route handler for a missing auth guard, then verify each finding with two voters.‹›
+‹dim›            ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
+    ‹dim›phases  ‹›‹accent›◆ Scout‹›‹text› 0/8‹›‹dim›  ‹›‹dim›○ Verify‹›‹dim›  ‹›‹dim›○ Synthesize‹›
+
+    ⠇ ‹muted›flash‹›  ‹toolOutput›scout auth/login‹›                                                               ‹border›───‹›‹accent›━━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.5s‹›
+    ⠇ ‹muted›flash‹›  ‹toolOutput›scout auth/logout‹›                                                              ‹border›───‹›‹accent›━━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.4s‹›
+    ⠧ ‹muted›flash‹›  ‹toolOutput›scout users/:id‹›                                                                ‹border›───‹›‹accent›╺━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.4s‹›
+    ⠧ ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                          ‹border›────‹›‹accent›━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ⠦ ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹border›────‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ⠦ ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹border›─────‹›‹accent›━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ‹dim›●‹› ‹dim›flash‹›  ‹dim›scout admin/flags‹›
+    ‹dim›●‹› ‹dim›flash‹›  ‹dim›scout admin/audit‹›
