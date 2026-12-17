@@ -336,11 +336,11 @@ test("a copy that fails reports it and takes the copied mark back", async () => 
 });
 
 test("thinking tails and copy cards share the assistant message", async () => {
-	const undoThinking = installThinkingTail({ mode: () => "tail", hiddenAtStart: () => false, theme: () => undefined });
+	const undoThinking = installThinkingTail({ mode: () => "tail", hiddenAtStart: () => true, theme: () => undefined });
 	const copy = host();
 	const undo = installCopyBlocks(copy);
 	try {
-		const component = new AssistantMessageComponent(message({ type: "thinking", thinking: "a\n\nb\n\nc\n\nd\n\ne" }, said("```\nx\n```")), false);
+		const component = new AssistantMessageComponent(message({ type: "thinking", thinking: "a\n\nb\n\nc\n\nd\n\ne" }, said("```\nx\n```")), true);
 		const lines = component.render(WIDTH);
 		assert.ok(lines.some((line) => plain(line).replace(/\u00a0/g, " ").trim() === "a · b · c · d · e"), "thinking is still drawn as a tail");
 		click(component, rowOf(lines, LABEL), 5);

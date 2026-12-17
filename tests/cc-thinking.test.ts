@@ -42,9 +42,9 @@ test("a summary click expands only its thinking, while full mode still hides liv
   const live=new AssistantMessageComponent(undefined,true);
   live.updateContent(msg(),true);
   assert.deepEqual(plain(live),[]);
-  const finished=new AssistantMessageComponent(msg(true),true);
+  const finished=new AssistantMessageComponent(msg(true),false);
   assert.ok(plain(finished).includes("First thought."));
-  finished.setHideThinkingBlock(false);
+  finished.setHideThinkingBlock(true);
   assert.deepEqual(plain(finished),finishedRows);
  }finally{undo();}
 });
