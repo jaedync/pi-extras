@@ -120,6 +120,8 @@ export interface VoteDeps {
 
 /** vote(n, prompt, options): n voters with the verdict schema; a wrong option fails the call once, not each voter as an unverified vote. */
 export async function runVote(n: number, prompt: string, options: Record<string, unknown>, deps: VoteDeps): Promise<VoteResult> {
+	// The script's process checks n too, but Pi trusts no line from it (review M3 round 1, H1).
+	if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 9) throw new Error("vote(): n must be a whole number from 1 to 9.");
 	const { label, ...rest } = options;
 	const base = typeof label === "string" ? label : "vote";
 	const checked = planAgent(voteTask(prompt), { ...rest, schema: VERDICT_SCHEMA, label: base.slice(0, MAX_LABEL_CHARS) }, deps.config, deps.mainModel);

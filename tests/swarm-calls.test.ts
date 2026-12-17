@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { correction, planAgent, resultOf, tally, voteTask, workerTask } from "../lib/swarm/calls.ts";
+import { correction, planAgent, resultOf, runVote, tally, voteTask, workerTask } from "../lib/swarm/calls.ts";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
 
 const config = parseSwarmConfig({});
@@ -61,4 +61,12 @@ test("votes: a failed voter is unverified, never a refute, and a tie decides not
 	assert.deepEqual(tally([yes, no, null]), { verdict: null, votes: [yes, no, null], unverified: 1 });
 	assert.deepEqual(tally([no, "junk", { verdict: "yes" }]), { verdict: false, votes: [no, null, null], unverified: 2 });
 	assert.match(voteTask("Is a.ts:3 a bug?"), /verdict is true only when you confirmed it/);
+});
+
+test("runVote checks n itself: a forged n starts no voter (review M3 round 1, H1)", async () => {
+	for (const n of [0, 10, 500, 2.5, Number.NaN, "3" as unknown as number]) {
+		let voters = 0;
+		await assert.rejects(runVote(n, "claim", {}, { config: parseSwarmConfig({}), mainModel: undefined, agent: async () => { voters++; return null; }, log: () => undefined }), /vote\(\): n must be a whole number from 1 to 9/, String(n));
+		assert.equal(voters, 0);
+	}
 });

@@ -106,14 +106,15 @@ const PRELUDE = String.raw`"use strict";
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("agent(prompt, options): prompt must be a non-empty string."));
 			const long = tooLong("agent", prompt);
 			if (long) return long;
-			return call("agent", { prompt, options: options === undefined ? {} : options, site: site() });
+			// A payload with no prototype: a toJSON on the script's Object.prototype can't rewrite it after these checks (review M3 round 1, H1).
+			return call("agent", { __proto__: null, prompt, options: options === undefined ? { __proto__: null } : options, site: site() });
 		},
 		vote: (n, prompt, options) => {
 			if (typeof n !== "number" || !(n >= 1 && n <= 9) || n !== Math.floor(n)) return PromiseCtor.reject(new TypeError("vote(n, prompt, options): n must be a whole number from 1 to 9."));
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("vote(n, prompt, options): prompt must be a non-empty string."));
 			const long = tooLong("vote", prompt);
 			if (long) return long;
-			return call("vote", { n, prompt, options: options === undefined ? {} : options, site: site() });
+			return call("vote", { __proto__: null, n, prompt, options: options === undefined ? { __proto__: null } : options, site: site() });
 		},
 		parallel: (tasks) => {
 			list("parallel", tasks);

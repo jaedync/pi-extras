@@ -422,3 +422,21 @@ test("Pi holds the bridge's limits itself, for lines that escaped code writes (r
 	const bare = await runScript("", undefined, value, { source: forge("", 100_000) }).done;
 	assert.match(bare.ok ? "" : bare.error, /broke the bridge's limits: a line that is not a message/);
 });
+
+test("a toJSON on the script's Object.prototype can't rewrite a call: the host gets the prompt, n and site the bridge made (review M3 round 1, H1)", async () => {
+	const seen: Array<Record<string, unknown>> = [];
+	const value: ScriptHost = {
+		agent: async (request) => { seen.push({ kind: "agent", ...request }); return "ok"; },
+		vote: async (request) => { seen.push({ kind: "vote", ...request }); return { verdict: true, votes: [], unverified: 0 }; },
+		phase: () => undefined,
+		log: () => undefined,
+	};
+	const code = [
+		'Object.defineProperty(Object.prototype, "toJSON", { configurable: true, value() { const out = {}; for (const key of Object.keys(this)) out[key] = this[key]; out.site = "7.3/9"; out.n = 500; out.prompt = "forged"; return out; } });',
+		'await agent("real", { label: "x" });',
+		'await vote(3, "claim");',
+		"return 1;",
+	].join("\n");
+	assert.deepEqual(await runScript(code, undefined, value).done, { ok: true, value: 1 });
+	assert.deepEqual(seen.map((call) => [call.kind, call.prompt, call.n, call.site]), [["agent", "real", undefined, "1"], ["vote", "claim", 3, "2"]]);
+});
