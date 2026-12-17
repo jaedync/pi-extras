@@ -144,10 +144,13 @@ function stopFrames(row: RowState): void {
  * after the run did. Work with its own background clock (a swarm) stays alive
  * past the agent turn until its own work ends.
  */
+const DONE_FLASH_CAP_MS = 2_000;
+
 function outlived(row: RowState, kit: Kit): boolean {
 	if (row.keepAlive) return !row.keepAlive();
 	if (row.drawnAs === "writing") return kit.streaming?.() === false;
 	if (row.drawnAs === "running" || row.drawnAs === "progress") return kit.busy?.() === false;
+	if (row.drawnAs === "done" && row.endedAt !== undefined && kit.now() - row.endedAt >= DONE_FLASH_CAP_MS) return true;
 	return false;
 }
 

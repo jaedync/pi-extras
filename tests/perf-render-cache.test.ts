@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
+import { ToolExecutionComponent, type MessageRenderer, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, stripTerminalSequences, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { FLASH_MS } from "../lib/band/band.ts";
+import { AnimationClock } from "../lib/band/clock.ts";
+import { ChainRun } from "../lib/chain/run.ts";
+import { splitChain } from "../lib/chain/split.ts";
+import { readSpec } from "../lib/tool-display/files.ts";
+import { bashSpec } from "../lib/tool-display/shell.ts";
+import { toolRenderers } from "../lib/tool-display/tool.ts";
 import { FoldRow, FoldView, type Box, type FoldHost, type NestedFact, type ReplyMessage } from "../lib/fold/transcript.ts";
 import {
 	createCompletionRenderer,
@@ -667,5 +673,88 @@ test("Pi active theme switch invalidates cached shell_job, subagent, and FoldVie
 	} finally {
 		if (prior === undefined) delete globals[sym];
 		else globals[sym] = prior;
+	}
+});
+
+test("FoldView never leaks AnimationClock timers on folded finished read or chained bash rows", () => {
+	for (const cfg of [
+		{ label: "read (10ms lag)", spec: readSpec, name: "read", args: { path: "a.ts" }, lagMs: 10, chain: false },
+		{ label: "chained bash", spec: bashSpec, name: "bash", args: { command: "echo a && echo b" }, lagMs: 0, chain: true },
+	]) {
+		let now = 10_000;
+		let tickFn: (() => void) | undefined;
+		let req = 0;
+		let busy = true;
+		const clock = new AnimationClock({
+			setInterval(fn) { tickFn = fn; return 1; },
+			clearInterval() { tickFn = undefined; },
+		});
+		const parsed = cfg.chain ? splitChain(String(cfg.args.command)) : undefined;
+		const chain = parsed ? new ChainRun(parsed, 10_000, true) : undefined;
+		chain?.mark({ kind: "start", step: 0 }, 10_000);
+		const kit = {
+			moreHint: () => "click",
+			highlight: (c: string) => c.split("\n"),
+			language: () => undefined,
+			diff: (d: string) => d,
+			fileUrl: () => undefined,
+			now: () => now,
+			motion: () => "full" as const,
+			streaming: () => false,
+			busy: () => busy,
+			chains: () => true,
+			clock,
+			chainRun: () => chain,
+			openPopup: () => false,
+		};
+		const r = toolRenderers(kit, cfg.spec);
+		const comp = new ToolExecutionComponent(
+			cfg.name,
+			"tc-1",
+			cfg.args,
+			{},
+			{ name: cfg.name, renderShell: "self", renderCall: r.renderCall, renderResult: r.renderResult },
+			{ requestRender() { req++; } } as ConstructorParameters<typeof ToolExecutionComponent>[5],
+			"/tmp",
+		);
+		comp.markExecutionStarted();
+		const ended = new Map<string, number>();
+		const view = new FoldView({
+			enabled: () => true,
+			theme: () => quiet(),
+			busy: () => busy,
+			now: () => now,
+			reduced: () => false,
+			toolEndedAt: (id) => ended.get(id),
+			thoughtMs: () => undefined,
+			nestedOf: () => undefined,
+			animate: () => {},
+			redraw: () => {},
+		});
+		const chat: Box = { children: [comp], childLines: undefined, render: (w: number) => comp.render(w), invalidate() {} };
+		view.render(chat, 100);
+		ended.set("tc-1", 10_000);
+		if (chain) {
+			chain.mark({ kind: "end", step: 0, code: 0 }, 10_000);
+			chain.mark({ kind: "start", step: 1 }, 10_000);
+			chain.mark({ kind: "end", step: 1, code: 0 }, 10_000);
+			chain.endedAt = 10_000;
+		}
+		now = 10_000 + cfg.lagMs;
+		comp.updateResult({ content: [{ type: "text", text: "ok" }], isError: false }, false);
+		busy = false;
+		view.render(chat, 100);
+		// Advance past FLASH_MS and STEP_FLASH_MS; clock must extinguish cleanly
+		for (let i = 0; i < 15; i++) {
+			now += 200;
+			if (tickFn) {
+				tickFn();
+				view.render(chat, 100);
+			}
+		}
+		assert.equal(tickFn, undefined, `${cfg.label}: AnimationClock must stop once flash settles`);
+		const settledReq = req;
+		view.render(chat, 100);
+		assert.equal(req, settledReq, `${cfg.label}: settled folded row must not trigger extra requestRender`);
 	}
 });

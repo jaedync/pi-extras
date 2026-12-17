@@ -148,7 +148,7 @@ const pidUidCache = new Map<string, number>();
  * Pruned on every scan to keep only PIDs still running as `sleep`, since a sleep's
  * cmdline, start time, pgid and PI_EXTRAS_RUN do not change while it runs.
  */
-const sleepInfoCache = new Map<string, SleepProcess>();
+const sleepInfoCache = new Map<string, { readonly sleep: SleepProcess; readonly ctimeMs: number }>();
 
 function rememberPidUid(name: string, foreign: boolean, now: number): void {
 	if (!pidUidCache.has(name) && pidUidCache.size >= UID_CACHE_MAX) {
@@ -203,12 +203,14 @@ export function linuxSleeps(proc = "/proc"): SleepProcess[] {
 	const now = myUid !== undefined ? Date.now() : 0;
 	const found: SleepProcess[] = [];
 	let seenSleeps: Set<string> | undefined;
+	const livePids = myUid !== undefined && pidUidCache.size > 0 ? new Set<string>() : undefined;
 	let boot: number | undefined;
 	let bootLoaded = false;
 
 	for (let i = 0; i < names.length; i++) {
 		const name = names[i];
 		if (name === undefined || !isPidName(name)) continue;
+		livePids?.add(name);
 
 		let uidChecked = false;
 		if (myUid !== undefined) {
@@ -237,12 +239,19 @@ export function linuxSleeps(proc = "/proc"): SleepProcess[] {
 			continue;
 		}
 
+		let sleepCtimeMs: number | undefined;
 		if (myUid !== undefined) {
 			seenSleeps ??= new Set();
 			seenSleeps.add(name);
+			try {
+				sleepCtimeMs = statSync(`${proc}/${name}`).ctimeMs;
+			} catch (error) {
+				if (!isIgnorableProcError(error)) throw error;
+				continue;
+			}
 			const cachedSleep = sleepInfoCache.get(name);
-			if (cachedSleep !== undefined && now <= cachedSleep.startedAt + cachedSleep.ms + 5_000) {
-				found.push(cachedSleep);
+			if (cachedSleep !== undefined && cachedSleep.ctimeMs === sleepCtimeMs && now <= cachedSleep.sleep.startedAt + cachedSleep.sleep.ms + 5_000) {
+				found.push(cachedSleep.sleep);
 				continue;
 			}
 		}
@@ -254,14 +263,19 @@ export function linuxSleeps(proc = "/proc"): SleepProcess[] {
 		if (boot === undefined) return [];
 		const sleep = linuxSleep(proc, Number(name), boot);
 		if (sleep) {
-			if (myUid !== undefined) {
+			if (myUid !== undefined && sleepCtimeMs !== undefined) {
 				if (sleepInfoCache.size >= UID_CACHE_MAX) sleepInfoCache.clear();
-				sleepInfoCache.set(name, sleep);
+				sleepInfoCache.set(name, { sleep, ctimeMs: sleepCtimeMs });
 			}
 			found.push(sleep);
 		}
 	}
 
+	if (livePids !== undefined) {
+		for (const key of pidUidCache.keys()) {
+			if (!livePids.has(key)) pidUidCache.delete(key);
+		}
+	}
 	if (myUid !== undefined && sleepInfoCache.size > 0) {
 		if (seenSleeps === undefined) {
 			sleepInfoCache.clear();
@@ -350,6 +364,7 @@ export class SleepWatch {
 		const key = keyOf(owner);
 		const entry = this.entry(key);
 		entry.refs++;
+		if (this.intervalMs !== this.activeScanMs) this.schedule(this.activeScanMs);
 		let released = false;
 		return () => {
 			if (released) return;

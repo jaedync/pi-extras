@@ -810,11 +810,16 @@ export class FoldView {
 				this.settledChild.delete(child);
 				return child.render(targetWidth);
 			}
+			const hasActiveFrames = () => {
+				const state = (child as { rendererState?: { row?: { stopFrames?: unknown } } }).rendererState;
+				return state?.row?.stopFrames !== undefined;
+			};
 			const expanded = child.expanded === true;
 			const prev = this.settledChild.get(child);
 			// factsFor already verified result, args, error, content length, endedAt and nested calls.
 			if (
 				prev !== undefined
+				&& !hasActiveFrames()
 				&& prev.generation === this.generation
 				&& prev.width === targetWidth
 				&& prev.showThinking === showThinking
@@ -839,6 +844,10 @@ export class FoldView {
 				return child.render(targetWidth);
 			}
 			const rendered = child.render(targetWidth);
+			if (hasActiveFrames()) {
+				this.settledChild.delete(child);
+				return rendered;
+			}
 			this.settledChild.set(child, {
 				generation: this.generation,
 				width: targetWidth,

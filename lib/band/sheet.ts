@@ -241,7 +241,14 @@ function installOverlayImagePassThrough(tui: SheetTui): () => void {
 					if (covered) {
 						const cur = out[outIdx];
 						if (cur && isGraphicLine(cur)) {
-							out[outIdx] = cur.replace(/(?:\x1b\[\d+A)?(?:\x1b_G[^\x1b]*(?:\x1b\\|$)|\x1b\]1337;File=[^\x07\x1b]*(?:\x07)?)/g, (m) => " ".repeat(visibleWidth(m)));
+							const kittyId = /,i=(\d+)/.exec(span.rawLine)?.[0];
+							const itermHead = /\x1b\]1337;File=[^\x07]{0,40}/.exec(span.rawLine)?.[0];
+							out[outIdx] = cur.replace(/(?:\x1b\[\d+A)?(?:\x1b_G[^\x1b]*(?:\x1b\\|$)|\x1b\]1337;File=[^\x07\x1b]*(?:\x07)?)/g, (m) => {
+								const belongsToSheet = (kittyId !== undefined && m.includes(kittyId))
+									|| (itermHead !== undefined && m.includes(itermHead))
+									|| (kittyId === undefined && itermHead === undefined);
+								return belongsToSheet ? " ".repeat(visibleWidth(m)) : m;
+							});
 						}
 						continue;
 					}
