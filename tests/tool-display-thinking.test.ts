@@ -243,3 +243,11 @@ test("a streamed thought scrolls calmly: lines already drawn keep their words, a
 		assert.ok(reflows <= screens + 1, `${width}: ${reflows} reflows for ${text.length} characters (${screens} screens)`);
 	}
 });
+
+test("a cut thinking tail trims stray leading fragment prefixes (like '14: ' or '· ') without reflowing later lines", () => {
+	const longThought = Array.from({ length: 14 }, (_, i) => `Step ${i + 1}: check how the nested call list folds when a script has many calls. The p90 script has five calls and the p99 has nine, so the list must fold past eight while it keeps every failure in view and the newest running call.`).join("\n\n");
+	const tail = tailLines(longThought, 78);
+	assert.equal(tail.cut, true);
+	assert.doesNotMatch(tail.lines[0]!, /^\d+[:.)]\s/, `should not start with stray number prefix: "${tail.lines[0]}"`);
+	assert.doesNotMatch(tail.lines[0]!, /^[·,:;)\]]/, `should not start with stray punctuation: "${tail.lines[0]}"`);
+});

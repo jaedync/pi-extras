@@ -1,111 +1,109 @@
 ## running at 80 columns, NO_COLOR
 ● swarm audit-routes          7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
-    plan    about 52 agents, at most 60 · read-only · web off
-    models  flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
-            opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
-    resume  from run s3 (done at a cap): 31 done results reused, 9 run again
-            ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
-    phases  ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash×48 · opus×4
+    resume   from run s3 (done at a cap): 31 done results reused, 9 run again
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
 
-    ⠧ flash  verify users/:id finding                         ─━━━━━━╸──   18.2s
-    ⋯ 9 more agents, 2 running · slowest flash …              ━━━━━━━╸──   22.0s
+    ⠴ flash  verify auth/login finding                        ╺━━━━━━╸──   20.0s
+    ⠴ flash  verify auth/logout finding                       ╺━━━━━━╸──   19.1s
+    ⋯ 8 more · 7 ok, 1 running · slowest flash…               ╸━━━━━━╸──   18.2s
 
 ## running at 120 columns, NO_COLOR
 ● swarm audit-routes                                                  7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
-    plan    about 52 agents, at most 60 · read-only · web off
-    models  flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
-            opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
-    resume  from run s3 (done at a cap): 31 done results reused, 9 run again
-            ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
-    phases  ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash×48 · opus×4
+    resume   from run s3 (done at a cap): 31 done results reused, 9 run again
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
 
-    ⠧ flash  verify users/:id finding                                                       ──╺━━━━━━━━━━━━─────   18.2s
-    ⋯ 9 more agents, 2 running · slowest flash verify auth/login finding                    ╸━━━━━━━━━━━━━━─────   22.0s
+    ⠴ flash  verify auth/login finding                                                      ─━━━━━━━━━━━━━━─────   20.0s
+    ⠴ flash  verify auth/logout finding                                                     ─╺━━━━━━━━━━━━━─────   19.1s
+    ⋯ 8 more · 7 ok, 1 running · slowest flash verify users/:id finding                     ╸─╺━━━━━━━━━━━━─────   18.2s
 
 ## running at 120 columns, theme slots
 ‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.40/3.00 units‹dim›   ‹text›22.0s‹›
-‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
-‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
-‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
-‹dim›    resume  ‹›‹toolOutput›from run s3 (done at a cap): 31 done results reused, 9 run again‹›
-‹dim›            ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
-    ‹dim›phases  ‹›‹muted›✓ Scout‹›‹dim› 6/6‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 1/4‹›‹dim›  ‹›‹dim›○ Synthesize‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
+‹dim›    models   ‹›‹toolOutput›flash×48 · opus×4‹›
+‹dim›    resume   ‹›‹toolOutput›from run s3 (done at a cap): 31 done results reused, 9 run again‹›
+‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
+    ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 6/6‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 1/4‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
-    ⠧ ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›──‹›‹accent›╺━━━━━━━━━━━━‹›‹border›─────‹›   ‹text›18.2s‹›
-    ‹dim›⋯‹› ‹muted›9 more agents, 2 running · slowest flash verify auth/login finding‹›                    ‹accent›╸━━━━━━━━━━━━━━─────‹›   ‹muted›22.0s‹›
+    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/login finding‹›                                                      ‹border›─‹›‹accent›━━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›20.0s‹›
+    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›─‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›19.1s‹›
+    ‹dim›⋯‹› ‹muted›8 more · 7 ok, 1 running · slowest flash verify users/:id finding‹›                     ‹accent›╸─╺━━━━━━━━━━━━─────‹›   ‹mdHeading›18.2s‹›
 
 ## expanded at 80 columns, NO_COLOR
 ● swarm audit-routes          7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
-    plan    about 52 agents, at most 60 · read-only · web off
-    models  flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
-            opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
-    resume  from run s3 (done at a cap): 31 done results reused, 9 run again
-    caps    60 agents · 8 live · 3.0 Go units · $4.00 Anthropic · 20 turns an
-            agent
-    sandbox process + namespaces + cgroup (Node 26.13 permission model with no
-            network; cgroup of 512 MB and 64 tasks)
-    window  Go window 41% full across runs and sessions; no Go agent starts past
-            85%
-    about   Check every route handler for a missing auth guard, then verify each
-            finding with two voters.
-            ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
-    phases  ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+             opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+    resume   from run s3 (done at a cap): 31 done results reused, 9 run again
+    caps     60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent
+    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no
+             network; cgroup of 512 MB and 64 tasks)
+    window   Go window 41% full across sessions; pauses new Go agents past 85%
+    about    Check every route handler for a missing auth guard, then verify
+             each finding with two voters.
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
 
-    ● flash  scout auth/login                          reused ╸─────────     1ms
-    ● flash  scout auth/logout                         reused ╸─────────     1ms
-    ● flash  scout users/:id                           reused ╸─────────     1ms
-    ● flash  scout users/:id/roles                     reused ╸─────────     1ms
-    ● flash  scout billing/invoices                    reused ╸─────────     1ms
-    ● flash  scout billing/webhook                     reused ╸─────────     1ms
-    ⠋ flash  verify auth/login finding                        ╺━━━━━━╸──   20.0s
-    ⠇ flash  verify auth/logout finding                       ╺━━━━━━╸──   19.1s
-    ⠧ flash  verify users/:id finding                         ─━━━━━━╸──   18.2s
-    ● flash  verify users/:id/roles finding      restarted ×1 ─╺━───────    4.3s
+    ● flash  scout auth/login                         reused  ╸─────────     1ms
+    ● flash  scout auth/logout                        reused  ╸─────────     1ms
+    ● flash  scout users/:id                          reused  ╸─────────     1ms
+    ● flash  scout users/:id/roles                    reused  ╸─────────     1ms
+    ● flash  scout billing/invoices                   reused  ╸─────────     1ms
+    ● flash  scout billing/webhook                    reused  ╸─────────     1ms
+    ⠴ flash  verify auth/login finding                        ╺━━━━━━╸──   20.0s
+    ⠴ flash  verify auth/logout finding                       ╺━━━━━━╸──   19.1s
+    ⠴ flash  verify users/:id finding                         ─━━━━━━╸──   18.2s
+    ● flash  verify users/:id/roles finding     restarted ×1  ─╺━───────    4.3s
 
 ## expanded at 120 columns, NO_COLOR
 ● swarm audit-routes                                                  7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
-    plan    about 52 agents, at most 60 · read-only · web off
-    models  flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
-            opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
-    resume  from run s3 (done at a cap): 31 done results reused, 9 run again
-    caps    60 agents · 8 live · 3.0 Go units · $4.00 Anthropic · 20 turns an agent
-    sandbox process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)
-    window  Go window 41% full across runs and sessions; no Go agent starts past 85%
-    about   Check every route handler for a missing auth guard, then verify each finding with two voters.
-            ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
-    phases  ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
+    plan     about 52 agents, at most 60 · read-only · web off
+    models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
+             opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
+    resume   from run s3 (done at a cap): 31 done results reused, 9 run again
+    caps     60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent
+    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)
+    window   Go window 41% full across sessions; pauses new Go agents past 85%
+    about    Check every route handler for a missing auth guard, then verify each finding with two voters.
+             ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
+    phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
 
-    ● flash  scout auth/login                                                        reused ╸───────────────────     1ms
-    ● flash  scout auth/logout                                                       reused ╸───────────────────     1ms
-    ● flash  scout users/:id                                                         reused ╸───────────────────     1ms
-    ● flash  scout users/:id/roles                                                   reused ╸───────────────────     1ms
-    ● flash  scout billing/invoices                                                  reused ╸───────────────────     1ms
-    ● flash  scout billing/webhook                                                   reused ╸───────────────────     1ms
-    ⠋ flash  verify auth/login finding                                                      ─━━━━━━━━━━━━━━─────   20.0s
-    ⠇ flash  verify auth/logout finding                                                     ─╺━━━━━━━━━━━━━─────   19.1s
-    ⠧ flash  verify users/:id finding                                                       ──╺━━━━━━━━━━━━─────   18.2s
-    ● flash  verify users/:id/roles finding                                    restarted ×1 ───━━━──────────────    4.3s
+    ● flash  scout auth/login                                                       reused  ╸───────────────────     1ms
+    ● flash  scout auth/logout                                                      reused  ╸───────────────────     1ms
+    ● flash  scout users/:id                                                        reused  ╸───────────────────     1ms
+    ● flash  scout users/:id/roles                                                  reused  ╸───────────────────     1ms
+    ● flash  scout billing/invoices                                                 reused  ╸───────────────────     1ms
+    ● flash  scout billing/webhook                                                  reused  ╸───────────────────     1ms
+    ⠴ flash  verify auth/login finding                                                      ─━━━━━━━━━━━━━━─────   20.0s
+    ⠴ flash  verify auth/logout finding                                                     ─╺━━━━━━━━━━━━━─────   19.1s
+    ⠴ flash  verify users/:id finding                                                       ──╺━━━━━━━━━━━━─────   18.2s
+    ● flash  verify users/:id/roles finding                                   restarted ×1  ───━━━──────────────    4.3s
 
 ## expanded at 120 columns, theme slots
 ‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.40/3.00 units‹dim›   ‹text›22.0s‹›
-‹dim›    plan    ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
-‹dim›    models  ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
-‹dim›            ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
-‹dim›    resume  ‹›‹toolOutput›from run s3 (done at a cap): 31 done results reused, 9 run again‹›
-‹dim›    caps    ‹›‹toolOutput›60 agents · 8 live · 3.0 Go units · $4.00 Anthropic · 20 turns an agent‹›
-‹dim›    sandbox ‹›‹toolOutput›process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)‹›
-‹dim›    window  ‹›‹toolOutput›Go window 41% full across runs and sessions; no Go agent starts past 85%‹›
-‹dim›    about   ‹›‹toolOutput›Check every route handler for a missing auth guard, then verify each finding with two voters.‹›
-‹dim›            ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
-    ‹dim›phases  ‹›‹muted›✓ Scout‹›‹dim› 6/6‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 1/4‹›‹dim›  ‹›‹dim›○ Synthesize‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
+‹dim›    models   ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
+‹dim›             ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
+‹dim›    resume   ‹›‹toolOutput›from run s3 (done at a cap): 31 done results reused, 9 run again‹›
+‹dim›    caps     ‹›‹toolOutput›60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent‹›
+‹dim›    sandbox  ‹›‹toolOutput›process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)‹›
+‹dim›    window   ‹›‹toolOutput›Go window 41% full across sessions; pauses new Go agents past 85%‹›
+‹dim›    about    ‹›‹toolOutput›Check every route handler for a missing auth guard, then verify each finding with two voters.‹›
+‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
+    ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 6/6‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 1/4‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout auth/login‹›                                                        ‹dim›reused‹› ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout auth/logout‹›                                                       ‹dim›reused‹› ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id‹›                                                         ‹dim›reused‹› ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                   ‹dim›reused‹› ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                  ‹dim›reused‹› ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                   ‹dim›reused‹› ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
-    ⠋ ‹muted›flash‹›  ‹toolOutput›verify auth/login finding‹›                                                      ‹border›─‹›‹accent›━━━━━━━━━━━━━━‹›‹border›─────‹›   ‹text›20.0s‹›
-    ⠇ ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›─‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›─────‹›   ‹text›19.1s‹›
-    ⠧ ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›──‹›‹accent›╺━━━━━━━━━━━━‹›‹border›─────‹›   ‹text›18.2s‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id/roles finding‹›                                    ‹muted›restarted ×1‹› ‹border›───‹›‹muted›━━━‹›‹border›──────────────‹›    ‹muted›4.3s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout auth/login‹›                                                       ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout auth/logout‹›                                                      ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id‹›                                                        ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                  ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                 ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                  ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
+    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/login finding‹›                                                      ‹border›─‹›‹accent›━━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›20.0s‹›
+    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›─‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›19.1s‹›
+    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›──‹›‹accent›╺━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›18.2s‹›
+    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id/roles finding‹›                                   ‹muted›restarted ×1‹›  ‹border›───‹›‹muted›━━━‹›‹border›──────────────‹›    ‹muted›4.3s‹›

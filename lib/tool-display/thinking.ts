@@ -208,7 +208,10 @@ function wrappedTail(text: string, width: number, max: number): { lines: string[
 		if (whole.length <= max) return { lines: whole, cut: false };
 	}
 	const narrow = wrapTextWithAnsi(end, Math.max(1, room - TAIL_MARK.length));
-	return { lines: narrow.slice(-max), cut: true };
+	const lines = narrow.slice(-max);
+	// Drop stray leading separator or list-number fragments (e.g. `14: ` or `· `) on the first cut line without reflowing later lines.
+	if (lines[0]) lines[0] = lines[0].replace(/^(?:·\s*|\d+[:.)]\s+|[,;:)\]]+\s+)/, "");
+	return { lines, cut: true };
 }
 
 /** New characters of a streamed text, and the time to draw them at. */

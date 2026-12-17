@@ -1,43 +1,55 @@
 ## live-1.5s at 80 columns, NO_COLOR
-● {} Read 3 files, ran 2 commands, searched the web 1 time, 2 more         1.5s
+● {} Reading 3 files, running 2 commands, 3 more calls                     1.5s
+    ⠇ web_search     browser devtools network waterfall desi… ━━━━━━━╸──    1.4s
     ⠇ fetch_content  https://developer.chrome.com/docs/devto… ━━━━━━━╸──    1.4s
-    ⋯ 7 more calls, 1 running · slowest web_search browser d… ━━━━━━━╸──    1.4s
+    ⋯ 6 more · 6 ok · slowest bash git log --oneline -20 -- … ━━╸───────   394ms
 
 ## live-1.5s at 120 columns, NO_COLOR
-● {} Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern                 1.5s
+● {} Reading 3 files, running 2 commands, searching the web, fetching 1 page, searching 1 pattern                  1.5s
+    ⠇ web_search     browser devtools network waterfall design                              ━━━━━━━━━━━━━━━─────    1.4s
     ⠇ fetch_content  https://developer.chrome.com/docs/devtools/network                     ━━━━━━━━━━━━━━━─────    1.4s
-    ⋯ 7 more calls, 1 running · slowest web_search browser devtools network waterfall desi… ━━━━━━━━━━━━━━━─────    1.4s
+    ⋯ 6 more · 6 ok · slowest bash git log --oneline -20 -- lib/tool-display                ━━━━╸───────────────   394ms
 
 ## live-1.5s at 120 columns, theme slots
-‹accent›‹/b›● ‹b›{} ‹text›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›                 ‹text›1.5s‹›
-    ⠇ ‹muted›fetch_content‹›  ‹toolOutput›https://developer.chrome.com/docs/devtools/network‹›                     ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
-    ‹dim›⋯‹› ‹muted›7 more calls, 1 running · slowest web_search browser devtools network waterfall desi…‹› ‹accent›━━━━━━━━━━━━━━━─────‹›    ‹muted›1.4s‹›
+‹accent›‹/b›● ‹b›{} ‹text›Reading 3 files, running 2 commands, searching the web, fetching 1 page, searching 1 pattern‹›‹/b›                  ‹text›1.5s‹›
+    ‹accent›⠇‹› ‹muted›web_search‹›     ‹toolOutput›browser devtools network waterfall design‹›                              ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
+    ‹accent›⠇‹› ‹muted›fetch_content‹›  ‹toolOutput›https://developer.chrome.com/docs/devtools/network‹›                     ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
+    ‹dim›⋯‹› ‹muted›6 more · 6 ok · slowest bash git log --oneline -20 -- lib/tool-display‹›                ‹muted›━━━━╸───────────────‹›   ‹muted›394ms‹›
 
 ## done at 80 columns, NO_COLOR
-● {} Read 3 files, ran 2 commands, 3 more                         36 tok   3.8s
-    ⋯ 8 calls · slowest fetch_content https://developer.chro… ━━━━━━━━━━    3.7s
-    ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","f…
+● {} Read 3 files, ran 2 commands, 3 more calls                   36 tok   3.8s
+    ● web_search     browser devtools network waterfall desi… ━━━━━━━━──    2.8s
+    ● fetch_content  https://developer.chrome.com/docs/devto… ━━━━━━━━━━    3.7s
+    ⋯ 6 more · 6 ok · slowest bash git log --oneline -20 -- … ━╸────────   394ms
+    ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled",
+    "fulfilled","fulfilled"]
 
 ## done at 120 columns, NO_COLOR
-● {} Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern        36 tok   3.8s
-    ⋯ 8 calls · slowest fetch_content https://developer.chrome.com/docs/devtools/network    ━━━━━━━━━━━━━━━━━━━━    3.7s
+● {} Read 3 files, ran 2 commands, searched the web, fetched 1 page, searched 1 pattern                   36 tok   3.8s
+    ● web_search     browser devtools network waterfall design                              ━━━━━━━━━━━━━━━╸────    2.8s
+    ● fetch_content  https://developer.chrome.com/docs/devtools/network                     ━━━━━━━━━━━━━━━━━━━━    3.7s
+    ⋯ 6 more · 6 ok · slowest bash git log --oneline -20 -- lib/tool-display                ━━╸─────────────────   394ms
     ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›        ‹dim›36 tok   ‹muted›3.8s‹›
-    ‹dim›⋯‹› ‹muted›8 calls · slowest fetch_content https://developer.chrome.com/docs/devtools/network‹›    ‹muted›━━━━━━━━━━━━━━━━━━━━‹›    ‹muted›3.7s‹›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 2 commands, searched the web, fetched 1 page, searched 1 pattern‹›‹/b›                   ‹dim›36 tok   ‹muted›3.8s‹›
+    ‹success›●‹› ‹muted›web_search‹›     ‹toolOutput›browser devtools network waterfall design‹›                              ‹muted›━━━━━━━━━━━━━━━╸‹›‹border›────‹›    ‹muted›2.8s‹›
+    ‹success›●‹› ‹muted›fetch_content‹›  ‹toolOutput›https://developer.chrome.com/docs/devtools/network‹›                     ‹muted›━━━━━━━━━━━━━━━━━━━━‹›    ‹muted›3.7s‹›
+    ‹dim›⋯‹› ‹muted›6 more · 6 ok · slowest bash git log --oneline -20 -- lib/tool-display‹›                ‹muted›━━╸─────────────────‹›   ‹muted›394ms‹›
     ‹toolOutput›["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]‹›
 
 ## done-expanded at 80 columns, NO_COLOR
-● {} Read 3 files, ran 2 commands, 3 more                         36 tok   3.8s
+● {} Read 3 files, ran 2 commands, 3 more calls                   36 tok   3.8s
      1  const [a, b, c, d, e, f, g, h] = await Promise.allSettled([
      2    tools.read({ path: "lib/tool-display/codemode.ts" }),
      3    tools.read({ path: "lib/tool-display/nested.ts" }),
      4    tools.read({ path: "lib/band/band.ts" }),
      5    tools.bash({ command: "git log --oneline -20 -- lib/tool-display" }),
      6    tools.bash({ command: "rg -n 'renderCall' lib | head -40" }),
-     7    tools.web_search({ query: "browser devtools network waterfall design"…
-     8    tools.fetch_content({ url: "https://developer.chrome.com/docs/devtool…
+     7    tools.web_search({ query: "browser devtools network waterfall design"
+        }),
+     8    tools.fetch_content({ url:
+        "https://developer.chrome.com/docs/devtools/network" }),
      9    tools.grep({ pattern: "numberedLine", path: "lib" }),
     10  ]);
     11  return [a, b, c, d, e, f, g, h].map((r) => r.status);
@@ -50,11 +62,11 @@
     ● web_search     browser devtools network waterfall desi… ━━━━━━━━──    2.8s
     ● fetch_content  https://developer.chrome.com/docs/devto… ━━━━━━━━━━    3.7s
     ● grep           numberedLine in lib                      ╸─────────    86ms
-    ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fu
-    lfilled","fulfilled"]
+    ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled",
+    "fulfilled","fulfilled"]
 
 ## done-expanded at 120 columns, NO_COLOR
-● {} Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern        36 tok   3.8s
+● {} Read 3 files, ran 2 commands, searched the web, fetched 1 page, searched 1 pattern                   36 tok   3.8s
      1  const [a, b, c, d, e, f, g, h] = await Promise.allSettled([
      2    tools.read({ path: "lib/tool-display/codemode.ts" }),
      3    tools.read({ path: "lib/tool-display/nested.ts" }),
@@ -78,7 +90,7 @@
     ["fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled","fulfilled"]
 
 ## done-expanded at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 2 commands, searched the web 1 time, fetched 1 page, searched for 1 pattern‹›‹/b›        ‹dim›36 tok   ‹muted›3.8s‹›
+‹success›‹/b›● ‹accent›‹b›{} ‹text›Read 3 files, ran 2 commands, searched the web, fetched 1 page, searched 1 pattern‹›‹/b›                   ‹dim›36 tok   ‹muted›3.8s‹›
     ‹dim› 1‹›  ‹syntaxKeyword›const‹›‹text› [a, b, c, d, e, f, g, h] = ‹›‹syntaxKeyword›await‹›‹text› ‹›‹accent›Promise‹›‹text›.allSettled([‹›
     ‹dim› 2‹›  ‹text›  tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/tool-display/codemode.ts"‹›‹text› }),‹›
     ‹dim› 3‹›  ‹text›  tools.read({ ‹›‹text›path‹›‹text›: ‹›‹syntaxString›"lib/tool-display/nested.ts"‹›‹text› }),‹›

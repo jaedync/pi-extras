@@ -1,6 +1,6 @@
 ## live at 80 columns, NO_COLOR
 ⠼ Thinking 10.1s
-  … 14: check how the nested call list folds when a script has many calls. The
+  … check how the nested call list folds when a script has many calls. The
   p90 script has five calls and the p99 has nine, so the list must fold past
   eight while it keeps every failure in view and the newest running call.
 
