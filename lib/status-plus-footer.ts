@@ -236,65 +236,120 @@ function statusForms(text: string): string[] {
 /**
  * Other extensions' statuses (a download's progress, a recorder) at the right
  * end of footer rows, never as a line of their own: a status that comes and
- * goes must not move the screen. Each status fits into the free space at the
- * right of a row — shortening verbose phrases cleanly ("↓pi 1.11.0 40%",
- * "rec 0:04") before ever cutting existing footer cells. Existing cells on
- * rows with free space are never truncated.
+ * goes must not move the screen. Statuses fit into existing free space first —
+ * shortening verbose phrases cleanly ("↓pi 1.11.0 40%", "rec 0:04") and
+ * sharing roomy rows before ever touching a tight row's cells. Existing cells
+ * (out, warm, resets) are never cut while any row has free space.
  */
 function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: string; text: string }>, width: number, paint: Painter, providerRows: number): { lines: string[]; rows: StatusRow[] } {
 	if (statuses.length === 0 || lines.length === 0 || width <= 0) return { lines: [...lines], rows: [] };
 	const free = lines.map((line) => width - visibleWidth(line));
-	const groups = lines.map((): Array<{ key: string; text: string; raw: string }> => []);
-	const used = lines.map(() => 0);
-	// Columns a row still has for one more status, after its cells, the gap and the statuses it holds.
-	const roomAt = (y: number) => (free[y] ?? 0) - STATUS_GAP - (used[y] ?? 0) - ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
-	const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
+	const availAt = (y: number) => Math.max(0, (free[y] ?? 0) - STATUS_GAP);
 	const all = lines.map((_, index) => index);
 	const victims = providerRows > 0 ? all.slice(-providerRows) : all.length > 1 ? all.slice(1) : all;
-	const unheld = (indices: readonly number[]) => indices.filter((y) => (groups[y]?.length ?? 0) === 0);
-	const fallback = () => [unheld(victims), unheld(all.slice(1)), victims].find((indices) => indices.length > 0) ?? victims;
-	for (const status of statuses) {
-		const forms = statusForms(status.text);
-		let chosenText = forms.at(-1) ?? status.text;
-		let chosenY: number | undefined;
-		for (const form of forms) {
-			const want = visibleWidth(form);
-			// Prefer an unheld row with enough free space so statuses spread cleanly, else any row with enough free space.
-			const open = unheld(all);
-			const candidate = open.length > 0 && roomAt(most(open)) >= want ? most(open) : most(all);
-			if (roomAt(candidate) >= want) {
-				chosenText = form;
-				chosenY = candidate;
-				break;
+	const MIN_CLEAN_SHARE = 8;
+
+	type Placed = { key: string; text: string; raw: string };
+	// Try fitting all statuses into free space only; tier 0 allows full forms, tier 1 prefers shortened forms, tier 2 uses compact forms.
+	const tryFitFree = (minFormIndex: number): Array<Placed[]> | undefined => {
+		const groups = lines.map((): Placed[] => []);
+		const used = lines.map(() => 0);
+		const roomAt = (y: number) => (free[y] ?? 0) - STATUS_GAP - (used[y] ?? 0) - ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+		const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
+		const unheld = (indices: readonly number[]) => indices.filter((y) => (groups[y]?.length ?? 0) === 0);
+		for (const status of statuses) {
+			const forms = statusForms(status.text);
+			const startAt = Math.min(minFormIndex, forms.length - 1);
+			let placed = false;
+			for (let f = startAt; f < forms.length; f++) {
+				const form = forms[f] ?? status.text;
+				const want = visibleWidth(form);
+				const open = unheld(all);
+				const candidate = open.length > 0 && roomAt(most(open)) >= want ? most(open) : most(all);
+				if (roomAt(candidate) >= want) {
+					used[candidate] = (used[candidate] ?? 0) + want + ((groups[candidate]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+					groups[candidate]?.push({ key: status.key, text: form, raw: status.text });
+					placed = true;
+					break;
+				}
 			}
+			if (!placed) return undefined;
 		}
-		const y = chosenY ?? most(fallback());
-		used[y] = (used[y] ?? 0) + visibleWidth(chosenText) + ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
-		groups[y]?.push({ key: status.key, text: chosenText, raw: status.text });
+		return groups;
+	};
+
+	let groups = tryFitFree(0) ?? tryFitFree(1) ?? tryFitFree(2);
+	if (!groups) {
+		const placed = lines.map((): Placed[] => []);
+		const used = lines.map(() => 0);
+		const roomAt = (y: number) => (free[y] ?? 0) - STATUS_GAP - (used[y] ?? 0) - ((placed[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+		const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
+		const unheld = (indices: readonly number[]) => indices.filter((y) => (placed[y]?.length ?? 0) === 0);
+		const fallback = () => {
+			// Share rows that have enough free space for another readable status (>= 8 cols each) before cutting a tight row.
+			const canAbsorb = all.filter((y) => {
+				const nextCount = (placed[y]?.length ?? 0) + 1;
+				return availAt(y) >= MIN_CLEAN_SHARE * nextCount + STATUS_JOIN.length * (nextCount - 1);
+			});
+			if (canAbsorb.length > 0) {
+				const openAbsorb = unheld(canAbsorb);
+				return openAbsorb.length > 0 ? openAbsorb : canAbsorb;
+			}
+			return [unheld(victims), unheld(all.slice(1)), victims].find((indices) => indices.length > 0) ?? victims;
+		};
+		for (const status of statuses) {
+			const forms = statusForms(status.text);
+			let chosenText = forms.at(-1) ?? status.text;
+			let chosenY: number | undefined;
+			for (const form of forms) {
+				const want = visibleWidth(form);
+				const open = unheld(all);
+				const candidate = open.length > 0 && roomAt(most(open)) >= want ? most(open) : most(all);
+				if (roomAt(candidate) >= want) {
+					chosenText = form;
+					chosenY = candidate;
+					break;
+				}
+			}
+			const y = chosenY ?? most(fallback());
+			used[y] = (used[y] ?? 0) + visibleWidth(chosenText) + ((placed[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+			placed[y]?.push({ key: status.key, text: chosenText, raw: status.text });
+		}
+		groups = placed;
 	}
+
 	const out = [...lines];
 	const rows: StatusRow[] = [];
 	groups.forEach((group, y) => {
 		if (group.length === 0) return;
 		const joins = STATUS_JOIN.length * (group.length - 1);
-		const avail = Math.max(0, (free[y] ?? 0) - STATUS_GAP);
-		// Keep existing cells untouched whenever the row has free space; only borrow when the row is completely packed.
-		const minBudget = avail >= 6 * group.length + joins ? avail : Math.max(avail, STATUS_FALLBACK_MIN * group.length + joins);
-		const cell = Math.max(0, Math.min(used[y] ?? 0, width, minBudget));
+		const avail = availAt(y);
+		const groupUsed = group.reduce((sum, status) => sum + visibleWidth(status.text), 0) + joins;
+		// Keep existing cells untouched whenever the row has clean free space; only borrow when no row had enough free space.
+		const fitsCleanly = avail >= MIN_CLEAN_SHARE * group.length + joins;
+		const budget = fitsCleanly ? avail : Math.max(avail, STATUS_FALLBACK_MIN * group.length + joins);
+		const cell = Math.max(0, Math.min(groupUsed, width, budget));
 		const shares = fairShares(group.map((status) => visibleWidth(status.text)), cell - joins);
-		const x0 = width - cell;
-		let x = x0;
-		let shown = "";
+		const parts: Array<{ key: string; rendered: string; width: number }> = [];
 		for (const [index, status] of group.entries()) {
 			const share = shares[index] ?? 0;
 			if (share <= 0) continue;
-			const join = shown ? STATUS_JOIN : "";
-			const start = x + join.length;
 			const forms = statusForms(status.raw);
 			const best = forms.find((form) => visibleWidth(form) <= share) ?? forms.at(-1) ?? status.text;
-			rows.push({ y, x0: start, x1: start + share, key: status.key });
-			shown += paint.fg("dim", join) + cutStatus(best, share, paint);
-			x = start + share;
+			const rendered = cutStatus(best, share, paint);
+			parts.push({ key: status.key, rendered, width: visibleWidth(rendered) });
+		}
+		if (parts.length === 0) return;
+		const actualWidth = parts.reduce((sum, part) => sum + part.width, 0) + STATUS_JOIN.length * (parts.length - 1);
+		const x0 = Math.max(0, width - actualWidth);
+		let x = x0;
+		let shown = "";
+		for (const part of parts) {
+			const join = shown ? STATUS_JOIN : "";
+			const start = x + join.length;
+			rows.push({ y, x0: start, x1: start + part.width, key: part.key });
+			shown += paint.fg("dim", join) + part.rendered;
+			x = start + part.width;
 		}
 		const own = lines[y] ?? "";
 		const kept = visibleWidth(own) + STATUS_GAP <= x0 ? own : truncateVisible(own, Math.max(0, x0 - STATUS_GAP), paint.fg("dim", ELLIPSIS));

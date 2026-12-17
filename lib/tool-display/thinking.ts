@@ -201,8 +201,12 @@ function wrappedTail(text: string, width: number, max: number): { lines: string[
 	// same start, the lines already drawn keep their words, and new text only grows the last line or scrolls.
 	const screen = room * max;
 	const anchor = Math.floor(Math.max(0, flat.length - budget) / screen) * screen;
+	// Cap the ASCII space search so CJK or spaceless thoughts do not skip past the anchor and collapse the tail.
+	const maxSkip = Math.min(room, 40);
 	const boundary = flat.indexOf(" ", anchor);
-	const end = long ? flat.slice(boundary < 0 ? anchor : boundary + 1) : flat;
+	let start = boundary >= 0 && boundary - anchor <= maxSkip ? boundary + 1 : anchor;
+	if (start > 0 && start < flat.length && flat.charCodeAt(start) >= 0xdc00 && flat.charCodeAt(start) <= 0xdfff) start++;
+	const end = long ? flat.slice(start) : flat;
 	if (!long) {
 		const whole = wrapTextWithAnsi(end, room);
 		if (whole.length <= max) return { lines: whole, cut: false };

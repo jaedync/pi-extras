@@ -677,3 +677,75 @@ test("extension statuses shorten cleanly and never cut existing footer info (out
 		assert.deepEqual(busy.statusRows.map((r) => r.key), ["e2e-download", "e2e-voice"]);
 	}
 });
+
+test("F5: placeStatuses shares roomy rows rather than cutting existing cells (out, warm, resets) when cacheWrite is present at 80 and 100 cols", () => {
+	const statuses = [
+		{ key: "auto-update", text: "auto-update: downloading pi 1.11.0 40%" },
+		{ key: "voice", text: "voice: recording 0:04" },
+		{ key: "subagents", text: "subagents: 2 running" },
+	];
+	// model() has cacheWrite: 310_000, making row 1 tight at 80 and 100 columns.
+	for (const width of [80, 100]) {
+		const base = model();
+		const idle = footerLayout(base, width, paint).lines.map(stripAnsi);
+		for (const count of [2, 3]) {
+			const busy = footerLayout({ ...base, extensionStatuses: statuses.slice(0, count) }, width, paint);
+			const lines = busy.lines.map(stripAnsi);
+			assert.equal(lines.length, idle.length, `${width} (${count}): constant height`);
+			idle.forEach((idleLine, y) => {
+				assert.ok(lines[y]!.startsWith(idleLine.trimEnd()), `${width} (${count}) row ${y} cut existing info:\nidle: ${idleLine}\nbusy: ${lines[y]}`);
+			});
+		}
+	}
+	// Also test with a single provider row (Go) + cacheWrite at 80 and 100 cols.
+	const oneRow = model({
+		rows: [{
+			id: "opencode-go",
+			cost: 0.002,
+			airtimeMs: 3_000,
+			tokens: { input: 3_800, output: 240 },
+			entries: [{ label: "5h", usedPct: 1, resetMs: NOON + 3_600_000 }, { label: "7d", usedPct: 5 }],
+		}],
+	});
+	for (const width of [80, 100]) {
+		const idle = footerLayout(oneRow, width, paint).lines.map(stripAnsi);
+		const busy = footerLayout({ ...oneRow, extensionStatuses: statuses.slice(0, 2) }, width, paint);
+		const lines = busy.lines.map(stripAnsi);
+		assert.equal(lines.length, idle.length, `oneRow ${width}: constant height`);
+		idle.forEach((idleLine, y) => {
+			assert.ok(lines[y]!.startsWith(idleLine.trimEnd()), `oneRow ${width} row ${y} cut existing info:\nidle: ${idleLine}\nbusy: ${lines[y]}`);
+		});
+	}
+});
+
+test("F13: statusRows x1 reflects actual rendered visibleWidth for wide CJK statuses cut to even/odd shares", () => {
+	// CJK status cut into an even share of 8 cols renders 3 wide chars (6) + "…" (1) = 7 cols, not 8.
+	const base = model({
+		rows: [{
+			id: "opencode-go",
+			cost: 0.002,
+			airtimeMs: 3_000,
+			tokens: { input: 3_800, output: 240 },
+			entries: [{ label: "5h", usedPct: 1 }],
+		}],
+	});
+	const extensionStatuses = [
+		{ key: "cjk1", text: "日本語テスト進行中" },
+		{ key: "cjk2", text: "別の長い日本語ステータス" },
+	];
+	const layout = footerLayout({ ...base, extensionStatuses }, 80, paint);
+	for (const row of layout.statusRows) {
+		const plain = stripAnsi(layout.lines[row.y]!);
+		assert.ok(row.x1 <= visibleWidth(plain), `x1 ${row.x1} exceeds rendered line width ${visibleWidth(plain)}: "${plain}"`);
+		// Count visible columns matching [row.x0, row.x1) and verify no trailing blank overhang inside span.
+		let col = 0;
+		let slice = "";
+		for (const ch of plain) {
+			const w = visibleWidth(ch);
+			if (col >= row.x0 && col < row.x1) slice += ch;
+			col += w;
+		}
+		assert.equal(visibleWidth(slice), row.x1 - row.x0, `span width matches slice "${slice}"`);
+		assert.ok(slice.trim().length > 0 && !slice.endsWith(" "), `x1 must not include trailing space: "${slice}"`);
+	}
+});

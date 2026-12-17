@@ -251,3 +251,11 @@ test("a cut thinking tail trims stray leading fragment prefixes (like '14: ' or 
 	assert.doesNotMatch(tail.lines[0]!, /^\d+[:.)]\s/, `should not start with stray number prefix: "${tail.lines[0]}"`);
 	assert.doesNotMatch(tail.lines[0]!, /^[·,:;)\]]/, `should not start with stray punctuation: "${tail.lines[0]}"`);
 });
+
+test("F9: CJK or spaceless long thought does not collapse when an ASCII space appears near the end", () => {
+	const cjk = "思考を続けています。".repeat(80) + " 完了";
+	const tail = tailLines(cjk, 40);
+	assert.equal(tail.cut, true);
+	assert.equal(tail.lines.length, 3, `tail should keep 3 lines, not collapse:\n${tail.lines.join("\n")}`);
+	assert.ok(tail.lines.join("").length > 20, `tail collapsed: "${tail.lines.join("")}"`);
+});
