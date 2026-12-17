@@ -62,3 +62,16 @@ test("a stop still under way keeps main waiting, so the stopped child's report i
 	f.stopEnds();
 	assert.equal((await handover).entries.length, 1);
 });
+
+test("a live swarm run keeps main waiting between its workers, until its report is in the mail (review M3 round 2, H1)", async () => {
+	const f = fakes();
+	let running = true;
+	let settled = false;
+	const handover = awaitChildren(f.team, f.mail, () => running).then((value) => { settled = true; return value; });
+	f.finish();
+	await sleep(600);
+	assert.equal(settled, false, "no worker is live between two agent() calls, but the run still runs");
+	running = false;
+	f.mailArrives();
+	assert.equal((await handover).wakes, true);
+});
