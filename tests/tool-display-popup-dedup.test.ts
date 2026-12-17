@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import test from "node:test";
 import { stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { PopupView, type PopupSource } from "../lib/band/popup.ts";
+import { codemodeRenderers } from "../lib/tool-display/codemode.ts";
+import { NestedCalls } from "../lib/tool-display/nested.ts";
 import { editRenderers, readRenderers, writeRenderers } from "../lib/tool-display/files.ts";
 import { foreignRenderers, type ForeignTool } from "../lib/tool-display/foreign.ts";
 import { linkSpec } from "../lib/tool-display/link.ts";
@@ -224,4 +226,43 @@ test("pull_link popup never repeats untruncated URL or platform already shown in
 	pullLong.click();
 	const p2 = popupHead(lastPopup(h.popups), 45);
 	assert.ok(p2.head.join("").includes("article-part/story"), "truncated link URL kept in head");
+});
+
+test("codemode popup has zero redundant header lines, zero duplicated call list in Output, and zero duplicated args in Calls", () => {
+	const h = harness();
+	const calls = new NestedCalls(h.now);
+	const kit = { ...h.kit, nestedCalls: (id: string) => calls.get(id) };
+	let builtinCalls = 0;
+	const builtin = () => {
+		builtinCalls++;
+		return { render: () => ["DUPLICATE BUILTIN CALL LIST"], invalidate() {} };
+	};
+	const script = row(codemodeRenderers(kit, { name: "codemode", renderResult: builtin }), { code: 'return await tools.bash({ command: "echo unique-cmd-token" });' }, "cm-dedup");
+	calls.observe({ type: "tool_execution_start", parentToolCallId: "cm-dedup", toolCallId: "cm-dedup/1", toolName: "bash", args: { command: "echo unique-cmd-token" } });
+	calls.observe({ type: "tool_execution_end", parentToolCallId: "cm-dedup", toolCallId: "cm-dedup/1", toolName: "bash", result: text("hello world"), isError: false });
+	script.update({
+		executionStarted: true,
+		isPartial: false,
+		result: text("Script completed\nWall time 0.2 seconds\nOutput:\nhello world", { calls: [{ id: "cm-dedup/1", name: "bash", status: "ok" }] }),
+	});
+	script.click();
+	const source = lastPopup(h.popups);
+	const view = new PopupView(quiet(), source);
+	assert.deepEqual(strip(view.head(90, 12)), [], "complete codemode popup omits redundant JavaScript/header lines");
+	const outputText = strip(view.body(90)).join("\n");
+	assert.ok(outputText.includes("hello world"));
+	assert.ok(!outputText.includes("DUPLICATE BUILTIN CALL LIST"), "Output tab must not render built-in duplicate call list");
+	assert.equal(builtinCalls, 0, "Output tab must not invoke built-in codemode renderResult");
+	assert.ok(view.pickTab(2));
+	const callsBody = strip(view.body(90));
+	const detailIdx = callsBody.findIndex((line) => line.startsWith("─"));
+	assert.ok(detailIdx > 0, `expected separator before detail:\n${callsBody.join("\n")}`);
+	const detailSection = callsBody.slice(detailIdx + 1).join("\n");
+	assert.equal((detailSection.match(/unique-cmd-token/g) ?? []).length, 1, `args duplicated in detail:\n${detailSection}`);
+	assert.ok(!detailSection.includes('{"command":'), `raw JSON must not duplicate formatted args:\n${detailSection}`);
+
+	calls.restore("cm-dedup", { complete: false, calls: [{ id: "cm-dedup/1", name: "bash", status: "ok" }] });
+	script.update({ executionStarted: true, isPartial: false, result: text("Script completed\nWall time 0.2 seconds\nOutput:\nhello world") });
+	const headIncomplete = strip(view.head(90, 12));
+	assert.deepEqual(headIncomplete, ["nested call record incomplete"]);
 });

@@ -29,9 +29,15 @@ test("eleven calls line up: one column each for names, targets, bars and times, 
 	assert.equal(new Set(calls.map((line) => line.indexOf("界"))).size, 1, "targets start in one column");
 	assert.equal(new Set(calls.map((line) => line.length)).size, 1, "times end at the right edge");
 	assert.ok(h.script.click());
-	const head = h.popups[0]!.head(theme, 80, 0).map((line) => stripTerminalSequences(line));
-	assert.equal(head.length, 13);
-	assert.equal(new Set(head.map((line) => line.search(/[a-zƒ]/))).size, 1, `popup labels align: ${head.join(" | ")}`);
+	const popup = h.popups[0];
+	assert.ok(popup);
+	const tabs = popup.tabs?.(0) ?? [];
+	assert.deepEqual(tabs.map((tab) => [tab.label, tab.badge]), [["Output", undefined], ["Source", undefined], ["Calls", "11"]]);
+	const callLines = popup.output(theme, 100, 2).map((line) => stripTerminalSequences(line)).filter((line) => /● read/.test(line));
+	assert.equal(callLines.length, 11, "Calls tab lists every call");
+	assert.equal(new Set(callLines.map((line) => line.indexOf("read"))).size, 1, "popup call names align");
+	assert.equal(new Set(callLines.map((line) => line.indexOf("界"))).size, 1, "popup call targets align");
+	assert.equal(new Set(callLines.map((line) => line.length)).size, 1, "popup call times align");
 });
 
 test("codemode observes actual nested calls, overlap and timing, never JS syntax", () => {
@@ -58,9 +64,13 @@ test("codemode observes actual nested calls, overlap and timing, never JS syntax
 	assert.match(done, /bash.*failed.*280ms/);
 	assert.match(done, /╰ failed/, "the failure's first line is under its call");
 	assert.ok(h.script.click());
-	assert.match(h.popups[0]!.head(theme, 80, 0).join("\n"), /1 script source/);
-	assert.match(h.popups[0]!.output(theme, 80, 0).join("\n"), /await tools.read/);
-	assert.match(h.popups[0]!.output(theme, 80, 2).join("\n"), /contents/);
+	const popup = h.popups[0];
+	assert.ok(popup);
+	const tabs = popup.tabs?.(0) ?? [];
+	assert.deepEqual(tabs.map((tab) => [tab.label, tab.badge]), [["Output", "err"], ["Source", undefined], ["Calls", "2"]]);
+	assert.match(popup.output(theme, 80, 0).join("\n"), /script failed/);
+	assert.match(popup.output(theme, 80, 1).join("\n"), /await tools.read/);
+	assert.match(popup.output(theme, 80, 2).join("\n"), /contents|failed/);
 });
 
 test("nested records restore duration and unfinished status without guessed starts or overlap", () => {
@@ -78,7 +88,9 @@ test("nested records restore duration and unfinished status without guessed star
 	assert.doesNotMatch(lines, /parallel|overlap|running|0ms|sequential/);
 	assert.doesNotMatch(h.script.lines()[0]!, /\d+ms|\d+\.\ds/);
 	h.script.click();
-	assert.match(h.popups[0]!.output(theme, 80, 2).join("\n"), /not saved/);
+	const popup = h.popups[0];
+	assert.ok(popup);
+	assert.match(popup.output(theme, 80, 2).join("\n"), /not retained|not saved/);
 });
 
 test("older and foreign codemode tools fall back to their words and full script with no fake calls", () => {
@@ -146,8 +158,14 @@ test("completed huge nested reads do not show an incomplete history warning", ()
 	assert.equal(h.calls.get("script")!.complete, true);
 	assert.doesNotMatch(h.script.lines().join("\n"), /incomplete/);
 	h.script.click();
-	assert.doesNotMatch(h.popups[0]!.details(), /incomplete/);
-	assert.match(h.popups[0]!.output(theme, 80, 5).join("\n"), /nested output truncated/);
+	const popup = h.popups[0];
+	assert.ok(popup);
+	assert.doesNotMatch(popup.details(), /incomplete/);
+	// Move to the 4th call (whose output was truncated rather than omitted).
+	assert.equal(popup.key?.("]", 2), true);
+	assert.equal(popup.key?.("]", 2), true);
+	assert.equal(popup.key?.("]", 2), true);
+	assert.match(popup.output(theme, 80, 2).join("\n"), /nested output truncated/);
 });
 
 test("durable record loss remains incomplete even when live observations are complete", () => {
