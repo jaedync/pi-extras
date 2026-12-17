@@ -79,3 +79,8 @@ test("a capped run with agents not run names /swarm resume, so the rest can run 
 	assert.doesNotMatch(reportText(summary({ stopReason: "it reached its cap of 64 agents" })), /swarm resume/, "nothing was left out");
 	assert.doesNotMatch(reportText(summary()), /swarm resume/);
 });
+
+test("a small Go cap shows with four decimals in the report (M4)", () => {
+	const text = reportText(summary({ goCap: 0.005, agents: [agent(1, { units: 0.0042 }), agent(2, { units: 0.0013, measured: false })] }));
+	assert.match(text, /Go allowance: 0\.0055 units of its 0\.0050-unit cap \(0\.0042 reported by OpenCode, 0\.0013 estimated from list cost\)\./);
+});

@@ -111,6 +111,9 @@ export async function readGoWindow(agentDir: string, config: SwarmConfig, model:
 	return goWindow(config, model, { ...(loaded.catalog ? { catalog: loaded.catalog } : {}), plan: openCodeGo.plan, caps: openCodeGo.caps, now });
 }
 
+/** Decimals that show units beside their cap: two, or four when the cap is under 0.1 units (a script's small cap, M4). */
+export const unitDecimals = (cap: number | undefined): number => (cap !== undefined && cap < 0.1 ? 4 : 2);
+
 /** The plan's estimate for `agents` workers of up to `maxTurns` replies each. */
 export const estimateUnits = (agents: number, maxTurns: number, multiplier = 1): number => agents * maxTurns * UNITS_PER_TURN * multiplier;
 

@@ -150,5 +150,7 @@ test("a Go agent that the guard refuses mid-run stops the run, and the report sa
 		const text = s.delivered[0]?.kind === "swarm" ? s.delivered[0].text : "";
 		assert.match(text, /after it stopped starting agents: the OpenCode Go 5-hour window would pass 90%: 95% used/);
 		assert.match(text, /Agents: 1 ran \(1 done, 0 failed\), 1 not run/);
+		const journal = JSON.parse(readFileSync(/Journal: (\S+)/.exec(text)?.[1] ?? "", "utf8")) as { cappedAt?: number; startedAt: number };
+		assert.ok(typeof journal.cappedAt === "number" && journal.cappedAt >= journal.startedAt, "the journal keeps when the guard stopped the run");
 	} finally { await s.cleanup(); }
 });

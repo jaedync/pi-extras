@@ -6,7 +6,7 @@
  * the transcript and /swarm can show what the card showed. Every string in
  * it is plain text: model text loses its terminal escapes (plainText).
  */
-import { estimateUnits, type GoWindow, peakText } from "./allowance.ts";
+import { estimateUnits, type GoWindow, peakText, unitDecimals } from "./allowance.ts";
 import { goCapUnits } from "./caps.ts";
 import { HARD_MAX, type SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
@@ -101,8 +101,6 @@ function agentsText(input: PlanInput): string {
 /** The models a run may use, without the ones it can't (start.ts: a run of Go models only). */
 export const runModels = (input: Pick<PlanInput, "script" | "config" | "mainModel">): WorkerModel[] => modelsOf(input).models;
 
-/** Units as the plan shows them: two places, or two significant digits below 0.1 (a script's small cap, M4). */
-const unitsText = (units: number): string => (units >= 0.1 ? units.toFixed(2) : String(Number(units.toPrecision(2))));
 
 /** The models the run may use: those the script names, and the default. */
 function modelsOf(input: Pick<PlanInput, "script" | "config" | "mainModel">): { models: WorkerModel[]; problems: string[] } {
@@ -125,7 +123,7 @@ function modelLine(model: WorkerModel, input: PlanInput): string {
 		const units = estimateUnits(expectedAgents(input), config.maxTurns, input.goWindow.multiplier);
 		const of = `${Math.round(config.allowanceShare * 100)}% of ${cap < share ? "the" : "a"} ${input.goWindow.units.toFixed(1)}-unit 5-hour window, from the ${input.goWindow.source}`;
 		const why = cap < share ? `the script's meta.caps; ${of}, is ${share.toFixed(2)}` : of;
-		return `${name}: Go allowance up to about ${units.toFixed(2)} units; cap ${unitsText(cap)} units (${why})`;
+		return `${name}: Go allowance up to about ${units.toFixed(2)} units; cap ${cap.toFixed(unitDecimals(cap))} units (${why})`;
 	}
 	if (model.kind === "local") {
 		const open = localOpen(input.now, config.local) ? "open now" : "closed now: local agents are refused";

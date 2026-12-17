@@ -48,6 +48,7 @@ test("the bar, the rate and the status text", () => {
 	assert.match(text, /^audit-routes-1a2b: Verify 3\/4  ▕██████░░░░▏ 31\/52  14 live  1\.83\/6\.00 units  2m14s/);
 	assert.ok(bandParts(fakeRun({ goUse: () => ({ units: 0.0176, cap: 6 }) }), 0, 0).includes("0.02/6.00 units"), "a small spend still shows");
 	assert.ok(bandParts(fakeRun({ goUse: () => ({ units: 12.34, cap: 20 }) }), 0, 0).includes("12.3/20.0 units"));
+	assert.ok(bandParts(fakeRun({ goUse: () => ({ units: 0.0031, cap: 0.005 }) }), 0, 0).includes("0.0031/0.0050 units"), "a script's small cap shows (M4)");
 	assert.match(text, /Stop reason: it reached its cap of 64 agents\nJournal: \/s\/main\.swarm-audit-routes-1a2b\.json\nLast log lines:\n  found 3/);
 });
 

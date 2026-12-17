@@ -15,6 +15,7 @@ import { MAIN } from "../subagents/names.ts";
 import type { CallKey } from "./keys.ts";
 import type { ProviderKind } from "./models.ts";
 import { oneLine as plainLine } from "./text.ts";
+import { unitDecimals } from "./allowance.ts";
 
 export const RESULT_MAX_CHARS = 12_000;
 
@@ -89,6 +90,8 @@ export interface RunSummary {
 	readonly resumedFrom?: string;
 	/** What the run will do, worked out at its start: what the approval card showed before the owner removed it (plan.ts). */
 	readonly plan?: RunPlan;
+	/** When a cap stopped the run from starting agents (M4); live workers wrap up from then. */
+	readonly cappedAt?: number;
 }
 
 const count = (agents: readonly AgentEntry[], state: AgentState): number => agents.filter((agent) => agent.state === state).length;
@@ -129,8 +132,10 @@ function spendLines(summary: RunSummary): string[] {
 	if (go.length > 0) {
 		const units = go.reduce((sum, agent) => sum + agent.units, 0);
 		const measured = go.filter((agent) => agent.measured).reduce((sum, agent) => sum + agent.units, 0);
-		const cap = summary.goCap === undefined ? "" : ` of its ${summary.goCap.toFixed(2)}-unit cap`;
-		lines.push(`Go allowance: ${units.toFixed(3)} units${cap} (${measured.toFixed(3)} reported by OpenCode, ${(units - measured).toFixed(3)} estimated from list cost).`);
+		const digits = unitDecimals(summary.goCap);
+		const cap = summary.goCap === undefined ? "" : ` of its ${summary.goCap.toFixed(digits)}-unit cap`;
+		const shown = (value: number) => value.toFixed(Math.max(3, digits));
+		lines.push(`Go allowance: ${shown(units)} units${cap} (${shown(measured)} reported by OpenCode, ${shown(units - measured)} estimated from list cost).`);
 	}
 	const cost = summary.agents.reduce((sum, agent) => sum + agent.usage.cost, 0);
 	lines.push(`List cost: ${money(cost)}.`);

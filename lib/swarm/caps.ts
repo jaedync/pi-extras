@@ -14,6 +14,7 @@
  */
 import type { SwarmConfig } from "./config.ts";
 import { localOpen, type ProviderKind } from "./models.ts";
+import { unitDecimals } from "./allowance.ts";
 
 export interface CapLimits {
 	readonly maxAgents: number;
@@ -97,6 +98,7 @@ export class RunCaps {
 	/** Local jobs with a claim on a machine slot that have not started: at most the local limit, so a run does not fill the machine's line. */
 	private readonly claiming = new Set<number>();
 	private stopReason: string | undefined;
+	private stopAt: number | undefined;
 
 	constructor(limits: CapLimits) {
 		this.limits = limits;
@@ -105,6 +107,11 @@ export class RunCaps {
 	/** Why the run stopped, once it has. */
 	get stopped(): string | undefined {
 		return this.stopReason;
+	}
+
+	/** When a cap stopped the run (M4): the time of the event that crossed it; undefined after a stop that no cap made. */
+	get stoppedAt(): number | undefined {
+		return this.stopAt;
 	}
 
 	/** Whether the run stopped at its agent cap: what is live then is within the cap, unlike at a spend or time cap. */
@@ -140,6 +147,7 @@ export class RunCaps {
 		const reason = this.limits.goGate?.refusal(now);
 		if (reason === undefined) return { verdict: "start" };
 		this.stopReason = reason;
+		this.stopAt = now;
 		return { verdict: "stopped", reason };
 	}
 
@@ -226,7 +234,10 @@ export class RunCaps {
 		const reason = now >= limits.deadline ? "it reached its wall-time cap"
 			: starting && this.started >= limits.maxAgents ? this.agentCap()
 				: this.overSpend(now);
-		if (reason) this.stopReason = reason;
+		if (reason) {
+			this.stopReason = reason;
+			this.stopAt = now;
+		}
 		return reason;
 	}
 
@@ -234,7 +245,7 @@ export class RunCaps {
 	overSpend(now: number): string | undefined {
 		const { limits } = this;
 		if (now >= limits.deadline) return "it reached its wall-time cap";
-		if (limits.goUnits !== undefined && this.goUsed >= limits.goUnits) return `it used ${this.goUsed.toFixed(2)} of its ${limits.goUnits.toFixed(2)} Go allowance units`;
+		if (limits.goUnits !== undefined && this.goUsed >= limits.goUnits) return `it used ${this.goUsed.toFixed(unitDecimals(limits.goUnits))} of its ${limits.goUnits.toFixed(unitDecimals(limits.goUnits))} Go allowance units`;
 		return this.costCrossed() ?? this.windowCrossed();
 	}
 

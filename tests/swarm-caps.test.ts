@@ -307,3 +307,23 @@ test("the wall deadline stops the run at the next check", async () => {
 	assert.equal(w.caps.stopped, "it reached its wall-time cap");
 	assert.equal(w.stopped, 1);
 });
+
+test("a small Go cap names its units with four decimals (M4)", () => {
+	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	assert.equal(caps.addUnits(0.0051, 0), "it used 0.0051 of its 0.0050 Go allowance units");
+	const big = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 6, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	assert.equal(big.addUnits(6.2, 0), "it used 6.20 of its 6.00 Go allowance units");
+});
+
+test("the caps keep the time the run stopped starting agents, for the report and the journal (M4)", () => {
+	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true });
+	assert.equal(caps.stoppedAt, undefined);
+	caps.addUnits(0.004, 100);
+	assert.equal(caps.stoppedAt, undefined);
+	caps.addUnits(0.002, 250);
+	caps.addUnits(0.002, 400);
+	assert.equal(caps.stoppedAt, 250);
+	const guarded = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, windowRise: 50, windowMax: 90, localMax: 2, localOpen: () => true, goGate: { refusal: () => "full", live: () => undefined, spent: () => undefined } });
+	guarded.admit({ kind: "go", provider: "opencode-go" }, 70);
+	assert.equal(guarded.stoppedAt, 70);
+});

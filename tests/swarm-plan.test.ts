@@ -112,5 +112,5 @@ test("a script's meta.caps lowers the run's caps, and the plan says so (M4)", ()
 	const config = lowerCaps(parseSwarmConfig({}), parsed.script.caps);
 	const text = planText(buildPlan(input({ script: parsed.script, config })));
 	assert.match(text, /Caps: 6 agents, 3 at once, 10 min; each agent at most 12 turns and 10 min; lowered by the script's meta\.caps/);
-	assert.match(text, /cap 0\.005 units \(the script's meta\.caps; 50% of the 12\.0-unit 5-hour window, from the model list, is 6\.00\)/);
+	assert.match(text, /cap 0\.0050 units \(the script's meta\.caps; 50% of the 12\.0-unit 5-hour window, from the model list, is 6\.00\)/);
 });

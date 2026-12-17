@@ -6,6 +6,7 @@
  * and the same facts as text for the swarm tool's status and /swarm. A run
  * that ended stays on the band for a short time, then leaves it.
  */
+import { unitDecimals } from "./allowance.ts";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Paint } from "../computer-use/paint.ts";
@@ -52,8 +53,8 @@ export function bar(done: number, total: number, cells = BAR_CELLS): string {
 	return `▕${"█".repeat(filled)}${"░".repeat(cells - filled)}▏`;
 }
 
-/** Two decimals under ten units, so a small spend still shows. */
-const unitsText = (units: number): string => units.toFixed(units < 10 ? 2 : 1);
+/** Two decimals under ten units, so a small spend still shows; four beside a cap under 0.1 units (a script's small cap, M4). */
+const unitsText = (units: number, cap: number): string => units.toFixed(cap < 0.1 ? unitDecimals(cap) : units < 10 ? 2 : 1);
 const rateText = (rate: number): string => (rate >= 1000 ? `${(rate / 1000).toFixed(1)}k` : String(Math.round(rate)));
 
 function phaseText(run: BandRun): string | undefined {
@@ -81,7 +82,7 @@ export function bandParts(run: BandRun, now: number, rate: number): string[] {
 		...(live > 0 ? [`${live} live`] : []),
 		...(run.controls?.paused && run.state === "running" ? ["paused"] : []),
 		...(live > 0 && rate > 0 ? [`${rateText(rate)} tok/s`] : []),
-		...(go.cap !== undefined && (go.units > 0 || run.state === "running") ? [`${unitsText(go.units)}/${unitsText(go.cap)} units`] : []),
+		...(go.cap !== undefined && (go.units > 0 || run.state === "running") ? [`${unitsText(go.units, go.cap)}/${unitsText(go.cap, go.cap)} units`] : []),
 		formatElapsed((run.endedAt ?? now) - run.startedAt),
 		...[endText(run)].filter((part): part is string => !!part),
 	];
