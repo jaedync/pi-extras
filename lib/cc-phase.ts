@@ -86,15 +86,34 @@ function runPainter(model: RunLine, theme: LineTheme): (text: string, highlight?
  const stalled = waiting ? Math.max(0,Math.min(1,((model.idleTokenMs ?? 0)-stallAfter)/10000)) : 0;
  const intensity = Math.max(warning,stalled);
  const key = stalled > 0 ? "error" : warning > 0 ? "warning" : "accent";
- return (text,highlight=0) => {
-  const accent=theme.colors?.accent, target=theme.colors?.[key];
-  if(theme.style && accent && target) {
-   const color = model.reduced ? (intensity>=1 ? target : accent) : mixColors(accent,target,intensity);
-   const lighter = highlight && !model.reduced && theme.colors?.text ? mixColors(color,theme.colors.text,.45*highlight) : color;
-   return theme.style(text,{fg:lighter,bold:warning>=1});
+ const accent=theme.colors?.accent, target=theme.colors?.[key], text=theme.colors?.text;
+ // One mix for the whole line; a lit letter adds one more, and blend keeps both for the next frame.
+ const color = accent && target ? (model.reduced ? (intensity>=1 ? target : accent) : blend(accent,target,intensity)) : undefined;
+ return (part,highlight=0) => {
+  if(theme.style && color) {
+   const lighter = highlight && !model.reduced && text ? blend(color,text,.45*highlight) : color;
+   return theme.style(part,{fg:lighter,bold:warning>=1});
   }
-  return theme.fg(model.reduced && intensity<1 ? "accent" : key,text);
+  return theme.fg(model.reduced && intensity<1 ? "accent" : key,part);
  };
+}
+/** Steps of a cached mix: finer than the eye sees in one letter's color. */
+const BLEND_STEPS = 256;
+const blends = new WeakMap<Color, WeakMap<Color, Map<number, Color>>>();
+/**
+ * mixColors through a cache. The status line mixes the same theme colors on
+ * every frame, and its pulse comes round again, so each mix is worked out
+ * once instead of for every letter of every frame.
+ */
+export function blend(from: Color, to: Color, amount: number): Color {
+ const step = Math.round(Math.min(1, Math.max(0, amount)) * BLEND_STEPS);
+ let byTarget = blends.get(from);
+ if(!byTarget) { byTarget = new WeakMap(); blends.set(from, byTarget); }
+ let bySteps = byTarget.get(to);
+ if(!bySteps) { bySteps = new Map(); byTarget.set(to, bySteps); }
+ let mixed = bySteps.get(step);
+ if(!mixed) { mixed = mixColors(from, to, step / BLEND_STEPS); bySteps.set(step, mixed); }
+ return mixed;
 }
 export function runAnimation(model: RunLine): GlyphAnimation {
  return MODE_SPINNERS[model.phase==="run" && model.waitingOnPeers ? "peer" : model.phase];

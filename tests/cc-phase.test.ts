@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { colorToHex, rgbColor, stripTerminalSequences, visibleWidth, type Color } from "@earendil-works/pi-tui";
-import { DEFAULT_VERBS, parseVerbs, pickVerb, renderRunStatus, runAnimation, streamRate, renderEndLine, parseEndLine, smoothTokens, sweepAt, thinkingLabel, type RunLine } from "../lib/cc-phase.ts";
+import { colorToHex, mixColors, rgbColor, stripTerminalSequences, visibleWidth, type Color } from "@earendil-works/pi-tui";
+import { DEFAULT_VERBS, parseVerbs, pickVerb, renderRunStatus, runAnimation, streamRate, renderEndLine, parseEndLine, smoothTokens, sweepAt, thinkingLabel, type RunLine, blend } from "../lib/cc-phase.ts";
 import { renderStatusDivider } from "../lib/status-divider.ts";
 import { END_GLYPH, MODE_SPINNERS, SPINNER_FRAMES, SPINNER_CYCLE_MS, spinnerGlyph } from "../lib/band/glyph.ts";
 const theme = { fg: (_key: string, text: string) => text };
@@ -138,4 +138,20 @@ test("a started call with no arguments yet is held by the provider: it turns red
  assert.equal(hex({idleTokenMs:30000,heldCall:true}),colorToHex(colors.accent),"held for 30 s is calm");
  assert.equal(hex({idleTokenMs:130000,heldCall:true}),colorToHex(colors.error),"held for over two minutes is a stall");
  assert.equal(hex({idleTokenMs:20000}),colorToHex(colors.error),"arguments that stop for 10 s still read as a stall");
+});
+
+test("blend works out each mix once: a repeat is the same color, the ends are exact, and steps are at most 1/256 apart", () => {
+ const from=rgbColor(80,100,180), to=rgbColor(200,140,30);
+ assert.equal(blend(from,to,0.3),blend(from,to,0.3),"the same object, not a new mix");
+ assert.equal(colorToHex(blend(from,to,0)),colorToHex(from));
+ assert.equal(colorToHex(blend(from,to,1)),colorToHex(to));
+ assert.equal(colorToHex(blend(from,to,7)),colorToHex(to),"amounts past the ends are clamped");
+ assert.equal(colorToHex(blend(from,to,0.5)),colorToHex(mixColors(from,to,0.5)));
+ assert.equal(blend(from,to,0.5),blend(from,to,0.5+1/1024),"amounts inside one step share a mix");
+});
+
+test("the run line calls the theme's style as a method, as Pi's Theme needs its own fields", () => {
+ const colors={accent:rgbColor(80,100,180),text:rgbColor(240,240,240)};
+ const owner={mode:"truecolor",colors,fg:theme.fg,style(this:{mode?:string},text:string){if(this?.mode!=="truecolor")throw new TypeError("style lost its theme");return text;}};
+ assert.doesNotThrow(()=>renderRunStatus({...base,phase:"think",clockMs:500},owner));
 });
