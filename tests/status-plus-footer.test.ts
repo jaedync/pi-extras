@@ -204,7 +204,8 @@ test("compact layout preserves literal middle dots supplied by other content", (
 	const lines = renderFooter(model({ cwd: "~/a·b", gitBranch: null, sessionName: "note·name", extensionStatuses: [{ key: "external", text: "external · status" }], rows: [] }), 110, paint).map(stripAnsi);
 	assert.ok(lines[0].includes("a·b"));
 	assert.ok(lines[0].includes("note·name"));
-	assert.ok(lines.some((line) => line.endsWith("  external · status")), lines.join("\n"));
+	assert.ok(lines[1].includes("cache 92% 2m warm"), "existing tail cell is preserved");
+	assert.ok(lines.some((line) => line.includes("  external ·")), lines.join("\n"));
 });
 
 test("clock is the last completed call, never the wall clock", () => {
@@ -321,7 +322,7 @@ test("other extensions' statuses stay inside the footer's rows, so its height ne
 				assert.equal(busy.length, idle.length, `${width} columns: ${busy.map(stripAnsi).join(" | ")}`);
 				assert.ok(busy.every((line) => visibleWidth(stripAnsi(line)) <= width), `${width}: a line is too wide`);
 				const text = busy.map(stripAnsi).join("\n");
-				assert.match(text, new RegExp(extensionStatuses[0]!.key), `${width}: the status shows`);
+				assert.match(text, /42%|63%/, `${width}: the status shows:\n${text}`);
 			}
 		}
 	}
@@ -599,9 +600,10 @@ test("statuses with no room to show in full each still show their start, in a ro
 				const layout = footerLayout({ ...base, extensionStatuses: shown }, width, paint);
 				const text = layout.lines.map(stripAnsi);
 				assert.equal(layout.lines.length, idle.length, `${width}: the height stays`);
-				for (const status of shown) {
-					const head = status.text.slice(0, status.text.indexOf(":") + 1);
-					assert.ok(text.some((line) => line.includes(head)), `${width}, ${count} statuses: ${status.key} shows:\n${text.join("\n")}`);
+				assert.deepEqual(layout.statusRows.map((row) => row.key), shown.map((status) => status.key), `${width}, ${count} statuses:\n${text.join("\n")}`);
+				for (const row of layout.statusRows) {
+					const rendered = text[row.y]!.slice(row.x0, row.x1);
+					assert.ok(rendered.length >= 6, `${width}, ${count} statuses: ${row.key} rendered "${rendered}":\n${text.join("\n")}`);
 				}
 				if (count <= layout.lines.length - 1) assert.equal(new Set(layout.statusRows.map((row) => row.y)).size, count, `${width}: one row each:\n${text.join("\n")}`);
 			}
@@ -624,9 +626,54 @@ test("a status cut to fit keeps its last word, where a download or a recorder pu
 				if (shown === status.text) continue;
 				const last = status.text.split(" ").at(-1)!;
 				assert.ok(shown.endsWith(` ${last}`), `${width}: "${shown}" keeps "${last}"`);
-				assert.ok(shown.startsWith(status.text.split(" ")[0]!), `${width}: "${shown}" keeps its name`);
-				assert.ok(shown.includes("…"), `${width}: "${shown}" shows the cut`);
 			}
 		}
+	}
+});
+
+test("extension statuses shorten cleanly and never cut existing footer info (out, warm) at 80 or 120 columns", () => {
+	const e2eModel = model({
+		cwd: "~/.cache/chat-tui/work",
+		gitBranch: null,
+		sessionName: null,
+		modelName: "deepseek-v4.1-flash",
+		thinkingLevel: "high",
+		context: { usedTokens: 4_000, limitTokens: 275_000, percent: 1.5 },
+		counters: { prompts: 1, turns: 1, toolCalls: 1 },
+		tokens: { input: 3_800, cacheWrite: 0, cacheRead: 0, output: 240 },
+		cacheHitPct: 0,
+		cache: { kind: "warm", tone: "dim", label: "0m warm" },
+		rows: [{
+			id: "opencode-go",
+			cost: 0.00071,
+			airtimeMs: 2_800,
+			tokens: { input: 3_800, output: 240 },
+			entries: [
+				{ label: "5h", usedPct: 0, resetMs: NOON + 3_600_000 },
+				{ label: "7d", usedPct: 5, resetMs: NOON + 86_400_000 },
+				{ label: "mo", usedPct: 2, resetMs: NOON + 10 * 86_400_000 },
+			],
+		}],
+	});
+	const extensionStatuses = [
+		{ key: "e2e-download", text: "auto-update: downloading pi 1.11.0 40%" },
+		{ key: "e2e-voice", text: "voice: recording 0:04" },
+	];
+	for (const width of [80, 120]) {
+		const idle = footerLayout(e2eModel, width, paint).lines.map(stripAnsi);
+		const busy = footerLayout({ ...e2eModel, extensionStatuses }, width, paint);
+		const lines = busy.lines.map(stripAnsi);
+		assert.equal(lines.length, idle.length, `${width}: height stays constant`);
+		// Every existing cell of every row stays completely intact.
+		idle.forEach((idleLine, y) => {
+			assert.ok(lines[y]!.startsWith(idleLine.trimEnd()), `${width} row ${y} cut existing info:\nidle: ${idleLine}\nbusy: ${lines[y]}`);
+		});
+		const all = lines.join("\n");
+		assert.ok(all.includes("240 out"), `${width}: keeps '240 out':\n${all}`);
+		if (width === 120) assert.ok(all.includes("0m warm"), `${width}: keeps '0m warm':\n${all}`);
+		assert.ok(all.includes("↓pi 1.11.0 40%"), `${width}: clean shortened update status:\n${all}`);
+		assert.ok(all.includes("rec 0:04"), `${width}: clean shortened voice status:\n${all}`);
+		assert.doesNotMatch(all, /recor…|downl…/, `${width}: no ugly mid-word status cutoff:\n${all}`);
+		assert.deepEqual(busy.statusRows.map((r) => r.key), ["e2e-download", "e2e-voice"]);
 	}
 });

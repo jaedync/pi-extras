@@ -201,50 +201,86 @@ export function statusKeyAt(rows: readonly StatusRow[], y: number, x: number): s
 	return rows.find((row) => row.y === y && x >= row.x0 && x < row.x1)?.key;
 }
 
-/** Columns a status keeps when no row has room for it, taken from the right end of the row with the most room. */
-const STATUS_MIN = 18;
 /** Blank columns between a row's own cells and a status at its right. */
 const STATUS_GAP = 2;
 const STATUS_JOIN = " · ";
+/** Minimum width a status keeps when every row is completely packed with no free space. */
+const STATUS_FALLBACK_MIN = 12;
+
+/** Shortens verbose plain-text statuses cleanly before ever truncating with "…" or cutting existing footer cells. */
+function shortenStatus(text: string): string {
+	if (text.includes("\x1b")) return text;
+	const autoUpdate = /^auto-update:\s*downloading\s+(.+)$/i.exec(text);
+	if (autoUpdate) return `↓${autoUpdate[1]}`;
+	const voiceRec = /^voice:\s*recording\s+(.+)$/i.exec(text);
+	if (voiceRec) return `rec ${voiceRec[1]}`;
+	const voiceDl = /^voice:\s*downloading\b.*?(\d+%.*)$/i.exec(text);
+	if (voiceDl) return `↓voice ${voiceDl[1]}`;
+	const anyDl = /^([a-z0-9_-]+):\s*downloading\s+(.+)$/i.exec(text);
+	if (anyDl) return `↓${anyDl[1]} ${anyDl[2]}`;
+	const anyRec = /^([a-z0-9_-]+):\s*recording\s+(.+)$/i.exec(text);
+	if (anyRec) return `rec ${anyRec[2]}`;
+	return text;
+}
+
+/** Candidate forms of a status from fullest to most compact. */
+function statusForms(text: string): string[] {
+	const forms = [text];
+	const short = shortenStatus(text);
+	if (short !== text) forms.push(short);
+	const noParen = short.replace(/\s*\([^)]*\)\s*$/, "").trim();
+	if (noParen && noParen !== short) forms.push(noParen);
+	return forms;
+}
 
 /**
  * Other extensions' statuses (a download's progress, a recorder) at the right
  * end of footer rows, never as a line of their own: a status that comes and
- * goes must not move the screen. Each status takes the row with the most room
- * left, so several statuses spread over rows and each shows in full. A status
- * that no row has room for takes at least STATUS_MIN columns from the right
- * end of a row whose tail matters least: a provider row's reset times (the
- * first cell narrow layouts drop), else the second grid line, never the first
- * (clock, context, model, spend, place), and a row no other status holds
- * while there is one. The row's own cells come back when the status ends.
+ * goes must not move the screen. Each status fits into the free space at the
+ * right of a row — shortening verbose phrases cleanly ("↓pi 1.11.0 40%",
+ * "rec 0:04") before ever cutting existing footer cells. Existing cells on
+ * rows with free space are never truncated.
  */
 function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: string; text: string }>, width: number, paint: Painter, providerRows: number): { lines: string[]; rows: StatusRow[] } {
 	if (statuses.length === 0 || lines.length === 0 || width <= 0) return { lines: [...lines], rows: [] };
 	const free = lines.map((line) => width - visibleWidth(line));
-	const groups = lines.map((): Array<{ key: string; text: string }> => []);
+	const groups = lines.map((): Array<{ key: string; text: string; raw: string }> => []);
 	const used = lines.map(() => 0);
 	// Columns a row still has for one more status, after its cells, the gap and the statuses it holds.
 	const roomAt = (y: number) => (free[y] ?? 0) - STATUS_GAP - (used[y] ?? 0) - ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
 	const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
 	const all = lines.map((_, index) => index);
 	const victims = providerRows > 0 ? all.slice(-providerRows) : all.length > 1 ? all.slice(1) : all;
-	// A status cut to fit still shows its start; two in one cut cell would hide the second, so each takes a row of its own while one is free.
 	const unheld = (indices: readonly number[]) => indices.filter((y) => (groups[y]?.length ?? 0) === 0);
 	const fallback = () => [unheld(victims), unheld(all.slice(1)), victims].find((indices) => indices.length > 0) ?? victims;
 	for (const status of statuses) {
-		const want = visibleWidth(status.text);
-		const roomy = most(all);
-		const y = roomAt(roomy) >= want ? roomy : most(fallback());
-		used[y] = (used[y] ?? 0) + want + ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
-		groups[y]?.push(status);
+		const forms = statusForms(status.text);
+		let chosenText = forms.at(-1) ?? status.text;
+		let chosenY: number | undefined;
+		for (const form of forms) {
+			const want = visibleWidth(form);
+			// Prefer an unheld row with enough free space so statuses spread cleanly, else any row with enough free space.
+			const open = unheld(all);
+			const candidate = open.length > 0 && roomAt(most(open)) >= want ? most(open) : most(all);
+			if (roomAt(candidate) >= want) {
+				chosenText = form;
+				chosenY = candidate;
+				break;
+			}
+		}
+		const y = chosenY ?? most(fallback());
+		used[y] = (used[y] ?? 0) + visibleWidth(chosenText) + ((groups[y]?.length ?? 0) > 0 ? STATUS_JOIN.length : 0);
+		groups[y]?.push({ key: status.key, text: chosenText, raw: status.text });
 	}
 	const out = [...lines];
 	const rows: StatusRow[] = [];
 	groups.forEach((group, y) => {
 		if (group.length === 0) return;
 		const joins = STATUS_JOIN.length * (group.length - 1);
-		// Each status in a cut cell keeps at least STATUS_MIN columns, so a second one is never cut away whole.
-		const cell = Math.max(0, Math.min(used[y] ?? 0, width, Math.max((free[y] ?? 0) - STATUS_GAP, STATUS_MIN * group.length + joins)));
+		const avail = Math.max(0, (free[y] ?? 0) - STATUS_GAP);
+		// Keep existing cells untouched whenever the row has free space; only borrow when the row is completely packed.
+		const minBudget = avail >= 6 * group.length + joins ? avail : Math.max(avail, STATUS_FALLBACK_MIN * group.length + joins);
+		const cell = Math.max(0, Math.min(used[y] ?? 0, width, minBudget));
 		const shares = fairShares(group.map((status) => visibleWidth(status.text)), cell - joins);
 		const x0 = width - cell;
 		let x = x0;
@@ -254,8 +290,10 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 			if (share <= 0) continue;
 			const join = shown ? STATUS_JOIN : "";
 			const start = x + join.length;
+			const forms = statusForms(status.raw);
+			const best = forms.find((form) => visibleWidth(form) <= share) ?? forms.at(-1) ?? status.text;
 			rows.push({ y, x0: start, x1: start + share, key: status.key });
-			shown += paint.fg("dim", join) + cutStatus(status.text, share, paint);
+			shown += paint.fg("dim", join) + cutStatus(best, share, paint);
 			x = start + share;
 		}
 		const own = lines[y] ?? "";
@@ -533,7 +571,7 @@ function cutStatus(text: string, width: number, paint: Painter): string {
 	const last = space > 0 ? text.slice(space + 1) : "";
 	const lastWidth = visibleWidth(last);
 	const head = width - lastWidth - 1;
-	if (!last || lastWidth > Math.max(4, Math.floor(width / 3)) || head < 6) return truncateVisible(text, width, mark);
+	if (!last || lastWidth > Math.max(4, Math.floor(width / 3)) || head < 4) return truncateVisible(text, width, mark);
 	return `${truncateVisible(text.slice(0, space), head, mark)} ${last}`;
 }
 
