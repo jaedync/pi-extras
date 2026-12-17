@@ -45,6 +45,8 @@ export interface StartDeps {
 	readonly launch: (launch: Launch) => string;
 	/** The Go window guard across runs and sessions now (M4): the plan's line, and why no Go agent may start, if so. */
 	readonly goGuard?: (config: SwarmConfig, goWindow: GoWindow, now: number) => { readonly text: string; readonly refusal?: string };
+	/** Resolves once run `id` ended and its report left main's mail: a print or JSON session's command waits for it (review M4 round 3, M1). */
+	readonly settle?: (id: string) => Promise<void>;
 }
 
 export interface StartContext extends GateContext {

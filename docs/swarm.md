@@ -294,6 +294,11 @@ run's wall-time cap (60 minutes by default) and its 5-minute grace. If a
 `pi -p` call must return at once, do not start a swarm in it. An RPC session
 does not end on its own, so it gets the report as a message.
 
+This also applies to `/swarm run`, `/swarm resume` and `/swarm-research`. In a
+print or JSON session, such a command returns only after the run ended, its
+report reached main, and main's turn that reads the report ended. For example,
+`pi -p "/swarm-research <question>"` prints main's answer to the report.
+
 ## Watching a run
 
 Each running swarm has one band line above the editor:

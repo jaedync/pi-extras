@@ -185,3 +185,19 @@ test("a new run never takes the id of a run that this Pi still holds or that has
 		assert.deepEqual(ids, ["same-aaaa", "same-bbbb", "same-dddd"]);
 	} finally { await s.cleanup(); }
 });
+
+test("main's headless wait counts a live swarm run as busy, and the subagents extension passes it in (review M4 round 3, L1)", async () => {
+	const s = setup();
+	try {
+		s.swarm.attach(s.ctx as never);
+		assert.equal(s.swarm.busy(), false);
+		await s.tools[0]?.execute("c1", { script: 'return await agent("a")' }, undefined, undefined, s.ctx);
+		await until(() => s.workers().length === 1, "the worker");
+		assert.equal(s.swarm.busy(), true);
+		s.h.lastCall(s.workers()[0]?.name ?? "").finish("ok");
+		await until(() => s.delivered.length === 1, "the report");
+		assert.equal(s.swarm.busy(), false);
+		const source = readFileSync(join(import.meta.dirname, "..", "extensions", "subagents.ts"), "utf8");
+		assert.match(source, /awaitChildren\(current\.team, current\.mail, swarm\.busy\)/);
+	} finally { await s.cleanup(); }
+});

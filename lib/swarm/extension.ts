@@ -11,6 +11,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { HostState } from "../subagents/contract.ts";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { estimateUnits, goWindow, type GoWindow, peakFactor, readGoWindow, windowPct } from "./allowance.ts";
 import { sharedLimitStore } from "../limit-store.ts";
 import { GoLedger, goLedgerDir } from "./go-ledger.ts";
@@ -54,6 +55,8 @@ export interface SwarmAccess {
 export { journalPath } from "./journals.ts";
 export { swarmCommand } from "./commands.ts";
 
+const SETTLE_LOOKS = 120, SETTLE_LOOK_MS = 250;
+
 export const runId = (name: string, suffix = randomBytes(2).toString("hex")): string => `${name.slice(0, 24).replace(/-+$/, "")}-${suffix}`;
 
 const goModel = (config: SwarmConfig): string => config.models.find((ref) => providerKind(ref) === "go") ?? FLASH;
@@ -72,6 +75,8 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	let slots: LocalSlots | undefined;
 	const localSlots = access.localSlots ?? (() => (slots ??= new LocalSlots(localSlotsDir(), HARD_MAX.local)));
 	const guard = goGuard(access, warn);
+	// Set once close() gave the runs their grace: the host may still be there, but its mail takes nothing more.
+	let closed = false;
 	// Two runs with one id would share a journal, a registry entry and a ledger record (review M4 round 1, L2).
 	const freshId = (name: string, sessionFile: string | undefined): string => {
 		for (let attempt = 0; attempt < 64; attempt++) {
@@ -91,17 +96,22 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots: localSlots(), goGate,
 			deliver: ({ record, text }) => {
 				const host = access.host();
-				// The run wrote its journal, report included, before this (review M4).
-				if (host) host.mail.deliver({ kind: "swarm", record, text });
+				// The run wrote its journal, report included, before this (review M4). A closed session's mail drops it without a word (review M4 round 3, L5).
+				if (host && !closed) host.mail.deliver({ kind: "swarm", record, text });
 				else warn(`swarm ${id}: the session's subagents closed before its report reached main; it is in ${journalFile}.`);
 			},
 			changed: () => band.update(), journalFile,
 		}));
 		return id;
 	};
+	// A print or JSON command waits for its run, then for its report to leave the mail; the mail tries again every 250 ms (review M4 round 3, M1).
+	const settle = async (id: string): Promise<void> => {
+		await registry.ended(id);
+		for (let look = 0; look < SETTLE_LOOKS && access.host()?.mail.waiting(); look++) await sleep(SETTLE_LOOK_MS);
+	};
 	const start: StartDeps = {
 		served: () => access.host() !== null, config: access.config ?? (() => loadSwarmConfig()), goWindow: readWindow,
-		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch, goGuard: guard.view,
+		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch, goGuard: guard.view, settle,
 	};
 	const journal = (id: string, sessionFile: string | undefined) => loadJournal(sessionFile, access.agentDir(), id);
 	pi.registerTool(swarmTool({ ...start, registry, journal }));
@@ -123,7 +133,10 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	registerResearch(pi, start);
 	return {
 		registry,
+		/** Whether a run is live: main's headless wait keeps waiting through the gaps between its workers (review M3 round 2, H1). */
+		busy: (): boolean => registry.live().length > 0,
 		attach(ctx: ExtensionContext): void {
+			closed = false;
 			const trust = (ctx as Partial<Pick<ExtensionContext, "isProjectTrusted">>).isProjectTrusted;
 			session = { ...(ctx.sessionManager?.getSessionFile?.() ? { file: ctx.sessionManager.getSessionFile() } : {}), cwd: ctx.cwd, ...(typeof trust === "function" ? { trusted: trust.call(ctx) } : {}) };
 			if (ctx.hasUI && ctx.mode === "tui") {
@@ -134,6 +147,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		/** Interrupts every run (a /reload too) and gives their reports to main, before the host parks or closes; each offers /swarm resume (M3). */
 		async close(reason: string): Promise<void> {
 			await registry.stopAll(reason === "reload" ? "Pi reloaded" : "the session ended", STOP_GRACE_MS, true);
+			closed = true;
 			band.detach();
 		},
 	};

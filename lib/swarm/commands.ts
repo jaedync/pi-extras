@@ -7,7 +7,9 @@
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
+import { isHeadless } from "../subagents/headless.ts";
 import { statusText } from "./band.ts";
+import { gateRefusal } from "./gate.ts";
 import type { JournalLookup } from "./journals.ts";
 import { planText } from "./plan.ts";
 import { resumeRequest, sessionFileOf, type StartContext, type StartDeps, type StartRequest, startRun } from "./start.ts";
@@ -32,18 +34,37 @@ type Notify = Pick<ExtensionCommandContext, "ui">;
 export interface PlaceContext { readonly cwd?: string; isProjectTrusted?(): boolean }
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** Pi's mode and its wait for main's turn: what a print or JSON session's command needs to wait for its run. */
+export interface WaitContext { readonly mode?: string; waitForIdle?(): Promise<void> }
+
 /** Starts `request` from a command, and says its plan, or why it did not start. */
-export async function startFromCommand(deps: StartDeps, request: StartRequest, ctx: StartContext & Notify): Promise<void> {
+export async function startFromCommand(deps: StartDeps, request: StartRequest, ctx: StartContext & Notify & WaitContext): Promise<void> {
+	let id: string;
 	try {
-		const { id, plan } = await startRun(deps, request, undefined, ctx);
-		ctx.ui.notify(`Swarm ${id} started. Its report comes to main as a message when it ends; /swarm shows it now.\n${planText(plan)}`, "info");
+		const started = await startRun(deps, request, undefined, ctx);
+		id = started.id;
+		ctx.ui.notify(`Swarm ${id} started. Its report comes to main as a message when it ends; /swarm shows it now.\n${planText(started.plan)}`, "info");
 	} catch (error) {
 		ctx.ui.notify(message(error), "warning");
+		return;
 	}
+	// A print or JSON session ends when its command returns, and no turn of main waits here: wait for the run (its caps end it),
+	// for its report to leave the mail, and for main's turn that reads it (review M4 round 3, M1).
+	if (!isHeadless(ctx.mode)) return;
+	await deps.settle?.(id);
+	await ctx.waitForIdle?.();
+}
+
+/** A subagent's start command: refused before anything reads its journal or script (gate.ts). */
+export function commandRefusal(ctx: StartContext & Notify): boolean {
+	const refusal = gateRefusal(ctx);
+	if (refusal) ctx.ui.notify(refusal, "warning");
+	return refusal !== undefined;
 }
 
 /** /swarm resume <id>: the run's journal, started again. */
 async function resumeCommand(deps: CommandDeps, id: string | undefined, ctx: StartContext & Notify): Promise<void> {
+	if (commandRefusal(ctx)) return;
 	if (!id) return ctx.ui.notify("Usage: /swarm resume <id>. It starts a stopped or interrupted run of this session again; finished agents give their saved results.", "info");
 	let request: StartRequest;
 	try { request = resumeRequest(id, deps.journal(id, sessionFileOf(ctx)), () => deps.registry.list()); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
@@ -52,6 +73,7 @@ async function resumeCommand(deps: CommandDeps, id: string | undefined, ctx: Sta
 
 /** /swarm run <name> [args as JSON]: a saved script, started. */
 async function runCommand(deps: CommandDeps, rest: string, ctx: StartContext & Notify & PlaceContext): Promise<void> {
+	if (commandRefusal(ctx)) return;
 	const [name = ""] = rest.trim().split(/\s+/);
 	const places = deps.places(ctx);
 	if (!name) return ctx.ui.notify(`Usage: /swarm run <name> [args as JSON]. Saved: ${listSaved(places).map((script) => script.name).join(", ") || "none yet (press s in /swarm to save a run's script)"}.`, "info");

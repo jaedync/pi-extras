@@ -427,3 +427,20 @@ test("a reply that misses its schema twice fails with fixed words: its keys neve
 		assert.equal(s.run.agents[0]?.reason, "its reply did not match its schema");
 	} finally { await s.cleanup(); }
 });
+
+test("after the agent cap, the wall-time cap still cuts the live workers short (review M4 round 3, L2)", async () => {
+	let now = Date.now();
+	const s = setup("return await pipeline([1, 2, 3], (n) => agent('task ' + n))", { config: { maxAgents: 2, maxConcurrent: 2, maxWallMinutes: 1 }, deps: { now: () => now } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 2 && s.run.state === "stopping", "two workers and the agent cap");
+		const [first, second] = s.running();
+		assert.doesNotMatch(s.h.team.get(first?.name ?? "")?.activity ?? "", /wrapping up/);
+		now += 61_000;
+		assert.equal(s.timers.fire(60_000), 1);
+		await until(() => /^wrapping up/.test(s.h.team.get(second?.name ?? "")?.activity ?? ""), "the wrap-up");
+		assert.match(s.h.team.get(first?.name ?? "")?.activity ?? "", /wrapping up: its swarm run went over a cap: it reached its wall-time cap/);
+		for (const record of [first, second]) s.h.lastCall(record?.name ?? "").finish("partial");
+		await done;
+	} finally { await s.cleanup(); }
+});

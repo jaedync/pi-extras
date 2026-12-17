@@ -94,7 +94,7 @@ export default function subagents(pi: ExtensionAPI) {
 	let headless = false;
 	const mainWatch = watchMain(pi, () => host()?.mail, Date.now, async () => {
 		const current = host();
-		return headless && current ? awaitChildren(current.team, current.mail, () => swarm.registry.live().length > 0) : undefined;
+		return headless && current ? awaitChildren(current.team, current.mail, swarm.busy) : undefined;
 	});
 	let inspectorUi: InspectorHost | null = null;
 	let inspectorCwd = process.cwd();

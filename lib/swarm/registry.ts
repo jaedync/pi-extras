@@ -42,6 +42,11 @@ export class SwarmRegistry {
 		return this.runs.get(id);
 	}
 
+	/** Resolves when run `id` ended and delivered its report; undefined for a run this registry never started. */
+	ended(id: string): Promise<void> | undefined {
+		return this.finished.get(id);
+	}
+
 	list(): SwarmRun[] {
 		return [...this.runs.values()];
 	}

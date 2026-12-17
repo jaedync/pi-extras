@@ -7,7 +7,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
+import { markChildSession } from "../lib/child-session.ts";
 import { join } from "node:path";
 import { setup, until } from "./support/swarm-ext-harness.ts";
 
@@ -140,5 +142,76 @@ test("two resume calls of one journal in the same reply start one run (review M3
 		await until(() => s.workers().length === 2, "the resumed workers");
 		for (const record of s.workers()) s.h.lastCall(record.name).finish("ok");
 		await until(() => s.delivered.length === 2, "the resumed run's report");
+	} finally { await s.cleanup(); }
+});
+
+/** A saved swarm "w" with one agent, in the harness's agent folder. */
+function saveOne(s: Setup): void {
+	mkdirSync(join(s.dir, "swarms"), { recursive: true });
+	writeFileSync(join(s.dir, "swarms", "w.js"), 'export const meta = { name: "w" }\nreturn await agent("a")');
+}
+
+test("in print and JSON mode a swarm command returns only after its run ended, its report left the mail, and main's turn read it (review M4 round 3, M1)", async () => {
+	for (const mode of ["print", "json"]) {
+		const s = setup();
+		try {
+			saveOne(s);
+			const order: string[] = [];
+			let held = 3;
+			s.mail.waiting = () => s.delivered.length > 0 && held-- > 0;
+			const ctx = { ...s.ctx, hasUI: false, mode, waitForIdle: async () => { order.push(`idle after ${s.delivered.length} report, ${held} looks held`); } };
+			let returned = false;
+			const handled = (s.commands.get("swarm")?.handler("run w", ctx) ?? Promise.resolve()).then(() => { returned = true; });
+			await until(() => s.workers().length === 1, "the worker");
+			// Let every settled promise run: a command that does not wait returns in these turns.
+			for (let tick = 0; tick < 20; tick++) await setImmediate();
+			assert.equal(returned, false, `${mode}: the command waits for its run`);
+			s.h.lastCall(s.workers()[0]?.name ?? "").finish("done");
+			await handled;
+			assert.equal(s.delivered.length, 1);
+			assert.deepEqual(order, ["idle after 1 report, -1 looks held"], mode);
+		} finally { await s.cleanup(); }
+	}
+});
+
+test("in the terminal a swarm command returns at once, and the run goes on (review M4 round 3, M1)", async () => {
+	const s = setup();
+	try {
+		saveOne(s);
+		let idled = false;
+		await s.commands.get("swarm")?.handler("run w", { ...s.ctx, waitForIdle: async () => { idled = true; } });
+		assert.equal(s.swarm.registry.live().length, 1);
+		assert.equal(idled, false);
+	} finally { await s.cleanup(); }
+});
+
+test("a subagent's /swarm run, /swarm resume and /swarm-research are refused before anything is read (review M4 round 3, L3)", async () => {
+	const s = setup();
+	try {
+		saveOne(s);
+		markChildSession(s.ctx.sessionManager);
+		for (const [name, args] of [["swarm", "run w"], ["swarm", "resume audit-ffff"], ["swarm-research", "what is X"]] as const) {
+			await s.commands.get(name)?.handler(args, s.ctx);
+			assert.match(s.notes.at(-1) ?? "", /^A subagent cannot start a swarm/, `${name} ${args}`);
+		}
+		assert.equal(s.swarm.registry.list().length, 0);
+	} finally { await s.cleanup(); }
+});
+
+test("a report that comes after the session closed is told with its journal, not dropped (review M4 round 3, L5)", async () => {
+	const s = setup();
+	try {
+		s.swarm.attach(s.ctx as never);
+		const result = await s.tools[0]?.execute("c1", { script: 'return await agent("Wait for me")' }, undefined, undefined, s.ctx);
+		const id = /^Started swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
+		await until(() => s.workers().length === 1, "the worker");
+		const name = s.workers()[0]?.name ?? "";
+		s.h.team.stop = async () => ({ ok: true }) as never;
+		await s.swarm.close("quit");
+		assert.equal(s.delivered.length, 0, "the worker did not end within the grace");
+		s.h.lastCall(name).finish("late");
+		await until(() => s.warnings.some((line) => line.includes(`swarm ${id}: `)), "the warning");
+		assert.equal(s.delivered.length, 0, "a closed session's mail gets nothing");
+		assert.match(s.warnings.find((line) => line.includes(`swarm ${id}: `)) ?? "", /closed before its report reached main; it is in .*\.swarm-.*\.json/);
 	} finally { await s.cleanup(); }
 });

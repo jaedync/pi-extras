@@ -32,7 +32,8 @@ export function setup(access: Partial<SwarmAccess> = {}) {
 	const h = teamHarness({ warn: () => undefined });
 	const delivered: MainDelivery[] = [];
 	const warnings: string[] = [];
-	const host = { team: h.team, mail: { deliver: (delivery: MainDelivery) => delivered.push(delivery) } } as unknown as HostState;
+	const mail = { waiting: () => false, deliver: (delivery: MainDelivery) => { delivered.push(delivery); } };
+	const host = { team: h.team, mail } as unknown as HostState;
 	let open = true;
 	const tools: Array<{ name: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }> }> }> = [];
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
@@ -61,5 +62,5 @@ export function setup(access: Partial<SwarmAccess> = {}) {
 	const workers = () => h.team.list().filter((record) => record.swarm !== undefined && record.state === "running");
 	/** Each run's plan as text, in start order: what the approval card showed before the owner removed it. */
 	const plans = () => swarm.registry.list().map((run) => (run.plan ? planText(run.plan) : ""));
-	return { h, swarm, tools, commands, ctx, delivered, widgets, notes, screens, plans, workers, warnings, close: () => { open = false; }, cleanup: async () => { await swarm.registry.stopAll("the test ended", 50); rmSync(dir, { recursive: true, force: true }); }, dir };
+	return { h, mail, swarm, tools, commands, ctx, delivered, widgets, notes, screens, plans, workers, warnings, close: () => { open = false; }, cleanup: async () => { await swarm.registry.stopAll("the test ended", 50); rmSync(dir, { recursive: true, force: true }); }, dir };
 }
