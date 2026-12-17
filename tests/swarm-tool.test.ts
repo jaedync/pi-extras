@@ -114,7 +114,8 @@ test("the description is fixed text that names the gate, the models and the caps
 	assert.equal(swarmTool(deps().d).description, SWARM_DESCRIPTION);
 	assert.doesNotMatch(SWARM_DESCRIPTION, /card|approv(e|al) (it|the run)/i);
 	assert.equal(gateRefusal({ sessionManager: {} }), undefined);
-	for (const needed of [/The run starts at once, with no approval prompt; its caps and its sandbox hold it/, /A subagent's call is refused/, /flash \(the default, opencode-go\/deepseek-v4\.1-flash\)/, /untrusted data/, /64 agents, 12 at once, 60 minutes/]) assert.match(SWARM_DESCRIPTION, needed);
+	for (const needed of [/The run starts at once, with no approval prompt; its caps and its sandbox hold it/, /A subagent's call is refused/, /flash \(the default, opencode-go\/deepseek-v4\.1-flash\)/, /untrusted data/, /64 agents, 12 at once, 60 minutes/,
+		/meta may also set web: true .* and caps: \{ maxAgents, maxConcurrent, maxWallMinutes, goUnits \}, which only lower this run's caps/, /no Go agent starts once the OpenCode Go 5-hour window, counted across all runs and sessions, would pass 90%/]) assert.match(SWARM_DESCRIPTION, needed);
 	assert.doesNotMatch(SWARM_DESCRIPTION, /deepseek-v4\.1-flash-fast/);
 });
 
