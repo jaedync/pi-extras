@@ -1,0 +1,99 @@
+/**
+ * Resume (M3) as a person and the model reach it: /swarm resume <id> and the
+ * tool's action resume, both through the card; runs stopped at a session
+ * end or a reload are interrupted and offer it.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setup, until } from "./support/swarm-ext-harness.ts";
+
+const FOUR = 'export const meta = { name: "audit" }\nreturn await pipeline(["a", "b", "c", "d"], (f) => agent("Audit " + f, { label: f }))';
+type Setup = ReturnType<typeof setup>;
+const text = (delivery: Setup["delivered"][number] | undefined): string => (delivery?.kind === "swarm" ? delivery.text : "");
+
+/** Runs FOUR, finishes a and b, then stops it with /swarm stop; returns its id. */
+async function stopped(s: Setup): Promise<string> {
+	s.swarm.attach(s.ctx as never);
+	const result = await s.tools[0]?.execute("c1", { script: FOUR, agents: 4 }, undefined, undefined, s.ctx);
+	const id = /approved swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
+	await until(() => s.workers().length === 4, "four workers");
+	for (const record of s.workers().slice(0, 2)) s.h.lastCall(record.name).finish(`clean: ${record.task}`);
+	await until(() => s.workers().length === 2, "two left");
+	await s.commands.get("swarm")?.handler(`stop ${id}`, s.ctx);
+	await until(() => s.delivered.length === 1, "the stop report");
+	return id;
+}
+
+async function finishResume(s: Setup): Promise<string> {
+	await until(() => s.workers().length === 2, "the two stopped agents again");
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(s.workers().length, 2);
+	for (const record of s.workers()) s.h.lastCall(record.name).finish(`again: ${record.task}`);
+	await until(() => s.delivered.length === 2, "the resumed run's report");
+	return text(s.delivered[1]);
+}
+
+test("/swarm resume <id> shows the card with what it reuses, then runs only the stopped agents", async () => {
+	const s = setup();
+	try {
+		const id = await stopped(s);
+		assert.match(text(s.delivered[0]), new RegExp(`To go on, run /swarm resume ${id}`));
+		await s.commands.get("swarm")?.handler(`resume ${id}`, s.ctx);
+		assert.match(s.cards.at(-1) ?? "", /Run swarm audit\?/);
+		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), new RegExp(`Resume of ${id} \\(stopped\\): up to 2 saved agent results are reused where their calls are the same; 2 that stopped or failed run again`));
+		const report = await finishResume(s);
+		assert.match(report, new RegExp(`Resumed from ${id}: 2 agent results reused from its journal; 2 agents ran live`));
+		assert.match(report, /clean: Audit a/);
+		assert.match(report, /again: Audit c/);
+	} finally { await s.cleanup(); }
+});
+
+test("the tool's action resume goes through the card too", async () => {
+	const s = setup();
+	try {
+		const id = await stopped(s);
+		const result = await s.tools[0]?.execute("c2", { action: "resume", id }, undefined, undefined, s.ctx);
+		assert.match(result?.content[0]?.text ?? "", /The user approved swarm audit-[0-9a-f]{4}/);
+		assert.match(s.cards.at(-1) ?? "", /Resume +of/);
+		assert.match(await finishResume(s), /2 agent results reused/);
+	} finally { await s.cleanup(); }
+});
+
+test("resume refuses a live run, an unknown id and a path; completions list this session's journals", async () => {
+	const s = setup();
+	try {
+		const id = await stopped(s);
+		await s.commands.get("swarm")?.handler("resume ../../etc/passwd", s.ctx);
+		assert.match(s.notes.at(-1) ?? "", /No swarm run \.\.\/\.\.\/etc\/passwd to resume in this session/);
+		await s.commands.get("swarm")?.handler("resume audit-ffff", s.ctx);
+		assert.match(s.notes.at(-1) ?? "", /No swarm run audit-ffff to resume in this session/);
+		await s.commands.get("swarm")?.handler("resume", s.ctx);
+		assert.match(s.notes.at(-1) ?? "", /Usage: \/swarm resume <id>/);
+		const command = s.commands.get("swarm") as unknown as { getArgumentCompletions: (prefix: string) => Array<{ value: string }> | null };
+		assert.deepEqual(command.getArgumentCompletions("resume ")?.map((item) => item.value), [`resume ${id}`]);
+		assert.ok(command.getArgumentCompletions("re")?.some((item) => item.value === "resume"));
+		const resumed = s.tools[0]?.execute("c3", { action: "resume", id }, undefined, undefined, s.ctx);
+		await until(() => s.workers().length === 2, "the resumed workers");
+		const runs = s.swarm.registry.list();
+		const live = runs.find((run) => run.state === "running")?.id ?? "";
+		await assert.rejects(s.tools[0]?.execute("c4", { action: "resume", id: live }, undefined, undefined, s.ctx) ?? Promise.resolve(), /still running/);
+		for (const record of s.workers()) s.h.lastCall(record.name).finish("ok");
+		await resumed;
+	} finally { await s.cleanup(); }
+});
+
+test("a session end or a reload interrupts a live run, and its report offers /swarm resume", async () => {
+	for (const [reason, why] of [["quit", "the session ended"], ["reload", "Pi reloaded"]] as const) {
+		const s = setup();
+		try {
+			s.swarm.attach(s.ctx as never);
+			const result = await s.tools[0]?.execute("c1", { script: 'return await agent("Wait for me")' }, undefined, undefined, s.ctx);
+			const id = /approved swarm (\S+)\./.exec(result?.content[0]?.text ?? "")?.[1] ?? "";
+			await until(() => s.workers().length === 1, "the worker");
+			await s.swarm.close(reason);
+			const report = text(s.delivered[0]);
+			assert.match(report, new RegExp(`was interrupted after .*: ${why}`), reason);
+			assert.match(report, new RegExp(`To go on, run /swarm resume ${id}`), reason);
+		} finally { await s.cleanup(); }
+	}
+});

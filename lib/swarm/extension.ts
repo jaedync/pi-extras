@@ -1,24 +1,30 @@
 /**
  * The swarm feature in the subagents extension: the swarm tool (registered
- * once, at load), the band line, the /swarm command, and the runs, which
- * stop when the session ends. Workers are members of the session's subagent
- * team (subagents/team.ts), so the team must be open for a run to start.
+ * once, at load), the band line, the /swarm and /swarm-research commands,
+ * and the runs, which a /reload or the session's end interrupts (M3: their
+ * reports offer /swarm resume). Workers are members of the session's
+ * subagent team (subagents/team.ts), so the team must be open for a run to
+ * start.
  */
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { HostState } from "../subagents/contract.ts";
 import { goWindow, type GoWindow, readGoWindow, windowPct } from "./allowance.ts";
-import { createSwarmBand, statusText } from "./band.ts";
+import { createSwarmBand } from "./band.ts";
+import { registerSwarmCommand } from "./commands.ts";
+import { journalIds, journalPath, loadJournal } from "./journals.ts";
+import type { Launch, OfferDeps } from "./offer.ts";
+import { registerResearch } from "./research.ts";
+import { type SavedPlaces, saveScript } from "./saved.ts";
 import { FLASH, HARD_MAX, loadSwarmConfig, type SwarmConfig } from "./config.ts";
 import { approveCard } from "./gate.ts";
 import { providerKind } from "./models.ts";
-import { SwarmRegistry } from "./registry.ts";
+import { STOP_GRACE_MS, SwarmRegistry } from "./registry.ts";
 import { SwarmRun } from "./run.ts";
 import { LocalSlots, localSlotsDir } from "./local-slots.ts";
 import { scriptIsolation } from "./sandbox.ts";
 import { type SandboxLevel, sandboxLevel } from "./sandbox-level.ts";
-import { type Launch, swarmTool } from "./tool.ts";
+import { swarmTool } from "./tool.ts";
 import type { ShownOverlay } from "../band/modal.ts";
 import { openSwarmView, type ViewHost } from "./view.ts";
 
@@ -36,10 +42,8 @@ export interface SwarmAccess {
 	readonly localSlots?: () => LocalSlots;
 }
 
-/** A run's journal sits beside main's session: `<session>.swarm-<id>.json`. */
-export function journalPath(sessionFile: string | undefined, agentDir: string, id: string): string {
-	return sessionFile ? `${sessionFile.replace(/\.jsonl$/, "")}.swarm-${id}.json` : join(agentDir, "swarms", "runs", `${id}.json`);
-}
+export { journalPath } from "./journals.ts";
+export { swarmCommand } from "./commands.ts";
 
 export const runId = (name: string, suffix = randomBytes(2).toString("hex")): string => `${name.slice(0, 24).replace(/-+$/, "")}-${suffix}`;
 
@@ -62,7 +66,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		const id = runId(input.script.name);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
 		registry.add(new SwarmRun({
-			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow,
+			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, ...(input.replay ? { replay: input.replay } : {}),
 			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots: localSlots(),
 			deliver: ({ record, text }) => {
 				const host = access.host();
@@ -74,72 +78,56 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		}));
 		return id;
 	};
-	pi.registerTool(swarmTool({
-		served: () => access.host() !== null, registry, config: access.config ?? (() => loadSwarmConfig()), goWindow: readWindow,
-		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())),
-		windowPct: readPct, now: Date.now, approve: approveCard, launch,
-	}));
-	registerSwarmCommand(pi, registry, viewOpener(registry, band, team, warn));
+	const offer: OfferDeps = {
+		served: () => access.host() !== null, config: access.config ?? (() => loadSwarmConfig()), goWindow: readWindow,
+		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, approve: approveCard, launch,
+	};
+	const journal = (id: string, sessionFile: string | undefined) => loadJournal(sessionFile, access.agentDir(), id);
+	pi.registerTool(swarmTool({ ...offer, registry, journal }));
+	// The session the extension last attached to: completions get no context of their own.
+	let session: { file?: string; cwd?: string; trusted?: boolean } = {};
+	const places = (): SavedPlaces => ({ agentDir: access.agentDir(), ...(session.cwd ? { cwd: session.cwd } : {}), ...(session.trusted !== undefined ? { trusted: session.trusted } : {}) });
+	const save = (id: string, replace: boolean) => saved(registry, access.agentDir(), id, replace);
+	registerSwarmCommand(pi, { registry, offer, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView: viewOpener(registry, band, team, warn, save) });
+	registerResearch(pi, offer);
 	return {
 		registry,
 		attach(ctx: ExtensionContext): void {
+			const trust = (ctx as Partial<Pick<ExtensionContext, "isProjectTrusted">>).isProjectTrusted;
+			session = { ...(ctx.sessionManager?.getSessionFile?.() ? { file: ctx.sessionManager.getSessionFile() } : {}), cwd: ctx.cwd, ...(typeof trust === "function" ? { trusted: trust.call(ctx) } : {}) };
 			if (ctx.hasUI && ctx.mode === "tui") band.attach(ctx.ui);
 		},
-		/** Stops every run (M1: a /reload too) and gives their reports to main, before the host parks or closes. */
+		/** Interrupts every run (a /reload too) and gives their reports to main, before the host parks or closes; each offers /swarm resume (M3). */
 		async close(reason: string): Promise<void> {
-			await registry.stopAll(reason === "reload" ? "Pi reloaded, and a swarm run does not survive a reload yet" : "the session ended");
+			await registry.stopAll(reason === "reload" ? "Pi reloaded" : "the session ended", STOP_GRACE_MS, true);
 			band.detach();
 		},
 	};
 }
 
-/**
- * /swarm: with a terminal, no words (or a run's id) open the view over the
- * terminal; without one, they print each run's status. stop and log work in
- * both.
- */
+/** "s" in the view: saves run `id`'s script as the person's swarm of its name (M3). */
+function saved(registry: SwarmRegistry, agentDir: string, id: string, replace: boolean): { ok: boolean; text: string; exists?: boolean } {
+	const run = registry.get(id);
+	if (!run) return { ok: false, text: `No swarm run ${id}.` };
+	const result = saveScript(agentDir, run.name, run.source, replace);
+	if (!result.ok) return { ok: false, text: result.error, ...(result.exists ? { exists: true } : {}) };
+	const how = result.unchanged ? "is already saved as" : result.replaced ? "replaced" : "saved as";
+	return { ok: true, text: `Swarm ${run.name} ${how} ${result.file}. Run it with /swarm run ${run.name}.` };
+}
+
 type Band = ReturnType<typeof createSwarmBand>;
+type Save = (id: string, replace: boolean) => { ok: boolean; text: string; exists?: boolean };
 
 /** Opens the /swarm view, once: a second /swarm while it is open does nothing. */
-function viewOpener(registry: SwarmRegistry, band: Pick<Band, "rates" | "gate">, team: () => HostState["team"] | null, warn: (message: string) => void) {
+function viewOpener(registry: SwarmRegistry, band: Pick<Band, "rates" | "gate">, team: () => HostState["team"] | null, warn: (message: string) => void, save: Save) {
 	let shown: ShownOverlay | undefined;
 	return (ui: ViewHost, run: string | undefined): void => {
 		if (shown?.isOpen()) return;
 		shown = openSwarmView(ui, {
 			runs: () => registry.list(), rates: (id) => band.rates(id), gate: band.gate, ...(run ? { run } : {}),
-			messages: (name) => team()?.messages(name) ?? [],
+			messages: (name) => team()?.messages(name) ?? [], save,
 		});
 		shown.closed.then(() => { shown = undefined; }, (error: unknown) => { shown = undefined; warn(`swarm: the /swarm view failed: ${error instanceof Error ? error.message : String(error)}`); });
 	};
 }
 
-function registerSwarmCommand(pi: ExtensionAPI, registry: SwarmRegistry, openView: (ui: ViewHost, run: string | undefined) => void): void {
-	pi.registerCommand("swarm", {
-		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), or read a run's log lines (log <id>)",
-		getArgumentCompletions: (prefix: string) => {
-			const words = ["stop", "log", ...registry.list().map((run) => run.id)];
-			return words.filter((word) => word.startsWith(prefix.trim())).map((word) => ({ value: word, label: word }));
-		},
-		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(registry, args, ctx, ctx.hasUI && ctx.mode === "tui" ? (run) => openView(ctx.ui, run) : undefined),
-	});
-}
-
-export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" | "stop" | "stopAll">, args: string, ctx: Pick<ExtensionCommandContext, "ui">, view?: (run: string | undefined) => void): Promise<void> {
-	const [verb, id] = args.trim().split(/\s+/);
-	if (view && (!verb || registry.get(verb))) return view(verb || undefined);
-	if (verb === "stop") {
-		if (!id) return ctx.ui.notify("Usage: /swarm stop <id>, or /swarm stop all", "info");
-		if (id === "all") return registry.stopAll("the user stopped it");
-		if (!registry.get(id)) return ctx.ui.notify(`No swarm run ${id}.`, "warning");
-		if (!(await registry.stop(id, "the user stopped it"))) ctx.ui.notify(`Swarm ${id} has already ended.`, "info");
-		return;
-	}
-	if (verb === "log") {
-		const run = id ? registry.get(id) : undefined;
-		if (!run) return ctx.ui.notify(id ? `No swarm run ${id}.` : "Usage: /swarm log <id>", id ? "warning" : "info");
-		return ctx.ui.notify(run.logs.length ? `Log of ${run.id}:\n${run.logs.join("\n")}` : `${run.id} has logged nothing.`, "info");
-	}
-	if (verb) return ctx.ui.notify(`Unknown /swarm command ${verb}. Use /swarm, /swarm stop <id>, or /swarm log <id>.`, "warning");
-	const runs = registry.list();
-	ctx.ui.notify(runs.length ? runs.map((run) => statusText(run, Date.now())).join("\n\n") : "No swarm runs in this session. The model proposes a run with the swarm tool, and you approve it on its card.", "info");
-}

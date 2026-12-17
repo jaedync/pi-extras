@@ -32,6 +32,8 @@ export interface SwarmViewSource {
 	now?(): number;
 	/** The run to open at, such as the only one. */
 	readonly run?: string;
+	/** Saves a run's script as the person's swarm (M3); `exists`: another script has its name, and `replace` puts this one in its place. */
+	save?(run: string, replace: boolean): { ok: boolean; text: string; exists?: boolean };
 }
 
 type Level = { kind: "runs" } | { kind: "phases"; run: string } | { kind: "agents"; run: string; phase: string } | { kind: "agent"; run: string; seq: number };
@@ -52,7 +54,7 @@ export class SwarmView implements SheetSource {
 	private readonly picked = new Map<string, string | number>();
 	private filter: CellState | undefined;
 	private notified: { text: string; color: string; at: number } | undefined;
-	private armed: { run: string; at: number } | undefined;
+	private armed: { run: string; at: number; what: "stop" | "save" } | undefined;
 	private lines: Lines = { lines: [], items: [] };
 	private readonly theme: SheetTheme;
 	private readonly source: SwarmViewSource;
@@ -215,8 +217,9 @@ export class SwarmView implements SheetSource {
 		const entry = target ? target.run.agents[target.seq - 1] : undefined;
 		const stopAgent = entry && (entry.state === "live" || entry.state === "queued") ? [{ key: "x", label: "stop agent" }] : [];
 		const restart = entry?.state === "live" ? [{ key: "r", label: "restart" }] : [];
-		if (level.kind === "runs") return [{ key: "↑↓", label: "select" }, { key: "enter", label: "open" }, ...pause, ...stopRun, { key: "esc", label: "close" }];
-		if (level.kind === "phases") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "agents" }, ...BACK, ...pause, ...stopRun, { key: "j/k", label: "scroll" }];
+		const save = this.source.save && run ? [{ key: "s", label: "save" }] : [];
+		if (level.kind === "runs") return [{ key: "↑↓", label: "select" }, { key: "enter", label: "open" }, ...pause, ...stopRun, ...save, { key: "esc", label: "close" }];
+		if (level.kind === "phases") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "agents" }, ...BACK, ...pause, ...stopRun, ...save, { key: "j/k", label: "scroll" }];
 		if (level.kind === "agents") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "detail" }, ...BACK, { key: "f", label: "filter" }, ...stopAgent, ...restart, ...pause];
 		return [{ key: "j/k ↑↓", label: "scroll" }, ...BACK, ...stopAgent, ...restart, ...pause];
 	}
@@ -248,6 +251,7 @@ export class SwarmView implements SheetSource {
 		if (letter === "p") return this.togglePause();
 		if (letter === "x") return this.stop();
 		if (letter === "r") return this.restart();
+		if (letter === "s") return this.save();
 		return false;
 	}
 
@@ -314,14 +318,32 @@ export class SwarmView implements SheetSource {
 		}
 		const run = this.current();
 		if (!run || (run.state !== "running" && run.state !== "stopping")) { this.say("No live swarm here to stop."); return true; }
-		if (this.armed?.run === run.id && this.now() - this.armed.at < CONFIRM_MS) {
-			this.armed = undefined;
+		if (this.confirmed(run.id, "stop")) {
 			this.say(`Stopping swarm ${run.name}; its report goes to main.`, "warning");
 			this.settle(run.stop("the user stopped it in the swarm view").then(() => undefined), `Can't stop swarm ${run.name}`);
 		} else {
-			this.armed = { run: run.id, at: this.now() };
+			this.armed = { run: run.id, at: this.now(), what: "stop" };
 			this.say(`Press x again to stop swarm ${run.name} and all its agents.`, "warning");
 		}
+		return true;
+	}
+
+	/** Whether this press is the second of two within CONFIRM_MS for the same run and action; it uses the first up. */
+	private confirmed(run: string, what: "stop" | "save"): boolean {
+		const yes = this.armed?.run === run && this.armed.what === what && this.now() - this.armed.at < CONFIRM_MS;
+		if (yes) this.armed = undefined;
+		return yes;
+	}
+
+	/** s: saves the run's script (M3); a second s replaces another script of its name. */
+	private save(): boolean {
+		const run = this.current();
+		if (!run || !this.source.save) { this.say("s saves a run's script: select a run first."); return true; }
+		const result = this.source.save(run.id, this.confirmed(run.id, "save"));
+		if (result.exists) {
+			this.armed = { run: run.id, at: this.now(), what: "save" };
+			this.say(`${result.text} Press s again to replace it.`, "warning");
+		} else this.say(result.text, result.ok ? "accent" : "warning");
 		return true;
 	}
 

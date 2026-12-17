@@ -31,6 +31,7 @@ function deps(answer: CardAnswer, served = true, sandbox: SandboxLevel = FULL, c
 		now: () => Date.UTC(2026, 11, 16, 18),
 		approve: async (_ctx, card) => { cards.push(card); return answer; },
 		launch: (launch) => { launched.push(launch); return "audit-1a2b"; },
+		journal: (id) => ({ ok: false, error: `No swarm run ${id} to resume in this session.` }),
 	};
 	return { d, launched, cards };
 }

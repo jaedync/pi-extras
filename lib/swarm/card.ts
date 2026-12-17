@@ -15,6 +15,16 @@ import { plainText } from "./text.ts";
 
 export type CardAnswer = "run" | "cancel";
 
+/** What a resume reuses (M3): the earlier run, how it ended, its done results and the ones that run again. */
+export interface ResumeNote {
+	readonly from: string;
+	readonly state: string;
+	readonly reusable: number;
+	readonly unfinished: number;
+	/** The model gave an edited script: calls from the first changed one on run again. */
+	readonly edited?: boolean;
+}
+
 export interface CardInput {
 	readonly script: ParsedScript;
 	readonly config: SwarmConfig;
@@ -26,6 +36,10 @@ export interface CardInput {
 	readonly windowPct: (provider: string) => number | undefined;
 	/** What keeps the script's process in on this host (sandbox-level.ts). */
 	readonly sandbox: SandboxLevel;
+	/** A resume's journal (M3). */
+	readonly resume?: ResumeNote;
+	/** Where a saved or bundled script came from (M3). */
+	readonly origin?: string;
 }
 
 export interface Card {
@@ -44,6 +58,9 @@ export interface Card {
 	readonly sandbox: string;
 	readonly warnings: readonly string[];
 	readonly script: string;
+	/** What a resume reuses, and where a saved or bundled script came from (M3). */
+	readonly resume?: string;
+	readonly origin?: string;
 }
 
 /** The agents the run is expected to start: the model's count, else what the script text shows. */
@@ -87,6 +104,11 @@ function modelLine(model: WorkerModel, input: CardInput): string {
 	return `${name}: ${model.provider} 5-hour window ${Math.round(pct)}% now; no agent starts after it rises ${config.windowRisePct} points or reaches ${config.windowMaxPct}%`;
 }
 
+function resumeText(note: ResumeNote): string {
+	const edited = note.edited ? "; the script was edited, so calls from the first changed one on run again" : "";
+	return `of ${note.from} (${note.state}): up to ${note.reusable} saved agent results are reused where their calls are the same; ${note.unfinished} that stopped or failed run again${edited}`;
+}
+
 /** Model text on the card has no terminal escapes or control characters (review round 2, M-d). */
 export { plainText };
 
@@ -112,6 +134,7 @@ export function buildCard(input: CardInput): Card {
 		sandbox: `${input.sandbox.text} (${input.sandbox.detail})`,
 		warnings: warnings.map(plainText),
 		script: script.source.replace(/\r\n?/g, "\n").split("\n").map(plainText).join("\n"),
+		...(input.resume ? { resume: plainText(resumeText(input.resume)) } : {}), ...(input.origin ? { origin: plainText(input.origin) } : {}),
 	};
 }
 
@@ -119,6 +142,8 @@ export function buildCard(input: CardInput): Card {
 export function cardText(card: Card): string {
 	return [
 		card.title, ...(card.description ? [card.description] : []), "",
+		...(card.origin ? [`Script: ${card.origin}`] : []),
+		...(card.resume ? [`Resume: ${card.resume}`] : []),
 		`Phases: ${card.phases.length ? card.phases.join(" → ") : "none named"}`,
 		`Agents: ${card.agents}`,
 		"Models:", ...card.models.map((line) => `  ${line}`),
@@ -163,6 +188,7 @@ export class SwarmCard implements Component {
 		const wrap = (text: string) => wrapTextWithAnsi(text, inner);
 		const label = (name: string, value: string) => wrap(`${paint.fg("muted", name)} ${paint.fg("text", value)}`);
 		const body = [...wrap(paint.bold(card.title)), ...(card.description ? wrap(paint.fg("muted", card.description)) : []), "",
+			...(card.origin ? label("Script", card.origin) : []), ...(card.resume ? label("Resume", card.resume) : []),
 			...label("Phases", card.phases.length ? card.phases.join(" → ") : "none named"), ...label("Agents", card.agents),
 			paint.fg("muted", "Models"), ...card.models.flatMap((line) => wrap(`  ${paint.fg("text", line)}`)), ...label("Caps", card.caps), ...label("Files", card.files), ...label("Web", card.web), ...label("Sandbox", card.sandbox),
 			...card.warnings.flatMap((warning) => wrap(`${paint.fg("warning", paint.bold("Warning"))} ${paint.fg("text", warning)}`)), ""];

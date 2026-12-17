@@ -5,59 +5,10 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import type { Component } from "@earendil-works/pi-tui";
-import type { HostState } from "../lib/subagents/contract.ts";
-import type { MainDelivery } from "../lib/subagents/types.ts";
-import { parseSwarmConfig } from "../lib/swarm/config.ts";
-import { installSwarm, journalPath, runId, swarmCommand } from "../lib/swarm/extension.ts";
-import { teamHarness } from "./support/team-harness.ts";
-
-async function until(check: () => boolean, what: string): Promise<void> {
-	for (let attempt = 0; attempt < 2_000; attempt++) {
-		if (check()) return;
-		await sleep(5);
-	}
-	throw new Error(`timed out waiting for ${what}`);
-}
-
-const theme = { fg: (_key: string, text: string) => text, bold: (text: string) => text };
-const UP = "\x1b[A", ENTER = "\r";
-
-function setup() {
-	const h = teamHarness({ warn: () => undefined });
-	const delivered: MainDelivery[] = [];
-	const warnings: string[] = [];
-	const host = { team: h.team, mail: { deliver: (delivery: MainDelivery) => delivered.push(delivery) } } as unknown as HostState;
-	let open = true;
-	const tools: Array<{ name: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }> }> }> = [];
-	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
-	const pi = { registerTool: (tool: never) => tools.push(tool), registerCommand: (name: string, command: never) => commands.set(name, command) };
-	const dir = mkdtempSync(join(tmpdir(), "swarm-ext-"));
-	const swarm = installSwarm(pi as never, {
-		host: () => (open ? host : null), agentDir: () => dir, warn: (message) => warnings.push(message), config: () => parseSwarmConfig({}),
-		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }), windowPct: () => undefined,
-	});
-	const widgets: unknown[] = [];
-	const notes: string[] = [];
-	const cards: string[] = [];
-	const ui = {
-		setWidget: (_id: string, content: unknown) => widgets.push(content),
-		notify: (text: string) => notes.push(text),
-		/** The person at the terminal: reads the card, moves up twice to Run, presses Enter. */
-		custom: async <T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (result: T) => void) => Component) => new Promise<T>((resolve) => {
-			const card = factory({ terminal: { rows: 40 }, requestRender: () => undefined }, theme, {}, resolve);
-			cards.push(card.render(100).join("\n"));
-			for (const key of [UP, UP, ENTER]) card.handleInput?.(key);
-		}),
-	};
-	const ctx = { hasUI: true, mode: "tui", ui, sessionManager: { getSessionFile: () => join(dir, "main.jsonl") }, model: { provider: "anthropic", id: "claude-opus-5-5" } };
-	const workers = () => h.team.list().filter((record) => record.swarm !== undefined && record.state === "running");
-	return { h, swarm, tools, commands, ctx, delivered, widgets, notes, cards, workers, warnings, close: () => { open = false; }, cleanup: () => rmSync(dir, { recursive: true, force: true }), dir };
-}
+import { journalPath, runId, swarmCommand } from "../lib/swarm/extension.ts";
+import { setup, until } from "./support/swarm-ext-harness.ts";
 
 test("the tool is registered at load; an approved run reports once through main's mail", async () => {
 	const s = setup();
@@ -83,10 +34,10 @@ test("the tool is registered at load; an approved run reports once through main'
 		assert.match(s.notes.at(-1) ?? "", new RegExp(`^${id}: `));
 		await s.commands.get("swarm")?.handler("", s.ctx);
 		assert.match(s.cards.at(-1) ?? "", new RegExp(`swarm audit[\\s\\S]*start +✓ 2 +done`), "in a terminal, /swarm opens the view at the only run");
-	} finally { s.cleanup(); }
+	} finally { await s.cleanup(); }
 });
 
-test("a session end stops a live run, and its report still reaches main", async () => {
+test("a session end interrupts a live run, and its report still reaches main", async () => {
 	const s = setup();
 	try {
 		s.swarm.attach(s.ctx as never);
@@ -94,9 +45,9 @@ test("a session end stops a live run, and its report still reaches main", async 
 		await until(() => s.workers().length === 1, "the worker");
 		await s.swarm.close("quit");
 		assert.equal(s.delivered.length, 1);
-		assert.match(s.delivered[0]?.kind === "swarm" ? s.delivered[0].text : "", /was stopped after .*: the session ended/);
+		assert.match(s.delivered[0]?.kind === "swarm" ? s.delivered[0].text : "", /was interrupted after .*: the session ended/);
 		assert.equal(s.widgets.at(-1), undefined, "the band line is gone");
-	} finally { s.cleanup(); }
+	} finally { await s.cleanup(); }
 });
 
 test("/swarm: stop, log and unknown words", async () => {
@@ -158,5 +109,5 @@ test("a report with no host to take it is told, and kept in the journal (review 
 		assert.match(s.warnings.find((warning) => warning.includes("report")) ?? "", new RegExp(`swarm ${id}: the session's subagents closed before its report reached main; it is in `));
 		assert.equal(s.delivered.length, 0);
 		await until(() => existsSync(journal) && /"report": "Swarm/.test(readFileSync(journal, "utf8")), "the journal");
-	} finally { s.cleanup(); }
+	} finally { await s.cleanup(); }
 });

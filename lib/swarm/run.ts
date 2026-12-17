@@ -70,6 +70,8 @@ export class SwarmRun {
 	readonly id: string;
 	readonly name: string;
 	readonly description: string | undefined;
+	/** The script as proposed, meta block included: what "s" in the view saves (M3). */
+	readonly source: string;
 	readonly startedAt: number;
 	readonly agents: AgentEntry[] = [];
 	readonly phases: string[];
@@ -116,6 +118,7 @@ export class SwarmRun {
 		this.name = deps.script.name;
 		this.description = deps.script.description === undefined ? undefined : oneLine(deps.script.description);
 		this.phases = [...deps.script.phases];
+		this.source = deps.script.source;
 		this.startedAt = deps.now();
 		this.timers = deps.timers ?? REAL_TIMERS;
 		this.caps = new RunCaps(capLimits(deps.config, this.startedAt, deps.goWindow.units, deps.localSlots ? machineSlots(deps.localSlots, deps.id, deps.warn) : undefined));

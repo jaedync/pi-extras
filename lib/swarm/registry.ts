@@ -1,7 +1,7 @@
 /**
  * The session's swarm runs: started after approval, listed by the band line
- * and /swarm, stopped one by one or all at once when the session ends (in
- * M1 a /reload stops them too; M3 resumes them from their journals).
+ * and /swarm, stopped one by one or all at once when the session ends or
+ * Pi reloads, which marks them interrupted (M3: /swarm resume runs them again).
  */
 import type { SwarmRun } from "./run.ts";
 
@@ -58,11 +58,11 @@ export class SwarmRegistry {
 		return true;
 	}
 
-	/** Stops every live run and waits, at most `graceMs`, for their reports to reach main. */
-	async stopAll(why: string, graceMs = STOP_GRACE_MS): Promise<void> {
+	/** Stops every live run and waits, at most `graceMs`, for their reports to reach main; `interrupt` marks them interrupted, for a reload or the session's end (M3). */
+	async stopAll(why: string, graceMs = STOP_GRACE_MS, interrupt = false): Promise<void> {
 		const live = this.live();
 		if (live.length === 0) return;
-		await Promise.all(live.map((run) => run.stop(why)));
+		await Promise.all(live.map((run) => (interrupt ? run.interrupt(why) : run.stop(why))));
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const grace = new Promise<void>((resolve) => { timer = setTimeout(resolve, graceMs); });
 		await Promise.race([Promise.all(live.map((run) => this.finished.get(run.id))), grace]);

@@ -1,0 +1,58 @@
+/**
+ * The swarm feature as the subagents extension installs it, for tests: a
+ * team behind a fake launcher, main's mail, a terminal whose person approves
+ * each card (Up, Up, Enter), and a folder for the agent dir and the session.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Component } from "@earendil-works/pi-tui";
+import type { HostState } from "../../lib/subagents/contract.ts";
+import type { MainDelivery } from "../../lib/subagents/types.ts";
+import { parseSwarmConfig } from "../../lib/swarm/config.ts";
+import { installSwarm, type SwarmAccess } from "../../lib/swarm/extension.ts";
+import { teamHarness } from "./team-harness.ts";
+
+export async function until(check: () => boolean, what: string): Promise<void> {
+	for (let attempt = 0; attempt < 2_000; attempt++) {
+		if (check()) return;
+		await sleep(5);
+	}
+	throw new Error(`timed out waiting for ${what}`);
+}
+
+export const theme = { fg: (_key: string, text: string) => text, bold: (text: string) => text };
+export const UP = "\x1b[A", ENTER = "\r";
+
+export function setup(access: Partial<SwarmAccess> = {}) {
+	const h = teamHarness({ warn: () => undefined });
+	const delivered: MainDelivery[] = [];
+	const warnings: string[] = [];
+	const host = { team: h.team, mail: { deliver: (delivery: MainDelivery) => delivered.push(delivery) } } as unknown as HostState;
+	let open = true;
+	const tools: Array<{ name: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }> }> }> = [];
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const pi = { registerTool: (tool: never) => tools.push(tool), registerCommand: (name: string, command: never) => commands.set(name, command) };
+	const dir = mkdtempSync(join(tmpdir(), "swarm-ext-"));
+	const swarm = installSwarm(pi as never, {
+		host: () => (open ? host : null), agentDir: () => dir, warn: (message) => warnings.push(message), config: () => parseSwarmConfig({}),
+		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }), windowPct: () => undefined, ...access,
+	});
+	const widgets: unknown[] = [];
+	const notes: string[] = [];
+	const cards: string[] = [];
+	const ui = {
+		setWidget: (_id: string, content: unknown) => widgets.push(content),
+		notify: (text: string) => notes.push(text),
+		/** The person at the terminal: reads the card, moves up twice to Run, presses Enter. */
+		custom: async <T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (result: T) => void) => Component) => new Promise<T>((resolve) => {
+			const card = factory({ terminal: { rows: 40 }, requestRender: () => undefined }, theme, {}, resolve);
+			cards.push(card.render(100).join("\n"));
+			for (const key of [UP, UP, ENTER]) card.handleInput?.(key);
+		}),
+	};
+	const ctx = { hasUI: true, mode: "tui", ui, cwd: dir, isProjectTrusted: () => false, sessionManager: { getSessionFile: () => join(dir, "main.jsonl") }, model: { provider: "anthropic", id: "claude-opus-5-5" } };
+	const workers = () => h.team.list().filter((record) => record.swarm !== undefined && record.state === "running");
+	return { h, swarm, tools, commands, ctx, delivered, widgets, notes, cards, workers, warnings, close: () => { open = false; }, cleanup: async () => { await swarm.registry.stopAll("the test ended", 50); rmSync(dir, { recursive: true, force: true }); }, dir };
+}
