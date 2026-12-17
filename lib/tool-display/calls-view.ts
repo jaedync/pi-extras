@@ -16,10 +16,13 @@
  * the axis ends at a round time ahead of the slowest call (1s, 2s, 5s, …),
  * so bars move in steps instead of shrinking on every frame.
  */
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatTime, SLOW_MS, stateGlyph, type BandPhase, type Motion, type Seg } from "../band/band.ts";
 import { BULLET_GLYPH, glyphAt, JOB_ANIMATION } from "../band/glyph.ts";
 import type { BandTheme } from "../band/palette.ts";
+
+/** Hollow dot for queued / not-run items, distinct from filled done bullets. */
+export const QUEUED_GLYPH = "○";
 
 export type ItemState = "queued" | "running" | "ok" | "error" | "cancelled" | "unfinished";
 
@@ -57,15 +60,21 @@ export interface ListOptions {
 	/** How hidden items are named in the fold line, one and many: `["call", "calls"]`, `["agent", "agents"]`. */
 	readonly noun?: readonly [string, string];
 	/**
-	 * A collapsed row's list: more items than this show only the ones that need an eye (with
-	 * their notes) and, while the list runs, the newest running one; one summary line stands
-	 * for the rest, with a bar for when they ran and the slowest of them named.
+	 * A collapsed row's list: more items than this show the ones that need an eye (with
+	 * their notes) plus the 2 longest calls; one summary line stands for the rest,
+	 * with per-state counts, a bar when calls overlap, and the slowest hidden call's time.
 	 */
 	readonly compactAt?: number;
+	/** Wrap error/failure notes across multiple lines (expanded view) instead of cutting to one line. */
+	readonly wrapNotes?: boolean;
 }
 
 /** Calls shown at each end of a folded list. */
 export const FOLD_EDGE = 4;
+/** Longest non-eye calls shown before the summary line in a collapsed list. */
+const COMPACT_FEATURED = 2;
+/** Blank columns between a status/failure tag and the timing bar or time column. */
+const TAG_GAP = 2;
 /** The widest name column; longer names are cut. */
 const NAME_MAX = 14;
 const TIME_WIDTH = 6;
@@ -98,12 +107,61 @@ export function axisEnd(ms: number): number {
 const endOf = (item: ListItem, nowMs: number): number | undefined =>
 	item.startMs === undefined ? undefined : item.endMs ?? (item.state === "running" || item.state === "queued" ? nowMs : item.startMs + (item.durationMs ?? 0));
 
+const durationOf = (item: ListItem, nowMs: number): number | undefined => {
+	if (item.state === "running") return item.startMs === undefined ? undefined : Math.max(0, nowMs - item.startMs);
+	if (item.startMs !== undefined && item.endMs !== undefined) return Math.max(0, item.endMs - item.startMs);
+	return item.durationMs;
+};
+
+/** True when at least two timed calls ran at the same time (overlap > 0ms). */
+export function hasOverlap(items: readonly ListItem[], nowMs: number): boolean {
+	const spans = items
+		.flatMap((item) => (item.startMs === undefined ? [] : [{ start: item.startMs, end: endOf(item, nowMs) ?? item.startMs }]))
+		.sort((a, b) => a.start - b.start || a.end - b.end);
+	if (spans.length < 2) return false;
+	let maxEnd = spans[0]?.end ?? 0;
+	for (let index = 1; index < spans.length; index++) {
+		const span = spans[index];
+		if (!span) continue;
+		if (span.start < maxEnd) return true;
+		if (span.end > maxEnd) maxEnd = span.end;
+	}
+	return false;
+}
+
+interface DurationStats {
+	readonly count: number;
+	readonly medianMs: number;
+	readonly maxMs: number;
+}
+
+function durationStats(items: readonly ListItem[], nowMs: number): DurationStats {
+	const values = items
+		.flatMap((item) => {
+			const ms = durationOf(item, nowMs);
+			return ms === undefined ? [] : [ms];
+		})
+		.sort((a, b) => a - b);
+	if (values.length === 0) return { count: 0, medianMs: 0, maxMs: 0 };
+	const mid = Math.floor(values.length / 2);
+	const medianMs = values.length % 2 === 1 ? (values[mid] ?? 0) : ((values[mid - 1] ?? 0) + (values[mid] ?? 0)) / 2;
+	return { count: values.length, medianMs, maxMs: values.at(-1) ?? 0 };
+}
+
+/** Amber highlights only real slow outliers (>= 2x median) or the single slowest call (>= 1.5x median), always >= SLOW_MS. */
+function isSlowOutlier(ms: number, stats: DurationStats): boolean {
+	if (ms < SLOW_MS) return false;
+	if (stats.count <= 1) return true;
+	if (ms >= stats.medianMs * 2) return true;
+	return ms === stats.maxMs && stats.maxMs >= stats.medianMs * 1.5;
+}
+
 /** The time a call's line shows: its own so far while it runs, else how long it took. */
-function timeOf(item: ListItem, nowMs: number): Seg | undefined {
-	if (item.state === "running") return item.startMs === undefined ? undefined : { text: formatTime(Math.max(0, nowMs - item.startMs)), color: "text" };
-	const ms = item.endMs !== undefined && item.startMs !== undefined ? item.endMs - item.startMs : item.durationMs;
+function timeOf(item: ListItem, nowMs: number, stats: DurationStats): Seg | undefined {
+	const ms = durationOf(item, nowMs);
 	if (ms === undefined) return undefined;
-	return { text: formatTime(ms), color: item.state === "error" ? "error" : ms >= SLOW_MS ? "mdHeading" : "muted" };
+	if (item.state === "running") return { text: formatTime(ms), color: isSlowOutlier(ms, stats) ? "mdHeading" : "text" };
+	return { text: formatTime(ms), color: item.state === "error" ? "error" : isSlowOutlier(ms, stats) ? "mdHeading" : "muted" };
 }
 
 /**
@@ -152,6 +210,7 @@ interface Columns {
 	readonly bar: number;
 	readonly time: number;
 	readonly axisMs: number;
+	readonly stats: DurationStats;
 }
 
 function columnsOf(items: readonly ListItem[], options: ListOptions): Columns {
@@ -163,27 +222,33 @@ function columnsOf(items: readonly ListItem[], options: ListOptions): Columns {
 	const name = Math.min(NAME_MAX, Math.max(1, ...items.map((item) => visibleWidth(item.name))));
 	const tag = Math.max(0, ...items.map((item) => (item.tag ? visibleWidth(item.tag.text) : 0)));
 	const anyTime = items.some((item) => item.startMs !== undefined || item.durationMs !== undefined);
-	// A bar needs start times; without them the list keeps only the times.
-	let bar = timed.length > 0 ? barWidth(options.width) : 0;
+	// Show waterfall bars only when at least two calls actually overlap; single or sequential calls give that width to the target.
+	let bar = hasOverlap(timed, options.nowMs) ? barWidth(options.width) : 0;
 	// The target keeps at least a third of the line; the bar gives way first, then the tag.
-	const fixed = () => options.indent + 2 + name + 2 + (tag ? tag + 1 : 0) + (bar ? bar + 2 : 0) + (anyTime ? TIME_WIDTH : 0);
+	const fixed = () => options.indent + 2 + name + 2 + (tag ? tag + TAG_GAP : 0) + (bar ? bar + 2 : 0) + (anyTime ? TIME_WIDTH : 0);
 	if (bar > 0 && options.width - fixed() < options.width / 3) bar = 0;
-	return { name, tag: options.width - fixed() < 8 ? 0 : tag, bar, time: anyTime ? TIME_WIDTH : 0, axisMs };
+	return { name, tag: options.width - fixed() < 8 ? 0 : tag, bar, time: anyTime ? TIME_WIDTH : 0, axisMs, stats: durationStats(items, options.nowMs) };
+}
+
+function itemGlyph(theme: BandTheme, item: ListItem, options: ListOptions): Seg {
+	// All running rows share one synced spinner driven by the list's clock; queued rows use a distinct hollow circle.
+	if (item.state === "running") {
+		return { text: options.motion === "full" ? glyphAt(JOB_ANIMATION, options.nowMs) : BULLET_GLYPH, color: "accent" };
+	}
+	if (item.state === "queued") return { text: QUEUED_GLYPH, color: "dim" };
+	return stateGlyph(theme, STATE_PHASE[item.state](0), options.motion, item.name);
 }
 
 function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: ListOptions): string {
-	const elapsed = item.startMs === undefined ? 0 : Math.max(0, options.nowMs - item.startMs);
-	const shared = stateGlyph(theme, STATE_PHASE[item.state](elapsed), options.motion, item.name);
-	// A row's own band shows that it runs; a line in a list has only its glyph, so a still dot turns, as a shell job's does.
-	const glyph = item.state === "running" && options.motion === "full" && shared.text === BULLET_GLYPH ? { ...shared, text: glyphAt(JOB_ANIMATION, elapsed) } : shared;
+	const glyph = itemGlyph(theme, item, options);
 	const pad = " ".repeat(options.indent);
 	const name = fit(item.name, columns.name);
 	const right: string[] = [];
 	let rightWidth = 0;
 	if (columns.tag > 0) {
 		const tag = item.tag ? fit(item.tag.text, columns.tag) : "";
-		right.push(" ".repeat(columns.tag - visibleWidth(tag)) + paint(theme, item.tag?.color ?? "dim", tag) + " ");
-		rightWidth += columns.tag + 1;
+		right.push(" ".repeat(columns.tag - visibleWidth(tag)) + paint(theme, item.tag?.color ?? "dim", tag) + " ".repeat(TAG_GAP));
+		rightWidth += columns.tag + TAG_GAP;
 	}
 	if (columns.bar > 0) {
 		const end = endOf(item, options.nowMs);
@@ -194,7 +259,7 @@ function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: L
 		rightWidth += columns.bar + 2;
 	}
 	if (columns.time > 0) {
-		const time = timeOf(item, options.nowMs);
+		const time = timeOf(item, options.nowMs, columns.stats);
 		right.push(" ".repeat(Math.max(0, columns.time - visibleWidth(time?.text ?? ""))) + (time ? paint(theme, time.color, time.text) : ""));
 		rightWidth += columns.time;
 	}
@@ -208,10 +273,19 @@ function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: L
 	return truncateToWidth(line, options.width, "");
 }
 
-function noteLine(theme: BandTheme, note: Seg, options: ListOptions): string {
+function noteLines(theme: BandTheme, note: Seg, options: ListOptions): string[] {
 	const lead = " ".repeat(options.indent + 2);
-	const room = options.width - visibleWidth(lead) - 2 - 1;
-	return truncateToWidth(lead + paint(theme, "dim", "╰ ") + paint(theme, note.color, fit(note.text.replace(/\s+/g, " ").trim(), room)), options.width, "");
+	const room = Math.max(1, options.width - visibleWidth(lead) - 2 - 1);
+	const clean = note.text.replace(/\s+/g, " ").trim();
+	if (options.wrapNotes) {
+		const wrapped = wrapTextWithAnsi(clean, room);
+		return wrapped.map((part, index) => truncateToWidth(
+			lead + (index === 0 ? paint(theme, "dim", "╰ ") : "  ") + paint(theme, note.color, part),
+			options.width,
+			"",
+		));
+	}
+	return [truncateToWidth(lead + paint(theme, "dim", "╰ ") + paint(theme, note.color, fit(clean, room)), options.width, "")];
 }
 
 /** Half-cell steps of the union of the items' times, as one bar. */
@@ -239,41 +313,67 @@ function mergedBar(items: readonly ListItem[], columns: Columns, nowMs: number):
 function slowest(items: readonly ListItem[], nowMs: number): { item: ListItem; ms: number } | undefined {
 	let best: { item: ListItem; ms: number } | undefined;
 	for (const item of items) {
-		const ms = item.startMs !== undefined ? (endOf(item, nowMs) ?? item.startMs) - item.startMs : item.durationMs;
+		const ms = durationOf(item, nowMs);
 		if (ms !== undefined && (!best || ms > best.ms)) best = { item, ms };
 	}
 	return best;
 }
 
+/** Per-state counts for hidden items in a fold or summary line: `11 ok`, `4 running, 2 queued`, `30 ok, 3 not run`. */
+function stateCounts(items: readonly ListItem[]): string {
+	let ok = 0, running = 0, queued = 0, notRun = 0, failed = 0, stopped = 0, unfinished = 0;
+	for (const item of items) {
+		switch (item.state) {
+			case "ok": ok++; break;
+			case "running": running++; break;
+			case "error": failed++; break;
+			case "cancelled": stopped++; break;
+			case "unfinished": unfinished++; break;
+			case "queued":
+				if (item.tag?.text === "not run") notRun++;
+				else queued++;
+				break;
+		}
+	}
+	return [
+		ok && `${ok} ok`,
+		running && `${running} running`,
+		queued && `${queued} queued`,
+		notRun && `${notRun} not run`,
+		failed && `${failed} failed`,
+		stopped && `${stopped} stopped`,
+		unfinished && `${unfinished} unfinished`,
+	].filter(Boolean).join(", ");
+}
+
 /**
- * The line that stands for calls a collapsed list leaves out: how many, the
- * slowest of them, one bar for when they ran, and the time they spanned.
+ * The line that stands for calls a collapsed list leaves out: how many, their
+ * state counts, the slowest hidden call and its own duration (never the group
+ * span), plus a merged bar when the list shows bars.
  */
 function summaryLine(theme: BandTheme, hidden: readonly ListItem[], others: number, columns: Columns, options: ListOptions): string {
 	const [one, many] = options.noun ?? ["call", "calls"];
-	const running = hidden.filter((item) => item.state === "running").length;
-	const count = `${hidden.length}${others > 0 ? " more" : ""} ${hidden.length === 1 ? one : many}${running > 0 ? `, ${running} running` : ""}`;
-	const slow = hidden.length > 1 ? slowest(hidden, options.nowMs) : undefined;
+	const counts = stateCounts(hidden);
+	const head = others > 0 ? `${hidden.length} more` : `${hidden.length} ${hidden.length === 1 ? one : many}`;
+	const count = counts ? `${head} · ${counts}` : head;
+	const slow = slowest(hidden, options.nowMs);
 	const bar = mergedBar(hidden, columns, options.nowMs);
-	const starts = hidden.flatMap((item) => (item.startMs === undefined ? [] : [item.startMs]));
-	const ends = hidden.flatMap((item) => { const end = endOf(item, options.nowMs); return end === undefined ? [] : [end]; });
-	const span = starts.length > 0 && ends.length > 0 ? Math.max(...ends) - Math.min(...starts) : slow?.ms;
-	const time = span === undefined ? "" : formatTime(span);
-	const rightWidth = (columns.tag ? columns.tag + 1 : 0) + (columns.bar ? columns.bar + 2 : 0) + columns.time;
+	const time = slow === undefined ? "" : formatTime(slow.ms);
+	const timeColor = slow !== undefined && isSlowOutlier(slow.ms, columns.stats) ? "mdHeading" : "muted";
+	const rightWidth = (columns.tag ? columns.tag + TAG_GAP : 0) + (columns.bar ? columns.bar + 2 : 0) + columns.time;
 	const room = options.width - options.indent - 2 - rightWidth - 1;
-	const slowText = slow ? ` · slowest ${slow.item.name}${slow.item.target ? ` ${slow.item.target.replace(/\s+/g, " ").trim()}` : ""}` : "";
+	const slowText = slow && hidden.length > 1 ? ` · slowest ${slow.item.name}${slow.item.target ? ` ${slow.item.target.replace(/\s+/g, " ").trim()}` : ""}` : "";
 	const words = fit(`${count}${slowText}`, room);
-	const right = (columns.tag ? " ".repeat(columns.tag + 1) : "")
+	const right = (columns.tag ? " ".repeat(columns.tag + TAG_GAP) : "")
 		+ (columns.bar ? (bar ? paint(theme, bar.color, bar.text) : " ".repeat(columns.bar)) + "  " : "")
-		+ (columns.time ? " ".repeat(Math.max(0, columns.time - time.length)) + paint(theme, "muted", time) : "");
+		+ (columns.time ? " ".repeat(Math.max(0, columns.time - time.length)) + paint(theme, timeColor, time) : "");
 	const line = " ".repeat(options.indent) + paint(theme, "dim", "⋯") + " " + paint(theme, "muted", words) + " ".repeat(Math.max(0, room - visibleWidth(words)) + 1) + right;
 	return truncateToWidth(line, options.width, "");
 }
 
 function foldLine(theme: BandTheme, hidden: readonly ListItem[], options: ListOptions): string {
-	const running = hidden.filter((item) => item.state === "running").length;
-	const [one, many] = options.noun ?? ["call", "calls"];
-	const words = `${hidden.length} more ${hidden.length === 1 ? one : many}${running > 0 ? `, ${running} running` : ""}`;
+	const counts = stateCounts(hidden);
+	const words = counts ? `${hidden.length} more · ${counts}` : `${hidden.length} more`;
 	return truncateToWidth(`${" ".repeat(options.indent)}${paint(theme, "dim", `⋯ ${words}`)}`, options.width, "");
 }
 
@@ -283,19 +383,29 @@ export function shownItems(items: readonly ListItem[], foldAt: number | undefine
 	return items.map((item, index) => index < FOLD_EDGE || index >= items.length - FOLD_EDGE || needsEye(item) || item.state === "running");
 }
 
-/** Which items a collapsed list shows on their own lines: the ones that need an eye, then the newest running one. */
-export function featuredItems(items: readonly ListItem[], compactAt: number | undefined): boolean[] {
+/**
+ * Which items a collapsed list shows on their own lines: every item that needs
+ * an eye plus up to COMPACT_FEATURED of the longest remaining calls (running
+ * calls first while live), leaving at least two items for the summary line.
+ */
+export function featuredItems(items: readonly ListItem[], compactAt: number | undefined, nowMs = 0): boolean[] {
 	if (compactAt === undefined || items.length <= compactAt) return items.map(() => true);
-	const newest = items.findLastIndex((item) => item.state === "running");
-	return items.map((item, index) => needsEye(item) || index === newest);
+	const picked = items.map((item) => needsEye(item));
+	const candidates = items
+		.map((item, index) => ({ index, running: item.state === "running", ms: durationOf(item, nowMs) ?? -1 }))
+		.filter((entry) => !picked[entry.index]);
+	candidates.sort((a, b) => Number(b.running) - Number(a.running) || b.ms - a.ms || a.index - b.index);
+	const want = Math.min(COMPACT_FEATURED, Math.max(0, candidates.length - 2));
+	for (const entry of candidates.slice(0, want)) picked[entry.index] = true;
+	return picked;
 }
 
 export function listLines(theme: BandTheme, items: readonly ListItem[], options: ListOptions): string[] {
 	if (items.length === 0 || options.width <= 0) return [];
 	const columns = columnsOf(items, options);
 	if (options.compactAt !== undefined && items.length > options.compactAt) {
-		const featured = featuredItems(items, options.compactAt);
-		const lines = items.flatMap((item, index) => !featured[index] ? [] : [itemLine(theme, item, columns, options), ...(item.note ? [noteLine(theme, item.note, options)] : [])]);
+		const featured = featuredItems(items, options.compactAt, options.nowMs);
+		const lines = items.flatMap((item, index) => !featured[index] ? [] : [itemLine(theme, item, columns, options), ...(item.note ? noteLines(theme, item.note, options) : [])]);
 		const hidden = items.filter((_, index) => !featured[index]);
 		return hidden.length > 0 ? [...lines, summaryLine(theme, hidden, items.length - hidden.length, columns, options)] : lines;
 	}
@@ -306,7 +416,7 @@ export function listLines(theme: BandTheme, items: readonly ListItem[], options:
 		if (!shown[index]) { hidden.push(item); return; }
 		if (hidden.length > 0) { lines.push(foldLine(theme, hidden, options)); hidden = []; }
 		lines.push(itemLine(theme, item, columns, options));
-		if (item.note) lines.push(noteLine(theme, item.note, options));
+		if (item.note) lines.push(...noteLines(theme, item.note, options));
 	});
 	if (hidden.length > 0) lines.push(foldLine(theme, hidden, options));
 	return lines;

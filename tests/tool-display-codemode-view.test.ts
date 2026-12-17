@@ -34,7 +34,7 @@ function random(seed: number): () => number {
 	};
 }
 
-test("a 12-call parallel script with one failure reads in 5 lines collapsed at any width: the failure, why, the rest in one line, the result's first line", () => {
+test("a 12-call parallel script with one failure shows the failure, 2 longest calls, per-state summary, and result's first line", () => {
 	const h = setup();
 	for (let i = 1; i <= 12; i++) h.calls.observe(start(`script/${i}`));
 	h.advance(2_500);
@@ -44,14 +44,15 @@ test("a 12-call parallel script with one failure reads in 5 lines collapsed at a
 	for (const width of [44, 80, 120, 190]) {
 		const lines = h.script.lines(width);
 		const where = `${width}:\n${lines.join("\n")}`;
-		assert.ok(lines.length <= 5, where);
+		assert.ok(lines.length <= 7, where);
 		// A shell chain counts its commands, as a folded line counts them: `sleep 1; echo` is two.
 		assert.match(lines[0]!, /\{\} Ran 24 commands/, where);
-		const failed = lines.findIndex((line) => /● bash/.test(line));
+		const failed = lines.findIndex((line) => /● bash.*failed/.test(line));
+		assert.ok(failed > 0, where);
 		assert.match(lines[failed]!, width < 60 ? /bash +sleep 1; echo/ : /bash +sleep 1; echo script\/9/, `${where}: the command, not its JSON`);
 		assert.match(lines[failed]!, /failed/, `${where}: says it failed in words`);
 		assert.match(lines[failed + 1]!, /╰ exit 3/, `${where}: why, without ctrl+o`);
-		assert.match(lines[failed + 2]!, /⋯ 11 more calls/, `${where}: one line for the rest`);
+		assert.match(lines[failed + 2]!, /⋯ 9 more · 9 ok/, `${where}: one line for the rest with state counts`);
 		assert.match(lines.at(-1)!, /0: fulfilled +… 11 more lines/, `${where}: the result's first line, and how many more`);
 		assert.ok(h.script.raw(width).every((line) => visibleWidth(line) <= width), `${width}: fits`);
 	}
@@ -64,7 +65,7 @@ test("a 12-call parallel script with one failure reads in 5 lines collapsed at a
 	assert.match(h.script.lines(120).join("\n"), /1  await Promise\.all\(work\);/, "and the script, numbered");
 });
 
-test("while a script runs, the newest running call has a line and the summary counts the running rest", () => {
+test("while a script runs, the 2 longest running calls have lines and the summary counts the rest by state", () => {
 	const h = setup();
 	for (let i = 1; i <= 8; i++) h.calls.observe(start(`script/${i}`));
 	h.calls.observe(end("script/1"));
@@ -72,9 +73,8 @@ test("while a script runs, the newest running call has a line and the summary co
 	h.script.update({ executionStarted: true });
 	const lines = h.script.lines(80);
 	const running = lines.filter((line) => /^ {4}[⠁-⣿] bash/.test(line));
-	assert.equal(running.length, 1, lines.join("\n"));
-	assert.match(running[0]!, /echo script\/8/);
-	assert.match(lines.join("\n"), /⋯ 7 more calls, 6 running/);
+	assert.equal(running.length, 2, lines.join("\n"));
+	assert.match(lines.join("\n"), /⋯ 6 more · 1 ok, 5 running/);
 });
 
 test("a script of three calls or fewer keeps a line per call and no summary", () => {
@@ -85,7 +85,7 @@ test("a script of three calls or fewer keeps a line per call and no summary", ()
 	assert.doesNotMatch(h.script.lines(80).join("\n"), /⋯/);
 	h.calls.observe(start("script/4")); h.calls.observe(end("script/4"));
 	h.script.update({ executionStarted: true, isPartial: false, result: text("ok") });
-	assert.match(h.script.lines(80).join("\n"), /⋯ 4 calls/, "a fourth call folds them into one line");
+	assert.match(h.script.lines(80).join("\n"), /⋯ 2 more · 2 ok/, "a fourth call features 2 and folds the rest");
 });
 
 test("every call that did not end well keeps a line with its word: failed, stopped, unfinished", () => {
@@ -94,7 +94,7 @@ test("every call that did not end well keeps a line with its word: failed, stopp
 	assert.match(lines.join("\n"), /step 1 +failed/);
 	assert.match(lines.join("\n"), /step 2 +stopped/);
 	assert.match(lines.join("\n"), /step 3 +unfinished/);
-	assert.match(lines.at(-1)!, /⋯ 2 more calls/);
+	assert.match(lines.at(-1)!, /⋯ 2 more · 2 ok/);
 	assert.deepEqual(featuredItems(items, 3), [false, true, true, true, false]);
 	assert.deepEqual(featuredItems(items, 5), [true, true, true, true, true], "at or under compactAt, every item");
 });
@@ -156,11 +156,14 @@ test("a list without start times shows times but never guesses a bar", () => {
 });
 
 test("narrow lists give the bar's room to the target; a path keeps its file name", () => {
-	const item: ListItem = { key: "1", state: "ok", name: "read", target: "/home/user/dev/project/lib/tool-display/codemode-view.ts", cutStart: true, startMs: 0, endMs: 40 };
-	const narrow = list([item], 50);
+	const items: ListItem[] = [
+		{ key: "1", state: "ok", name: "read", target: "/home/user/dev/project/lib/tool-display/codemode-view.ts", cutStart: true, startMs: 0, endMs: 40 },
+		{ key: "2", state: "ok", name: "read", target: "/home/user/dev/project/lib/tool-display/codemode.ts", cutStart: true, startMs: 10, endMs: 60 },
+	];
+	const narrow = list(items, 50);
 	assert.doesNotMatch(narrow[0]!, /━/);
 	assert.match(narrow[0]!, /….*codemode-view\.ts +40ms$/);
-	const wide = list([item], 120);
+	const wide = list(items, 120);
 	assert.match(wide[0]!, /━/);
 });
 
