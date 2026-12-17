@@ -16,7 +16,7 @@ export function registerResearch(pi: ExtensionAPI, deps: OfferDeps): void {
 			if (!question) return ctx.ui.notify("Usage: /swarm-research <question>. A swarm searches the web from several angles, cross-checks each claim, and sends main a cited report.", "info");
 			const parsed = parseScript(RESEARCH_SCRIPT);
 			if (!parsed.ok) return ctx.ui.notify(`The bundled research script can't run: ${parsed.error}`, "warning");
-			return offerFromCommand(deps, { script: parsed.script, args: { question }, agents: RESEARCH_AGENTS, origin: "bundled /swarm-research" }, ctx as OfferContext & Pick<ExtensionCommandContext, "ui">);
+			return offerFromCommand(deps, { script: parsed.script, args: { question }, agents: RESEARCH_AGENTS, agentsFrom: { text: "what the script can start", atMost: true }, origin: "bundled /swarm-research" }, ctx as OfferContext & Pick<ExtensionCommandContext, "ui">);
 		},
 	});
 }

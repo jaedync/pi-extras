@@ -32,6 +32,8 @@ export interface CardInput {
 	readonly goWindow: GoWindow;
 	/** The agent count the model expects, if it gave one. */
 	readonly expected?: number;
+	/** Where `expected` comes from when the model did not give it (M3): a resumed run's journal, or a bundled script's limit; `atMost` for a limit. */
+	readonly expectedFrom?: { readonly text: string; readonly atMost?: boolean };
 	readonly now: number;
 	readonly windowPct: (provider: string) => number | undefined;
 	/** What keeps the script's process in on this host (sandbox-level.ts). */
@@ -71,7 +73,9 @@ export function expectedAgents(input: Pick<CardInput, "script" | "expected" | "c
 function agentsText(input: CardInput): string {
 	const { estimate } = input.script;
 	const shown = `the script shows ${estimate.agents} agent call${estimate.agents === 1 ? "" : "s"}${estimate.open ? " inside a fan-out" : ""}`;
-	const about = input.expected === undefined ? `${estimate.agents}${estimate.open ? " or more" : ""}` : `about ${input.expected} (the model's estimate; ${shown})`;
+	const from = input.expectedFrom;
+	const about = input.expected === undefined ? `${estimate.agents}${estimate.open ? " or more" : ""}`
+		: from ? `${from.atMost ? "at most" : "about"} ${input.expected} (${from.text})` : `about ${input.expected} (the model's estimate; ${shown})`;
 	return `${about}, cap ${input.config.maxAgents}`;
 }
 

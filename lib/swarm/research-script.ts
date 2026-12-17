@@ -85,24 +85,26 @@ const status = votes.map((result) => {
 phase("report");
 const kept = checked.map((claim, index) => ({ claim: claim.claim, sources: claim.sources, status: status[index] })).filter((claim) => claim.status !== "removed");
 const urls = [];
-const lines = kept.map((claim, index) => {
+// Each claim with its source numbers; the summary sees them with no claim numbers, so its brackets can only cite sources.
+const cited = kept.map((claim) => {
 	const refs = [];
 	for (const source of claim.sources) {
 		if (!urls.includes(source.url)) urls.push(source.url);
 		const n = urls.indexOf(source.url) + 1;
 		if (!refs.includes(n)) refs.push(n);
 	}
-	return (index + 1) + ". " + claim.claim + " " + refs.map((n) => "[" + n + "]").join("") + " (" + claim.status + ")";
+	return claim.claim + " " + refs.map((n) => "[" + n + "]").join("") + " (" + claim.status + ")";
 });
+const lines = cited.map((line, index) => (index + 1) + ". " + line);
 const count = (word) => status.filter((one) => one === word).length;
 const summary = kept.length === 0 ? null : await agent([
-	"Answer the question in at most 200 words, using only the numbered claims below.",
-	"Cite each fact with its source numbers in brackets, as the claims show them, for example [2].",
+	"Answer the question in at most 200 words, using only the claims below.",
+	"Cite each fact with the source numbers in brackets that its claim shows, for example [2]. Use no other numbers in brackets.",
 	"Write (unverified) after each fact that comes from a claim marked unverified. Add no other facts.",
 	"Question: " + question,
 	"",
 	"Claims:",
-	...lines,
+	...cited.map((line) => "- " + line),
 ].join("\n"), { label: "summary", model: "synth", maxTurns: 1 });
 
 const removed = count("removed");

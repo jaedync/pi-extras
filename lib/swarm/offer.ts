@@ -49,6 +49,8 @@ export interface Offer {
 	readonly script: ParsedScript;
 	readonly args: unknown;
 	readonly agents?: number;
+	/** Where `agents` comes from when the model did not give it. */
+	readonly agentsFrom?: { readonly text: string; readonly atMost?: boolean };
 	readonly replay?: Replay;
 	readonly resume?: ResumeNote;
 	readonly origin?: string;
@@ -70,7 +72,7 @@ export async function offerRun(deps: OfferDeps, offer: Offer, signal: AbortSigna
 	const goWindow = await deps.goWindow(config, now);
 	const mainModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 	const counted = offer.agents !== undefined ? { expected: offer.agents } : {};
-	const card = buildCard({ script: offer.script, config, mainModel, goWindow, ...counted, now, windowPct: deps.windowPct, sandbox,
+	const card = buildCard({ script: offer.script, config, mainModel, goWindow, ...counted, ...(offer.agentsFrom ? { expectedFrom: offer.agentsFrom } : {}), now, windowPct: deps.windowPct, sandbox,
 		...(offer.resume ? { resume: offer.resume } : {}), ...(offer.origin ? { origin: offer.origin } : {}) });
 	const answer = signal?.aborted ? "cancel" : await deps.approve(ctx, card, signal);
 	if (answer !== "run" || signal?.aborted) return undefined;
@@ -87,5 +89,6 @@ export function resumeOffer(id: string, lookup: JournalLookup, live: boolean, ed
 	if (!parsed.ok) throw new Error(`The script of ${id} can't run: ${parsed.error}`);
 	const replay = new Replay(journal.id, journal.calls);
 	const resume: ResumeNote = { from: journal.id, state: journal.interrupted ? "interrupted" : journal.state, reusable: replay.reusable(), unfinished: replay.unfinished(), edited: edited !== undefined };
-	return { script: parsed.script, args: journal.args, ...(journal.calls.length > 0 ? { agents: journal.calls.length } : {}), replay, resume };
+	const agents = journal.calls.length > 0 ? { agents: journal.calls.length, agentsFrom: { text: `as many as ${journal.id} asked for` } } : {};
+	return { script: parsed.script, args: journal.args, ...agents, replay, resume };
 }

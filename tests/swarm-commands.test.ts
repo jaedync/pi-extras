@@ -40,6 +40,7 @@ test("/swarm resume <id> shows the card with what it reuses, then runs only the 
 		assert.match(text(s.delivered[0]), new RegExp(`To go on, run /swarm resume ${id}`));
 		await s.commands.get("swarm")?.handler(`resume ${id}`, s.ctx);
 		assert.match(s.cards.at(-1) ?? "", /Run swarm audit\?/);
+		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), new RegExp(`Agents about 4 \\(as many as ${id} asked for\\), cap 64`));
 		assert.match((s.cards.at(-1) ?? "").replace(/\s+/g, " "), new RegExp(`Resume of ${id} \\(stopped\\): up to 2 saved agent results are reused where their calls are the same; 2 that stopped or failed run again`));
 		const report = await finishResume(s);
 		assert.match(report, new RegExp(`Resumed from ${id}: 2 agent results reused from its journal; 2 agents ran live`));

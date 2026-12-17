@@ -84,7 +84,8 @@ test("claims that fail the cross-check are removed, unverifiable ones are marked
 	assert.match(votes[0]?.prompt ?? "", /https:\/\/example\.org\/a/);
 	const summary = h.calls.find((call) => call.options.label === "summary");
 	assert.doesNotMatch(summary?.prompt ?? "", /added in release 2/, "a refuted claim never reaches the summary");
-	assert.match(summary?.prompt ?? "", /Nobody can check this\. \[3\] \(unverified\)/);
+	assert.match(summary?.prompt ?? "", /^- Nobody can check this\. \[3\] \(unverified\)$/m);
+	assert.doesNotMatch(summary?.prompt ?? "", /^\d+\. /m, "the summary sees no claim numbers, so its brackets can only be source numbers");
 });
 
 test("a question is required", async () => {
@@ -108,6 +109,7 @@ test("/swarm-research <question> offers the bundled script on its card with web 
 		assert.match(card, /Run swarm swarm-research\?/);
 		assert.match(card, /Script bundled \/swarm-research/);
 		assert.match(card, /Web on: workers may search and fetch web pages/);
+		assert.match(card, /Agents at most 54 \(what the script can start\), cap 64/);
 		await until(() => s.workers().length === 1, "the plan worker");
 		assert.match(s.workers()[0]?.task ?? "", /Which flag turns the guard on\?/);
 		await s.swarm.registry.stopAll("the test ended", 50);
