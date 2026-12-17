@@ -35,6 +35,8 @@ export interface FoldFacts {
 	readonly phase?: FoldPhase;
 	/** How long its replies thought (so far, while live), as each reply's Thought label measures it. */
 	readonly thoughtMs?: number;
+	/** Count of image blocks in the group's hidden tool results. */
+	readonly imageCount?: number;
 }
 
 interface Kind {
@@ -175,6 +177,12 @@ const thoughtFor = (facts: FoldFacts) => {
 	const ms = timeSaid(facts);
 	return ms !== undefined ? `thought for ${elapsed(ms)}` : "thought";
 };
+
+/** Crisp badge text for image results hidden inside a closed fold group. */
+export function imageBadge(count: number | undefined): string | undefined {
+	if (!count || count <= 0) return undefined;
+	return `${count} ${count === 1 ? "image" : "images"}`;
+}
 
 /** The phrase as one line of plain text. */
 export function phraseText(phrase: FoldPhrase): string {

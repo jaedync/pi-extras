@@ -96,7 +96,7 @@ test("built-in streamed details are authoritative fallback, bounded and safe at 
 	const calls = Array.from({ length: 12 }, (_, i) => ({ id: String(i), name: "read界😀", args: "{path: 'file'}", status: i === 11 ? "cancelled" : "ok", durationMs: i + 1 }));
 	h.script.update({ executionStarted: true, isPartial: false, result: text("output", { calls }) });
 	assert.ok(h.script.lines().length <= 12, h.script.lines().join("\n"));
-	assert.match(h.script.lines().join("\n"), /⋯ 9 more · 9 ok/, "the calls that ended well fold into one line with state counts");
+	assert.match(h.script.lines().join("\n"), /⋯ 9 earlier · 9 ok/, "the calls that ended well fold into one earlier line with state counts");
 	assert.match(h.script.lines().join("\n"), /stopped/, "the stopped call stays in view");
 	for (const width of [1, 2, 4, 8, 20, 40]) {
 		assert.ok(h.script.raw(width).every((line) => visibleWidth(line) <= width), `width ${width}`);

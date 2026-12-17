@@ -63,7 +63,6 @@ function duration(message: object, run: number, live = false): number | undefine
 
 installThinkingTail({
 	mode: () => state.mode,
-	hiddenAtStart: () => state.hiddenAtStart,
 	theme: () => undefined,
 	gutter: () => true,
 	folds: (reply) => state.view?.foldsThinking(reply) ?? false,
@@ -78,7 +77,7 @@ const published = () => ({
 	hidesLiveThinking: true,
 	folds: state.fold,
 	thinking: state.mode,
-	thinkingToggled: (state.hidden ?? state.hiddenAtStart) !== state.hiddenAtStart,
+	thinkingVisible: !(state.hidden ?? state.hiddenAtStart),
 	liveOpen: state.liveOpen,
 });
 
@@ -90,8 +89,10 @@ const call = (id: string): Part => ({ type: "toolCall", id, name: "read", argume
 interface Shape {
 	readonly name: string;
 	readonly build: (add: Adder) => void;
-	/** A group with calls holds finished thinking, which ctrl+t flips when the group is open (S2). */
+	/** A group with calls holds finished thinking. */
 	readonly callThinking: boolean;
+	/** When streaming, the appended live reply sits inside the shape's tool group (so ctrl+o opens it). */
+	readonly liveInToolGroup?: boolean;
 	/** No thinking text at all. */
 	readonly quiet?: boolean;
 	/** The reply that streams, in place of a reply of live thinking after the shape. */
@@ -106,7 +107,7 @@ interface Adder {
 const SHAPES: readonly Shape[] = [
 	{ name: "alone", callThinking: false, build: (add) => add.reply([think("Mull it alone.")]) },
 	{ name: "said", callThinking: false, build: (add) => add.reply([think("Mull before words."), words("The answer.")]) },
-	{ name: "call", callThinking: true, build: (add) => { add.reply([think("Mull, then read."), call("c1")], { stopReason: "toolUse" }); add.row("c1"); } },
+	{ name: "call", callThinking: true, liveInToolGroup: true, build: (add) => { add.reply([think("Mull, then read."), call("c1")], { stopReason: "toolUse" }); add.row("c1"); } },
 	{
 		name: "two", callThinking: true, build: (add) => {
 			add.reply([think("Mull one."), call("c1")], { stopReason: "toolUse" });
@@ -117,14 +118,14 @@ const SHAPES: readonly Shape[] = [
 		},
 	},
 	{
-		name: "empty", callThinking: true, build: (add) => {
+		name: "empty", callThinking: true, liveInToolGroup: true, build: (add) => {
 			add.reply([think("Mull with a gap."), think(""), call("c1")], { stopReason: "toolUse" });
 			add.row("c1");
 			add.reply([think("")]);
 		},
 	},
 	{
-		name: "aborted", callThinking: true, build: (add) => {
+		name: "aborted", callThinking: true, liveInToolGroup: true, build: (add) => {
 			add.reply([think("Mull, then stop."), call("c1")], { stopReason: "aborted", errorMessage: "Request was aborted" });
 			add.row("c1", true);
 		},
@@ -296,6 +297,7 @@ function freshView(c: Pick<Case, "fold" | "mode" | "hiddenAtStart" | "streaming"
 		toolEndedAt: () => undefined, nestedOf: () => undefined, animate() {}, redraw() {},
 		thoughtMs: (message, live) => thoughtFor(message, (reply, run) => duration(reply, run, live)),
 		toolsExpanded: () => state.expanded,
+		thinkingVisible: () => !(state.hidden ?? state.hiddenAtStart),
 		liveOpen: (open) => { state.liveOpen = open; },
 	});
 	state.view = view;
@@ -357,15 +359,21 @@ function* cases(): Generator<Case> {
 			for (const clickThinking of [false, true]) yield { fold, mode, hiddenAtStart, presses, late, opening, streaming, shape, clickThinking };
 }
 
-/** Where the live thinking should show, by S3 and S6. */
+/** Effective hideThinkingBlock after `c.presses` of ctrl+t. */
+const hiddenAfter = (c: Case) => (c.presses % 2 === 1 ? !c.hiddenAtStart : c.hiddenAtStart);
+
+/** Where the live thinking should show under authoritative hideThinkingBlock and ctrl+o tool separation. */
 function liveExpected(c: Case): "inline" | "tail" | "none" {
-	const toggled = c.presses % 2 === 1;
-	if (c.fold) return c.opening === "click" || c.opening === "ctrl+o" ? "inline" : toggled ? "tail" : "none";
-	if (c.mode === "collapsed") return toggled ? "tail" : "none";
-	return "tail";
+	if (!hiddenAfter(c)) return "inline";
+	if (c.fold) {
+		const liveGroupOpen = c.opening === "click" || (c.opening === "ctrl+o" && c.shape.liveInToolGroup === true);
+		return liveGroupOpen ? "inline" : "none";
+	}
+	return c.mode === "collapsed" ? "none" : "tail";
 }
 
-const open = (c: Case) => c.fold && (c.opening === "click" || c.opening === "ctrl+o");
+const allToolGroups = (c: Case) => c.shape.callThinking && (!c.streaming || c.shape.liveInToolGroup === true);
+const open = (c: Case) => c.fold && (c.opening === "click" || (c.opening === "ctrl+o" && allToolGroups(c)));
 
 function checkOne(c: Case, d: Drawing, fail: (invariant: string, detail: string) => void): void {
 	const text = d.lines.map(plain);
@@ -424,10 +432,11 @@ function checkPairs(c: Case, drawings: ReadonlyMap<string, Drawing>, fail: (inva
 	const d = drawings.get(keyOf(c))!;
 	const same = (other: Drawing | undefined) => !!other && other.lines.join("\n") === d.lines.join("\n") && other.spinnerTail === d.spinnerTail;
 	if (c.presses === 0) {
-		// I5: ctrl+t changes the thinking it applies to, and nothing else.
+		// I5: ctrl+t flips thinking everywhere (including closed fold groups and thought-only groups),
+		// except when there is no thinking text or every thinking block is already forced full by a clicked-open thought-only group.
 		const pressed = drawings.get(keyOf(c, { presses: 1 }));
-		// Unfolded, ctrl+t flips finished thinking; folded, only live thinking and an open group's calls' thinking.
-		const applies = c.fold ? c.streaming || (open(c) && c.shape.callThinking) : !c.shape.quiet || (c.streaming && c.mode === "collapsed");
+		const alreadyForcedFull = c.fold && !c.shape.callThinking && !c.streaming && c.opening === "click";
+		const applies = (!c.shape.quiet || c.streaming) && !alreadyForcedFull;
 		if (applies === same(pressed)) fail("I5", applies ? "ctrl+t changed nothing" : "ctrl+t changed thinking it must not touch");
 		if (!same(drawings.get(keyOf(c, { presses: 2 })))) fail("I5", "two presses differ from none");
 	}
@@ -435,13 +444,12 @@ function checkPairs(c: Case, drawings: ReadonlyMap<string, Drawing>, fail: (inva
 	if (c.late && !same(drawings.get(keyOf(c, { late: false })))) fail("I6", "ctrl+t after opening differs from ctrl+t before");
 	// I6: open then close draws what was there before.
 	if (c.fold && c.opening === "open-close" && !same(drawings.get(keyOf(c, { opening: "closed" })))) fail("I6", "open then close differs from closed");
-	// S5: ctrl+o opens as a click does.
-	if (c.fold && c.opening === "ctrl+o" && !c.clickThinking && !same(drawings.get(keyOf(c, { opening: "click" })))) fail("S5", "ctrl+o differs from a click");
+	// S5: ctrl+o opens tool groups as a click does (and leaves thought-only groups closed).
+	if (c.fold && c.opening === "ctrl+o" && !c.clickThinking && allToolGroups(c) && !same(drawings.get(keyOf(c, { opening: "click" })))) fail("S5", "ctrl+o differs from a click on tool groups");
 	// S1: a click on the thinking of an open group of thinking alone changes nothing.
 	if (open(c) && !c.shape.callThinking && !c.streaming && c.clickThinking && !same(drawings.get(keyOf(c, { clickThinking: false })))) fail("S1", "a click on the thinking changed it");
-	// I4: the same thinking reads the same with fold mode on and off.
-	// Shapes whose fold line holds one run of thinking, so one label says the same.
-	if (c.fold && ["alone", "said", "error"].includes(c.shape.name) && !c.streaming && c.opening === "closed" && !c.clickThinking && c.presses === 0) {
+	// I4: the same thinking reads the same with fold mode on and off when compact (hideThinkingBlock true).
+	if (c.fold && c.hiddenAtStart && ["alone", "said", "error"].includes(c.shape.name) && !c.streaming && c.opening === "closed" && !c.clickThinking && c.presses === 0) {
 		const time = (drawing: Drawing | undefined) => drawing?.lines.map(plain).find((line) => /Thought for/.test(line))?.match(/Thought for ([^\s,]+)/)?.[1];
 		const unfolded = drawings.get(keyOf(c, { fold: false, opening: "closed", mode: "collapsed" }));
 		if (time(d) !== time(unfolded)) fail("I4", `folded "${time(d)}", unfolded "${time(unfolded)}"`);
@@ -544,7 +552,7 @@ function ctrlO(chat: Container, expanded: boolean): void {
 	chat.render(WIDTH);
 }
 
-test("ctrl+o opens every group and closes every group, whatever a click did before", () => {
+test("ctrl+o opens every tool group and closes every tool group without hijacking thought-only groups", () => {
 	for (const shape of SHAPES) for (const streaming of [false, true]) {
 		const c: Case = { ...base, shape, streaming };
 		const drawn = (steps: (chat: Container) => void) => {
@@ -562,14 +570,18 @@ test("ctrl+o opens every group and closes every group, whatever a click did befo
 		const closed = drawn(() => {});
 		const opened = drawn((chat) => ctrlO(chat, true));
 		assert.deepEqual(drawn((chat) => { ctrlO(chat, true); ctrlO(chat, false); }), closed, `${name}: ctrl+o twice`);
-		assert.deepEqual(drawn((chat) => { clickLines(chat); ctrlO(chat, true); }), opened, `${name}: a click, then ctrl+o`);
-		assert.deepEqual(drawn((chat) => { ctrlO(chat, true); clickLines(chat); ctrlO(chat, false); ctrlO(chat, true); }), opened, `${name}: ctrl+o, a click to close, ctrl+o twice`);
+		if (allToolGroups(c)) {
+			assert.deepEqual(drawn((chat) => { clickLines(chat); ctrlO(chat, true); }), opened, `${name}: a click, then ctrl+o`);
+			assert.deepEqual(drawn((chat) => { ctrlO(chat, true); clickLines(chat); ctrlO(chat, false); ctrlO(chat, true); }), opened, `${name}: ctrl+o, a click to close, ctrl+o twice`);
+		} else if (!shape.callThinking) {
+			assert.deepEqual(opened, closed, `${name}: ctrl+o leaves thought-only groups closed`);
+		}
 	}
 });
 
-test("folded mode and the thinking style can change while a reply thinks: the live thinking still shows in one place", () => {
+test("folded mode, ctrl+t and the thinking style can change while a reply thinks: the live thinking still shows in one place", () => {
 	const c: Case = { ...base, shape: SHAPES[0]!, streaming: true };
-	const { chat } = build(c);
+	const { chat, replies } = build(c);
 	const undo = installFold(chat as unknown as Box, freshView(c), () => state.fold);
 	const place = () => {
 		const inline = chat.render(WIDTH).map(plain).filter((line) => line.includes("LIVE")).length;
@@ -578,10 +590,14 @@ test("folded mode and the thinking style can change while a reply thinks: the li
 	};
 	try {
 		chat.render(WIDTH);
-		ctrlO(chat, true);
+		// Click opens the thought-only live group directly (ctrl+o does not hijack it).
+		clickLines(chat);
 		assert.equal(place(), "inline", "an open group");
-		state.mode = "full";
-		assert.equal(place(), "inline full", "the full style, on the next frame");
+		// ctrl+t reveals full thinking inline.
+		for (const reply of replies) reply.setHideThinkingBlock(false);
+		assert.equal(place(), "inline full", "ctrl+t visible shows full inline");
+		for (const reply of replies) reply.setHideThinkingBlock(true);
+		assert.equal(place(), "inline", "ctrl+t back to compact returns to tail in open group");
 		state.mode = "collapsed";
 		assert.equal(place(), "inline", "the collapsed style: the tail in the open group");
 		state.mode = "tail";
@@ -591,7 +607,7 @@ test("folded mode and the thinking style can change while a reply thinks: the li
 		assert.equal(place(), "tail", "unfolded: the spinner's tail");
 		state.fold = true;
 		assert.equal(place(), "inline", "folded again: the open group, on its first frame");
-		ctrlO(chat, false);
+		clickLines(chat, "ends");
 		assert.equal(place(), "none", "a closed group: only its line");
 	} finally {
 		undo();

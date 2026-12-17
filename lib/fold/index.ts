@@ -19,6 +19,8 @@ export interface FoldDeps {
 	nestedOf(toolCallId: string): readonly NestedFact[] | undefined;
 	/** The model has written this call of the reply it streams. */
 	written?(toolCallId: string): boolean;
+	/** Pi's thinking visibility (ctrl+t): true when hideThinkingBlock is false. */
+	thinkingVisible?(): boolean;
 	/** A drawn folded line became live, or the last live one settled. */
 	live?(live: boolean): void;
 	/** The reply that streams now went into an open group or out of one. */
@@ -132,6 +134,7 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 			thoughtMs: deps.thoughtMs,
 			nestedOf: deps.nestedOf,
 			...(deps.written ? { written: deps.written } : {}),
+			...(deps.thinkingVisible ? { thinkingVisible: deps.thinkingVisible } : {}),
 			...(deps.liveOpen ? { liveOpen: deps.liveOpen } : {}),
 			animate,
 			redraw: () => found.requestRender(),

@@ -29,12 +29,14 @@ test("thinking runs group consecutive blocks as Pi draws them", () => {
 	assert.deepEqual(thinkingRuns([thinking("  "), said("x")] as never), []);
 });
 
-test("a block rests in the chosen style and flips to the other once toggled", () => {
+test("a block rests in compact when hidden, full when shown, and flips once clicked", () => {
 	assert.equal(viewFor("tail", false, false), "tail");
 	assert.equal(viewFor("tail", true, false), "full");
 	assert.equal(viewFor("tail", true, true), "tail");
 	assert.equal(viewFor("collapsed", false, true), "full");
-	assert.equal(viewFor("full", true, false), "tail");
+	assert.equal(viewFor("collapsed", true, true), "collapsed");
+	assert.equal(viewFor("full", false, false), "tail");
+	assert.equal(viewFor("full", true, false), "full");
 });
 
 test("a tail runs the block's lines together, dropping line markup, so it fills with text", () => {
