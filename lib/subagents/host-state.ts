@@ -186,7 +186,7 @@ function mailFor(config: SubagentsConfig, ports: HostPorts, team: () => Team): M
 		port: { send: (message, options) => ports.send(message, options) },
 		route: () => ports.route(),
 		onChange: () => ports.mailChanged(),
-		status: (except) => stillWorking(team().list(), except, Date.now()),
+		status: (except, ended) => stillWorking(team().list(), except, Date.now(), ended),
 	});
 }
 

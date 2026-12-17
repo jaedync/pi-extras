@@ -29,12 +29,17 @@ export function shortTime(ms: number): string {
 }
 
 /**
- * The agents in `ended` that the first run of `record` waited for: a delivery
- * from them is what started it (after.ts), so its line says so.
+ * The agents in `ended` that the first run of `record` waited for, when their
+ * run ended before it started: their report is what started it (after.ts), so
+ * its line says so. A later report of theirs did not.
  */
-function startedAfter(record: AgentRecord, ended: readonly string[]): string[] {
-	if (record.runs !== 1 || record.state === "queued") return [];
-	return (record.after ?? []).filter((name) => ended.includes(name));
+function startedAfter(record: AgentRecord, get: Lookup, ended: readonly string[]): string[] {
+	const { startedAt } = record;
+	if (record.runs !== 1 || record.state === "queued" || startedAt === undefined) return [];
+	return (record.after ?? []).filter((name) => {
+		const end = ended.includes(name) ? get(name)?.endedAt : undefined;
+		return end !== undefined && end <= startedAt;
+	});
 }
 
 /** What it waits on, in a few words; nothing while it just works. */
@@ -52,7 +57,7 @@ function doing(record: AgentRecord, get: Lookup, ended: readonly string[] = []):
 		case "interrupted": return "interrupted";
 		default: {
 			if (record.activity?.startsWith("check: ")) return "checking";
-			const after = startedAfter(record, ended);
+			const after = startedAfter(record, get, ended);
 			return after.length > 0 ? `started after ${after.join(", ")}` : "";
 		}
 	}
@@ -61,8 +66,8 @@ function doing(record: AgentRecord, get: Lookup, ended: readonly string[] = []):
 /**
  * One agent: `impl 37m $17.20 ctx 84k`, `review queued after impl`. Time and
  * cost are those of its current run; the context size tells main what a
- * follow-up to it would re-read. `ended`: the agents a delivery comes from;
- * an agent whose first run waited for them reads `started after <them>`.
+ * follow-up to it would re-read. `ended`: the agents whose report a delivery
+ * carries; an agent whose first run started with it reads `started after <them>`.
  */
 export function agentStatus(record: AgentRecord, get: Lookup, now: number, ended: readonly string[] = []): string {
 	const working = LIVE_STATES.has(record.state) && record.state !== "queued";
@@ -77,10 +82,10 @@ function bounded(parts: readonly string[]): string {
 }
 
 /** The line a delivery to main ends with: the live agents besides the ones it comes from; undefined when there are none. */
-export function stillWorking(records: readonly AgentRecord[], except: readonly string[], now: number): string | undefined {
+export function stillWorking(records: readonly AgentRecord[], except: readonly string[], now: number, ended: readonly string[] = []): string | undefined {
 	const get = byName(records);
 	const others = records.filter((record) => LIVE_STATES.has(record.state) && !except.includes(record.name));
-	return others.length > 0 ? `Still working: ${bounded(others.map((record) => agentStatus(record, get, now, except)))}` : undefined;
+	return others.length > 0 ? `Still working: ${bounded(others.map((record) => agentStatus(record, get, now, ended)))}` : undefined;
 }
 
 /** The roster main's `message` and `stop_subagent` results end with: live and interrupted agents, and a count of the ended ones. */

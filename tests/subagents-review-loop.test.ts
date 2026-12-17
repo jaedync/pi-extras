@@ -23,7 +23,7 @@ test("two review rounds between peers wake main for the report that starts the r
 	const wakes: string[] = [];
 	// As host-state.ts wires it: each delivery ends with the still-working line.
 	const box: { h?: ReturnType<typeof teamHarness> } = {};
-	const mail = new MainMail({ batchMs: 5, port: { send: (message, options) => { if (options.triggerTurn) wakes.push(message.content); } }, status: (except) => stillWorking(box.h!.team.list(), except, Date.now()) });
+	const mail = new MainMail({ batchMs: 5, port: { send: (message, options) => { if (options.triggerTurn) wakes.push(message.content); } }, status: (except, ended) => stillWorking(box.h!.team.list(), except, Date.now(), ended) });
 	const h = box.h = teamHarness({ deliverToMain: (delivery) => { delivered.push(delivery); mail.deliver(delivery); } });
 	const impl = h.spawn("Implement the parser", { name: "impl" });
 	const review = h.spawn("Review impl's parser; iterate with impl until it is right", { name: "review", after: [impl] });

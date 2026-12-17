@@ -115,7 +115,7 @@ export class MainMail implements HostMail {
 	private readonly groupBusy: (group: string, except: string) => boolean;
 	private readonly now: () => number;
 	private readonly onChange: () => void;
-	private readonly status: (except: readonly string[]) => string | undefined;
+	private readonly status: (except: readonly string[], ended: readonly string[]) => string | undefined;
 
 	constructor(options: {
 		port: MainPort;
@@ -128,8 +128,11 @@ export class MainMail implements HostMail {
 		/** Where main is now; without it, mail always goes as if main were idle. */
 		route?: () => Route;
 		retryMs?: number;
-		/** The line each delivery ends with about the live agents besides those it names (status.ts); none without it. */
-		status?: (except: readonly string[]) => string | undefined;
+		/**
+		 * The line each delivery ends with about the live agents besides those it names (status.ts); none without it.
+		 * `ended`: the agents whose reports it carries; empty for any other mail.
+		 */
+		status?: (except: readonly string[], ended: readonly string[]) => string | undefined;
 	}) {
 		this.port = options.port;
 		this.route = options.route ?? (() => "wake");
@@ -450,7 +453,7 @@ export class MainMail implements HostMail {
 		if (details.kind === "reminder") return message;
 		const about = details.kind === "report" ? details.reports.map((report) => report.name) : details.kind === "relay" ? [details.to] : [details.from];
 		let line: string | undefined;
-		try { line = this.status(about); }
+		try { line = this.status(about, details.kind === "report" ? about : []); }
 		catch {
 			// A team that is going away has nothing to add; the mail goes without the line.
 			line = undefined;

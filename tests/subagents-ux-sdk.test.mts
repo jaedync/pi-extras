@@ -46,7 +46,7 @@ async function setup(route: Router) {
 	const mail = new MainMail({
 		batchMs: 5,
 		port: { send: (message, options) => { if (options.triggerTurn) wakes.push(message.content); } },
-		status: (except) => stillWorking(box.team!.list(), except, Date.now()),
+		status: (except, ended) => stillWorking(box.team!.list(), except, Date.now(), ended),
 	});
 	let tools: any;
 	const team = new Team({

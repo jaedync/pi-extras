@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as tick } from "node:timers/promises";
+import { setImmediate as tick, setTimeout as sleep } from "node:timers/promises";
+import { MainMail } from "../lib/subagents/deliver.ts";
 import { afterBlock, busyInGroup, isLinePlace, linePlace } from "../lib/subagents/after.ts";
 import { ChildIndex } from "../lib/subagents/restore.ts";
 import type { AgentRecord, MainDelivery } from "../lib/subagents/types.ts";
@@ -247,13 +248,35 @@ test("a spawn waiting for its after agents does not keep its group's reports wai
 
 test("a spawn of the group that starts with a report does not keep that report waiting", () => {
 	const base = { parent: "main", depth: 1, task: "t", model: "m", readOnly: false, fork: false, blocking: false, createdAt: 0, activity: null, toolCalls: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, runs: 0, group: "g" } as const;
-	const impl: AgentRecord = { ...base, name: "impl", state: "idle", runs: 1 };
+	const impl: AgentRecord = { ...base, name: "impl", state: "idle", runs: 1, endedAt: 100 };
 	const review: AgentRecord = { ...base, name: "review", state: "queued", after: ["impl"] };
 	// The report would wait for review's whole run (up to groupWaitMs), while review only starts because impl ended.
 	assert.equal(busyInGroup([impl, review], "g", "impl"), false, "queued, about to start with impl's report");
-	assert.equal(busyInGroup([impl, { ...review, state: "running", runs: 1 }], "g", "impl"), false, "its first run started with impl's report");
-	assert.equal(busyInGroup([impl, { ...review, state: "running", runs: 2 }], "g", "impl"), true, "a later run is other work");
+	assert.equal(busyInGroup([impl, { ...review, state: "running", runs: 1, startedAt: 100 }], "g", "impl"), false, "its first run started with impl's report");
+	assert.equal(busyInGroup([impl, { ...review, state: "running", runs: 2, startedAt: 100 }], "g", "impl"), true, "a later run is other work");
+	// Main resumed impl after review started; impl's second report did not start review.
+	assert.equal(busyInGroup([{ ...impl, runs: 2, endedAt: 500 }, { ...review, state: "running", runs: 1, startedAt: 100 }], "g", "impl"), true, "a first run that an earlier report started");
 	assert.equal(busyInGroup([impl, { ...review, name: "docs", after: ["other"] }, { ...base, name: "other", state: "idle", runs: 1 }], "g", "impl"), true, "a spawn after another agent still counts");
+});
+
+test("with a group wait, a report goes out at once when the only busy member is the spawn that it starts", async () => {
+	const h = onDisk();
+	const wakes: string[] = [];
+	const mail = new MainMail({ batchMs: 5, groupWaitMs: 60_000, groupBusy: (group, except) => busyInGroup(h.team.list(), group, except), port: { send: (message, options) => { if (options.triggerTurn) wakes.push(message.content); } } });
+	try {
+		const impl = h.spawn("implement it", { name: "impl", group: "g" });
+		const review = h.spawn("review it", { name: "review", group: "g", after: [impl] });
+		await tick();
+		h.lastCall(impl).finish("Implemented.");
+		await tick();
+		await tick();
+		const report = reports(h.main).find((delivery) => delivery.record.name === impl)!;
+		mail.deliver(report);
+		await sleep(30);
+		assert.equal(h.team.get(review)!.state, "running");
+		assert.equal(wakes.length, 1, "impl's report does not wait the 60 s group wait for review");
+		assert.match(wakes[0]!, /Implemented\./);
+	} finally { mail.dispose(); await h.done(); }
 });
 
 test("after is kept in the index and a restored spawn that never ran waits again", async () => {

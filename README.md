@@ -2602,7 +2602,9 @@ For a review or fix loop, tell the agents to send messages to each other by
 name. Tell them to report to you only at the end. The reviewer asks with
 `expectReply: true`, so its report waits for the answer. A message from a
 peer started the run of the other agent, so its report does not wake you. Two
-agents can do many rounds, and main wakes one time, for the last report.
+agents can do many rounds. Main wakes for the last report. When the reviewer
+starts with `after`, main also wakes for the report that starts it, which says
+"review started after impl".
 Messages to main show above the editor until they are in the transcript.
 One that arrives while main works lands at its next turn boundary, and main
 takes one more turn before it stops if it hasn't replied since. Esc doesn't
@@ -2623,8 +2625,8 @@ agents that still work, for example
 `Still working: impl 37m $17.20 ctx 84k, review queued after impl`. This
 applies to reports, notes, questions, answers and relays. For each agent, the
 line gives the time and cost of its current run, its context size (`ctx`,
-after its first reply), and the agent it waits for. A child whose first run
-waited for the agent that sent the message reads `started after <name>`. It shows 8 agents at most, then `+3 more`. Subagents makes the line
+after its first reply), and the agent it waits for. In a report, a child
+whose first run started with that report reads `started after <name>`. It shows 8 agents at most, then `+3 more`. Subagents makes the line
 when Pi gets the message, not when the message goes into the queue. When no
 other agent works, the message has no line. The results of main's `message`
 and `stop_subagent` calls end with `Team now:`. It gives the agents that work
