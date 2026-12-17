@@ -250,7 +250,7 @@ export interface ViewOptions {
 
 /** A block's last drawing and what it was drawn at. */
 export interface ViewMemo {
-	drawing?: { key: string; theme: ThinkingTheme | undefined; lines: readonly string[] };
+	drawing?: { width: number; view: ThinkingMode; label: string; theme: ThinkingTheme | undefined; lines: readonly string[] };
 }
 
 /**
@@ -273,11 +273,12 @@ export class ThinkingView implements Component {
 		if (width <= 0) return [];
 		const view = this.options.view();
 		const theme = this.options.host.theme();
-		const key = `${width}|${view}|${view === "collapsed" ? this.options.label() : ""}`;
+		// Compared field by field: Pi asks every block of the transcript on every frame, and a key string a block would be garbage each time.
+		const label = view === "collapsed" ? this.options.label() : "";
 		const kept = this.memo.drawing;
-		if (kept?.key === key && kept.theme === theme) return kept.lines;
+		if (kept && kept.width === width && kept.view === view && kept.label === label && kept.theme === theme) return kept.lines;
 		const lines = this.draw(width, view, theme).map((line) => truncateToWidth(line, width, ""));
-		this.memo.drawing = { key, theme, lines };
+		this.memo.drawing = { width, view, label, theme, lines };
 		return lines;
 	}
 
