@@ -179,7 +179,9 @@ test("targets: what each tool worked on, in words", () => {
 	assert.equal(targetOf("grep", JSON.stringify({ pattern: "TODO", path: "lib" })).text, "TODO in lib");
 	assert.equal(targetOf("subagent", JSON.stringify({ action: "start", name: "scout", wait: true })).text, "scout · waits");
 	assert.equal(targetOf("subagent", JSON.stringify({ action: "status", id: "a1" })).text, "status a1");
-	assert.equal(targetOf("message", JSON.stringify({ to: "main", text: "hi" })).text, "main");
+	assert.equal(targetOf("message", JSON.stringify({ to: "main", text: "hi  there" })).text, "main · hi there", "who, then what: the words stay on the line, cut at its end");
+	assert.equal(targetOf("subagent", JSON.stringify({ name: "review-diff", task: "Review the diff", wait: true })).text, "review-diff · waits · Review the diff");
+	assert.equal(targetOf("message", JSON.stringify({ to: "main" })).text, "main");
 	assert.equal(targetOf("fetch_content", JSON.stringify({ urls: ["https://a", "https://b"] })).text, "https://a +1");
 	assert.equal(targetOf("mcp__playwright__browser_navigate", JSON.stringify({ url: "https://x" })).text, "https://x");
 	assert.equal(targetOf("odd_tool", JSON.stringify({ n: 1 })).text, '{"n":1}', "no argument in words: the JSON as given");

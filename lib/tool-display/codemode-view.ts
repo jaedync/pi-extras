@@ -45,6 +45,10 @@ const TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
 	artifact_publish: ["title", "path"], artifact_ask: ["title"],
 };
 const PATH_TOOLS = new Set(["read", "edit", "write", "ls"]);
+/** What a call says after its target, for tools whose target is a who: an agent's task, a message's words. */
+const SAID_KEYS: Readonly<Record<string, readonly string[]>> = {
+	subagent: ["task", "prompt"], message: ["text"], intercom: ["message", "text"], postbox_send: ["text"], postbox_ask: ["text"],
+};
 
 const text = (value: unknown): string | undefined => {
 	if (typeof value === "string" && value.trim()) return value.replace(/\s+/g, " ").trim();
@@ -60,11 +64,14 @@ export function targetOf(name: string, args: string | undefined): { text?: strin
 	const keys = TARGET_KEYS[tool] ?? [];
 	const found = keys.map((key) => text(parsed[key])).find((value) => value !== undefined);
 	if (tool === "grep" && found && typeof parsed.path === "string") return { text: `${found} in ${shownPath(parsed.path)}`, cutStart: false };
+	const said = (SAID_KEYS[tool] ?? []).map((key) => text(parsed[key])).find((value) => value !== undefined);
 	if (tool === "subagent") {
 		const action = typeof parsed.action === "string" && parsed.action !== "start" ? `${parsed.action} ` : "";
 		const waits = parsed.wait === true ? " · waits" : "";
-		return { text: `${action}${found ?? ""}${waits}`.trim() || undefined, cutStart: false };
+		const words = `${action}${found ?? ""}${waits}`.trim();
+		return { text: [words, said].filter(Boolean).join(" · ") || undefined, cutStart: false };
 	}
+	if (found !== undefined && said !== undefined) return { text: `${found} · ${said}`, cutStart: false };
 	if (found !== undefined) return PATH_TOOLS.has(tool) ? { text: shownPath(found), cutStart: true } : { text: found, cutStart: false };
 	// No argument says it in words: the arguments as given, as JSON.
 	const words = keyArg(parsed) ?? args?.replace(/\s+/g, " ").trim();
