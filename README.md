@@ -3362,8 +3362,10 @@ one flash worker plans up to 4 search angles, one flash worker researches each
 angle and returns claims with a URL and a quote for each, three flash voters
 check each claim against its cited pages (at most 16 claims), and `synth`
 writes a short answer from the claims that stayed. The report lists each
-claim with its source numbers: a claim the voters refuted is removed, and a
-claim no voter could check is marked unverified.
+claim with its source numbers. A claim is verified only when at least 2 of
+its 3 voters confirm it. A claim with more refutes than confirms is removed.
+Any other claim, for example one that no voter could check, is marked
+unverified.
 
 **Settings.** `swarm` in `pi-extras.json`: `models`, `aliases`,
 `defaultModel`, `maxAgents` (hard limit 256), `maxConcurrent` (32),

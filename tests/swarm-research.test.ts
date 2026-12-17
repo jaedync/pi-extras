@@ -37,6 +37,7 @@ function researchHost(verdicts: Record<string, Array<{ verdict: boolean; reason:
 				{ claim: "The feature became  STABLE in release 9!", sources: [{ url: "https://example.org/c", quote: "dup" }] },
 				{ claim: "The flag is --guard.", sources: [{ url: "https://example.org/a", quote: "--guard" }, { url: "https://example.org/d", quote: "use --guard" }] },
 				{ claim: "Nobody can check this.", sources: [{ url: "https://example.org/e", quote: "x" }] },
+				{ claim: "Only one voter saw it.", sources: [{ url: "https://example.org/f", quote: "y" }] },
 			] };
 			if (label === "summary") return "It became stable in release 9 [1], and the flag is --guard [1][2].";
 			throw new Error(`unexpected agent ${label}`);
@@ -55,7 +56,7 @@ function researchHost(verdicts: Record<string, Array<{ verdict: boolean; reason:
 	return { value, calls };
 }
 
-test("claims that fail the cross-check are removed, unverifiable ones are marked, and sources are numbered", async () => {
+test("claims that fail the cross-check are removed, unverifiable ones are marked, and sources are numbered; verified needs a majority of the voters", async () => {
 	const yes = { verdict: true, reason: "the page says so" };
 	const no = { verdict: false, reason: "the page says release 3" };
 	const blocked = { verdict: false, reason: "UNVERIFIABLE: the page did not load" };
@@ -64,6 +65,7 @@ test("claims that fail the cross-check are removed, unverifiable ones are marked
 		"It was added in release 2.": [no, no, yes],
 		"The flag is --guard.": [yes, no, yes],
 		"Nobody can check this.": [blocked, blocked, null],
+		"Only one voter saw it.": [yes, blocked, null],
 	});
 	const parsed = parseScript(RESEARCH_SCRIPT);
 	assert.ok(parsed.ok);
@@ -75,11 +77,12 @@ test("claims that fail the cross-check are removed, unverifiable ones are marked
 	assert.match(report, /1\. The feature became stable in release 9\. \[1\] \(verified\)/);
 	assert.match(report, /2\. The flag is --guard\. \[1\]\[2\] \(verified\)/);
 	assert.match(report, /3\. Nobody can check this\. \[3\] \(unverified\)/);
+	assert.match(report, /4\. Only one voter saw it\. \[4\] \(unverified\)/, "one yes of three is no majority (review M3 round 1, M3)");
 	assert.doesNotMatch(report, /added in release 2/);
-	assert.match(report, /\[1\] https:\/\/example\.org\/a\n\[2\] https:\/\/example\.org\/d\n\[3\] https:\/\/example\.org\/e/);
-	assert.match(report, /Cross-check: 4 claims checked by 3 voters each \(1 duplicate dropped\): 2 verified, 1 unverified, 1 removed because the check refuted it\./);
+	assert.match(report, /\[1\] https:\/\/example\.org\/a\n\[2\] https:\/\/example\.org\/d\n\[3\] https:\/\/example\.org\/e\n\[4\] https:\/\/example\.org\/f/);
+	assert.match(report, /Cross-check: 5 claims checked by 3 voters each \(1 duplicate dropped\): 2 verified, 2 unverified, 1 removed because the check refuted it\./);
 	const votes = h.calls.filter((call) => call.kind === "vote");
-	assert.equal(votes.length, 4);
+	assert.equal(votes.length, 5);
 	assert.ok(votes.every((call) => call.options.model === "flash"));
 	assert.match(votes[0]?.prompt ?? "", /https:\/\/example\.org\/a/);
 	const summary = h.calls.find((call) => call.options.label === "summary");

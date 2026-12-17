@@ -74,12 +74,14 @@ const votes = await pipeline(checked, (claim, index) => vote(VOTERS, [
 	"If no cited page opens, reply verdict false with a reason that starts with UNVERIFIABLE:.",
 ].join("\n"), { model: "flash", label: "claim " + (index + 1), maxTurns: 6 }));
 
-// A voter that could not open a page neither confirms nor refutes; a tie or no vote leaves a claim unverified.
+// A voter that could not open a page neither confirms nor refutes. Verified needs a majority of all the voters, so one page that
+// steers one voter is not enough; more refutes than confirms removes the claim; anything else leaves it unverified.
+const MAJORITY = Math.floor(VOTERS / 2) + 1;
 const status = votes.map((result) => {
 	const counted = (result ? result.votes : []).filter((one) => one && !(one.verdict === false && /^\s*UNVERIFIABLE/i.test(one.reason)));
 	const yes = counted.filter((one) => one.verdict === true).length;
 	const no = counted.length - yes;
-	return yes > no ? "verified" : no > yes ? "removed" : "unverified";
+	return yes >= MAJORITY && yes > no ? "verified" : no > yes ? "removed" : "unverified";
 });
 
 phase("report");
