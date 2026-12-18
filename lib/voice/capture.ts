@@ -7,9 +7,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 
-/** Whether to set up voice without being asked; see audio-input.ts. */
-export { hasAudioInput, probeAudioInput, type AudioProbe } from "./audio-input.ts";
-
 export const FRAME_SAMPLES = 1600; // 100 ms at 16 kHz
 
 export interface CaptureCommand {

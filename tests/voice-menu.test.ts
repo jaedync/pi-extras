@@ -27,7 +27,7 @@ test("model choices lead with automatic, show what it resolves to, and tick the 
 	assert.deepEqual(choices.map((c) => c.value), ["auto", "mlx", "cpu-large", "cpu-small"]);
 	assert.equal(choices[0]!.label, "✓ Automatic (now MLX Parakeet v3)");
 	assert.equal(choices[1]!.label, "  MLX Parakeet v3 on the Apple GPU (installed)");
-	assert.equal(choices[2]!.label, "  CPU Parakeet v3, 25 languages (download 487 MB)");
+	assert.equal(choices[2]!.label, "  CPU Parakeet v3, 25 languages (download 670 MB)");
 	const pinned = modelChoices(mac, { ...both, preferred: "cpu-small" });
 	assert.ok(pinned[0]!.label.startsWith("  Automatic"));
 	assert.ok(pinned[3]!.label.startsWith("✓ CPU Parakeet 110M"));

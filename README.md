@@ -75,8 +75,8 @@ updates. This package does not update itself unless you turn on
 [Auto-update](#auto-update), and it adds no background service.
 Only the Pull Link media tools update themselves (see
 [Video tools](#video-tools)); `PI_OFFLINE=1` stops that. The Pull Link media
-tools install on the first video link. Voice installs when Pi finds a
-microphone. To pin a published tag, append it to the Git source, for example
+tools install on the first video link. Voice installs at your first dictation
+or `/voice setup`. To pin a published tag, append it to the Git source, for example
 `pi install git:github.com/jaedync/pi-extras@v0.24.14`.
 Pinned installs require an explicit installation of a newer tag.
 After an update, restart Pi or use `/reload`; stop active jobs before removing
@@ -1577,29 +1577,22 @@ shows what is installed and why a model was skipped, `/voice setup` retries
 installation, and `/voice unload` frees the model's memory.
 
 **Platforms.** macOS, and Linux with PulseAudio or ALSA (including WSLg).
-Linux has had less testing than macOS. Windows is not supported. Hosts without
-a microphone download nothing until you start a dictation.
+Linux has had less testing than macOS. Windows is not supported.
 
-**First run.** On a machine with a microphone, Pi installs voice in the
-background: a private [uv](https://github.com/astral-sh/uv),
+**First run.** Voice downloads nothing until you use it. Your first dictation,
+`/voice setup`, or a model in `/voice model` that is not installed starts
+setup in the background: a private [uv](https://github.com/astral-sh/uv),
 Python 3.12, the `sherpa-onnx` speech runtime, and NVIDIA Parakeet models. The
-108 MB English model comes first; on machines with 8 GB of RAM or more the
-487 MB multilingual Parakeet v3 follows and becomes the default. On Apple
-Silicon, `/voice model` also offers an MLX build of Parakeet v3 (about 2.5 GB).
-A model is skipped when the disk has less than twice its size free. Setup
-never blocks Pi; a dictation started before it finishes waits for it. If setup
-did not start with the session, the first dictation starts it, except offline.
-
-On Linux, Pi first looks for an ALSA capture stream in `/proc/asound/pcm`. A
-sound card with a microphone input has one, also when no microphone is
-connected. Then Pi asks a running PulseAudio or PipeWire server, with `pactl`,
-for a source that is not a monitor of an output. WSLg always lists its
-`RDPSource`, so on WSLg setup starts when `pactl` (from `pulseaudio-utils`) is
-installed. On macOS, a background check lists the input devices, and setup
-starts when it finds one. This check needs Pi to run under a plain `node`
-binary. Pi keeps the `pactl` answer and the macOS result for one day. When Pi
-cannot find a microphone, or under other builds on macOS, setup waits for your
-first dictation or `/voice setup`.
+108 MB English model comes first, and the first dictation waits for it. On
+machines with 8 GB of RAM or more, the 670 MB multilingual Parakeet v3 follows
+and becomes the default. On Apple Silicon, `/voice model` also offers an MLX
+build of Parakeet v3 (about 2.5 GB). A model is skipped when the disk has less
+than twice its size free. When setup leaves a model out, Pi says why, and
+`/voice setup` tries again. A model that did not finish, for example because
+Pi quit during the download, continues in the background at your first
+dictation in a later session. After a failed download, that automatic try
+waits one day. Setup never blocks Pi, and it does not start
+offline (`PI_OFFLINE=1`).
 
 **Background process.** One daemon per user holds the model and serves every
 Pi session. It starts on the first dictation, exits 15 minutes after the last

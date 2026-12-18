@@ -3,14 +3,17 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { CPU_PACKAGES, LARGE_MODEL, SMALL_MODEL, VAD_MODEL } from "../lib/voice/assets.ts";
 import {
 	acquireLock,
+	downloadFiles,
 	downloadVerified,
 	findHfSnapshot,
 	parseUvVersion,
+	provision,
 	pruneMissingTiers,
 	provisioningComplete,
 	readTiers,
@@ -211,7 +214,92 @@ test("provisioning is complete only when every planned tier is ready on disk", a
 test("an upgrade is skipped without twice its download free, and says why", () => {
 	const MB = 1024 ** 2;
 	assert.equal(skipReason("cpu-large", 2000 * MB, false), undefined);
-	assert.equal(skipReason("cpu-large", 600 * MB, false), "CPU Parakeet v3 needs 929 MB free to install, 600 MB available");
+	assert.equal(skipReason("cpu-large", 900 * MB, false, 652 * MB), undefined, "a resumed install needs room only for the missing files");
+	assert.equal(skipReason("cpu-large", 600 * MB, false), "CPU Parakeet v3 needs 1.2 GB free to install, 600 MB available");
 	assert.match(skipReason("mlx", 3000 * MB, false) ?? "", /^MLX Parakeet v3 needs 5\.[0-9] GB free to install, 2\.9 GB available$/);
 	assert.equal(skipReason("mlx", 1000 * MB, true), undefined, "a cached model only needs the packages");
+});
+
+test("a file model lands every file in its folder, keeps finished files, and reports progress over all of them", async () => {
+	await withTemp(async (dir) => {
+		const bodies: Record<string, Buffer> = { "/a": Buffer.alloc(200_000, 1), "/b": Buffer.alloc(100_000, 2) };
+		const requests: string[] = [];
+		const server = createServer((req, res) => {
+			requests.push(req.url ?? "");
+			const body = bodies[req.url ?? ""] ?? Buffer.alloc(0);
+			res.writeHead(200, { "content-length": body.length });
+			res.end(body);
+		});
+		await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+		const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+		try {
+			const files = [
+				{ file: "encoder.onnx", url: `${base}/a`, sha256: sha(bodies["/a"]!), bytes: 200_000 },
+				{ file: "tokens.txt", url: `${base}/b`, sha256: sha(bodies["/b"]!), bytes: 100_000 },
+			];
+			const target = join(dir, "model");
+			const seen: number[] = [];
+			assert.equal(await downloadFiles(files, target, (f) => seen.push(f)), target);
+			assert.deepEqual(readFileSync(join(target, "encoder.onnx")), bodies["/a"]);
+			assert.deepEqual(readFileSync(join(target, "tokens.txt")), bodies["/b"]);
+			assert.equal(seen.at(-1), 1);
+			assert.ok(seen.every((f, i) => i === 0 || f >= seen[i - 1]!), "progress never goes back between files");
+			requests.length = 0;
+			rmSync(join(target, "tokens.txt"));
+			await downloadFiles(files, target, () => {});
+			assert.deepEqual(requests, ["/b"], "an interrupted install fetches only what is missing");
+		} finally {
+			server.close();
+		}
+	});
+});
+
+test("the large model is pinned to a Hugging Face commit, so an upstream re-upload cannot change it", () => {
+	assert.ok(LARGE_MODEL.files.length > 0);
+	for (const file of LARGE_MODEL.files) assert.match(file.url, /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\//, file.file);
+	assert.ok(LARGE_MODEL.files.some((file) => file.file === "tokens.txt"), "the daemon reads tokens.txt beside the onnx files");
+});
+
+const GB = 1024 ** 3;
+const roomForLargeModel = statfsSync(tmpdir()).bavail * statfsSync(tmpdir()).bsize > 2 * GB;
+
+test("an upgrade that fails is reported with its cause, and the floor stays ready", { skip: process.platform === "win32" || !roomForLargeModel }, async () => {
+	await withTemp(async (home) => {
+		// Every floor step finds its work done, so only the upgrade reaches for the network.
+		const python = join(home, "env", "bin", "python");
+		mkdirSync(dirname(python), { recursive: true });
+		writeFileSync(python, "");
+		writeFileSync(join(home, "env", ".installed-cpu"), CPU_PACKAGES.join(" "));
+		mkdirSync(join(home, "models", SMALL_MODEL.dir), { recursive: true });
+		writeFileSync(join(home, "models", SMALL_MODEL.dir, "tokens.txt"), "");
+		writeFileSync(join(home, "models", VAD_MODEL.file), Buffer.alloc(VAD_MODEL.bytes));
+		const oldPart = join(home, "models", `${LARGE_MODEL.dir}.tar.bz2.part`);
+		writeFileSync(oldPart, "a download that 0.50.0 stopped");
+		const uv = join(home, "bin", "uv");
+		mkdirSync(dirname(uv), { recursive: true });
+		writeFileSync(uv, "#!/bin/sh\necho 'uv 0.12.17'\n");
+		chmodSync(uv, 0o755);
+		const skipped: Array<[string, string]> = [];
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = (async () => {
+			throw new Error("network is off in this test");
+		}) as typeof fetch;
+		try {
+			const result = await provision({
+				home,
+				facts: { platform: "linux", arch: "x64", totalMemBytes: 16 * GB, cpus: 4 },
+				env: { PATH: "" },
+				homedir: home,
+				onProgress() {},
+				onSkip: (tier, reason) => skipped.push([tier, reason]),
+			});
+			assert.equal(result, "done");
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+		assert.deepEqual(skipped, [["cpu-large", "CPU Parakeet v3 failed: network is off in this test"]]);
+		assert.equal(readTiers(home)["cpu-small"]?.ready, true);
+		assert.equal(readTiers(home)["cpu-large"], undefined);
+		assert.equal(existsSync(oldPart), false, "the archive that 0.50.0 left half-downloaded is removed");
+	});
 });

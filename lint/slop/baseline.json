@@ -4,8 +4,8 @@
 		"lib/shell-jobs-progress.ts: 27",
 		"tests/shell-jobs-extension.test.mts: 25",
 		"formal/subagents-lifecycle/repro-f5.mts: 24",
-		"lib/fold/transcript.ts: 22",
 		"lib/band/glyph.ts: 20",
+		"lib/fold/transcript.ts: 20",
 		"lib/subagents/serve.ts: 20",
 		"tests/subagents-host.test.ts: 19",
 		"formal/subagents-mail/repro-f4-order.mts: 18",
@@ -268,7 +268,7 @@
 			}
 		},
 		"ts-elapsed-time-bound": {
-			"count": 34,
+			"count": 33,
 			"files": {
 				"tests/auto-update-basics.test.ts": 1,
 				"tests/auto-update-launcher.test.ts": 1,
@@ -290,7 +290,6 @@
 				"tests/usage-dollars-collect.test.ts": 3,
 				"tests/usage-dollars-ledger-index.test.ts": 1,
 				"tests/usage-guard-extension.test.ts": 1,
-				"tests/voice-capture.test.ts": 1,
 				"tests/voice-runtime-stale.test.ts": 1,
 				"tests/walkthrough-capture.test.mjs": 1,
 				"tests/walkthrough-music-kit.test.mjs": 1,
@@ -367,7 +366,7 @@
 			}
 		},
 		"ts-exec-timeout-kills-child-only": {
-			"count": 45,
+			"count": 44,
 			"files": {
 				"extensions/herdr-tab-name.ts": 1,
 				"lib/auto-update/leases.ts": 1,
@@ -385,7 +384,6 @@
 				"lib/subagents/work-trees.ts": 1,
 				"lib/subagents/worktree.ts": 3,
 				"lib/swarm/sandbox.ts": 2,
-				"lib/voice/audio-input.ts": 1,
 				"lib/voice/provision.ts": 1,
 				"scripts/audit-package.mjs": 1,
 				"scripts/install-smoke.mjs": 1,
@@ -461,7 +459,7 @@
 			}
 		},
 		"ts-non-null-assertion": {
-			"count": 400,
+			"count": 393,
 			"files": {
 				"extensions/cache-compaction.ts": 5,
 				"extensions/phase-spinner.ts": 2,
@@ -489,14 +487,13 @@
 				"lib/auto-update/smoke.ts": 2,
 				"lib/auto-update/spawn.ts": 1,
 				"lib/band/agent-look.ts": 4,
-				"lib/band/band.ts": 2,
+				"lib/band/band.ts": 1,
 				"lib/band/color.ts": 8,
 				"lib/band/glow.ts": 2,
 				"lib/band/glyph.ts": 20,
 				"lib/band/job-look.ts": 1,
 				"lib/band/message.ts": 1,
-				"lib/band/popup.ts": 1,
-				"lib/band/sheet.ts": 2,
+				"lib/band/sheet.ts": 1,
 				"lib/band/surface.ts": 1,
 				"lib/cache-compaction/core.ts": 1,
 				"lib/cache-compaction/warmer.ts": 1,
@@ -511,7 +508,7 @@
 				"lib/copy-blocks/source.ts": 5,
 				"lib/fold/row.ts": 1,
 				"lib/fold/summary.ts": 4,
-				"lib/fold/transcript.ts": 16,
+				"lib/fold/transcript.ts": 14,
 				"lib/gov-search/input.ts": 1,
 				"lib/kagi/client.ts": 2,
 				"lib/kagi/credential.ts": 1,
@@ -573,14 +570,13 @@
 				"lib/tool-display/shell.ts": 5,
 				"lib/tool-display/steps.ts": 1,
 				"lib/tool-display/thinking.ts": 11,
-				"lib/tool-display/tool.ts": 6,
+				"lib/tool-display/tool.ts": 5,
 				"lib/tool-display/usage-dollars.ts": 1,
 				"lib/tool-display/usage.ts": 1,
 				"lib/tool-display/web.ts": 1,
 				"lib/usage-dollars/collect.ts": 2,
 				"lib/usage-dollars/core.ts": 1,
 				"lib/usage-guard-core.ts": 3,
-				"lib/voice/audio-input.ts": 1,
 				"lib/voice/capture.ts": 2,
 				"lib/voice/client.ts": 1,
 				"lib/voice/desktop-capture.ts": 1,
@@ -656,7 +652,7 @@
 			}
 		},
 		"ts-sleep-wait": {
-			"count": 262,
+			"count": 258,
 			"files": {
 				"formal/rate-limit-recovery/check-platform.mts": 3,
 				"formal/shell-jobs-delivery/pi-probe.mts": 8,
@@ -734,11 +730,9 @@
 				"tests/support/reload-harness.mts": 1,
 				"tests/tab-status-background.test.mts": 1,
 				"tests/tab-status-sdk.test.mts": 2,
-				"tests/tool-display-codemode-popup.test.ts": 3,
-				"tests/voice-auto-setup.test.ts": 1,
-				"tests/voice-capture.test.ts": 1,
 				"tests/voice-controller.test.ts": 2,
 				"tests/voice-daemon.test.ts": 1,
+				"tests/voice-lazy-setup.test.ts": 1,
 				"tests/voice-runtime-stale.test.ts": 1,
 				"tests/voice-session.test.ts": 2,
 				"tests/walkthrough-capture.test.mjs": 1,
@@ -747,7 +741,7 @@
 			}
 		},
 		"ts-swallowed-catch": {
-			"count": 101,
+			"count": 100,
 			"files": {
 				"extensions/auto-update.ts": 1,
 				"extensions/cache-compaction.ts": 5,
@@ -805,7 +799,6 @@
 				"lib/tool-display/index.ts": 2,
 				"lib/tool-display/kit.ts": 1,
 				"lib/tool-display/steps.ts": 1,
-				"lib/voice/audio-input.ts": 1,
 				"lib/voice/protocol.ts": 1,
 				"skills/walkthrough-video/scripts/film/film.mjs": 2,
 				"skills/walkthrough-video/scripts/hf.mjs": 1,

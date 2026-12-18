@@ -5,7 +5,7 @@ Pi. Review the source before installing. This package adds no telemetry uploader
 remote management service or credential provisioning. It does not update
 itself unless you turn on [Auto-update](#auto-update). The Pull Link media
 tools also update themselves; see [Pull Link](#pull-link). The Pull Link media tools install on the first video
-link. Voice installs when Pi finds a microphone.
+link. Voice installs at your first dictation or `/voice setup`.
 
 Saves to `pi-extras.json` keep the file's permissions and write through a
 symbolic link to its target. A new `pi-extras.json` gets mode `0600`. A save
@@ -512,20 +512,20 @@ Setup downloads, into `PI_VOICE_HOME` (default `~/.cache/pi-extras/voice`):
 - uv from `github.com/astral-sh/uv` releases, pinned and SHA-256 checked.
 - Python 3.12 through uv, and the `sherpa-onnx` and `numpy` wheels from PyPI.
   The MLX backend adds `parakeet-mlx` and its dependencies.
-- Models from the `k2-fsa/sherpa-onnx` GitHub releases and, for MLX,
-  `mlx-community/parakeet-tdt-0.6b-v3` on Hugging Face at a pinned revision.
-  Every model file is SHA-256 checked before use.
+- The English model and the voice detector from the `k2-fsa/sherpa-onnx`
+  GitHub releases. Parakeet v3 from
+  `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` and, for MLX,
+  `mlx-community/parakeet-tdt-0.6b-v3`, both on Hugging Face at a pinned
+  revision. Every model file is SHA-256 checked before use.
 
 `PI_OFFLINE=1`, `true` or `yes` skips setup; voice then uses only what is
 already installed.
-Setup starts on its own only when Pi finds a microphone. On Linux, that is an
-ALSA capture stream, or a PulseAudio or PipeWire source that is not a monitor.
-Pi runs `pactl` only when `PULSE_SERVER` is set or a server socket exists. It
-names that server, so `pactl` cannot start a PulseAudio daemon. On macOS, when
-Pi runs under a plain `node` binary, a child process lists the input devices.
-Pi keeps the `pactl` answer and the macOS result for one day in
-`PI_VOICE_HOME`. When Pi finds no microphone, nothing downloads until you start
-a dictation or run `/voice setup`.
+Setup starts only when you use voice: at your first dictation, with
+`/voice setup`, or when `/voice model` picks a model that is not installed. A
+model that an earlier session did not finish continues at the first dictation
+of a later session, and one day after a failed download at the earliest. A
+session start downloads nothing and runs no microphone
+check.
 
 Sessions talk to the daemon over a Unix socket in `PI_VOICE_HOME` that only your
 user can open. The daemon exits when it goes unused or no Pi session is open.

@@ -5,8 +5,9 @@
  * Speech is transcribed in chunks while you talk by one shared background
  * daemon per user. It loads on first use and exits 15 minutes after the last
  * dictation, or once no Pi session is open. Setup (a private uv, Python,
- * speech wheels and models) runs in the background on first start and picks
- * the best backend: MLX on Apple Silicon, otherwise ONNX on the CPU.
+ * speech wheels and models) runs in the background at the first dictation or
+ * `/voice setup`, never at session start, and picks the best backend: MLX on
+ * Apple Silicon, otherwise ONNX on the CPU.
  *
  * The indicator is drawn into the editor's top border row while nothing else
  * uses it, and into the bottom border otherwise. `/voice` opens a menu showing the
@@ -25,7 +26,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
-import { startCapture, hasAudioInput, probeAudioInput, type Capture, type CaptureCallbacks } from "../lib/voice/capture.ts";
+import { startCapture, type Capture, type CaptureCallbacks } from "../lib/voice/capture.ts";
 import { captureRoute, startMacDesktopCapture } from "../lib/voice/desktop-capture.ts";
 import { listMics, micChoices, micSummary, readMicSetting, resolveMic, writeMicSetting } from "../lib/voice/mics.ts";
 import { alignRows, menuItems, modelChoices, modelSummary, SUBCOMMANDS, tierName, type MenuAction } from "../lib/voice/menu.ts";
@@ -65,6 +66,8 @@ const DISABLED = new Set(["0", "off", "false", "none"]);
 const STATUS_KEY = "voice";
 const FRAME_MS = 100;
 const BUSY_POLL_MS = 1000;
+/** After an upgrade failed or was skipped, a dictation waits this long before it downloads again; /voice setup does not wait. */
+const UPGRADE_RETRY_MS = 24 * 60 * 60 * 1000;
 const MAX_LOG_BYTES = 1024 * 1024;
 const DAEMON = fileURLToPath(new URL("../lib/voice/daemon/voice_daemon.py", import.meta.url));
 
@@ -119,6 +122,9 @@ export interface SetupOptions {
 	/** A progress or finish callback threw, e.g. on a session's stale ctx. */
 	readonly onCallbackError: (error: unknown) => void;
 	readonly provision?: (options: ProvisionOptions) => Promise<"done" | "busy">;
+	/** This machine's hardware; tests give their own. */
+	readonly facts?: () => HardwareFacts;
+	readonly now?: () => number;
 }
 
 /**
@@ -132,8 +138,11 @@ export class Setup {
 	private running?: Promise<void>;
 	private failure?: string;
 	private disposed = false;
-	private requested: readonly TierId[] = [];
-	/** Upgrades the last run did not attempt, e.g. for lack of disk space. */
+	/** A run started in this session, so a dictation starts no second run to finish upgrades. */
+	private startedThisSession = false;
+	/** Tiers picked while a run was busy; that run may have read its list already, so a next run installs them. */
+	private readonly pending = new Set<TierId>();
+	/** Upgrades the last run did not install: skipped for lack of disk space, or failed. */
 	readonly skipped = new Map<TierId, string>();
 
 	constructor(options: SetupOptions) {
@@ -175,13 +184,41 @@ export class Setup {
 	}
 
 	start(extraTiers: readonly TierId[] = []): void {
-		if (this.running || this.disposed) return;
+		if (this.disposed) return;
+		this.startedThisSession = true;
+		if (this.running) {
+			for (const tier of extraTiers) this.pending.add(tier);
+			return;
+		}
 		this.failure = undefined;
-		this.requested = extraTiers;
 		this.skipped.clear();
 		this.running = this.run(extraTiers)
 			.catch((error: unknown) => this.options.onCallbackError(error))
-			.finally(() => (this.running = undefined));
+			.finally(() => {
+				this.running = undefined;
+				this.startPending();
+			});
+	}
+
+	private startPending(): void {
+		const next = [...this.pending];
+		this.pending.clear();
+		if (next.length > 0 && !this.failure) this.start(next);
+	}
+
+	private facts(): HardwareFacts {
+		return this.options.facts?.() ?? hardwareFacts();
+	}
+
+	private now(): number {
+		return (this.options.now ?? Date.now)();
+	}
+
+	/** A run that left an upgrade out starts the wait before the next automatic try; a run that left none out ends it. */
+	private recordUpgrades(): void {
+		const { upgradeFailedAt, ...rest } = readTiers(this.home);
+		if (this.skipped.size > 0) writeTiers(this.home, { ...rest, upgradeFailedAt: this.now() });
+		else if (upgradeFailedAt !== undefined) writeTiers(this.home, rest);
 	}
 
 	private async run(extraTiers: readonly TierId[]): Promise<void> {
@@ -190,20 +227,24 @@ export class Setup {
 			for (;;) {
 				const result = await provisionTiers({
 					home: this.home,
-					facts: hardwareFacts(),
+					facts: this.facts(),
 					env: process.env,
 					homedir: homedir(),
 					extraTiers,
 					onProgress: (p) => this.progress(p && progressText(p)),
 					onSkip: (tier, reason) => this.skipped.set(tier, reason),
 				});
-				if (result === "done" || this.disposed) break;
+				if (result === "done") {
+					this.recordUpgrades();
+					break;
+				}
+				if (this.disposed) break;
 				// Another Pi session is provisioning; wait for it rather than racing it.
 				await sleep(BUSY_POLL_MS);
 			}
 			this.progress(undefined);
-			// Only a tier the user just asked for is worth interrupting them about.
-			this.finish(undefined, this.requested.flatMap((tier) => this.skipped.get(tier) ?? []));
+			// Setup runs only when the user asked for voice, so every tier it left out is worth a line.
+			this.finish(undefined, [...this.skipped.values()]);
 		} catch (error) {
 			this.failure = (error as Error).message;
 			this.progress(undefined);
@@ -212,15 +253,18 @@ export class Setup {
 	}
 
 	/**
-	 * Resolves with the interpreter to run, once dictation can work. A host that
-	 * was never set up (it could not tell it has a microphone) starts setup here,
-	 * once, unless offline or after a failure.
+	 * Resolves with the interpreter to run, once dictation can work. On a host
+	 * that was never set up, the first dictation starts setup here, once, unless
+	 * offline or after a failure.
 	 */
 	async ready(): Promise<string> {
 		let started = false;
 		for (;;) {
 			const tiers = readTiers(this.home);
-			if (floorReady(tiers)) return tiers.python!;
+			if (floorReady(tiers)) {
+				this.finishUpgrades(tiers);
+				return tiers.python!;
+			}
 			if (!this.running && !started && !this.failure && !isOffline()) {
 				started = true;
 				this.start();
@@ -229,37 +273,20 @@ export class Setup {
 			await Promise.race([this.running, sleep(BUSY_POLL_MS)]);
 		}
 	}
-}
 
-export interface AutoSetupDeps {
-	readonly offline: () => boolean;
-	readonly provisioned: () => boolean;
-	/** Cheap and synchronous: true only when the host is known to have a microphone. */
-	readonly hasInput: () => boolean;
-	/** Looks for a microphone in the background and calls back when it finds one; returns a stop. */
-	readonly probe: (onFound: () => void) => () => void;
-	readonly start: () => void;
-}
-
-/**
- * Starts setup without being asked only on a host with a microphone, so a
- * headless host downloads nothing; offline sessions use what is installed.
- * Returns a stop that ends the background probe with the session.
- */
-export function startAutoSetup(deps: AutoSetupDeps): () => void {
-	if (deps.offline() || deps.provisioned()) return () => {};
-	if (deps.hasInput()) {
-		deps.start();
-		return () => {};
+	/**
+	 * Dictation already works on the floor. An upgrade that an earlier session
+	 * did not finish (Pi quit during the download, or the download failed)
+	 * installs in the background, at most once per session, and not until a
+	 * day after a run that left it out.
+	 */
+	private finishUpgrades(tiers: Tiers): void {
+		if (this.startedThisSession || this.disposed || isOffline() || provisioningComplete(tiers, this.facts())) return;
+		const failedAt = tiers.upgradeFailedAt;
+		// Absolute distance: a clock set back does not stretch the wait.
+		if (typeof failedAt === "number" && Math.abs(this.now() - failedAt) < UPGRADE_RETRY_MS) return;
+		this.start();
 	}
-	let live = true;
-	const stop = deps.probe(() => {
-		if (live && !deps.offline() && !deps.provisioned()) deps.start();
-	});
-	return () => {
-		live = false;
-		stop();
-	};
 }
 
 /**
@@ -316,7 +343,6 @@ class VoiceRuntime {
 	private timer?: ReturnType<typeof setInterval>;
 	/** Set by dispose: the session's ctx may be stale from then on. */
 	private disposed = false;
-	private stopAudioProbe: () => void = () => {};
 
 	constructor(ctx: ExtensionContext, useBorder: boolean, requestRender: () => void, onShown: (shown: boolean) => void = () => {}) {
 		this.ctx = ctx;
@@ -331,13 +357,6 @@ class VoiceRuntime {
 		this.client = new DaemonClient({ socketPath: join(this.home, "daemon.sock"), spawnDaemon: (failed) => this.spawnDaemon(failed) });
 		this.controller = this.createController(this.createLink());
 		this.unsubscribe = ctx.ui.onTerminalInput((data) => this.controller.handleInput(data));
-		this.stopAudioProbe = startAutoSetup({
-			offline: isOffline,
-			provisioned: () => provisioningComplete(readTiers(this.home), hardwareFacts()),
-			hasInput: () => hasAudioInput(process.platform, process.env),
-			probe: (onFound) => probeAudioInput(process.platform, process.env, onFound),
-			start: () => this.setup.start(),
-		});
 	}
 
 	private createSetup(): Setup {
@@ -484,7 +503,7 @@ class VoiceRuntime {
 				return;
 			}
 			if (refused.length > 0) {
-				this.ctx.ui.notify(`Not enough disk space: ${refused.join("; ")}. Model: ${modelSummary(readTiers(this.home))}.`, "warning");
+				this.ctx.ui.notify(`Voice works with ${modelSummary(readTiers(this.home))}. Not installed: ${refused.join("; ")}. /voice setup tries again.`, "warning");
 				return;
 			}
 			this.ctx.ui.notify(`Voice is ready. Model: ${modelSummary(readTiers(this.home))}.`, "info");
@@ -551,6 +570,10 @@ class VoiceRuntime {
 		writeTiers(this.home, written);
 		const updated = pruneMissingTiers(written);
 		const option = backendOptions(facts, updated).find((candidate) => candidate.tier === choice.value);
+		if (option && !option.ready && isOffline()) {
+			ctx.ui.notify(`Pi is offline (PI_OFFLINE), so ${tierName(option.tier)} cannot download now. Until it does: ${modelSummary(updated)}.`, "warning");
+			return;
+		}
 		if (option && !option.ready) {
 			this.setup.start([option.tier]);
 			ctx.ui.notify(
@@ -568,6 +591,10 @@ class VoiceRuntime {
 		writeTiers(this.home, tiers);
 		if (provisioningComplete(tiers, hardwareFacts())) {
 			ctx.ui.notify(`Voice is installed and working. Model: ${modelSummary(tiers)}.`, "info");
+			return;
+		}
+		if (isOffline()) {
+			ctx.ui.notify(`Pi is offline (PI_OFFLINE), so voice installs nothing. Model: ${modelSummary(tiers)}.`, "warning");
 			return;
 		}
 		this.setup.start();
@@ -609,7 +636,6 @@ class VoiceRuntime {
 	}
 
 	dispose(): void {
-		this.stopAudioProbe();
 		this.setup.dispose();
 		this.controller.dispose();
 		this.unsubscribe();

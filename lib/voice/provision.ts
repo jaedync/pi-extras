@@ -1,7 +1,7 @@
 /**
  * Background setup for voice: a private uv, a managed Python with the speech
  * wheels, and the models. Every step is idempotent and verified, so an
- * interrupted run simply resumes on the next Pi start. The small CPU model is
+ * interrupted run resumes the next time setup runs. The small CPU model is
  * installed first; better tiers are layered on afterwards.
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -21,6 +21,7 @@ import {
 	SMALL_MODEL,
 	UV_MIN_VERSION,
 	VAD_MODEL,
+	fileModelBytes,
 	uvAsset,
 	type ArchiveModel,
 	type Asset,
@@ -35,6 +36,8 @@ export interface Tiers extends TierMap {
 	readonly python?: string;
 	readonly vad?: string;
 	readonly threads?: number;
+	/** When the last run left an upgrade out (epoch ms); a dictation waits a day before it tries again. */
+	readonly upgradeFailedAt?: number;
 }
 
 export interface Progress {
@@ -50,7 +53,7 @@ export interface ProvisionOptions {
 	readonly onProgress: (progress: Progress | undefined) => void;
 	/** Extra tiers to install beyond the planned ones, e.g. one the user picked. */
 	readonly extraTiers?: readonly TierId[];
-	/** An upgrade was not attempted, with the reason in words. */
+	/** An upgrade was not installed (skipped or failed), with the reason in words. */
 	readonly onSkip?: (tier: TierId, reason: string) => void;
 }
 
@@ -66,14 +69,18 @@ function formatBytes(bytes: number): string {
 }
 
 function downloadBytes(tier: TierId, mlxCached: boolean): number {
-	if (tier === "cpu-large") return LARGE_MODEL.bytes;
+	if (tier === "cpu-large") return fileModelBytes(LARGE_MODEL);
 	if (tier === "mlx") return MLX_PACKAGES_BYTES + (mlxCached ? 0 : MLX_FILES.reduce((sum, file) => sum + file.bytes, 0));
 	return SMALL_MODEL.bytes;
 }
 
-/** Why an upgrade should not start with this much free space, or undefined when it fits. */
-export function skipReason(tier: TierId, freeBytes: number, mlxCached: boolean): string | undefined {
-	const needed = downloadBytes(tier, mlxCached) * FREE_SPACE_FACTOR;
+/**
+ * Why an upgrade should not start with this much free space, or undefined
+ * when it fits. `presentBytes`: files of the download that are already
+ * complete on disk, so a resumed install needs room only for the rest.
+ */
+export function skipReason(tier: TierId, freeBytes: number, mlxCached: boolean, presentBytes = 0): string | undefined {
+	const needed = Math.max(0, downloadBytes(tier, mlxCached) - presentBytes) * FREE_SPACE_FACTOR;
 	if (freeBytes >= needed) return undefined;
 	return `${tierName(tier)} needs ${formatBytes(needed)} free to install, ${formatBytes(freeBytes)} available`;
 }
@@ -164,6 +171,38 @@ export async function downloadVerified(asset: Asset, dest: string, onFraction: (
 	}
 	renameSync(part, dest);
 	if (reported < 1) onFraction(1);
+}
+
+/** Only a verified download is renamed into place, so a file of the right size is complete. */
+function isComplete(path: string, bytes: number): boolean {
+	return existsSync(path) && statSync(path).size === bytes;
+}
+
+/** Bytes of `files` that are already complete in `dir`. */
+export function completeBytes(files: ReadonlyArray<Asset & { file: string }>, dir: string): number {
+	return files.reduce((sum, file) => sum + (isComplete(join(dir, file.file), file.bytes) ? file.bytes : 0), 0);
+}
+
+/**
+ * Downloads each file into `dir` and returns `dir`. Complete files are kept,
+ * so an interrupted install fetches only what is missing.
+ */
+export async function downloadFiles(
+	files: ReadonlyArray<Asset & { file: string }>,
+	dir: string,
+	onFraction: (fraction: number) => void,
+): Promise<string> {
+	const total = files.reduce((sum, file) => sum + file.bytes, 0);
+	let done = 0;
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	for (const asset of files) {
+		const dest = join(dir, asset.file);
+		if (!isComplete(dest, asset.bytes)) {
+			await downloadVerified(asset, dest, (f) => onFraction((done + f * asset.bytes) / total));
+		}
+		done += asset.bytes;
+	}
+	return dir;
 }
 
 export function findHfSnapshot(env: Env, homedir: string, repo: string, revision: string, files: readonly string[]): string | undefined {
@@ -294,9 +333,7 @@ class Provisioner {
 		const { env, homedir } = this.options;
 		const cached = findHfSnapshot(env, homedir, MLX_REPO, MLX_REVISION, MLX_FILES.map((f) => f.file));
 		if (cached) return cached;
-		const dir = join(this.models, MLX_DIR);
-		for (const asset of MLX_FILES) await this.file(asset, dir, "downloading mlx model");
-		return dir;
+		return downloadFiles(MLX_FILES, join(this.models, MLX_DIR), (f) => this.progress("downloading mlx model", f));
 	}
 
 	installed(tier: TierId): boolean {
@@ -308,10 +345,21 @@ class Provisioner {
 		writeTiers(this.options.home, { ...readTiers(this.options.home), ...patch } as Tiers);
 	}
 
+	/** Bytes of the tier's model files that an earlier run already downloaded. */
+	private presentBytes(tier: TierId, mlxCached: boolean): number {
+		if (tier === "cpu-large") return completeBytes(LARGE_MODEL.files, join(this.models, LARGE_MODEL.dir));
+		if (tier === "mlx" && !mlxCached) return completeBytes(MLX_FILES, join(this.models, MLX_DIR));
+		return 0;
+	}
+
 	async upgrade(tier: TierId, uv: string, python: string): Promise<void> {
 		const { env, homedir, home } = this.options;
+		if (tier === "cpu-large") {
+			// 0.50.0 fetched this model as one archive; a stopped download left up to 488 MB behind.
+			for (const leftover of [".tar.bz2", ".tar.bz2.part"]) rmSync(join(this.models, `${LARGE_MODEL.dir}${leftover}`), { force: true });
+		}
 		const mlxCached = Boolean(findHfSnapshot(env, homedir, MLX_REPO, MLX_REVISION, MLX_FILES.map((f) => f.file)));
-		const reason = skipReason(tier, freeBytes(home), mlxCached);
+		const reason = skipReason(tier, freeBytes(home), mlxCached, this.presentBytes(tier, mlxCached));
 		if (reason) {
 			this.log(`tier ${tier} skipped: ${reason}`);
 			this.options.onSkip?.(tier, reason);
@@ -321,7 +369,8 @@ class Provisioner {
 			await this.packages(uv, python, "mlx", MLX_PACKAGES);
 			this.markReady({ mlx: { ready: true, dir: await this.mlxModel() } });
 		} else if (tier === "cpu-large") {
-			this.markReady({ "cpu-large": { ready: true, dir: await this.archive(LARGE_MODEL, python, "downloading large model") } });
+			const dir = await downloadFiles(LARGE_MODEL.files, join(this.models, LARGE_MODEL.dir), (f) => this.progress("downloading large model", f));
+			this.markReady({ "cpu-large": { ready: true, dir } });
 		}
 	}
 
@@ -339,8 +388,10 @@ class Provisioner {
 			try {
 				await this.upgrade(tier, uv, python);
 			} catch (error) {
-				// The floor already works; a failed upgrade is retried on the next start.
-				this.log(`tier ${tier} failed: ${(error as Error).message}`);
+				// The floor already works, so a failed upgrade only means a weaker model until /voice setup tries again.
+				const message = (error as Error).message;
+				this.log(`tier ${tier} failed: ${message}`);
+				this.options.onSkip?.(tier, `${tierName(tier)} failed: ${message}`);
 			}
 		}
 		this.options.onProgress(undefined);

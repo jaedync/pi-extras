@@ -2,6 +2,37 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.50.1 - 2026-12-18
+
+### Changed
+
+- Voice: setup starts only when you use voice: at your first dictation, with
+  `/voice setup`, or when `/voice model` picks a model that is not installed.
+  A session start downloads nothing and runs no microphone check. Before, a
+  host that looked like it had a microphone started setup at each Pi start,
+  for example a phone chroot that sees the phone's capture streams in
+  `/proc/asound`. A model that an earlier session did not finish continues
+  in the background at the first dictation of a later session, at most once
+  per session, and one day after a failed download at the earliest.
+
+### Fixed
+
+- Voice: Parakeet v3 (670 MB) downloads from a pinned Hugging Face commit. On
+  2026-12-14 k2-fsa replaced its release archive of this model with a new
+  export, so each new install failed the SHA-256 check, and the next Pi start
+  downloaded the 488 MB archive again. The pinned files are byte for byte the
+  export that voice was tested with, so installed copies stay valid.
+- Voice: when setup leaves a model out (not enough disk space, or a failed
+  download), the message at the end of setup names the model and the reason,
+  also for a model that you did not pick.
+- Voice: `/voice setup` and `/voice model` install nothing while
+  `PI_OFFLINE` is set, and say so.
+- Voice: a model picked in `/voice model` while setup runs installs when that
+  run ends. Before, the pick was dropped.
+- Voice: a resumed download checks free space only for the files that are
+  still missing. Setup removes the partial archive that a stopped 0.50.0
+  download left behind (up to 488 MB).
+
 ## 0.50.0 - 2026-12-17
 
 ### Added

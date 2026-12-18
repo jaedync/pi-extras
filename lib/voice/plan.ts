@@ -3,7 +3,7 @@
  * to prefer. The small CPU model is always provisioned first: it is a 108 MB
  * download that works everywhere, so dictation is usable while larger backends
  * download in the background. MLX is opt-in: it runs the same v3 model as the
- * large CPU tier, only somewhat faster, for five times the download.
+ * large CPU tier, only somewhat faster, for almost four times the download.
  */
 
 export type TierId = "cpu-small" | "cpu-large" | "mlx";
@@ -101,7 +101,7 @@ export function backendOptions(facts: HardwareFacts, tiers: TierMap): BackendOpt
 		{
 			tier: "cpu-large",
 			label: "CPU Parakeet v3, 25 languages",
-			size: "487 MB",
+			size: "670 MB",
 			available: enoughRam,
 			ready: Boolean(tiers["cpu-large"]?.ready),
 			note: enoughRam ? undefined : "needs 8 GB of RAM",

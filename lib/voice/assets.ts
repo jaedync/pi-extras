@@ -1,6 +1,8 @@
 /**
- * Pinned downloads for voice provisioning. Every file is fetched by exact
- * version or commit and checked against its sha256 before use.
+ * Pinned downloads for voice provisioning. Every file is checked against its
+ * sha256 before use. Hugging Face files are fetched at a commit, which never
+ * changes. The k2-fsa `asr-models` release can replace an asset under the
+ * same name; a replaced file fails its check and is not used.
  */
 
 export interface Asset {
@@ -58,11 +60,32 @@ export const SMALL_MODEL: ArchiveModel = {
 	dir: "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8",
 };
 
-export const LARGE_MODEL: ArchiveModel = {
-	url: `${SHERPA_MODELS}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2`,
-	sha256: "5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf",
-	bytes: 487_170_055,
+/** A model that is a folder of single files, each downloaded and checked on its own. */
+export interface FileModel {
+	/** Folder under the models directory. */
+	readonly dir: string;
+	readonly files: ReadonlyArray<Asset & { file: string }>;
+}
+
+export function fileModelBytes(model: FileModel): number {
+	return model.files.reduce((sum, file) => sum + file.bytes, 0);
+}
+
+// On 2026-12-14 k2-fsa replaced the release archive of this model with a new export (new size and sha256),
+// so every new install failed its check. This commit of the Hugging Face mirror holds the files of the
+// August 2025 export that voice was tested with, byte for byte.
+const LARGE_REPO = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
+const LARGE_REVISION = "2bda32ec70b097a55adaa07d9a7173915b43cc78";
+const largeUrl = (file: string) => `https://huggingface.co/${LARGE_REPO}/resolve/${LARGE_REVISION}/${file}`;
+
+export const LARGE_MODEL: FileModel = {
 	dir: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+	files: [
+		{ file: "encoder.int8.onnx", url: largeUrl("encoder.int8.onnx"), sha256: "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247", bytes: 652_184_281 },
+		{ file: "decoder.int8.onnx", url: largeUrl("decoder.int8.onnx"), sha256: "179e50c43d1a9de79c8a24149a2f9bac6eb5981823f2a2ed88d655b24248db4e", bytes: 11_845_275 },
+		{ file: "joiner.int8.onnx", url: largeUrl("joiner.int8.onnx"), sha256: "3164c13fc2821009440d20fcb5fdc78bff28b4db2f8d0f0b329101719c0948b3", bytes: 6_355_277 },
+		{ file: "tokens.txt", url: largeUrl("tokens.txt"), sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d", bytes: 93_939 },
+	],
 };
 
 export const MLX_REPO = "mlx-community/parakeet-tdt-0.6b-v3";

@@ -12,7 +12,7 @@ test("small CPU tier is always provisioned first as the universal floor", () => 
 });
 
 test("Macs upgrade to CPU Parakeet v3 like everyone else; MLX is opt-in", () => {
-	// Same model: MLX measured 35-46x realtime against 26-33x on CPU, for a 2.5 GB download instead of 487 MB.
+	// Same model: MLX measured 35-46x realtime against 26-33x on CPU, for a 2.5 GB download instead of 670 MB.
 	assert.deepEqual(plannedTiers(mac), ["cpu-small", "cpu-large"]);
 	assert.deepEqual(plannedTiers({ ...mac, arch: "x64" }), ["cpu-small", "cpu-large"]);
 });
@@ -71,7 +71,7 @@ test("the summary names the backend selected and what is missing", () => {
 	const text = backendSummary(mac, { "cpu-small": { ready: true, dir: "/m" } }).join("\n");
 	assert.match(text, /· MLX Parakeet v3 on the Apple GPU \(download 2\.5 GB\)/);
 	assert.match(text, /✓ CPU Parakeet 110M, English only \(selected\)/);
-	assert.match(text, /· CPU Parakeet v3, 25 languages \(download 487 MB\)/);
+	assert.match(text, /· CPU Parakeet v3, 25 languages \(download 670 MB\)/);
 	assert.ok(!/—/.test(text), "no em dashes");
 	assert.equal(
 		describeOption({ tier: "mlx", label: "MLX", size: "2.5 GB", available: false, ready: false, note: "needs an Apple Silicon Mac" }),
