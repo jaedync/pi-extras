@@ -288,7 +288,8 @@ export function openCodeGoEntries(usage: ProviderUsage): LimitEntry[] {
 }
 
 function providerBaseUrl(ctx: PollerContext): string | undefined {
-	return ctx.model?.provider === "anthropic" ? ctx.model.baseUrl : ctx.modelRegistry?.getProvider("anthropic")?.baseUrl;
+	if (ctx.model?.provider === "anthropic") return ctx.model.baseUrl;
+	return typeof ctx.modelRegistry?.getProvider === "function" ? ctx.modelRegistry.getProvider("anthropic")?.baseUrl : undefined;
 }
 
 /** The local proxy route is cheap and self-caching. */

@@ -17,6 +17,8 @@ import { limitKey, planMember, storeKey } from "../lib/plan-billing.ts";
 import { operationalError } from "../lib/operational-log.ts";
 import { markRow } from "../lib/tool-row.ts";
 import { parseRateLimit } from "../lib/rate-limit-recovery/core.ts";
+import { parsePlanHint, planLimited, windowName } from "../lib/rate-limit-recovery/plan-limit.ts";
+import { adoptSharedHeaderReading, recordPlanLimitExhaustion } from "../lib/limit-headers.ts";
 import { routedModel } from "../lib/routed-model.ts";
 import { createDollarsCollector, type DollarsCollector } from "../lib/usage-dollars/collect.ts";
 import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
@@ -610,9 +612,13 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			// Status Plus polls only providers this session has used or selected; the active one may not
 			// be read yet, and a subagent may run on any model in scope, so its limits must be known before
 			// it starts. Not forced: the shared poll gap still holds, and a provider with no poller is skipped.
+			// Header-only families (Codex, direct Anthropic) read only the local shared file, so adopt any
+			// newer disk reading written by subagents or other Pi processes without invoking network polls.
 			// One budget for both waits: first reads get what the forced polls left.
 			const left = Math.max(0, pollBudgetMs - (Date.now() - started));
-			const slow = [...slowForced, ...await withinBudget(readUnknown([model.provider, ...agyFirstRead(), ...inScope.filter((entry) => !unmeteredModel(entry, priced)).map((entry) => entry.provider)]), left)];
+			const scopedProviders = [model.provider, ...agyFirstRead(), ...inScope.filter((entry) => !unmeteredModel(entry, priced)).map((entry) => entry.provider)];
+			adoptHeaderFiles(scopedProviders, ctx);
+			const slow = [...slowForced, ...await withinBudget(readUnknown(scopedProviders), left)];
 			const [collected, ultraUsage] = await Promise.all([
 				collectDollars(ctx, params.refresh === true, model),
 				readUltraUsage(model, params.all === true),
@@ -627,6 +633,21 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			return { content: [{ type: "text", text: JSON.stringify(modelView(report, params.pace === true), null, 1) }], details: report };
 		},
 	}), "usage"));
+
+	/** Adopt fresh disk readings for header-only families in scope or already cached in the store. */
+	function adoptHeaderFiles(providers: ReadonlyArray<string | undefined>, ctx: ExtensionContext): void {
+		const shareDir = join(dirname(configFile), "status-plus-limits");
+		const adopted = new Set<string>();
+		const keys = [
+			...providers.filter((provider): provider is string => Boolean(provider)).map((provider) => limitKey(provider)),
+			...store.entries().map(([provider]) => storeKey(provider)),
+		];
+		for (const key of keys) {
+			if (adopted.has(key) || !headerOnly(key, ctx)) continue;
+			adopted.add(key);
+			adoptSharedHeaderReading(shareDir, key, store, now());
+		}
+	}
 
 	/** The plan families among these reading keys whose limits come only from reply headers in this session. */
 	function headerOnlyFamilies(keys: readonly string[], ctx: ExtensionContext): string[] {
@@ -662,6 +683,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			}
 			if (words.length) return ctx.ui.notify(USAGE_HELP, "warning");
 			const model = activeModel(ctx);
+			adoptHeaderFiles([model.provider], ctx);
 			const slow = await withinBudget(readUnknown([model.provider, ...agyFirstRead()]));
 			const [collected, ultraUsage] = await Promise.all([
 				collectDollars(ctx, false, model),
@@ -702,11 +724,31 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			succeededAt.set(family, new Map(succeededAt.get(family)).set(message.model, now()));
 			return;
 		}
+		const atMs = now();
+		const planHint = message.stopReason === "error" && planLimited(message.provider)
+			? parsePlanHint(message.errorMessage, atMs)
+			: undefined;
+		if (planHint) {
+			rejectedInRun.add(family);
+			const recorded = recordPlanLimitExhaustion({
+				member: message.provider,
+				...(planHint.windowMinutes !== undefined ? { window: windowName(planHint.windowMinutes) } : {}),
+				...(planHint.resetAtMs !== undefined ? { resetAtMs: planHint.resetAtMs } : {}),
+				store,
+				shareDir: join(dirname(configFile), "status-plus-limits"),
+				sharedOnly: true,
+				now: atMs,
+				onShareError: (error) => operationalError(logFile, "usage-guard", `plan limit share failed: ${error instanceof Error ? error.message : "error"}`),
+			});
+			if (recorded) return;
+			store.recordRejection(family, message.model, atMs);
+			return;
+		}
 		const limit = message.stopReason === "error" ? parseRateLimit(message.errorMessage) : undefined;
 		// A burst limit does not name a quota window, so it is no evidence that one is blocked.
 		if (!limit || (limit.retryAfterSeconds !== undefined && limit.retryAfterSeconds < BURST_RETRY_SECONDS)) return;
 		rejectedInRun.add(family);
-		store.recordRejection(family, message.model, now());
+		store.recordRejection(family, message.model, atMs);
 	});
 
 	// Marked at the call, before agy runs: its first reading after the job then warns this session.

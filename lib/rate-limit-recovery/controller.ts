@@ -3,7 +3,8 @@ import { dirname, join } from "node:path";
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, MessageEndEvent, MessageEndEventResult, SessionBoundaryDraft, TurnEndEvent, TurnEndEventResult } from "@earendil-works/pi-coding-agent";
 import { CONFIG_FILE } from "../extras-config.ts";
 import { RECOVERY_TYPE } from "./entry-type.ts";
-import { operationalError } from "../operational-log.ts";
+import { errorText, operationalError } from "../operational-log.ts";
+import { recordPlanLimitExhaustion } from "../limit-headers.ts";
 import { loadConfig, saveConfig, type RecoveryConfig } from "./config.ts";
 import { captureLimit, capturePlanLimit, failureMessage, parseRateLimit, planWait, resumedMessage, sameScope, type CapturedLimit, type WaitPlan, type WaitRefusal } from "./core.ts";
 import { isPlanLimitText, parsePlanHint, planLimited, resetFromReadings, takePlanHint, windowName, type ReadingRefusal } from "./plan-limit.ts";
@@ -293,6 +294,18 @@ export class Recovery {
 		// The poll can outlive the session: a limit of the old run must not reach a new one.
 		if (!limit || this.stopped || this.generation !== epoch) return undefined;
 		this.limited = limit;
+		if (limit.kind === "plan") {
+			recordPlanLimitExhaustion({
+				member: limit.provider,
+				...(limit.window !== undefined ? { window: limit.window } : {}),
+				...(limit.resetAtMs !== undefined ? { resetAtMs: limit.resetAtMs } : {}),
+				store: this.limits,
+				shareDir: join(dirname(this.file), "status-plus-limits"),
+				sharedOnly: true,
+				now: this.now(),
+				onShareError: (error) => operationalError(join(dirname(this.file), "rate-limit-recovery.log"), RECOVERY_TYPE, `plan limit share failed: ${errorText(error)}`),
+			});
+		}
 		const plan = planWait(limit, this.config, this.spentMs, this.attempts, this.now());
 		const reason = this.reasonFor(ctx, limit, plan);
 		const eligible = this.role === "main" && ctx.mode === "tui" && ctx.hasUI && this.config.autoWait && !!ctx.signal && !ctx.signal.aborted && typeof plan !== "string" && this.inScope(limit.scope, ctx);

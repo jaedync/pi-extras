@@ -34,6 +34,7 @@ import { childContextFiles } from "./child-context.ts";
 import type { ChildCodemode } from "./config.ts";
 import { promptGate, type GateError, type PromptGate } from "./child-prompt.ts";
 import { allowanceMeter, METER_PATH } from "./allowance-meter.ts";
+import { LIMIT_TELEMETRY_PATH, limitTelemetry, recordChildLimit, type LimitTelemetryOptions } from "./limit-telemetry.ts";
 
 type Sdk = typeof import("@earendil-works/pi-coding-agent");
 
@@ -423,7 +424,15 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const settled = stampOf(generation, launchFiles(agentDir, cwd, sdk.CONFIG_DIR_NAME ?? ".pi"));
 			const { modelRuntime, model } = await childModel(deps, record);
 			const wanted = new Set(scripted ? [...tools, CODEMODE_TOOL] : tools);
-			const guard = createChildRateLimitGuard({ configFile: join(agentDir, "pi-extras.json"), onWarning: (code) => operationalError(join(agentDir, "rate-limit-recovery.log"), CHILD_GUARD_NAME, `transport protection: ${code}`) });
+			const telemetryOptions: LimitTelemetryOptions = {
+				shareDir: join(agentDir, "status-plus-limits"),
+				onShareError: (error) => operationalError(join(agentDir, "subagents-child.log"), "subagents", `${record.name}: limit share failed: ${errorText(error)}`),
+			};
+			const guard = createChildRateLimitGuard({
+				configFile: join(agentDir, "pi-extras.json"),
+				onWarning: (code) => operationalError(join(agentDir, "rate-limit-recovery.log"), CHILD_GUARD_NAME, `transport protection: ${code}`),
+				onLimit: (limit, modelId, ctx) => recordChildLimit(limit, modelId, ctx, telemetryOptions),
+			});
 			const settingsManager = childSettings(deps, cwd, record);
 			// An SDK tool wins over a built-in or extension tool of the same name.
 			const hidden = deps.hidden?.(record);
@@ -436,7 +445,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			// A check runs as the child's own bash would; a child without bash gets one made the same way when it needs it.
 			let checkBash = bash;
 			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden), command, options);
-			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }) });
+			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
 			await loader.reload();
 			const stamp = withFiles(settled, resourceFiles(loader), begun);
 			// A path fixed at spawn opens as a new session written there.
@@ -524,10 +533,12 @@ interface LoaderInputs {
 	readonly blocked: () => string | undefined;
 	/** The Go allowance its replies used so far (allowance-meter.ts). */
 	readonly allowance: (units: number) => void;
+	/** Telemetry options for forwarding reply headers and plan limits to sharedLimitStore and disk share. */
+	readonly telemetryOptions: LimitTelemetryOptions;
 }
 
 function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInputs) {
-	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked, allowance } = inputs;
+	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked, allowance, telemetryOptions } = inputs;
 	// Read at each launch, as main reads it at each session start.
 	const timeout = resolveDefaultSeconds(process.env.PI_BASH_DEFAULT_TIMEOUT);
 	return new deps.sdk.DefaultResourceLoader({
@@ -542,12 +553,12 @@ function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInpu
 		agentsFilesOverride: (base) => ({ agentsFiles: childContextFiles(base.agentsFiles, { agentDir: deps.agentDir, cwd, full: record.fullInstructions === true }) }),
 		// The budget guard comes first: a call it blocks takes no edit lock.
 		extensionFactories: [budgetGuard(blocked), guard.extension, editGuard(editCheck, editTracker(deps.activity, record.name, cwd)),
-			...(hidden ? [readGuard(hidden, cwd)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)]), allowanceMeter(allowance, record.allowance ?? 0),
+			...(hidden ? [readGuard(hidden, cwd)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)]), allowanceMeter(allowance, record.allowance ?? 0), limitTelemetry(telemetryOptions),
 			// Pi's own codemode with the child's mode, so main's `codemode.mode` setting does not decide it.
 			...(codemode === "off" ? [] : [{ name: CODEMODE_NAME, factory: deps.sdk.createCodemodeExtension({ mode: codemode }) }])],
 		extensionsOverride: (base) => ({
 			...base,
-			extensions: base.extensions.filter((extension) => [BUDGET_GUARD_PATH, CHILD_GUARD_PATH, EDIT_GUARD_PATH, READ_GUARD_PATH, TIMEOUT_PATH, METER_PATH, CHILD_CACHE_COMPACTION_PATH, CODEMODE_PATH].includes(extension.path)
+			extensions: base.extensions.filter((extension) => [BUDGET_GUARD_PATH, CHILD_GUARD_PATH, EDIT_GUARD_PATH, READ_GUARD_PATH, TIMEOUT_PATH, METER_PATH, LIMIT_TELEMETRY_PATH, CHILD_CACHE_COMPACTION_PATH, CODEMODE_PATH].includes(extension.path)
 				|| [...extension.tools.keys()].some((name) => wanted.has(name))),
 		}),
 	});
