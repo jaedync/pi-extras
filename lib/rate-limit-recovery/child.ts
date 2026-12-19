@@ -71,6 +71,8 @@ export interface ChildGuardOptions extends QuotaTransportOptions {
 	readonly hostWaits?: boolean;
 	/** Test seams for the transient backoff. */
 	readonly transient?: Pick<TransientDeps, "wait" | "random" | "probe" | "now">;
+	/** Called when the child captures a structured quota or plan limit before rewriting errorMessage. */
+	readonly onLimit?: (limit: CapturedLimit, model: string, ctx: ExtensionContext) => void;
 }
 
 export function createChildRateLimitGuard(options: ChildGuardOptions = {}) {
@@ -115,7 +117,11 @@ export function createChildRateLimitGuard(options: ChildGuardOptions = {}) {
 		plan = undefined;
 		if (replaced) return { message: replaced };
 		const quota = quotaResult(event, ctx, hint, transient.hint);
-		if (quota?.limit.kind === "plan") plan = quota.limit;
+		if (quota) {
+			if (quota.limit.kind === "plan") plan = quota.limit;
+			try { options.onLimit?.(quota.limit, event.message.model, ctx); }
+			catch { warn(options, "limit-observer-failed"); }
+		}
 		return quota?.result ?? withReset(event.message, transient.hint);
 	};
 	const extension: InlineExtension = {

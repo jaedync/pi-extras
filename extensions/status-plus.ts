@@ -25,12 +25,13 @@ import { footerKey, footerLayout, STATUS_CLICK_EVENT, statusKeyAt, type FooterMo
 import { inRexPane, readOpenLinksInRex, rexLinkOpener, runRex } from "../lib/rex-open.ts";
 import { isRemoteSession, keepLinkCopy, linkCopier, linkOpener, readCopyLinks, readOpenLinksOn, runSsh, type LinkCopier } from "../lib/status-plus-links.ts";
 import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../lib/tool-count.ts";
-import { agedReading, disagreementText, mergeReadings, disagreements, markUnsampled, mergePolled, onlyWindowsOf, windowName } from "../lib/limit-merge.ts";
+import { disagreementText, disagreements, markUnsampled, mergePolled, windowName } from "../lib/limit-merge.ts";
+import { adoptSharedHeaderReading, applyLimitHeaders } from "../lib/limit-headers.ts";
 import { isVirtualModel, routedModel } from "../lib/routed-model.ts";
 import { sharedLimitStore, type LimitSnapshot } from "../lib/limit-store.ts";
-import { nextPollMs, readShared, writeShared, type SharedPoll } from "../lib/limit-share.ts";
-import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, codexRateLimitEventHeaders, headerOnly, limitFamily, noteAnthropicCredential, parseLimitHeaders, pollGapMs, type PollerContext } from "../lib/status-plus-limits.ts";
-import { limitKey } from "../lib/plan-billing.ts";
+import { claimSharedPoll, nextPollMs, readShared, updateShared, type SharedPoll } from "../lib/limit-share.ts";
+import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, codexRateLimitEventHeaders, headerOnly, limitFamily, noteAnthropicCredential, pollGapMs, type PollerContext } from "../lib/status-plus-limits.ts";
+import { limitKey, planMember } from "../lib/plan-billing.ts";
 import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, withPolledBalances, type LimitEntry, type PricedModel } from "../lib/status-plus-logic.ts";
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
 import { swarmSource } from "../lib/tool-row.ts";
@@ -157,6 +158,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	/** Approximate readings already in the disagreement log. */
 	const loggedReadings = new Set<string>();
 	let shareFailed = false;
+	/** Unsubscribe handle for repainting the footer when a subagent updates providerLimits. */
+	let unsubLimits: (() => void) | undefined;
 	/** Context of the latest event, so forced refreshes from other extensions can poll. */
 	let latestCtx: ExtensionContext | undefined;
 	/** Cached 30-day local usage summary for Google AI Ultra (only refreshed when Ultra is active or used). */
@@ -599,12 +602,23 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	}
 
 	/** Best effort: an agent directory that cannot be written polls on its own, as before. */
-	function share(provider: string, poll: SharedPoll): void {
+	function noteShareFailure(provider: string, error: unknown): void {
+		if (!shareFailed) operationalError(LOG_FILE, "status-plus", `could not share the ${provider} limit poll: ${errorText(error)}`);
+		shareFailed = true;
+	}
+
+	function sharePollResult(provider: string, poll: SharedPoll, isFailure: boolean): void {
 		try {
-			writeShared(SHARE_DIR, provider, poll);
+			updateShared(SHARE_DIR, provider, (previous) => {
+				if (isFailure && previous?.atMs !== undefined && previous.atMs >= poll.triedAtMs) return undefined;
+				if (isFailure && previous && previous.triedAtMs > poll.triedAtMs) return undefined;
+				if (!isFailure && previous?.atMs !== undefined && poll.atMs !== undefined && previous.atMs > poll.atMs) {
+					return { ...previous, triedAtMs: Math.max(previous.triedAtMs, poll.triedAtMs) };
+				}
+				return { ...poll, triedAtMs: Math.max(previous?.triedAtMs ?? 0, poll.triedAtMs) };
+			});
 		} catch (error) {
-			if (!shareFailed) operationalError(LOG_FILE, "status-plus", `could not share the ${provider} limit poll: ${(error as Error).message}`);
-			shareFailed = true;
+			noteShareFailure(provider, error);
 		}
 	}
 
@@ -675,11 +689,20 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const failures = shared?.failures ?? pollFailures.get(provider) ?? 0;
 		const gap = force ? FORCED_POLL_FLOOR_MS : pollGapMs(poller.interval(ctx), failures, providerLimits.isHot(provider));
 		const triedAtMs = Date.now();
-		if (triedAtMs < Math.max(nextPollMs(lastPollMs.get(provider) ?? 0, shared, gap), retryAtMs.get(provider) ?? 0)) return;
+		if (triedAtMs < (retryAtMs.get(provider) ?? 0)) return;
+		const localTried = lastPollMs.get(provider) ?? 0;
+		let claimed: SharedPoll;
+		try {
+			const result = claimSharedPoll(SHARE_DIR, provider, localTried, gap, triedAtMs);
+			adoptShared(provider, result.shared);
+			if (!result.claimed || !result.poll) return;
+			claimed = result.poll;
+		} catch (error) {
+			noteShareFailure(provider, error);
+			if (triedAtMs < nextPollMs(localTried, shared, gap)) return;
+			claimed = { ...shared, triedAtMs, failures };
+		}
 		lastPollMs.set(provider, triedAtMs);
-		// Claim the try first, so the other processes wait for its result instead of asking too.
-		const claimed: SharedPoll = { ...(readShared(SHARE_DIR, provider) ?? shared), triedAtMs, failures };
-		share(provider, claimed);
 		try {
 			const polled = await poller.poll(ctx);
 			// No credentials or no data: back off rather than retry every interval.
@@ -692,7 +715,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			pollFailures.set(provider, 0);
 			polledAtMs.set(provider, atMs);
 			providerLimits.set(provider, { entries, atMs, source: "poll" });
-			share(provider, { atMs, entries, triedAtMs, failures: 0 });
+			sharePollResult(provider, { atMs, entries, triedAtMs, failures: 0 }, false);
 			requestFooterRender?.();
 		} catch (error) {
 			const refusal = error instanceof PollRefused ? error : undefined;
@@ -709,42 +732,12 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	 * approximate. A local file read, never a request.
 	 */
 	function adoptHeaderReading(provider: string): void {
-		const now = Date.now();
-		const fromFile = sharedHeaderReading(provider);
-		const existing = providerLimits.get(provider);
-		const newer = fromFile !== undefined && fromFile.atMs >= (existing?.atMs ?? -Infinity);
-		const current = newer ? { ...fromFile, entries: mergeReadings([existing, fromFile], now) } : existing;
-		if (!current) return;
-		const entries = agedReading(current.entries, current.atMs, now);
-		if (!newer && entries === current.entries) return;
-		providerLimits.set(provider, { ...current, entries });
-		requestFooterRender?.();
-	}
-
-	/** The reading another Pi process shared for a header-only family, if any. */
-	function sharedHeaderReading(provider: string): LimitSnapshot | undefined {
-		const shared = readShared(SHARE_DIR, provider);
-		return shared?.atMs !== undefined && shared.entries?.length
-			? { entries: markUnsampled(shared.entries), atMs: shared.atMs, source: "headers" } : undefined;
-	}
-
-	/** Give the other Pi processes this reply's reading, unless one of them shared a newer one. */
-	function shareHeaderReading(provider: string, snapshot: LimitSnapshot): void {
-		const previous = readShared(SHARE_DIR, provider);
-		if ((previous?.atMs ?? -Infinity) > snapshot.atMs) return;
-		share(provider, {
-			...previous,
-			triedAtMs: previous?.triedAtMs ?? snapshot.atMs,
-			failures: previous?.failures ?? 0,
-			atMs: snapshot.atMs,
-			entries: snapshot.entries,
-			source: "headers",
-		});
+		adoptSharedHeaderReading(SHARE_DIR, provider, providerLimits);
 	}
 
 	function pollFailed(provider: string, claimed: SharedPoll): void {
 		pollFailures.set(provider, claimed.failures + 1);
-		share(provider, { ...claimed, failures: claimed.failures + 1 });
+		sharePollResult(provider, { ...claimed, failures: claimed.failures + 1 }, true);
 	}
 
 	/** One poll for each family this branch used or the selection routes to. */
@@ -756,6 +749,11 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			const family = limitFamily(provider);
 			if (family && !members.has(family)) members.set(family, provider);
 		}
+		// Keep header-only families already in the store (for example from a subagent or `usage({ all: true })`)
+		// in sync with disk readings written by other Pi processes; local file read only, zero network calls.
+		for (const [provider] of providerLimits.entries()) {
+			if (!members.has(provider) && headerOnly(provider, ctx)) members.set(provider, planMember(provider));
+		}
 		// No Pi model uses Antigravity, so no session would ask for its poll; agy-quota's file is the sign it is set up.
 		if (!members.has(ANTIGRAVITY_PROVIDER) && antigravityConfigured()) members.set(ANTIGRAVITY_PROVIDER, ANTIGRAVITY_PROVIDER);
 		for (const member of members.values()) void refreshProviderLimits(member, ctx);
@@ -766,12 +764,12 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	 * Under a virtual selection, response headers wait for the reply: only it
 	 * names the provider the request went to, and the router can switch providers.
 	 */
-	let virtualHeaders: Record<string, string> | undefined;
+	let virtualHeaders: { headers: Record<string, string>; atMs: number } | undefined;
 
 	pi.on("after_provider_response", async (event, ctx) => {
 		latestCtx = ctx;
 		if (isVirtualModel(ctx.model)) {
-			virtualHeaders = event.headers;
+			virtualHeaders = { headers: event.headers, atMs: Date.now() };
 			return;
 		}
 		applyHeaders(ctx.model?.provider, event.headers, ctx);
@@ -788,28 +786,26 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	});
 
 	/** `complete`: the reading names every window of the plan, so windows from earlier readings that it leaves out go. */
-	function applyHeaders(member: string | undefined, headers: Record<string, string>, ctx: PollerContext, complete = false): void {
+	function applyHeaders(
+		member: string | undefined,
+		headers: Record<string, string>,
+		ctx: PollerContext,
+		complete = false,
+		sampledAtMs?: number,
+	): void {
 		if (!member) return;
-		const parsed = parseLimitHeaders(member, headers);
-		// The plan's reading for a plan login, the key's own for an API key (lib/plan-billing.ts).
 		const provider = limitKey(member);
-		if (parsed.length === 0) return;
-		const existing = providerLimits.get(provider);
-		const atMs = Date.now();
-		const shared = headerOnly(provider, ctx);
-		// Headers must not clobber a fresh, richer poll snapshot between polls; a header-only family has no poll.
-		if (!shared && existing?.source === "poll" && atMs - existing.atMs < POLL_FRESH_MS) return;
-		// Headers carry windows but never money: keep the balance the last poll found. A header-only family's
-		// reply can carry fewer windows than the last one: the others keep their last reading, this
-		// process's or another's, with its sample time, so the next process can tell its age.
-		const merged = shared
-			? mergeReadings([sharedHeaderReading(provider), existing, { entries: parsed, atMs }], atMs)
-			: withPolledBalances(parsed, existing?.entries, atMs);
-		const entries = complete ? onlyWindowsOf(parsed, merged) : merged;
-		const snapshot: LimitSnapshot = { entries, atMs, source: "headers" };
-		providerLimits.set(provider, snapshot);
-		if (shared) shareHeaderReading(provider, snapshot);
-		requestFooterRender?.();
+		const applied = applyLimitHeaders({
+			member,
+			headers,
+			store: providerLimits,
+			shareDir: SHARE_DIR,
+			sharedOnly: headerOnly(provider, ctx),
+			complete,
+			sampledAtMs,
+			onShareError: (error) => noteShareFailure(provider, error),
+		});
+		if (applied) requestFooterRender?.();
 	}
 
 	pi.on("turn_start", async () => {
@@ -832,7 +828,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	pi.on("message_end", async (event, ctx) => {
 		if (event.message.role !== "assistant") return;
 		awaitingReply = false;
-		if (virtualHeaders) applyHeaders(event.message.provider, virtualHeaders, ctx);
+		if (virtualHeaders) applyHeaders(event.message.provider, virtualHeaders.headers, ctx, false, virtualHeaders.atMs);
 		virtualHeaders = undefined;
 		if (event.message.provider === "opencode-go" && inflight?.provider === "opencode") {
 			pi.appendEntry(BILLING_SOURCE_ENTRY, {
@@ -864,6 +860,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	pi.on("turn_end", async (_event, ctx) => {
 		// Close a dangling interval (e.g. aborted request with no message_end).
 		awaitingReply = false;
+		virtualHeaders = undefined;
 		if (inflight && !inflight.endedMs) inflight.endedMs = Date.now();
 		scheduleRefresh(ctx);
 	});
@@ -884,6 +881,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		if (STATUS_TIME_ZONE_PROBLEM && !zoneLogged) operationalLine(LOG_FILE, `[status-plus] ${new Date().toISOString()} ${STATUS_TIME_ZONE_PROBLEM}`);
 		zoneLogged = true;
 		latestCtx = ctx;
+		virtualHeaders = undefined;
 		liveChains.clear();
 		toolCount = readToolCount();
 		const linkDeps = {
@@ -899,6 +897,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		providerLimits.setRefresher(async (provider, force) => {
 			if (latestCtx) await refreshProviderLimits(provider, latestCtx, force);
 		});
+		unsubLimits?.();
+		unsubLimits = providerLimits.subscribe(() => requestFooterRender?.());
 		// New or resumed session: its first total is the baseline, not a change to animate.
 		costTween = undefined;
 		stopCatchUp();
@@ -934,7 +934,10 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		if (pendingRefresh) clearImmediate(pendingRefresh);
 		pendingRefresh = undefined;
 		stopCatchUp();
+		unsubLimits?.();
+		unsubLimits = undefined;
 		providerLimits.setRefresher(undefined);
+		virtualHeaders = undefined;
 		latestCtx = undefined;
 		if (timer) clearInterval(timer);
 		timer = undefined;

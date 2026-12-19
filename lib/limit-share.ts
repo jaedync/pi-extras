@@ -17,6 +17,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CLOCK_SKEW_MS, aheadOfClock } from "./clock-skew.ts";
+import { SHORT_LOCK, tryLock, withFileLock } from "./file-lock.ts";
 import type { LimitEntry } from "./status-plus-logic.ts";
 
 export interface SharedPoll {
@@ -31,6 +32,8 @@ export interface SharedPoll {
 	retryAtMs?: number;
 	/** "headers": the entries came from a reply's rate-limit headers, not a poll. */
 	source?: "headers";
+	/** True when the newest header reading named every window of the plan (e.g. Codex WebSocket). */
+	complete?: boolean;
 }
 
 /** Retry-After is held to an hour (MAX_RETRY_AFTER_MS in provider-limits.ts); a later wait came from a clock that ran ahead. */
@@ -50,6 +53,7 @@ function valid(value: unknown, now: number): value is SharedPoll {
 	if (poll.atMs !== undefined && (!isTime(poll.atMs) || aheadOfClock(poll.atMs, now))) return false;
 	if (poll.retryAtMs !== undefined && (!isTime(poll.retryAtMs) || poll.retryAtMs > now + MAX_RETRY_AHEAD_MS)) return false;
 	if (poll.source !== undefined && poll.source !== "headers") return false;
+	if (poll.complete !== undefined && typeof poll.complete !== "boolean") return false;
 	return poll.entries === undefined || (Array.isArray(poll.entries) && poll.entries.every(isEntry));
 }
 
@@ -79,4 +83,60 @@ export function writeShared(dir: string, provider: string, poll: SharedPoll): vo
 /** When this process may poll: one gap after the last try by any process, and not before a wait the provider asked for. */
 export function nextPollMs(localTriedMs: number, shared: SharedPoll | undefined, gapMs: number): number {
 	return Math.max(Math.max(localTriedMs, shared?.triedAtMs ?? 0) + gapMs, shared?.retryAtMs ?? 0);
+}
+
+const SHARE_LOCK_WAIT_MS = 150;
+
+/**
+ * Atomically reads, mutates, and replaces the shared file for `provider` under
+ * a short advisory lock so concurrent Pi processes and subagents never drop
+ * each other's windows.
+ */
+export function updateShared(
+	dir: string,
+	provider: string,
+	mutate: (current: SharedPoll | undefined, now: number) => SharedPoll | undefined,
+	now = Date.now(),
+): SharedPoll | undefined {
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const file = fileFor(dir, provider);
+	return withFileLock(file, () => {
+		const current = readShared(dir, provider, now);
+		const next = mutate(current, now);
+		if (next !== undefined) writeShared(dir, provider, next);
+		return next;
+	}, SHARE_LOCK_WAIT_MS);
+}
+
+export interface PollClaim {
+	readonly claimed: boolean;
+	readonly shared: SharedPoll | undefined;
+	readonly poll?: SharedPoll;
+}
+
+/**
+ * Claims one shared poll slot under a non-blocking advisory lock. If another
+ * process is already claiming or already polled within `gapMs`, returns
+ * `{ claimed: false, shared }` without starting a duplicate HTTP request.
+ */
+export function claimSharedPoll(
+	dir: string,
+	provider: string,
+	localTriedMs: number,
+	gapMs: number,
+	now = Date.now(),
+): PollClaim {
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const file = fileFor(dir, provider);
+	const lock = tryLock(`${file}.lock`, SHORT_LOCK);
+	if (!lock) return { claimed: false, shared: readShared(dir, provider, now) };
+	try {
+		const shared = readShared(dir, provider, now);
+		if (now < nextPollMs(localTriedMs, shared, gapMs)) return { claimed: false, shared };
+		const poll: SharedPoll = { ...shared, triedAtMs: now, failures: shared?.failures ?? 0 };
+		writeShared(dir, provider, poll);
+		return { claimed: true, shared, poll };
+	} finally {
+		lock.release();
+	}
 }
