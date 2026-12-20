@@ -439,10 +439,15 @@ function gridLines(model: FooterModel, paint: Painter, width: number, compact: b
 	const secondLine = second.join(sep).trimEnd();
 	const baseline = first.join(sep);
 	const increment = spendText(totalCost, settledCost, totalAirtime, compact, model.spend?.delta);
+	const overlayStart = firstWidth + modelWidth + 2 * visibleWidth(sep);
+	const paddedIncrement = padEndVisible(increment, visibleWidth(costText));
+	// Leave one blank column when a positive delta extends past the cost cell into the path tail.
+	const needsGap = visibleWidth(paddedIncrement) > costWidth && overlayStart + visibleWidth(paddedIncrement) < width;
+	const overlayText = needsGap ? `${paddedIncrement} ` : paddedIncrement;
 	// Paint after layout: even a covered separator and the surviving path suffix keep their resting positions.
 	const topLine = increment === costText ? baseline : overlayVisible(
-		baseline, firstWidth + modelWidth + 2 * visibleWidth(sep),
-		fadeFg(paint, "error", "text", model.spend?.flash ?? 0, padEndVisible(increment, visibleWidth(costText))),
+		baseline, overlayStart,
+		fadeFg(paint, "error", "text", model.spend?.flash ?? 0, overlayText),
 	);
 	const wide = visibleWidth(secondLine) <= width;
 	const alone = compactions ? `${compactions} ${counters}` : counters;

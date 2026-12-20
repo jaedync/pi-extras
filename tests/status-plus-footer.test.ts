@@ -293,8 +293,8 @@ test("delta overpaints the tail without changing the resting layout at any width
 				assert.ok(!active[0].includes("0m"), active[0]);
 				assert.match(idle[0], /\$0\.59 · 0m │/, "no idle reservation");
 				const start = idle[0].indexOf("$0.59");
-				const overlay = `$0.59 ${formatIncrement(delta)}`;
-				assert.equal(active[0], idle[0].slice(0, start) + overlay + idle[0].slice(start + overlay.length), "only painted cells change");
+				const overlay = `$0.59 ${formatIncrement(delta)} `;
+				assert.equal(active[0], idle[0].slice(0, start) + overlay + idle[0].slice(start + overlay.length), "only painted cells change, with a trailing gap before the path");
 				assert.ok(!columns(active[0]).includes(columns(idle[0])[2]), "separator is covered, not relocated");
 			}
 		}
