@@ -30,7 +30,7 @@ const cleanText = (text: string): string => sanitize(stripTerminalSequences(text
 const finite = (value: number | undefined): value is number => typeof value === "number" && Number.isFinite(value);
 
 export type ItemState = "queued" | "running" | "ok" | "error" | "cancelled" | "unfinished";
-export type CompactMode = "latest" | "slowest";
+export type CompactMode = "latest" | "slowest" | "salience";
 
 export interface ListItem {
 	/** Stable across frames. */
@@ -42,6 +42,8 @@ export interface ListItem {
 	readonly target?: string;
 	/** Paths keep their end (the file's name) when cut; commands keep their start. */
 	readonly cutStart?: boolean;
+	/** Underlying call count when this row represents a collapsed burst (default 1). */
+	readonly weight?: number;
 	/** Milliseconds after the list started; places the call's bar. */
 	readonly startMs?: number;
 	/** Milliseconds after the list started; absent while it runs. */
@@ -72,8 +74,10 @@ export interface ListOptions {
 	 * so new calls scroll in at the bottom like a terminal tail.
 	 */
 	readonly compactAt?: number;
-	/** `"latest"` (default): rolling tail with `⋯ N earlier` above; `"slowest"`: 2 longest calls with `⋯ N more` below. */
+	/** `"latest"` (default): rolling tail; `"slowest"`: 2 longest; `"salience"`: collapse homogeneous read/grep bursts past `compactAt` while pinning mutations and errors. */
 	readonly compactMode?: CompactMode;
+	/** Show staggered waterfall bars on all multi-call lists and parallel wave (`╭│╰`) / error-recovery (`↳`) connectors at `>= 80` cols. */
+	readonly showTopology?: boolean;
 	/** Wrap error/failure notes across multiple lines (expanded view) instead of cutting to one line. */
 	readonly wrapNotes?: boolean;
 }
@@ -229,25 +233,130 @@ interface Columns {
 	readonly bar: number;
 	readonly time: number;
 	readonly axisMs: number;
+	readonly durationOnlyBars: boolean;
+	readonly topoGutter: number;
 	readonly stats: DurationStats;
 }
 
-function columnsOf(items: readonly ListItem[], options: ListOptions): Columns {
+const READ_BURST_TOOLS = new Set(["read", "grep", "find", "ls", "glob", "fetch_content", "pull_link", "web_search", "kagi_search", "gov_search"]);
+const PINNED_TOOLS = new Set(["edit", "write", "apply_patch", "bash", "shell", "subagent", "swarm", "shell_job_start", "postbox_send", "postbox_ask", "postbox_publish", "artifact_publish", "artifact_ask"]);
+
+/** Collapses consecutive runs of `>= 2` successful homogeneous read-only calls into one burst row. */
+function collapseReadBursts(items: readonly ListItem[]): ListItem[] {
+	const out: ListItem[] = [];
+	let i = 0;
+	while (i < items.length) {
+		const first = items[i];
+		if (!first) break;
+		const tool = cleanText(first.name);
+		if (first.state !== "ok" || !READ_BURST_TOOLS.has(tool)) {
+			out.push(first);
+			i++;
+			continue;
+		}
+		let j = i + 1;
+		while (j < items.length) {
+			const next = items[j];
+			if (!next || next.state !== "ok" || cleanText(next.name) !== tool) break;
+			j++;
+		}
+		const count = j - i;
+		if (count < 2) {
+			out.push(first);
+			i = j;
+			continue;
+		}
+		const group = items.slice(i, j);
+		const starts = group.flatMap((g) => (finite(g.startMs) ? [g.startMs] : []));
+		const ends = group.flatMap((g) => {
+			const e = endOf(g, 0);
+			return finite(e) ? [e] : [];
+		});
+		const durs = group.flatMap((g) => (finite(g.durationMs) ? [g.durationMs] : []));
+		const targets = group.map((g) => cleanText(g.target ?? "")).filter(Boolean);
+		const firstTarget = targets[0] ?? "";
+		const targetLabel = targets.length === 0 ? "" : targets.length === 1 ? firstTarget : `${firstTarget} +${targets.length - 1}`;
+		const startMs = starts.length > 0 ? Math.min(...starts) : undefined;
+		const endMs = ends.length > 0 ? Math.max(...ends) : undefined;
+		const durationMs = startMs !== undefined && endMs !== undefined ? Math.max(0, endMs - startMs)
+			: durs.length > 0 ? durs.reduce((a, b) => a + b, 0) : undefined;
+		out.push({
+			key: `burst:${first.key}:${count}`,
+			state: "ok",
+			name: `${tool} ×${count}`,
+			weight: count,
+			...(targetLabel ? { target: targetLabel } : {}),
+			...(startMs !== undefined ? { startMs } : {}),
+			...(endMs !== undefined ? { endMs } : {}),
+			...(durationMs !== undefined ? { durationMs } : {}),
+		});
+		i = j;
+	}
+	return out;
+}
+
+/** Minimum list width for 2-col topology brackets (`74` keeps them in 80-col terminals after body/sheet margins). */
+const TOPO_MIN_WIDTH = 74;
+
+/** Computes a 2-column topology prefix (`╭ `, `│ `, `╰ ` for concurrent overlapping waves, `↳ ` right after an error). */
+function topologyPrefixes(items: readonly ListItem[], nowMs: number, enabled: boolean, width: number): readonly Seg[] | undefined {
+	if (!enabled || width < TOPO_MIN_WIDTH || items.length < 2) return undefined;
+	const marks: Array<Seg | undefined> = items.map(() => undefined);
+	// Detect contiguous overlapping waves in display order
+	let i = 0;
+	while (i < items.length) {
+		const cur = items[i];
+		const st = cur?.startMs;
+		const en = cur ? endOf(cur, nowMs) : undefined;
+		if (!finite(st) || !finite(en)) { i++; continue; }
+		let maxEnd = en;
+		let j = i + 1;
+		while (j < items.length) {
+			const next = items[j];
+			const nst = next?.startMs;
+			const nen = next ? endOf(next, nowMs) : undefined;
+			if (!finite(nst) || !finite(nen) || nst >= maxEnd) break;
+			if (nen > maxEnd) maxEnd = nen;
+			j++;
+		}
+		if (j - i >= 2) {
+			marks[i] = { text: "╭ ", color: "accent" };
+			for (let k = i + 1; k < j - 1; k++) marks[k] = { text: "│ ", color: "accent" };
+			marks[j - 1] = { text: "╰ ", color: "accent" };
+		}
+		i = j;
+	}
+	// Mark immediate recovery calls following an error when not already inside a wave bracket
+	for (let k = 1; k < items.length; k++) {
+		if (items[k - 1]?.state === "error" && marks[k] === undefined) {
+			marks[k] = { text: "↳ ", color: "accent" };
+		}
+	}
+	if (!marks.some((m) => m !== undefined)) return undefined;
+	return marks.map((m) => m ?? { text: "  ", color: "dim" });
+}
+
+function columnsOf(items: readonly ListItem[], options: ListOptions, topoGutter = 0): Columns {
 	const nowMs = finite(options.nowMs) ? options.nowMs : 0;
 	const timed = items.filter((item) => finite(item.startMs) && finite(endOf(item, nowMs)));
 	const ends = timed.map((item) => endOf(item, nowMs) ?? 0).filter(finite);
 	const live = items.some((item) => item.state === "running" || item.state === "queued");
 	const last = Math.max(1, ...ends);
-	const axisMs = live ? axisEnd(Math.max(last, nowMs)) : last;
+	const stats = durationStats(items, nowMs);
+	const durationOnlyBars = options.showTopology === true && timed.length < 2 && items.length >= 2 && stats.maxMs > 0;
+	const axisMs = durationOnlyBars ? stats.maxMs : live ? axisEnd(Math.max(last, nowMs)) : last;
 	const name = Math.min(NAME_MAX, Math.max(1, ...items.map((item) => visibleWidth(cleanText(item.name)))));
 	const tag = Math.max(0, ...items.map((item) => (item.tag ? visibleWidth(cleanText(item.tag.text)) : 0)));
 	const anyTime = items.some((item) => durationOf(item, nowMs) !== undefined);
-	// Show waterfall bars only when at least two calls actually overlap; single or sequential calls give that width to the target.
-	let bar = hasOverlap(timed, nowMs) ? barWidth(options.width) : 0;
+	// In topology mode, show waterfall bars for any multi-call list (overlapping or staggered, plus duration-only fallback); otherwise only on overlap.
+	const wantsBar = options.showTopology === true
+		? (timed.length >= 2 || durationOnlyBars)
+		: hasOverlap(timed, nowMs);
+	let bar = wantsBar ? barWidth(options.width) : 0;
 	// The target keeps at least a third of the line; the bar gives way first, then the tag.
-	const fixed = () => options.indent + 2 + name + 2 + (tag ? tag + TAG_GAP : 0) + (bar ? bar + 2 : 0) + (anyTime ? TIME_WIDTH : 0);
+	const fixed = () => options.indent + topoGutter + 2 + name + 2 + (tag ? tag + TAG_GAP : 0) + (bar ? bar + 2 : 0) + (anyTime ? TIME_WIDTH : 0);
 	if (bar > 0 && options.width - fixed() < options.width / 3) bar = 0;
-	return { name, tag: options.width - fixed() < 8 ? 0 : tag, bar, time: anyTime ? TIME_WIDTH : 0, axisMs, stats: durationStats(items, nowMs) };
+	return { name, tag: options.width - fixed() < 8 ? 0 : tag, bar, time: anyTime ? TIME_WIDTH : 0, axisMs, durationOnlyBars, topoGutter, stats };
 }
 
 function itemGlyph(theme: BandTheme, item: ListItem, options: ListOptions): Seg {
@@ -260,10 +369,10 @@ function itemGlyph(theme: BandTheme, item: ListItem, options: ListOptions): Seg 
 	return stateGlyph(theme, STATE_PHASE[item.state](0), options.motion, cleanText(item.name));
 }
 
-function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: ListOptions): string {
+function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: ListOptions, topo?: Seg): string {
 	const nowMs = finite(options.nowMs) ? options.nowMs : 0;
 	const glyph = itemGlyph(theme, item, options);
-	const pad = " ".repeat(options.indent);
+	const pad = " ".repeat(options.indent) + (topo ? paint(theme, topo.color, topo.text) : "");
 	const name = fit(cleanText(item.name), columns.name);
 	const right: string[] = [];
 	let rightWidth = 0;
@@ -277,6 +386,12 @@ function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: L
 		if (finite(item.startMs) && finite(end)) {
 			const drawn = barText(item.startMs, end, columns.axisMs, columns.bar);
 			right.push(paint(theme, "border", drawn.track.repeat(drawn.from)) + paint(theme, BAR_COLOR[item.state], drawn.bar) + paint(theme, "border", drawn.track.repeat(Math.max(0, columns.bar - drawn.to))) + "  ");
+		} else if (columns.durationOnlyBars) {
+			const dur = durationOf(item, nowMs);
+			if (dur !== undefined) {
+				const drawn = barText(0, dur, columns.axisMs, columns.bar);
+				right.push(paint(theme, BAR_COLOR[item.state], drawn.bar) + paint(theme, "border", drawn.track.repeat(Math.max(0, columns.bar - drawn.to))) + "  ");
+			} else right.push(" ".repeat(columns.bar + 2));
 		} else right.push(" ".repeat(columns.bar + 2));
 		rightWidth += columns.bar + 2;
 	}
@@ -285,7 +400,7 @@ function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: L
 		right.push(" ".repeat(Math.max(0, columns.time - visibleWidth(time?.text ?? ""))) + (time ? paint(theme, time.color, time.text) : ""));
 		rightWidth += columns.time;
 	}
-	const room = options.width - options.indent - 2 - columns.name - 2 - rightWidth - 1;
+	const room = options.width - options.indent - columns.topoGutter - 2 - columns.name - 2 - rightWidth - 1;
 	const target = fit(cleanText(item.target ?? ""), room, item.cutStart === true);
 	const gap = Math.max(0, room - visibleWidth(target));
 	const quiet = item.state === "cancelled" || item.state === "queued";
@@ -295,8 +410,8 @@ function itemLine(theme: BandTheme, item: ListItem, columns: Columns, options: L
 	return truncateToWidth(line, options.width, "");
 }
 
-function noteLines(theme: BandTheme, note: Seg, options: ListOptions): string[] {
-	const lead = " ".repeat(options.indent + 2);
+function noteLines(theme: BandTheme, note: Seg, options: ListOptions, topoGutter = 0): string[] {
+	const lead = " ".repeat(options.indent + topoGutter + 2);
 	const room = Math.max(1, options.width - visibleWidth(lead) - 2 - 1);
 	const clean = cleanText(note.text);
 	if (options.wrapNotes) {
@@ -343,19 +458,24 @@ function slowest(items: readonly ListItem[], nowMs: number): { item: ListItem; m
 	return best;
 }
 
+function totalWeight(items: readonly ListItem[]): number {
+	return items.reduce((sum, item) => sum + (item.weight ?? 1), 0);
+}
+
 /** Per-state counts for hidden items in a fold or summary line: `11 ok`, `4 running, 2 queued`, `30 ok, 3 not run`. */
 function stateCounts(items: readonly ListItem[]): string {
 	let ok = 0, running = 0, queued = 0, notRun = 0, failed = 0, stopped = 0, unfinished = 0;
 	for (const item of items) {
+		const w = item.weight ?? 1;
 		switch (item.state) {
-			case "ok": ok++; break;
-			case "running": running++; break;
-			case "error": failed++; break;
-			case "cancelled": stopped++; break;
-			case "unfinished": unfinished++; break;
+			case "ok": ok += w; break;
+			case "running": running += w; break;
+			case "error": failed += w; break;
+			case "cancelled": stopped += w; break;
+			case "unfinished": unfinished += w; break;
 			case "queued":
-				if (item.tag?.text === "not run") notRun++;
-				else queued++;
+				if (item.tag?.text === "not run") notRun += w;
+				else queued += w;
 				break;
 		}
 	}
@@ -377,8 +497,9 @@ function stateCounts(items: readonly ListItem[]): string {
  */
 function summaryLine(theme: BandTheme, hidden: readonly ListItem[], others: number, columns: Columns, options: ListOptions, label: "earlier" | "more" = "earlier"): string {
 	const [one, many] = options.noun ?? ["call", "calls"];
+	const hiddenCount = totalWeight(hidden);
 	const counts = stateCounts(hidden);
-	const head = others > 0 ? `${hidden.length} ${label}` : `${hidden.length} ${hidden.length === 1 ? one : many}`;
+	const head = others > 0 ? `${hiddenCount} ${label}` : `${hiddenCount} ${hiddenCount === 1 ? one : many}`;
 	const count = counts ? `${head} · ${counts}` : head;
 	const slow = slowest(hidden, options.nowMs);
 	const bar = mergedBar(hidden, columns, options.nowMs);
@@ -386,7 +507,7 @@ function summaryLine(theme: BandTheme, hidden: readonly ListItem[], others: numb
 	const timeColor = slow !== undefined && isSlowOutlier(slow.ms, columns.stats) ? "mdHeading" : "muted";
 	const rightWidth = (columns.tag ? columns.tag + TAG_GAP : 0) + (columns.bar ? columns.bar + 2 : 0) + columns.time;
 	const room = options.width - options.indent - 2 - rightWidth - 1;
-	const slowText = slow && hidden.length > 1 ? ` · slowest ${cleanText(slow.item.name)}${slow.item.target ? ` ${cleanText(slow.item.target)}` : ""}` : "";
+	const slowText = slow && hiddenCount > 1 ? ` · slowest ${cleanText(slow.item.name)}${slow.item.target ? ` ${cleanText(slow.item.target)}` : ""}` : "";
 	const words = fit(`${count}${slowText}`, room);
 	const right = (columns.tag ? " ".repeat(columns.tag + TAG_GAP) : "")
 		+ (columns.bar ? (bar ? paint(theme, bar.color, bar.text) : " ".repeat(columns.bar)) + "  " : "")
@@ -396,8 +517,9 @@ function summaryLine(theme: BandTheme, hidden: readonly ListItem[], others: numb
 }
 
 function foldLine(theme: BandTheme, hidden: readonly ListItem[], options: ListOptions): string {
+	const hiddenCount = totalWeight(hidden);
 	const counts = stateCounts(hidden);
-	const words = counts ? `${hidden.length} more · ${counts}` : `${hidden.length} more`;
+	const words = counts ? `${hiddenCount} more · ${counts}` : `${hiddenCount} more`;
 	return truncateToWidth(`${" ".repeat(options.indent)}${paint(theme, "dim", `⋯ ${words}`)}`, options.width, "");
 }
 
@@ -451,26 +573,77 @@ export function featuredItems(items: readonly ListItem[], compactAt: number | un
 	return picked;
 }
 
+function salienceFeatured(items: readonly ListItem[], compactAt: number): boolean[] {
+	const picked = items.map((item) => needsEye(item));
+	if (compactAt <= 0) return picked;
+	// Prefer mutations/exec/agent calls and running items over reads, capped cleanly at compactAt (most recent first if > compactAt).
+	const priority: number[] = [];
+	const secondary: number[] = [];
+	for (let i = 0; i < items.length; i++) {
+		if (picked[i]) continue;
+		const item = items[i];
+		if (!item) continue;
+		if (item.state === "running" || PINNED_TOOLS.has(cleanText(item.name))) priority.push(i);
+		else secondary.push(i);
+	}
+	const keepPriority = priority.slice(-compactAt);
+	for (const idx of keepPriority) picked[idx] = true;
+	const left = compactAt - keepPriority.length;
+	if (left > 0) {
+		for (const idx of secondary.slice(-left)) picked[idx] = true;
+	}
+	return picked;
+}
+
 export function listLines(theme: BandTheme, items: readonly ListItem[], options: ListOptions): string[] {
 	if (items.length === 0 || options.width <= 0) return [];
-	const columns = columnsOf(items, options);
-	if (options.compactAt !== undefined && items.length > options.compactAt) {
-		const mode = options.compactMode ?? "latest";
-		const featured = featuredItems(items, options.compactAt, options.nowMs, mode);
-		const lines = items.flatMap((item, index) => !featured[index] ? [] : [itemLine(theme, item, columns, options), ...(item.note ? noteLines(theme, item.note, options) : [])]);
-		const hidden = items.filter((_, index) => !featured[index]);
+	const mode = options.compactMode ?? "latest";
+	const working = options.compactAt !== undefined && items.length > options.compactAt && mode === "salience"
+		? collapseReadBursts(items)
+		: items;
+	const nowMs = finite(options.nowMs) ? options.nowMs : 0;
+	if (options.compactAt !== undefined && working.length > options.compactAt) {
+		const featured = mode === "salience"
+			? salienceFeatured(working, options.compactAt)
+			: featuredItems(working, options.compactAt, options.nowMs, mode);
+		const visible = working.filter((_, index) => featured[index]);
+		const hidden = working.filter((_, index) => !featured[index]);
+		// Compute topology brackets strictly on visible rows so brackets never dangle into a collapsed summary.
+		const topo = topologyPrefixes(visible, nowMs, options.showTopology === true, options.width);
+		const columns = columnsOf(working, options, topo ? 2 : 0);
+		const lines = visible.flatMap((item, visIndex) => [
+			itemLine(theme, item, columns, options, topo?.[visIndex]),
+			...(item.note ? noteLines(theme, item.note, options, columns.topoGutter) : []),
+		]);
 		if (hidden.length === 0) return lines;
-		if (mode === "slowest") return [...lines, summaryLine(theme, hidden, items.length - hidden.length, columns, options, "more")];
-		return [summaryLine(theme, hidden, items.length - hidden.length, columns, options, "earlier"), ...lines];
+		if (mode === "slowest") return [...lines, summaryLine(theme, hidden, visible.length, columns, options, "more")];
+		return [summaryLine(theme, hidden, visible.length, columns, options, "earlier"), ...lines];
 	}
-	const shown = shownItems(items, options.foldAt);
+	const shown = shownItems(working, options.foldAt);
+	// Compute topology brackets per contiguous visible segment so brackets never cross a fold line.
+	const topoByIndex: Array<Seg | undefined> = working.map(() => undefined);
+	let anyTopo = false;
+	let segStart = 0;
+	while (segStart < working.length) {
+		if (!shown[segStart]) { segStart++; continue; }
+		let segEnd = segStart;
+		while (segEnd < working.length && shown[segEnd]) segEnd++;
+		const segTopo = topologyPrefixes(working.slice(segStart, segEnd), nowMs, options.showTopology === true, options.width);
+		if (segTopo) {
+			anyTopo = true;
+			for (let k = 0; k < segTopo.length; k++) topoByIndex[segStart + k] = segTopo[k];
+		}
+		segStart = segEnd;
+	}
+	const padSeg: Seg = { text: "  ", color: "dim" };
+	const columns = columnsOf(working, options, anyTopo ? 2 : 0);
 	const lines: string[] = [];
 	let hidden: ListItem[] = [];
-	items.forEach((item, index) => {
+	working.forEach((item, index) => {
 		if (!shown[index]) { hidden.push(item); return; }
 		if (hidden.length > 0) { lines.push(foldLine(theme, hidden, options)); hidden = []; }
-		lines.push(itemLine(theme, item, columns, options));
-		if (item.note) lines.push(...noteLines(theme, item.note, options));
+		lines.push(itemLine(theme, item, columns, options, anyTopo ? (topoByIndex[index] ?? padSeg) : undefined));
+		if (item.note) lines.push(...noteLines(theme, item.note, options, columns.topoGutter));
 	});
 	if (hidden.length > 0) lines.push(foldLine(theme, hidden, options));
 	return lines;

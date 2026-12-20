@@ -665,7 +665,7 @@ test("live thinking's newest three lines sit above the queue without a phase cap
 	const lines = h.queue(200);
 	assert.match(h.render()[0],/thinking/);
 	assert.equal(lines.length,4+QUEUED.length);
-	assert.match(lines[1],/^  … /);assert.match(lines[3],/newest$/);
+	assert.match(lines[1],/^  ┊ … /);assert.match(lines[3],/newest$/);
 	assert.deepEqual(lines.slice(4),QUEUED);
 	h.update("thinking_end",undefined,2100);assert.deepEqual(h.queue(),QUEUED);
 });

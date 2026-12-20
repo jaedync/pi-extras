@@ -158,9 +158,42 @@ export function resultLines(tool: ForeignTool, view: View, width: number, expand
 	return (expanded ? own.expandedLines : own.lines)!.value;
 }
 
+/** Extracts a clean human-readable message from JSON/MCP error payloads before falling back to raw lines. */
+export function conciseForeignError(raw: string): string {
+	const cleaned = clean(raw).trim();
+	const brace = cleaned.indexOf("{");
+	if (brace >= 0) {
+		const candidate = cleaned.slice(brace);
+		let parsed: Record<string, unknown> | undefined;
+		try {
+			const value = JSON.parse(candidate) as unknown;
+			if (value && typeof value === "object" && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+		} catch {
+			parsed = undefined;
+		}
+		if (parsed) {
+			const msg = typeof parsed.error === "string" ? parsed.error
+				: typeof parsed.message === "string" ? parsed.message
+				: typeof parsed.detail === "string" ? parsed.detail : undefined;
+			const status = typeof parsed.status === "number" && Number.isFinite(parsed.status) ? parsed.status
+				: typeof parsed.statusCode === "number" && Number.isFinite(parsed.statusCode) ? parsed.statusCode : undefined;
+			if (msg) {
+				// Re-sanitize after JSON.parse because JSON \uXXXX escapes decode into raw ESC/C1/Bidi bytes.
+				const safeMsg = clean(msg).trim();
+				if (safeMsg) return status !== undefined ? `HTTP ${status}: ${safeMsg}` : safeMsg;
+			}
+		}
+	}
+	return cleaned;
+}
+
 function drawnResult(tool: ForeignTool, view: View, own: Borrowed, width: number, expanded: boolean): string[] {
 	if (!view.result) return [];
-	if (failed(view)) return wrapAll(errorLines(view.paint, resultText(view.result)), width);
+	if (failed(view)) {
+		const raw = resultText(view.result);
+		const text = expanded ? raw : conciseForeignError(raw);
+		return wrapAll(errorLines(view.paint, text), width);
+	}
 	if (tool.renderResult) {
 		try {
 			const options = { expanded, isPartial: view.context.isPartial };

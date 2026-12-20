@@ -58,7 +58,7 @@ test("the dim italic live tail keeps newest three wrapped lines and every row fi
  const unsafe=renderThinkingTail("safe\x1b[2J\x1b]0;injected\x07 next",40,theme).join("\n");
  assert.ok(!unsafe.includes("\x1b"),"streamed model thinking cannot inject terminal controls");
  const lines=renderThinkingTail("thought ".repeat(80)+"newest",40,theme);
- assert.ok(lines[0]?.trimStart().startsWith("… "));
+ assert.ok(lines[0]?.trimStart().startsWith("┊ … "));
  assert.ok(lines.at(-1)?.endsWith("newest"));
 });
 
@@ -69,7 +69,7 @@ test("new thinking shows brighter for a moment, then fades to the tail's dim",()
  const trail=noteText(noteText(undefined,"thinking",old.length,0),"thinking",now.length,1000);
  const lit=renderThinkingTail(now,60,theme,{trail,now:1000}).join("");
  assert.match(lit,/\x1b\[38;2;240;240;240mnewest\x1b\[39m/,"the six new characters, at full brightness");
- assert.ok(lit.includes("<dim>thought"),"the old ones keep the dim");
+ assert.ok(lit.includes("<muted>thought"),"the old ones keep the 51 Lc muted color");
  assert.equal(tailLines(now,58),tailLines(now,58),"each glowing frame reuses the wrapped tail");
  const faded=renderThinkingTail(now,60,theme,{trail,now:1000+GLOW_MS});
  assert.deepEqual(faded,renderThinkingTail(now,60,theme),"faded: the same as without a glow");

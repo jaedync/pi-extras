@@ -228,12 +228,14 @@ export interface TailGlow { readonly trail: Trail | undefined; readonly now: num
  */
 export function renderThinkingTail(text: string, width: number, theme: (ThinkingTheme & Partial<GlowTheme>) | undefined, glow?: TailGlow): string[] {
 	if (!text.trim() || width <= 0) return [];
-	const pad = "  ";
-	const tail = tailLines(text, Math.max(1, width - pad.length));
-	const lit = glow && theme && glowing(glow.trail, glow.now) ? glowLines(tail.lines, text.length, glow.trail, glow.now, theme, "dim") : undefined;
+	const rail = theme ? theme.fg("border", "┊") : "┊";
+	const pad = `  ${rail} `;
+	const padWidth = 4;
+	const tail = tailLines(text, Math.max(1, width - padWidth));
+	const lit = glow && theme && glowing(glow.trail, glow.now) ? glowLines(tail.lines, text.length, glow.trail, glow.now, theme, "muted") : undefined;
 	return tail.lines.map((line, index) => {
 		const mark = tail.cut && index === 0 ? TAIL_MARK : "";
-		const colored = lit ? (mark ? theme!.fg("dim", mark) : "") + lit[index]! : theme?.fg("dim", mark + line) ?? mark + line;
+		const colored = lit ? (mark ? theme!.fg("muted", mark) : "") + lit[index]! : theme?.fg("muted", mark + line) ?? mark + line;
 		return truncateToWidth(pad + (theme?.italic?.(colored) ?? colored), width, "");
 	});
 }

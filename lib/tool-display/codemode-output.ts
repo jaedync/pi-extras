@@ -7,7 +7,7 @@
 import { basename } from "node:path";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Markdown, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi, type MarkdownTheme } from "@earendil-works/pi-tui";
-import { scriptResult, shortName, type ScriptError } from "./codemode-view.ts";
+import { scriptResult, shortName, stripOutputDelimiters, type ScriptError } from "./codemode-view.ts";
 import { sanitize } from "./format.ts";
 import { plural, shownPath, type Kit, type Paint, type PaintKey, type ThemeLike } from "./kit.ts";
 import { OMITTED_OUTPUT, type NestedCall } from "./nested.ts";
@@ -88,8 +88,9 @@ export function extractCodemodeResult(result: CodemodeResultLike | undefined): E
 	const images = extractImages(blocks, rawModelText);
 	const fullOutputPath = isRecord(result?.details) && typeof result.details.fullOutputPath === "string" && result.details.fullOutputPath.trim() !== "" ? result.details.fullOutputPath : undefined;
 	const envMatch = ENVELOPE.exec(rawModelText);
-	const cleanOutput = envMatch ? rawModelText.slice(envMatch[0].length) : rawModelText;
+	const rawBody = envMatch ? rawModelText.slice(envMatch[0].length) : rawModelText;
 	const failed = envMatch?.[1] === "failed";
+	const cleanOutput = failed ? rawBody : stripOutputDelimiters(rawBody);
 	const parsedErr = failed ? (scriptResult(rawModelText.replace(/\r\n?/g, "\n")) ?? scriptResult(`Script failed\nWall time 0s\nOutput:\n${cleanOutput.replace(/\r\n?/g, "\n")}`)) : undefined;
 	const isError = result?.isError === true || failed;
 	const shape: PayloadShape = parsedErr?.error ? "error" : cleanOutput.trim() === "" ? "empty" : isError ? "error" : detectPayloadShape(cleanOutput);

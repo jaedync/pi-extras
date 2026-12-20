@@ -89,12 +89,12 @@ test("horizontal tabs render Output, Source, Calls (N), and optional Images (K) 
 	const view = new PopupView(theme, h.source);
 	const tabs = view.tabs();
 	assert.deepEqual(tabs.map((t) => ({ key: t.key, label: t.label, badge: t.badge, active: t.active })), [
-		{ key: "codemode:output", label: "Output", badge: undefined, active: true },
+		{ key: "codemode:output", label: "Output", badge: undefined, active: false },
 		{ key: "codemode:source", label: "Source", badge: undefined, active: false },
-		{ key: "codemode:calls", label: "Calls", badge: "3", active: false },
+		{ key: "codemode:calls", label: "Calls", badge: "3", active: true },
 	]);
 	assert.deepEqual(bare(view.head(80, 12)), [], "no redundant vertical head lines when complete");
-	assert.equal(view.step, 0, "normal finished script opens on Output");
+	assert.equal(view.step, 2, "script with nested calls opens directly on Calls/Waterfall");
 
 	// Adding images appends the 4th Images tab with count badge.
 	const png = makePngBase64(320, 200);
@@ -116,12 +116,17 @@ test("horizontal tabs render Output, Source, Calls (N), and optional Images (K) 
 	]);
 });
 
-test("firstStep opens Output on normal script, Output with caret on script error, and Calls focused on first failing nested call", () => {
-	// 1. Normal finished script -> Output (0)
+test("firstStep opens Calls on script with nested calls, Output with caret on script error, and Calls focused on first failing nested call", () => {
+	// 1. Normal finished script with nested calls -> Calls/Waterfall (2)
 	const normal = setup("return 42;");
 	normal.calls.observe(start(1)); normal.calls.observe(end(1));
 	normal.script.update({ executionStarted: true, isPartial: false, result: text("Script completed\nWall time 0.1s\nOutput:\n42") });
-	assert.equal(normal.source.firstStep(), 0);
+	assert.equal(normal.source.firstStep(), 2);
+
+	// 1b. Pure-JS script with zero nested calls -> Output (0)
+	const pureJs = setup("return 42;");
+	pureJs.script.update({ executionStarted: true, isPartial: false, result: text("Script completed\nWall time 0.1s\nOutput:\n42") });
+	assert.equal(pureJs.source.firstStep(), 0);
 
 	// 2. Script error -> Output (0) showing formatted error + failing source line + caret
 	const code = "const a = 1;\nconst b = undefined;\nreturn b.foo();";

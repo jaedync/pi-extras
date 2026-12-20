@@ -202,13 +202,13 @@ test("/tool-display reports, switches and saves its settings", async () => {
 	const h = harness();
 	h.start();
 	await h.run("");
-	assert.match(h.notes.at(-1)![0], /^Tool Display is on, other tools' rows on, chain steps on, motion full, thinking tail, folded off\./);
+	assert.match(h.notes.at(-1)![0], /^Tool Display is on, View: normal \(ctrl\+o expands\), Thinking: peek \(ctrl\+t shows full\), other tools on, chains on, motion full\./);
 	// Only the field the command names is saved: the others in memory may be defaults over a file the user has since corrected.
 	await h.run("motion reduced");
 	assert.deepEqual(h.writes.at(-1), { motion: "reduced" });
 	await h.run("chains off");
 	assert.deepEqual(h.writes.at(-1), { chains: false });
-	assert.match(h.notes.at(-1)![0], /chain steps off, motion reduced/);
+	assert.match(h.notes.at(-1)![0], /chains off, motion reduced/);
 	await h.run("sideways");
 	assert.equal(h.notes.at(-1)![1], "warning");
 	assert.equal(h.writes.length, 2);
@@ -228,7 +228,7 @@ test("/tool-display folded switches folded mode and saves it, and says so when P
 	await h.run("folded on");
 	assert.equal(h.writes.at(-1)!.folded, true);
 	assert.equal((h.emitted.at(-1)![1] as any).folds, false, "the phase spinner keeps its thinking tail when nothing folds");
-	assert.deepEqual(h.notes.at(-1), ["Tool Display is on, other tools' rows on, chain steps on, motion full, thinking tail, folded on. Folded mode can't find Pi's transcript in this session, so every row shows.", "warning"]);
+	assert.deepEqual(h.notes.at(-1), ["Tool Display is on, View: compact (ctrl+o expands), Thinking: peek (ctrl+t shows full), other tools on, chains on, motion full. Folded mode can't find Pi's transcript in this session, so every row shows.", "warning"]);
 	await h.run("folded off");
 	assert.equal(h.notes.at(-1)![1], "info");
 	const restart = harness({ settings: { ...DEFAULT_SETTINGS, folded: true } });
@@ -285,7 +285,7 @@ test("a pi-extras.json that does not parse is kept, and /tool-display says why t
 	const unreadable = harness({ failWrite: new UnreadableJsonError("/agent/pi-extras.json", "Unexpected token") });
 	unreadable.start();
 	await unreadable.run("chains off");
-	assert.match(unreadable.notes.at(-1)![0], /folded off\. It applies to this session only\. pi-extras\.json could not be read \(Unexpected token\), so nothing was saved\. Fix or remove/);
+	assert.match(unreadable.notes.at(-1)![0], /motion full\. It applies to this session only\. pi-extras\.json could not be read \(Unexpected token\), so nothing was saved\. Fix or remove/);
 	assert.doesNotMatch(unreadable.notes.at(-1)![0], /Could not save/);
 });
 

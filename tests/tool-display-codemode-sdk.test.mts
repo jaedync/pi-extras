@@ -187,7 +187,8 @@ test("native codemode executes exclusive requests serially while cells truthfull
 		const calls = lines.filter((line) => /● fixture_write/.test(line));
 		assert.equal(calls.length, 2, lines.join("\n"));
 		assert.ok(calls[1]!.endsWith(formatTime(persisted.nestedCalls.calls[1].durationMs)));
-		assert.doesNotMatch(lines.join("\n"), /parallel|overlap|running|[━╸╺]/, "no start times are saved, so no bars are guessed");
+		assert.match(lines.join("\n"), /[━╸╺]/, "persisted relative timing offsets restore staggered waterfall bars across reload");
+		assert.match(lines.join("\n"), /╭[\s\S]*╰/, "overlapping calls keep their parallel wave brackets after reload");
 		assert.doesNotMatch(lines[0]!, /\d+(?:\.\d+)?(?:ms|s)$/, "restoration does not guess a root start/finish time");
 		assert.deepEqual(restored.errors, []);
 		assert.equal(restored.faux.state.callCount, 0, "restoration performs no provider request");

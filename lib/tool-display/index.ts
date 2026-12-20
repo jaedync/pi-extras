@@ -45,6 +45,7 @@ import { forgetLate, lateRows, offeredRows, redrawLateMessages } from "../late-r
 import { markRow, rowKind, shareDrawnTools, swarmSource, type RowKind } from "../tool-row.ts";
 import { canAdopt, installAdoption, prepareAdoption, rebuildRow, type RowRenderers } from "./adopt.ts";
 import { ARTIFACT_SPECS, isArtifactTool } from "./artifact.ts";
+import { agyRenderers, isAgyTool } from "./agy.ts";
 import { ARTIFACT_FEEDBACK_TYPE, createArtifactFeedbackRenderer } from "./artifact-message.ts";
 import { computerUseSpec, windowsUseSpec } from "./computer.ts";
 import { codemodeRenderers } from "./codemode.ts";
@@ -52,7 +53,7 @@ import { registerCompaction } from "./compaction.ts";
 import { watchRun } from "../run-watch.ts";
 import { watchThinking } from "../thinking-watch.ts";
 import { createMeshMessageRenderer, MESH_MESSAGE_TYPE } from "./mesh.ts";
-import { NestedCalls } from "./nested.ts";
+import { CODEMODE_TIMING_ENTRY, NestedCalls, type SavedCodemodeTimings } from "./nested.ts";
 import { editRenderers, readRenderers, writeRenderers } from "./files.ts";
 import { foreignRenderers, type ForeignTool } from "./foreign.ts";
 import type { Kit } from "./kit.ts";
@@ -112,11 +113,17 @@ export function withDisplay(definition: AnyTool, renderers: Renderers): AnyTool 
 
 const FOLD_MISSING = "Folded mode can't find Pi's transcript in this session, so every row shows.";
 
-const USAGE = ["/tool-display on|off", "others on|off", "chains on|off", "motion full|reduced", "thinking tail|collapsed|full", "folded on|off", "count calls|steps"].join(SEP);
+const USAGE = ["/tool-display on|off", "others on|off", "chains on|off", "motion full|reduced", "thinking peek|off", "density normal|compact", "count calls|steps"].join(SEP);
+
+function describeTwoAxes(settings: DisplaySettings): string {
+	const density = settings.folded ? "compact" : "normal";
+	const thinking = settings.thinking === "collapsed" ? "off" : "peek";
+	return `View: ${density} (ctrl+o expands)${SEP}Thinking: ${thinking} (ctrl+t shows full)`;
+}
 
 function describeSettings(settings: DisplaySettings): string {
 	if (!settings.enabled) return "Tool Display is off; every tool draws its own rows.";
-	return `Tool Display is on${SEP}other tools' rows ${settings.others ? "on" : "off"}${SEP}chain steps ${settings.chains ? "on" : "off"}${SEP}motion ${settings.motion}${SEP}thinking ${settings.thinking}${SEP}folded ${settings.folded ? "on" : "off"}.`;
+	return `Tool Display is on${SEP}${describeTwoAxes(settings)}${SEP}other tools ${settings.others ? "on" : "off"}${SEP}chains ${settings.chains ? "on" : "off"}${SEP}motion ${settings.motion}.`;
 }
 
 /** Runs a settings write: empty when it saved, else a note that says why it applies to this session only. */
@@ -146,6 +153,9 @@ export function argPatch(args: string): Partial<DisplaySettings> | undefined {
 	if (words.length === 2 && first === "chains" && (second === "on" || second === "off")) return { chains: second === "on" };
 	if (words.length === 2 && first === "motion" && (second === "full" || second === "reduced")) return { motion: second };
 	if (words.length === 2 && first === "folded" && (second === "on" || second === "off")) return { folded: second === "on" };
+	if (words.length === 2 && first === "density" && (second === "compact" || second === "normal")) return { folded: second === "compact" };
+	if (words.length === 2 && first === "thinking" && second === "peek") return { thinking: "tail" };
+	if (words.length === 2 && first === "thinking" && second === "off") return { thinking: "collapsed" };
 	const thinking = THINKING_MODES.find((mode) => mode === second);
 	if (words.length === 2 && first === "thinking" && thinking) return { thinking };
 	return undefined;
@@ -216,6 +226,7 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 	const saved = new Map<string, unknown>();
 	const restored = new Map<string, ChainRun | null>();
 	const unsaved: SavedChain[] = [];
+	const unsavedTimings: SavedCodemodeTimings[] = [];
 	/** What install() last registered under each built-in tool's name. */
 	const registered = new Map<string, object>();
 	const nonce = deps.nonce ?? (() => randomBytes(8).toString("hex"));
@@ -307,8 +318,12 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 
 	// Saved between turns rather than mid-call, so an entry never lands between a tool call and its result.
 	const flush = () => {
-		for (const entry of unsaved.splice(0)) {
-			try { pi.appendEntry(CHAIN_ENTRY, entry); } catch { /* The live view still has it; only a resume loses the steps. */ }
+		const pending: Array<readonly [string, unknown]> = [
+			...unsaved.splice(0).map((entry) => [CHAIN_ENTRY, entry] as const),
+			...unsavedTimings.splice(0).map((timing) => [CODEMODE_TIMING_ENTRY, timing] as const),
+		];
+		for (const [kind, payload] of pending) {
+			try { pi.appendEntry(kind, payload); } catch { /* The live view still has it; only a resume loses the steps. */ }
 		}
 	};
 
@@ -350,6 +365,7 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 				: isSwarm ? toolRenderers(kit, swarmSpec(tool, { runOf: (id) => swarmSource()?.runOf(id), rateOf: (id) => swarmSource()?.rateOf?.(id) ?? 0 }))
 				: artifact ? toolRenderers(kit, artifact)
 				: tool.name === "codemode" ? codemodeRenderers(kit, tool)
+				: isAgyTool(tool.name) ? agyRenderers(kit, tool)
 				: foreignRenderers(kit, tool)) as unknown as RowRenderers;
 			if (isArtifactTool(tool.name)) renderers = { ...renderers, hidesImages: true };
 			adopted.set(definition, renderers);
@@ -380,6 +396,9 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 			if (entry.type === "custom" && entry.customType === CHAIN_ENTRY) {
 				const data = entry.data as { toolCallId?: unknown } | undefined;
 				if (typeof data?.toolCallId === "string") saved.set(data.toolCallId, data);
+			}
+			if (entry.type === "custom" && entry.customType === CODEMODE_TIMING_ENTRY) {
+				nested.restoreTimings(entry.data);
 			}
 		}
 	}
@@ -438,6 +457,8 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 		nested.observe(event);
 		if (!(event as { parentToolCallId?: string }).parentToolCallId) {
 			nested.finish(event.toolCallId);
+			const timings = nested.exportTimings(event.toolCallId);
+			if (timings) unsavedTimings.push(timings);
 		}
 	});
 	pi.on("message_end", (event, ctx) => {
@@ -449,6 +470,10 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 	const restoreNested = (_event: unknown, ctx: ExtensionContext) => {
 		if (ctx.mode !== "tui") return;
 		for (const entry of ctx.sessionManager?.getBranch?.() ?? []) {
+			if (entry.type === "custom" && entry.customType === CODEMODE_TIMING_ENTRY) {
+				nested.restoreTimings(entry.data);
+				continue;
+			}
 			if (entry.type !== "message") continue;
 			const message = entry.message as { role?: unknown; toolCallId?: unknown; nestedCalls?: unknown };
 			if (message.role === "toolResult" && typeof message.toolCallId === "string") nested.restore(message.toolCallId, message.nestedCalls);
@@ -474,8 +499,76 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 		publishSettings();
 	});
 
+	const applySettingsPatch = (patch: Partial<DisplaySettings>, ctx: { ui: { notify: (msg: string, level?: "info" | "warning" | "error") => void } }, summary?: (s: DisplaySettings) => string) => {
+		const next = { ...settings, ...patch };
+		const toggled = next.enabled !== settings.enabled;
+		const wasFolding = folding();
+		settings = next;
+		const refolded = folding() !== wasFolding;
+		const folds = refolded ? fold.refresh() : fold.active();
+		publishSettings();
+		clock.setReduced(settings.motion === "reduced");
+		foldClock.setReduced(settings.motion === "reduced");
+		const note = trySave(() => deps.settings.write(patch));
+		if (toggled) install();
+		const reach = folding() && !folds ? ` ${FOLD_MISSING}`
+			: !toggled && next.enabled && owned.size === 0 && !adopting ? " No tool rows are drawn by Tool Display in this session." : "";
+		const headText = summary ? summary(settings) : describeSettings(settings);
+		ctx.ui.notify(`${headText}${reach}${note}`, !note && !reach ? "info" : "warning");
+	};
+
+	pi.registerCommand("view", {
+		description: "Set transcript density: normal (full waterfall) or compact (1-line turn fold); ctrl+o expands",
+		getArgumentCompletions: (prefix) => {
+			const opts = [
+				["normal", "Show full tool and codemode rows (default)"],
+				["compact", "Fold each run of work between replies into one line"],
+			] as const;
+			const wanted = prefix.trim().toLowerCase();
+			const items = opts.filter(([v]) => v.startsWith(wanted)).map(([value, description]) => ({ value, label: value, description }));
+			return items.length > 0 ? items : null;
+		},
+		handler: async (args, ctx) => {
+			const word = args.trim().toLowerCase();
+			if (word === "") {
+				ctx.ui.notify(`${describeTwoAxes(settings)}${SEP}Use /view normal|compact or /think peek|off.`, "info");
+				return;
+			}
+			if (word !== "normal" && word !== "compact") {
+				ctx.ui.notify(`Unknown density "${args.trim()}". Use /view normal or /view compact.`, "warning");
+				return;
+			}
+			applySettingsPatch({ folded: word === "compact" }, ctx, describeTwoAxes);
+		},
+	});
+
+	pi.registerCommand("think", {
+		description: "Set collapsed thinking display: peek (3-line live window) or off (label only); ctrl+t shows full",
+		getArgumentCompletions: (prefix) => {
+			const opts = [
+				["peek", "3-line live thinking window, settles to Thought label (default)"],
+				["off", "Show only the finished Thought label while compact"],
+			] as const;
+			const wanted = prefix.trim().toLowerCase();
+			const items = opts.filter(([v]) => v.startsWith(wanted)).map(([value, description]) => ({ value, label: value, description }));
+			return items.length > 0 ? items : null;
+		},
+		handler: async (args, ctx) => {
+			const word = args.trim().toLowerCase();
+			if (word === "") {
+				ctx.ui.notify(`${describeTwoAxes(settings)}${SEP}Use /think peek|off (ctrl+t toggles full inline).`, "info");
+				return;
+			}
+			if (word !== "peek" && word !== "off" && word !== "tail" && word !== "collapsed") {
+				ctx.ui.notify(`Unknown thinking style "${args.trim()}". Use /think peek or /think off.`, "warning");
+				return;
+			}
+			applySettingsPatch({ thinking: word === "off" || word === "collapsed" ? "collapsed" : "tail" }, ctx, describeTwoAxes);
+		},
+	});
+
 	pi.registerCommand("tool-display", {
-		description: "Switch Tool Display, its bash chain steps, its motion, or how thinking shows",
+		description: "Switch Tool Display, its bash chain steps, its motion, density, or thinking peek",
 		getArgumentCompletions: (prefix) => {
 			const options = [
 				["on", "Draw tool rows with header bands"],
@@ -486,11 +579,10 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 				["chains off", "Run chained bash commands as written"],
 				["motion full", "Animated progress and finish"],
 				["motion reduced", "A steady tint; times still count"],
-				["thinking tail", "Thinking shows its newest three lines"],
-				["thinking collapsed", "Thinking shows only its label"],
-				["thinking full", "Thinking shows everything"],
-				["folded on", "Each run of work between replies is one line"],
-				["folded off", "Show every tool row and thinking block"],
+				["thinking peek", "Thinking shows a 3-line live window (ctrl+t shows full)"],
+				["thinking off", "Thinking shows only its label (ctrl+t shows full)"],
+				["density normal", "Show every tool row and waterfall"],
+				["density compact", "Each run of work between replies is one line"],
 				["count steps", "Status Plus counts each chain step and script call (default)"],
 				["count calls", "Status Plus counts one per tool call"],
 			] as const;
@@ -517,20 +609,7 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 				ctx.ui.notify(`Unknown option "${args.trim()}". Use ${USAGE}.`, "warning");
 				return;
 			}
-			const next = { ...settings, ...patch };
-			const toggled = next.enabled !== settings.enabled;
-			const wasFolding = folding();
-			settings = next;
-			const refolded = folding() !== wasFolding;
-			const folds = refolded ? fold.refresh() : fold.active();
-			publishSettings();
-			clock.setReduced(settings.motion === "reduced");
-			foldClock.setReduced(settings.motion === "reduced");
-			const note = trySave(() => deps.settings.write(patch));
-			if (toggled) install();
-			const reach = folding() && !folds ? ` ${FOLD_MISSING}`
-				: !toggled && next.enabled && owned.size === 0 && !adopting ? " No tool rows are drawn by Tool Display in this session." : "";
-			ctx.ui.notify(`${describeSettings(settings)}${reach}${note}`, !note && !reach ? "info" : "warning");
+			applySettingsPatch(patch, ctx);
 		},
 	});
 }

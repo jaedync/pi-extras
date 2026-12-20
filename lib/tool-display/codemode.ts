@@ -52,12 +52,11 @@ const codeOf = (view: View) => sanitize(rawCodeOf(view) ?? "").trimEnd();
 /** Newest lines of a script shown while the model writes it; the call list takes their place when it runs. */
 const SCRIPT_PREVIEW_LINES = 2;
 /**
- * A collapsed row lists this many calls one per line; a script with more
- * shows the calls that need an eye, the newest running one, and one line for
- * the rest. So the p90 script (5 calls) reads in 3 lines: the header, that
- * line, and the first line of what it returned.
+ * A collapsed row lists up to 6 calls inline (covering 95% of real scripts).
+ * Past 6 calls, salience mode collapses consecutive homogeneous read/grep
+ * bursts while pinning every edit, write, bash, subagent, and failure.
  */
-const COMPACT_AT = 3;
+const COMPACT_AT = 6;
 const SCRIPT_PREVIEW_CHARS = 2_048;
 const writingSource = (view: View) => view.context.isPartial && !view.context.argsComplete && !view.context.executionStarted;
 const TAB_OUTPUT = 0;
@@ -251,7 +250,8 @@ function callList(view: View, width: number): string[] {
 	const items = snapshot.calls.map((call) => itemOf(call, base));
 	const lines = listLines(view.theme, items, {
 		width, indent: BODY_INDENT, nowMs: base === undefined ? 0 : view.now - base, motion: view.kit.motion(),
-		...(view.context.expanded ? { wrapNotes: true } : { compactAt: COMPACT_AT }), noun: ["call", "calls"],
+		showTopology: true,
+		...(view.context.expanded ? { wrapNotes: true } : { compactAt: COMPACT_AT, compactMode: "salience" as const }), noun: ["call", "calls"],
 	});
 	const incomplete = snapshot.complete ? [] : [truncateToWidth(" ".repeat(BODY_INDENT) + view.paint.fg("dim", "nested call record incomplete"), width, "…")];
 	return [...lines, ...incomplete];
@@ -493,6 +493,7 @@ function callsTabLines(view: View, width: number): string[] {
 		indent: 0,
 		nowMs: base === undefined ? 0 : view.now - base,
 		motion: view.kit.motion(),
+		showTopology: true,
 	});
 	const lines: string[] = [];
 	let rawCursor = 0;
@@ -806,14 +807,14 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 		steps: (view) => extractResult(view).images.length > 0 ? 4 : 3,
 		firstStep: (view) => {
 			const extracted = extractResult(view);
-			if (extracted.isError || extracted.scriptError) return TAB_OUTPUT;
-			if (!view.context.isPartial) {
-				const calls = callsOf(view)?.calls ?? [];
-				const failingIdx = calls.findIndex(needsEye);
-				if (failingIdx >= 0) {
-					setSelectedCall(view, calls, failingIdx);
-					return TAB_CALLS;
+			if (extracted.scriptError) return TAB_OUTPUT;
+			const calls = callsOf(view)?.calls ?? [];
+			if (calls.length > 0) {
+				if (!view.context.isPartial) {
+					const failingIdx = calls.findIndex(needsEye);
+					if (failingIdx >= 0) setSelectedCall(view, calls, failingIdx);
 				}
+				return TAB_CALLS;
 			}
 			return TAB_OUTPUT;
 		},

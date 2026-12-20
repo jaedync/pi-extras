@@ -4,7 +4,15 @@ import { sanitize } from "./format.ts";
 import { resultText } from "./kit.ts";
 
 export const NESTED_CALL_LIMIT = 256;
+export const CODEMODE_TIMING_ENTRY = "pi-extras.codemode-timing";
 export const OMITTED_OUTPUT = "[nested output omitted from live cache; see script result]";
+
+export interface SavedCodemodeTimings {
+	readonly toolCallId: string;
+	readonly baseMs: number;
+	/** Per-call `[id, offsetMs, durationMs?]` relative to `baseMs`, so staggered waterfalls and parallel waves survive reload. */
+	readonly calls: readonly (readonly [string, number, number?])[];
+}
 const PARENT_LIMIT = 128;
 const TEXT_LIMIT = 8_192;
 const CACHE_DETAIL_CHARS = 32_768;
@@ -62,6 +70,7 @@ export function readCalls(value: unknown): CallSnapshot | undefined {
 
 export class NestedCalls {
 	private readonly records = new Map<string, CallSnapshot>();
+	private readonly savedTimings = new Map<string, SavedCodemodeTimings>();
 	private readonly roots = new Map<string, string>();
 	private readonly listeners = new Map<string, () => void>();
 	private readonly now: () => number;
@@ -71,14 +80,65 @@ export class NestedCalls {
 		this.listeners.set(id, listener);
 		if (this.listeners.size > PARENT_LIMIT) this.listeners.delete(this.listeners.keys().next().value!);
 	}
-	clear(): void { this.records.clear(); this.roots.clear(); this.listeners.clear(); }
+	clear(): void { this.records.clear(); this.savedTimings.clear(); this.roots.clear(); this.listeners.clear(); }
 	restore(id: string, value: unknown): void {
 		const saved = readCalls(value);
 		if (!saved) return;
 		const live = this.records.get(id);
-		if (!live) this.put(id, saved);
+		if (!live) {
+			const timings = this.savedTimings.get(id);
+			this.put(id, timings ? this.mergeTimings(saved, timings) : saved);
+		}
 		// Pi forwards durable history on message_end, not through renderResult.
 		else if (live.complete && !saved.complete) this.put(id, { ...live, complete: false });
+	}
+	exportTimings(id: string): SavedCodemodeTimings | undefined {
+		const snapshot = this.records.get(id);
+		if (!snapshot || snapshot.calls.length < 2) return undefined;
+		const starts = snapshot.calls.flatMap((c) => (typeof c.startedAt === "number" && Number.isFinite(c.startedAt) ? [c.startedAt] : []));
+		if (starts.length < 2) return undefined;
+		const baseMs = Math.min(...starts);
+		const calls: Array<readonly [string, number, number?]> = [];
+		for (const call of snapshot.calls) {
+			if (typeof call.startedAt !== "number" || !Number.isFinite(call.startedAt)) continue;
+			const offset = Math.max(0, Math.round(call.startedAt - baseMs));
+			const dur = typeof call.durationMs === "number" && Number.isFinite(call.durationMs) ? Math.max(0, Math.round(call.durationMs)) : undefined;
+			calls.push(dur === undefined ? [call.id, offset] : [call.id, offset, dur]);
+		}
+		return calls.length >= 2 ? { toolCallId: id, baseMs, calls } : undefined;
+	}
+	restoreTimings(raw: unknown): void {
+		if (!raw || typeof raw !== "object") return;
+		const rec = raw as Record<string, unknown>;
+		if (typeof rec.toolCallId !== "string" || typeof rec.baseMs !== "number" || !Number.isFinite(rec.baseMs) || !Array.isArray(rec.calls)) return;
+		const calls: Array<readonly [string, number, number?]> = [];
+		for (const item of rec.calls) {
+			if (!Array.isArray(item) || typeof item[0] !== "string" || typeof item[1] !== "number" || !Number.isFinite(item[1])) continue;
+			const offset = Math.max(0, Math.round(item[1]));
+			const dur = typeof item[2] === "number" && Number.isFinite(item[2]) ? Math.max(0, Math.round(item[2])) : undefined;
+			calls.push(dur === undefined ? [item[0], offset] : [item[0], offset, dur]);
+		}
+		if (calls.length < 2) return;
+		const timings: SavedCodemodeTimings = { toolCallId: rec.toolCallId, baseMs: rec.baseMs, calls };
+		if (!this.savedTimings.has(timings.toolCallId) && this.savedTimings.size >= PARENT_LIMIT) {
+			const oldest = this.savedTimings.keys().next().value;
+			if (oldest !== undefined) this.savedTimings.delete(oldest);
+		}
+		this.savedTimings.set(timings.toolCallId, timings);
+		const existing = this.records.get(timings.toolCallId);
+		if (existing) this.put(timings.toolCallId, this.mergeTimings(existing, timings));
+	}
+	private mergeTimings(snapshot: CallSnapshot, timings: SavedCodemodeTimings): CallSnapshot {
+		const byId = new Map(timings.calls.map(([id, offset, dur]) => [id, { offset, dur }]));
+		let changed = false;
+		const calls = snapshot.calls.map((call) => {
+			if (call.startedAt !== undefined) return call;
+			const match = byId.get(call.id);
+			if (!match) return call;
+			changed = true;
+			return { ...call, startedAt: timings.baseMs + match.offset, ...(call.durationMs === undefined && match.dur !== undefined ? { durationMs: match.dur } : {}) };
+		});
+		return changed ? { ...snapshot, calls } : snapshot;
 	}
 	finish(id: string): void {
 		const snapshot = this.records.get(id);

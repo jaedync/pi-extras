@@ -171,13 +171,21 @@ export interface ScriptResult {
 
 const ENVELOPE = /^Script (completed|failed)\nWall time [^\n]*\nOutput:\n?/;
 const CALLS_AFTER = /\n\n(?=Tool calls made before the failure|No tool calls were made)/;
+const OUTPUT_PART_HEADER = /^[ \t]*==> text \d+\/\d+ <==[ \t]*$/gm;
+const CONSOLE_TAG = /^[ \t]*<\/?console_output>[ \t]*$/gm;
+
+/** Strips codemode's multi-part (`==> text 1/3 <==`) and `<console_output>` delimiter lines while preserving real output text. */
+export function stripOutputDelimiters(text: string): string {
+	const withoutParts = text.replace(OUTPUT_PART_HEADER, "").replace(CONSOLE_TAG, "");
+	return withoutParts.replace(/^\s*\n+/, "").replace(/\n{3,}/g, "\n\n");
+}
 
 /** Codemode's result text, split into what the script returned and its error; undefined for any other shape. */
 export function scriptResult(raw: string): ScriptResult | undefined {
 	const head = ENVELOPE.exec(raw);
 	if (!head) return undefined;
 	const rest = raw.slice(head[0].length);
-	if (head[1] === "completed") return { output: rest };
+	if (head[1] === "completed") return { output: stripOutputDelimiters(rest) };
 	const thrown = /^Script error:\n([\s\S]*)$/.exec(rest);
 	const body = thrown?.[1] ?? rest;
 	const [error = "", ...after] = body.split(CALLS_AFTER);
