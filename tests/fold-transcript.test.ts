@@ -578,3 +578,16 @@ test("a rule goes after Pi's prompt marks, so the marks stay in column 0", () =>
 	assert.equal(prefixRow("│ ", "plain"), "│ plain");
 	assert.equal(prefixRow("│ ", `text ${A}`), `│ text ${A}`, "a mark after text is Pi's own placement, left alone");
 });
+
+test("a live swarm tool row stays expanded in compact mode, and settles folded once finished", () => {
+	const { value } = host({ busy: () => true, toolsExpanded: () => false });
+	const swarm = new ToolRow("swarm", "s", true);
+	const chat = chatOf([new Reply(said({ timestamp: 1 })), swarm]);
+	const openLines = text(viewOf(value).render(chat, 100));
+	assert.ok(openLines.some((line) => line.includes("│ ● swarm")), `expected live swarm card visible in compact mode:\n${openLines.join("\n")}`);
+	const { value: settled } = host({ busy: () => false, toolsExpanded: () => false });
+	const doneSwarm = new ToolRow("swarm", "s", false);
+	const doneChat = chatOf([new Reply(said({ timestamp: 1 })), doneSwarm, new Reply(said())]);
+	const doneLines = text(viewOf(settled).render(doneChat, 100));
+	assert.ok(!doneLines.some((line) => line.includes("│ ● swarm")), `settled swarm group folds cleanly:\n${doneLines.join("\n")}`);
+});

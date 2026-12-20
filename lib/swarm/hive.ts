@@ -29,7 +29,8 @@ export const LIVE_FRAME_MS = 160;
 /** Output tokens a second at which a live cell is at full brightness (a DeepSeek flash worker decodes about 110). */
 export const FULL_RATE = 100;
 
-export const liveFrame = (seq: number, now: number): string => LIVE_FRAMES[(Math.floor(now / LIVE_FRAME_MS) + seq * 3) % LIVE_FRAMES.length] ?? "⠿";
+/** All live cells share one synced spinner frame so the hive grid reads calmly instead of jittering. */
+export const liveFrame = (_seq: number, now: number): string => LIVE_FRAMES[Math.floor(now / LIVE_FRAME_MS) % LIVE_FRAMES.length] ?? "⠿";
 
 /** An agent's cell: a voter whose verdict was false is refuted. */
 export function cellState(entry: Pick<AgentEntry, "state" | "vote" | "result">): CellState {

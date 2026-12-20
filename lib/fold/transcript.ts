@@ -23,6 +23,7 @@ import { foldPhrase, thoughtOnly, type FoldFacts, type FoldPhase, type ToolFact 
 import { CHARS_PER_TOKEN } from "../cc-phase.ts";
 import { commandsIn, isShell } from "../tool-count.ts";
 import { cleanLabel, fileOf } from "../tool-phrase.ts";
+import { swarmSource } from "../tool-row.ts";
 
 export { commandsIn };
 export { cut, FoldRow, type FoldLook, type FoldTheme } from "./row.ts";
@@ -621,8 +622,17 @@ export class FoldView {
 			const hasTools = facts.tools.length > 0;
 			if (hasTools) row.follow(this.expandKey.era);
 			// A click on a row's result expands that row alone; only Pi's key opens tool groups.
-			// Thought-only groups are controlled by direct click or ctrl+t, never hijacked by ctrl+o.
-			const expanded = hasTools ? (pi ?? group.members.some((index) => (children[index] as Partial<ToolRow>).expanded === true)) : false;
+			// Active swarm calls stay visible in compact mode so live workflow progress is never hidden.
+			const hasLiveSwarm = hasTools && group.members.some((index) => {
+				const child = children[index];
+				if (!isToolRow(child) || child.toolName !== "swarm") return false;
+				if (child.isPartial) return true;
+				const details = (child as { result?: { details?: { id?: unknown } } }).result?.details;
+				const id = typeof details?.id === "string" ? details.id : undefined;
+				const run = id ? swarmSource()?.runOf(id) : undefined;
+				return run !== undefined && (run.state === "running" || run.state === "stopping");
+			});
+			const expanded = hasTools ? (hasLiveSwarm || (pi ?? group.members.some((index) => (children[index] as Partial<ToolRow>).expanded === true))) : false;
 			const open = row.open !== expanded;
 			row.update(facts, { hung, open });
 			return { row, facts, open, hung };

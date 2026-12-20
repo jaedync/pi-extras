@@ -12,6 +12,7 @@
  */
 import { decodeKittyPrintable, matchesKey } from "@earendil-works/pi-tui";
 import type { ShownOverlay } from "../band/modal.ts";
+import { bgSgr } from "../band/color.ts";
 import { paletteFrom } from "../band/palette.ts";
 import { SHEET_OVERLAY, Sheet, type SheetHost, type SheetKey, type SheetSource, type SheetTheme } from "../band/sheet.ts";
 import { onBackground, selectedBackground } from "../band/surface.ts";
@@ -21,7 +22,7 @@ import { cellState, LIVE_FRAME_MS, noColor, STATE_WORD } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
 import type { RedrawGate } from "./redraw.ts";
 import type { AgentEntry } from "./report.ts";
-import { agentLines, countsText, detailFacts, detailLines, FILTERS, type Lines, phaseList, phaseOf, phaseLines, runHeader, runLines, type ViewPaint, type ViewRun } from "./view-lines.ts";
+import { agentLines, countsText, detailFacts, detailLines, FILTERS, type Lines, phaseList, phaseOf, phaseLines, runHeader, runLines, splitPhaseLines, type ViewPaint, type ViewRun } from "./view-lines.ts";
 
 export interface SwarmViewSource {
 	runs(): readonly ViewRun[];
@@ -40,6 +41,7 @@ type Level = { kind: "runs" } | { kind: "phases"; run: string } | { kind: "agent
 
 const NOTICE_MS = 4_000;
 const CONFIRM_MS = 3_000;
+const SPLIT_MIN_WIDTH = 100;
 const BACK = [{ key: "←/esc", label: "back" }];
 
 /** A theme that draws no color, for NO_COLOR: bold stays, every color and background goes. */
@@ -53,8 +55,9 @@ export class SwarmView implements SheetSource {
 	/** The selected item of each level, by a key that survives new items: run id, phase title, agent seq. */
 	private readonly picked = new Map<string, string | number>();
 	private filter: CellState | undefined;
-	private notified: { text: string; color: string; at: number } | undefined;
+	private notified: { text: string; color: string; at: number; banner?: "danger" | "info" } | undefined;
 	private armed: { run: string; at: number; what: "stop" | "save" } | undefined;
+	private readonly openedDirectly: boolean;
 	private lines: Lines = { lines: [], items: [] };
 	private readonly theme: SheetTheme;
 	private readonly source: SwarmViewSource;
@@ -66,6 +69,7 @@ export class SwarmView implements SheetSource {
 		const palette = paletteFrom(theme);
 		this.paint = { fg: (key, text) => { try { return theme.fg(key, text); } catch { return text; } }, bold: (text) => theme.bold(text), ...(palette ? { palette } : {}) };
 		const only = source.run ?? (source.runs().length === 1 ? source.runs()[0]?.id : undefined);
+		this.openedDirectly = only !== undefined;
 		if (only) { this.picked.set("runs", only); this.stack.push({ kind: "phases", run: only }); }
 	}
 
@@ -164,16 +168,16 @@ export class SwarmView implements SheetSource {
 	}
 
 	body(width: number): string[] {
-		this.lines = this.compute(width);
-		const { focus } = this.lines;
 		const highlight = selectedBackground(this.theme);
-		if (!focus || !highlight || this.level.kind === "agent") return this.lines.lines;
+		this.lines = this.compute(width, highlight);
+		const { focus } = this.lines;
+		if (!focus || !highlight || this.level.kind === "agent" || (this.level.kind === "phases" && width >= SPLIT_MIN_WIDTH)) return this.lines.lines;
 		const lines = [...this.lines.lines];
 		lines.splice(focus.line, focus.rows, ...onBackground(lines.slice(focus.line, focus.line + focus.rows), width, highlight));
 		return lines;
 	}
 
-	private compute(width: number): Lines {
+	private compute(width: number, highlight?: string): Lines {
 		const level = this.level;
 		const now = this.now();
 		const { at } = this.items();
@@ -181,7 +185,11 @@ export class SwarmView implements SheetSource {
 		const run = this.run(level.run);
 		if (!run) return { lines: [], items: [] };
 		const rates = this.source.rates(run.id);
-		if (level.kind === "phases") return phaseLines(run, at, this.paint, width, now, rates);
+		if (level.kind === "phases") {
+			return width >= SPLIT_MIN_WIDTH
+				? splitPhaseLines(run, at, this.paint, width, now, rates, highlight)
+				: phaseLines(run, at, this.paint, width, now, rates);
+		}
 		if (level.kind === "agents") return agentLines(this.agentsOf(run, level.phase), at, this.paint, width, now, rates, this.filter);
 		const entry = run.agents[level.seq - 1];
 		return entry ? detailLines(entry, entry.name ? this.source.messages(entry.name) : [], this.paint, width, now) : { lines: [], items: [] };
@@ -224,9 +232,19 @@ export class SwarmView implements SheetSource {
 		return [{ key: "j/k ↑↓", label: "scroll" }, ...BACK, ...stopAgent, ...restart, ...pause];
 	}
 
+	/** Notices sit in foot() above the key footer so key hints never disappear for 4 seconds. */
+	foot(width: number): string[] {
+		if (!this.notified || this.now() - this.notified.at > NOTICE_MS) return [];
+		const text = this.paint.fg(this.notified.color, this.notified.text);
+		if (this.notified.banner === "danger" && this.paint.palette) {
+			return onBackground([text], width, bgSgr(this.paint.palette.fail, this.paint.palette.mode));
+		}
+		return [text];
+	}
+
+	/** Never replace the persistent keybinding footer; notices draw above it via foot(). */
 	notice(): { text: string; color: string } | undefined {
-		if (!this.notified || this.now() - this.notified.at > NOTICE_MS) return undefined;
-		return { text: this.notified.text, color: this.notified.color };
+		return undefined;
 	}
 
 	/** Never: the view redraws through the swarm's gate (openSwarmView), not the sheet's own frames. */
@@ -249,19 +267,22 @@ export class SwarmView implements SheetSource {
 		if (matchesKey(data, "up") || matchesKey(data, "down")) return level.kind === "agent" ? false : this.move(matchesKey(data, "up") ? -1 : 1);
 		if (letter === "f") return this.cycleFilter();
 		if (letter === "p") return this.togglePause();
+		if (letter === "X") return this.stopWholeRun();
 		if (letter === "x") return this.stop();
 		if (letter === "r") return this.restart();
 		if (letter === "s") return this.save();
 		return false;
 	}
 
-	/** A notice in the footer; a control that settles later asks for its own redraw. */
-	private say(text: string, color = "muted"): void {
-		this.notified = { text, color, at: this.now() };
+	/** A notice above the persistent key footer; a control that settles later asks for its own redraw. */
+	private say(text: string, color = "muted", banner?: "danger" | "info"): void {
+		this.notified = { text, color, at: this.now(), ...(banner ? { banner } : {}) };
 		this.source.gate.request();
 	}
 
 	private back(escape: boolean): boolean {
+		// Single Esc closes directly when /swarm opened straight into the session's only run.
+		if (escape && this.stack.length === 2 && this.openedDirectly && this.source.runs().length <= 1) return false;
 		if (this.stack.length <= 1) return !escape;
 		this.stack.pop();
 		return true;
@@ -310,22 +331,30 @@ export class SwarmView implements SheetSource {
 		return keys[at] === undefined ? undefined : { run, seq: Number(keys[at]) };
 	}
 
+	private stopWholeRun(): boolean {
+		const run = this.current();
+		if (!run || (run.state !== "running" && run.state !== "stopping")) { this.say("No live swarm here to stop."); return true; }
+		if (this.confirmed(run.id, "stop")) {
+			this.say(`Stopping swarm ${run.name}; its report goes to main.`, "warning", "danger");
+			this.settle(run.stop("the user stopped it in the swarm view").then(() => undefined), `Can't stop swarm ${run.name}`);
+		} else {
+			this.armed = { run: run.id, at: this.now(), what: "stop" };
+			this.say(`Press x or X again to stop swarm ${run.name} and all its agents.`, "error", "danger");
+		}
+		return true;
+	}
+
 	private stop(): boolean {
+		const run = this.current();
+		if (run && this.armed?.run === run.id && this.armed.what === "stop" && this.now() - this.armed.at < CONFIRM_MS) {
+			return this.stopWholeRun();
+		}
 		const target = this.agent();
 		if (target) {
 			this.settle(target.run.controls.stopAgent(target.seq), "Can't stop it", `Stopped agent ${target.seq}.`);
 			return true;
 		}
-		const run = this.current();
-		if (!run || (run.state !== "running" && run.state !== "stopping")) { this.say("No live swarm here to stop."); return true; }
-		if (this.confirmed(run.id, "stop")) {
-			this.say(`Stopping swarm ${run.name}; its report goes to main.`, "warning");
-			this.settle(run.stop("the user stopped it in the swarm view").then(() => undefined), `Can't stop swarm ${run.name}`);
-		} else {
-			this.armed = { run: run.id, at: this.now(), what: "stop" };
-			this.say(`Press x again to stop swarm ${run.name} and all its agents.`, "warning");
-		}
-		return true;
+		return this.stopWholeRun();
 	}
 
 	/** Whether this press is the second of two within CONFIRM_MS for the same run and action; it uses the first up. */

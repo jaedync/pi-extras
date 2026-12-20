@@ -6,11 +6,12 @@
  */
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatTime } from "../band/band.ts";
+import { onBackground } from "../band/surface.ts";
 import { describeTool } from "../subagents/child.ts";
-import { bandParts } from "./band.ts";
+import { bandParts, breakdownOf, segmentedBar } from "./band.ts";
 import { type CellPaint, type CellState, CELL_GLYPH, cellState, hiveRows, legend, liveFrame, paintCell, sparkline, STATE_WORD, stateCounts } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
-import { plainText } from "./text.ts";
+import { oneLine, plainText } from "./text.ts";
 import type { AgentEntry } from "./report.ts";
 import type { SwarmRun } from "./run.ts";
 
@@ -65,12 +66,16 @@ export function countsText(paint: ViewPaint, entries: readonly AgentEntry[]): st
 /** The fewest sparkline cells worth drawing; with less room the header leaves it out. */
 const MIN_SPARK = 8;
 
-/** The run's header under the title: progress, live agents, rate with a sparkline (when it fits), units, time, and pause. */
+/** The run's header under the title: honest segmented bar, live agents, rate with a sparkline (when it fits), units, time, and pause. */
 export function runHeader(run: ViewRun, paint: ViewPaint, width: number, now: number, rates: RunRates | undefined): string {
 	const parts = bandParts(run, now, rates?.rate() ?? 0).slice(1);
+	const b = breakdownOf(run);
+	const total = run.total();
 	const room = width - 1 - visibleWidth(parts.join("  ")) - 2;
 	const cells = Math.min(width >= 200 ? 60 : 30, room);
-	const painted = parts.map((part) => paint.fg(part.startsWith("▕") ? "text" : part === "paused" ? "warning" : "muted", part));
+	const painted = parts.map((part) => part.startsWith("▕")
+		? `${segmentedBar(b, total, paint)} ${paint.fg("text", `${b.ok}/${total}`)}`
+		: paint.fg(part === "paused" ? "warning" : part.endsWith(" failed") ? "error" : "muted", part));
 	if (cells >= MIN_SPARK && run.state === "running") {
 		const at = parts.findIndex((part) => part.endsWith("tok/s"));
 		painted.splice(at >= 0 ? at + 1 : Math.min(painted.length, 2), 0, paint.fg("accent", sparkline(rates?.smoothed() ?? [], cells)));
@@ -191,6 +196,47 @@ export function agentLines(entries: readonly AgentEntry[], selected: number, pai
 	return { lines, items: entries.map((_, index) => index), focus: { line: Math.max(0, selected), rows: 1 } };
 }
 
+/** Split inspector (>= 100 cols): phases + hive on left, selected phase's agents on right, with no wasted void. */
+export function splitPhaseLines(
+	run: ViewRun,
+	selectedPhase: number,
+	paint: ViewPaint,
+	width: number,
+	now: number,
+	rates: RunRates | undefined,
+	highlight?: string,
+): Lines {
+	const leftW = Math.min(48, Math.max(36, Math.floor(width * 0.40)));
+	const rightW = Math.max(20, width - leftW - 3);
+	const left = phaseLines(run, selectedPhase, paint, leftW, now, rates);
+	const leftRows = [...left.lines];
+	if (highlight && left.focus) {
+		leftRows.splice(left.focus.line, left.focus.rows, ...onBackground(leftRows.slice(left.focus.line, left.focus.line + left.focus.rows), leftW, highlight));
+	}
+	const phases = phaseList(run);
+	const activePhase = phases[selectedPhase] ?? phases[0];
+	const entries = activePhase ? run.agents.filter((entry) => phaseOf(entry) === activePhase) : [];
+	const rightHeader = activePhase
+		? `${paint.bold(paint.fg("text", activePhase))}  ${countsText(paint, entries)}`
+		: paint.fg("dim", "agents");
+	const rightBody = entries.length > 0
+		? entries.map((entry) => agentRow(entry, false, paint, rightW, now, rates))
+		: [paint.fg("dim", "No agents in this phase yet.")];
+	const rightLines = [rightHeader, ...rightBody];
+	const rows = Math.max(leftRows.length, rightLines.length);
+	const divider = paint.fg("border", " │ ");
+	const resetBg = highlight ? "\x1b[49m" : "";
+	const merged: string[] = [];
+	const items: Array<number | undefined> = [];
+	for (let r = 0; r < rows; r++) {
+		const l = pad(leftRows[r] ?? "", leftW);
+		const rt = truncateToWidth(rightLines[r] ?? "", rightW, "…");
+		merged.push(truncateToWidth(`${l}${resetBg}${divider}${rt}`, width, ""));
+		items.push(left.items[r]);
+	}
+	return { lines: merged, items, ...(left.focus ? { focus: left.focus } : {}) };
+}
+
 /** A tool call in a few words; a codemode call names the tools its code calls, with counts. */
 export function describeCall(name: string, args: unknown): string {
 	const code = name === "codemode" && args && typeof args === "object" ? (args as { code?: unknown }).code : undefined;
@@ -202,24 +248,63 @@ export function describeCall(name: string, args: unknown): string {
 
 export interface ToolCallLine { readonly label: string; readonly state: "running" | "ok" | "error" }
 
-/** The agent's tool calls, newest last, from its session's messages. */
+function nestedCallLabel(call: { name?: unknown; args?: unknown; arguments?: unknown }): string {
+	const name = oneLine(String(call.name ?? "tool")) || "tool";
+	const rawArgs: unknown = call.arguments ?? call.args;
+	let parsed: unknown = rawArgs;
+	if (typeof rawArgs === "string" && rawArgs.trimStart().startsWith("{")) {
+		try {
+			parsed = JSON.parse(rawArgs) as unknown;
+		} catch {
+			parsed = rawArgs;
+		}
+	}
+	if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+		const rec = parsed as Record<string, unknown>;
+		for (const key of ["path", "file_path", "pattern", "command", "query", "url", "title"]) {
+			const val = rec[key];
+			if (typeof val === "string") {
+				const cleanVal = oneLine(val);
+				if (cleanVal) return `${name} ${cleanVal}`;
+			}
+		}
+	}
+	return oneLine(describeTool(name, parsed));
+}
+
+/** The agent's tool calls, newest last, unpacking codemode `nestedCalls` into real tool targets when present. */
 export function toolCalls(messages: readonly unknown[], limit = 12): ToolCallLine[] {
-	const calls: Array<{ id: string; label: string; state: ToolCallLine["state"] }> = [];
-	const byId = new Map<string, { state: ToolCallLine["state"] }>();
-	for (const message of messages as Array<{ role?: string; content?: unknown; toolCallId?: string; isError?: boolean }>) {
+	type Rec = { id: string; label: string; state: ToolCallLine["state"]; expanded?: ToolCallLine[] };
+	const calls: Rec[] = [];
+	const byId = new Map<string, Rec>();
+	for (const message of messages as Array<{ role?: string; content?: unknown; toolCallId?: string; isError?: boolean; nestedCalls?: { calls?: unknown[] }; details?: { calls?: unknown[] } }>) {
 		if (message?.role === "assistant" && Array.isArray(message.content)) {
 			for (const part of message.content as Array<{ type?: string; id?: string; name?: string; arguments?: unknown }>) {
 				if (part?.type !== "toolCall" || !part.id) continue;
-				const call = { id: part.id, label: describeCall(String(part.name ?? "tool"), part.arguments), state: "running" as ToolCallLine["state"] };
+				const call: Rec = { id: part.id, label: describeCall(String(part.name ?? "tool"), part.arguments), state: "running" };
 				calls.push(call);
 				byId.set(part.id, call);
 			}
 		} else if (message?.role === "toolResult" && message.toolCallId) {
 			const call = byId.get(message.toolCallId);
-			if (call) call.state = message.isError ? "error" : "ok";
+			if (call) {
+				call.state = message.isError ? "error" : "ok";
+				const nested = Array.isArray(message.nestedCalls?.calls)
+					? message.nestedCalls.calls
+					: Array.isArray(message.details?.calls) ? message.details.calls : undefined;
+				if (nested && nested.length > 0) {
+					call.expanded = nested
+						.filter((n): n is { name?: unknown; args?: unknown; arguments?: unknown; status?: unknown } => typeof n === "object" && n !== null)
+						.map((n) => ({
+							label: nestedCallLabel(n),
+							state: n.status === "error" ? "error" : n.status === "running" ? "running" : "ok",
+						}));
+				}
+			}
 		}
 	}
-	return calls.slice(-limit).map(({ label, state }) => ({ label, state }));
+	const flat = calls.flatMap((c) => (c.expanded && c.expanded.length > 0 ? c.expanded : [{ label: c.label, state: c.state }]));
+	return flat.slice(-limit);
 }
 
 const resultText = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "");
@@ -242,7 +327,7 @@ export function detailLines(entry: AgentEntry, messages: readonly unknown[], pai
 	if (calls.length === 0) lines.push(paint.fg("dim", entry.state === "queued" ? "not started" : "none yet"));
 	for (const call of calls) {
 		const glyph = call.state === "running" ? paintCell(paint, "live", liveFrame(entry.seq, now), 100) : call.state === "ok" ? paint.fg("success", "✓") : paint.fg("error", "✗");
-		lines.push(`${glyph} ${paint.fg("text", truncateToWidth(plainText(call.label), Math.max(1, width - 2), "…"))}`);
+		lines.push(`${glyph} ${paint.fg("text", truncateToWidth(oneLine(call.label), Math.max(1, width - 2), "…"))}`);
 	}
 	lines.push("");
 	if (entry.reason && entry.state !== "done") lines.push(section(paint, "why it ended", width), ...wrapped(entry.reason, width, 10).map((line) => paint.fg("warning", line)), "");

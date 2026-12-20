@@ -26,7 +26,88 @@ const TICK_MS = 1_000;
 const WIDGET_ID = "swarm-runs";
 
 type BandRun = Pick<SwarmRun, "id" | "name" | "state" | "phase" | "phases" | "startedAt" | "endedAt" | "stopReason" | "counts" | "total" | "goUse" | "outputTokens">
-	& { readonly controls?: { readonly paused: boolean } };
+	& { readonly agents?: readonly { readonly state: string }[]; readonly controls?: { readonly paused: boolean } };
+
+export interface AgentBreakdown {
+	readonly ok: number;
+	readonly live: number;
+	readonly failed: number;
+	readonly stopped: number;
+	readonly queued: number;
+}
+
+export function breakdownOf(run: Pick<BandRun, "agents" | "counts" | "total">): AgentBreakdown {
+	if (Array.isArray(run.agents)) {
+		let ok = 0, live = 0, failed = 0, stopped = 0, queued = 0;
+		for (const agent of run.agents) {
+			switch (agent.state) {
+				case "done": ok++; break;
+				case "live": live++; break;
+				case "failed": failed++; break;
+				case "stopped": stopped++; break;
+				default: queued++; break;
+			}
+		}
+		return { ok, live, failed, stopped, queued };
+	}
+	const { done, live } = run.counts();
+	const total = run.total();
+	return { ok: done, live, failed: 0, stopped: 0, queued: Math.max(0, total - done - live) };
+}
+
+/**
+ * Largest-remainder segmented progress bar (`ok` green, `live` accent, `failed` red, `stopped` muted,
+ * remaining `░` dim). Guarantees at least 1 cell for any nonzero `failed`, `live`, `stopped`, or `ok`
+ * bucket so a single error in 52 agents never rounds down to zero.
+ */
+export function segmentedBar(b: AgentBreakdown, total: number, paint: Paint, cells = BAR_CELLS): string {
+	const denom = Math.max(1, total, b.ok + b.live + b.failed + b.stopped + b.queued);
+	const buckets: Array<{ key: "ok" | "live" | "failed" | "stopped"; count: number; color: "success" | "accent" | "error" | "muted"; glyph: string }> = [
+		{ key: "ok", count: b.ok, color: "success", glyph: "█" },
+		{ key: "live", count: b.live, color: "accent", glyph: "▓" },
+		{ key: "failed", count: b.failed, color: "error", glyph: "▒" },
+		{ key: "stopped", count: b.stopped, color: "muted", glyph: "■" },
+	];
+	const raw = buckets.map((bucket) => (bucket.count / denom) * cells);
+	const alloc = buckets.map((bucket, i) => (bucket.count > 0 ? Math.max(1, Math.floor(raw[i] ?? 0)) : 0));
+	// Trim overflow from the largest multi-cell bucket first so nonzero 1-cell guarantees hold
+	while (alloc.reduce((s, n) => s + n, 0) > cells) {
+		let best = -1;
+		for (let i = 0; i < alloc.length; i++) {
+			if ((alloc[i] ?? 0) > 1 && (best < 0 || (alloc[i] ?? 0) > (alloc[best] ?? 0))) best = i;
+		}
+		if (best < 0) {
+			const last = alloc.findLastIndex((n) => n > 0);
+			if (last < 0) break;
+			alloc[last] = (alloc[last] ?? 1) - 1;
+		} else {
+			alloc[best] = (alloc[best] ?? 1) - 1;
+		}
+	}
+	// Distribute remaining active cells by largest fractional remainder (never over-allocating beyond active share)
+	const activeTotal = b.ok + b.live + b.failed + b.stopped;
+	const targetActive = activeTotal === 0 ? 0 : Math.min(cells, Math.max(alloc.reduce((s, n) => s + n, 0), Math.round((activeTotal / denom) * cells)));
+	let rem = targetActive - alloc.reduce((s, n) => s + n, 0);
+	if (rem > 0) {
+		const order = buckets
+			.map((_, i) => ({ i, frac: (raw[i] ?? 0) - (alloc[i] ?? 0) }))
+			.filter(({ i, frac }) => (buckets[i]?.count ?? 0) > 0 && frac > 0)
+			.sort((a, b2) => b2.frac - a.frac);
+		for (let k = 0; k < rem && order.length > 0; k++) {
+			const pick = order[k % order.length];
+			if (!pick) break;
+			alloc[pick.i] = (alloc[pick.i] ?? 0) + 1;
+		}
+	}
+	const used = alloc.reduce((s, n) => s + n, 0);
+	const empty = Math.max(0, cells - used);
+	const body = buckets.map((bucket, i) => {
+		const count = alloc[i] ?? 0;
+		return count > 0 ? paint.fg(bucket.color, bucket.glyph.repeat(count)) : "";
+	}).join("")
+		+ (empty > 0 ? paint.fg("dim", "░".repeat(empty)) : "");
+	return `${paint.fg("dim", "▕")}${body}${paint.fg("dim", "▏")}`;
+}
 /** The band line draws a sparkline of the last minute from this width up. */
 export const SPARK_WIDTH = 120;
 const SPARK_CELLS = 12;
@@ -70,18 +151,20 @@ function endText(run: BandRun): string | undefined {
 	return run.state === "stopping" ? "stopping: at a cap" : undefined;
 }
 
-/** The band line's parts, in order, as plain text. */
+/** The band line's parts, in order, as plain text. Reports real succeeded count (never inflating stopped/not-run into 100%). */
 export function bandParts(run: BandRun, now: number, rate: number): string[] {
-	const { done, live } = run.counts();
+	const b = breakdownOf(run);
 	const total = run.total();
 	const go = run.goUse();
 	return [
 		`swarm ${run.name}`,
 		...[phaseText(run)].filter((part): part is string => !!part),
-		`${bar(done, total)} ${done}/${total}`,
-		...(live > 0 ? [`${live} live`] : []),
+		`${bar(b.ok, total)} ${b.ok}/${total}`,
+		...(b.live > 0 ? [`${b.live} live`] : []),
+		...(b.failed > 0 ? [`${b.failed} failed`] : []),
+		...(b.stopped > 0 ? [`${b.stopped} stopped`] : []),
 		...(run.controls?.paused && run.state === "running" ? ["paused"] : []),
-		...(live > 0 && rate > 0 ? [`${rateText(rate)} tok/s`] : []),
+		...(b.live > 0 && rate > 0 ? [`${rateText(rate)} tok/s`] : []),
 		...(go.cap !== undefined && (go.units > 0 || run.state === "running") ? [`${unitsText(go.units, go.cap)}/${unitsText(go.cap, go.cap)} units`] : []),
 		formatElapsed((run.endedAt ?? now) - run.startedAt),
 		...[endText(run)].filter((part): part is string => !!part),
@@ -91,13 +174,18 @@ export function bandParts(run: BandRun, now: number, rate: number): string[] {
 export function bandLine(run: BandRun, now: number, rate: number, paint: Paint, width: number, history: readonly number[] = []): string {
 	const [title, ...rest] = bandParts(run, now, rate);
 	const ended = run.state !== "running";
-	const color = (part: string) => (part.startsWith("▕") ? "text" : part === "paused" ? "warning" : "muted");
+	const b = breakdownOf(run);
+	const total = run.total();
+	const color = (part: string) => (part.startsWith("▕") ? "text" : part === "paused" ? "warning" : part.endsWith(" failed") ? "error" : "muted");
 	const spark = width >= SPARK_WIDTH && !ended && history.length > 1 ? [paint.fg("accent", sparkline(history, SPARK_CELLS))] : [];
-	const parts = rest.map((part) => paint.fg(color(part), part));
+	const parts = rest.map((part) => part.startsWith("▕")
+		? `${segmentedBar(b, total, paint, BAR_CELLS)} ${paint.fg("text", `${b.ok}/${total}`)}`
+		: paint.fg(color(part), part));
 	// The sparkline sits after the rate it draws, or after the progress when no agent is live.
 	const at = rest.findIndex((part) => part.endsWith("tok/s"));
 	parts.splice(at >= 0 ? at + 1 : Math.min(parts.length, 2), 0, ...spark);
-	return truncateToWidth(` ${[paint.fg(ended ? "muted" : "accent", paint.bold(title ?? "")), ...parts].join("  ")}`, width, "…");
+	const hint = width >= 105 && !ended ? [paint.fg("dim", "alt+s · click")] : [];
+	return truncateToWidth(` ${[paint.fg(ended ? "muted" : "accent", paint.bold(title ?? "")), ...parts, ...hint].join("  ")}`, width, "…");
 }
 
 /** The run's state as text, for the swarm tool and /swarm. */
@@ -125,7 +213,13 @@ interface WidgetUi { setWidget(id: string, content: unknown, options?: unknown):
  * second. Every redraw it asks for goes through one gate, which the /swarm
  * view shares, so the swarm redraws at most 8 times a second.
  */
-export function createSwarmBand(registry: Pick<SwarmRegistry, "list">, now: () => number = Date.now, gate: RedrawGate = new RedrawGate(now), env: NodeJS.ProcessEnv = process.env) {
+export function createSwarmBand(
+	registry: Pick<SwarmRegistry, "list">,
+	now: () => number = Date.now,
+	gate: RedrawGate = new RedrawGate(now),
+	env: NodeJS.ProcessEnv = process.env,
+	onOpen?: (runId: string) => void,
+) {
 	let ui: WidgetUi | null = null;
 	let tui: TuiHost | null = null;
 	let shown = false;
@@ -136,7 +230,18 @@ export function createSwarmBand(registry: Pick<SwarmRegistry, "list">, now: () =
 		tui = host;
 		gate.bind(() => tui?.requestRender());
 		const paint = bandPaint(theme, env);
-		return { render: (width: number) => visible().map((run) => bandLine(run, now(), rates.get(run.id)?.rate() ?? 0, paint, width, rates.get(run.id)?.smoothed())), invalidate: () => undefined };
+		return {
+			render: (width: number) => visible().map((run) => bandLine(run, now(), rates.get(run.id)?.rate() ?? 0, paint, width, rates.get(run.id)?.smoothed())),
+			invalidate: () => undefined,
+			handleMouse: (event: { type?: string; button?: string; y?: number }) => {
+				if (!onOpen || event.type !== "click" || event.button !== "left") return undefined;
+				const runs = visible();
+				const hit = runs[event.y ?? 0] ?? runs[0];
+				if (!hit) return undefined;
+				onOpen(hit.id);
+				return { handled: true };
+			},
+		};
 	};
 	const setWidget = (content: unknown) => {
 		try {

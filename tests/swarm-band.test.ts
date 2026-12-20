@@ -16,7 +16,7 @@ function fakeRun(extra: Record<string, unknown> = {}) {
 test("the band line has the run, phase, progress, live count, rate, units and time", () => {
 	const parts = bandParts(fakeRun(), 134_000, 4_900);
 	assert.deepEqual(parts, ["swarm audit-routes", "Verify 3/4", "▕██████░░░░▏ 31/52", "14 live", "4.9k tok/s", "1.83/6.00 units", "2m14s"]);
-	assert.equal(bandLine(fakeRun(), 134_000, 4_900, plain, 200), " swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s");
+	assert.equal(bandLine(fakeRun(), 134_000, 4_900, plain, 200), " swarm audit-routes  Verify 3/4  ▕██████▓▓▓░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s  alt+s · click");
 	assert.ok(bandLine(fakeRun(), 134_000, 4_900, plain, 30).length <= 40);
 });
 

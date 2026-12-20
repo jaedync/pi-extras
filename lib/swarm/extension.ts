@@ -64,8 +64,12 @@ const goModel = (config: SwarmConfig): string => config.models.find((ref) => pro
 
 export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	const warn = access.warn ?? console.warn;
+	let activeUi: ViewHost | undefined;
+	let openView: (ui: ViewHost, run: string | undefined) => void = () => undefined;
 	const registry = new SwarmRegistry(() => band.update(), warn);
-	const band = createSwarmBand(registry);
+	const band = createSwarmBand(registry, Date.now, undefined, process.env, (id) => {
+		if (activeUi) openView(activeUi, id);
+	});
 	const readPct = access.windowPct ?? ((provider: string) => windowPct(provider, Date.now()));
 	const readWindow = access.goWindow ?? ((config: SwarmConfig, now: number): Promise<GoWindow> => readGoWindow(access.agentDir(), config, goModel(config), now).then((window) => window, (error: unknown) => {
 		warn(`swarm: could not read the OpenCode Go model list (${error instanceof Error ? error.message : String(error)}); the run's plan uses the built-in window size.`);
@@ -137,8 +141,16 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		completing.add(ui);
 		ui.addAutocompleteProvider((base) => withSavedSwarms(base, () => places()));
 	};
-	const openView = viewOpener(registry, band, team, warn, save);
+	openView = viewOpener(registry, band, team, warn, save);
 	registerSwarmCommand(pi, { registry, start, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView });
+	if (typeof pi.registerShortcut === "function") {
+		pi.registerShortcut("alt+s", {
+			description: "Open the /swarm workflow inspector",
+			handler: (ctx) => {
+				if (ctx.hasUI && ctx.mode === "tui") openView(ctx.ui, undefined);
+			},
+		});
+	}
 	registerResearch(pi, start);
 	return {
 		registry,
@@ -155,6 +167,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 			const trust = (ctx as Partial<Pick<ExtensionContext, "isProjectTrusted">>).isProjectTrusted;
 			session = { ...(ctx.sessionManager?.getSessionFile?.() ? { file: ctx.sessionManager.getSessionFile() } : {}), cwd: ctx.cwd, ...(typeof trust === "function" ? { trusted: trust.call(ctx) } : {}) };
 			if (ctx.hasUI && ctx.mode === "tui") {
+				activeUi = ctx.ui;
 				band.attach(ctx.ui);
 				completeSaved(ctx.ui);
 			}
@@ -165,6 +178,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 				await registry.stopAll(reason === "reload" ? "Pi reloaded" : "the session ended", STOP_GRACE_MS, true);
 			} finally {
 				closed = true;
+				activeUi = undefined;
 				band.detach();
 				clearSwarmSource(rowSource);
 			}

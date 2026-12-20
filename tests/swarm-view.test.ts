@@ -82,7 +82,7 @@ const KEY = { up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", ent
 const EMOJI = /\p{Extended_Pictographic}/u;
 
 test("one run opens at its phases: each with its step, counts, tally, state and hive grid", () => {
-	const shown = open([fakeRun()]).lines();
+	const shown = open([fakeRun()], { columns: 96 }).lines();
 	const text = shown.join("\n");
 	assert.match(shown[0]!, /swarm audit-routes/);
 	assert.match(text, /Verify 3\/4/);
@@ -97,16 +97,16 @@ test("one run opens at its phases: each with its step, counts, tally, state and 
 	assert.match(shown[verify + 1]!, /◆/, "a refuted vote has its own cell");
 	assert.match(text, /live {3}· queued {3}✓ done {3}◆ refuted {3}✗ failed {3}■ stopped/);
 	assert.match(shown.at(-1)!, /enter\/→ agents.*←\/esc back.*p pause.*x x stop run/);
-	const raw = open([fakeRun()]).raw();
+	const raw = open([fakeRun()], { columns: 96 }).raw();
 	const scout = raw.findIndex((line) => stripTerminalSequences(line).includes("› Scout"));
-	const lit = (line: string | undefined) => (line ?? "").includes("\x1b[48;2;45;45;49m");
+	const lit = (line: string | undefined) => (line ?? "").includes("\x1b[48;2;44;51;64m");
 	assert.deepEqual([lit(raw[scout]), lit(raw[scout + 1]), lit(raw[scout + 2])], [true, true, false], "the highlight covers the phase and its grid only");
 });
 
 test("a narrow phase line leaves out a tally count of zero before it cuts the line", () => {
 	const run = fakeRun();
 	(run.controls as { tally: unknown }).tally = (phase: string | undefined) => (phase === "Verify" ? { verified: 2, refuted: 1, unverified: 0 } : { verified: 0, refuted: 0, unverified: 0 });
-	const wide = open([run], { columns: 120 }).lines().join("\n");
+	const wide = open([run], { columns: 96 }).lines().join("\n");
 	assert.match(wide, /2 verified · 1 refuted · 0 unverified/);
 	const narrow = open([run], { columns: 80 }).lines().join("\n");
 	assert.match(narrow, /2 verified · 1 refuted +running/);
@@ -143,7 +143,7 @@ test("enter goes in, esc and left come back; f filters; the detail shows prompt,
 	assert.match(text, /─ result ─+ *\n working/);
 	press(KEY.left);
 	assert.match(lines()[0]!, /› Audit$|› Audit /);
-	press(KEY.esc, KEY.esc);
+	press(KEY.esc, KEY.left);
 	assert.match(lines()[0]!, /Swarm runs · 1/);
 	assert.equal(closed(), 0);
 	press(KEY.esc);
@@ -162,7 +162,8 @@ test("p holds new starts, x stops the selected agent, r restarts it, x x stops t
 	assert.equal(run.paused, false);
 	press("x");
 	assert.equal(run.stoppedRun, undefined, "one x only arms the stop");
-	assert.match(lines().join("\n"), /Press x again to stop swarm audit-routes/);
+	assert.match(lines().join("\n"), /Press x or X again to stop swarm audit-routes/);
+	assert.match(lines().at(-1)!, /x x stop run/, "persistent footer keys remain visible below the stop banner");
 	press("x");
 	assert.equal(run.stoppedRun, "the user stopped it in the swarm view");
 	press(KEY.down, KEY.enter, KEY.down, KEY.down);
@@ -221,8 +222,8 @@ test("every level lays out at 60, 80, 120 and 200 columns with no line too wide 
 	const wide = open([fakeRun()], { columns: 120 });
 	wide.press(KEY.down, KEY.enter);
 	assert.match(wide.lines().join("\n"), /3 tools/, "the tool column shows from 110 columns");
-	assert.match(open([fakeRun()], { columns: 120 }).lines()[1]!, /tok\/s {2}[▁▂▃▄▅▆▇█]{30}/, "the run header draws the last minute's rate");
-	assert.doesNotMatch(open([fakeRun()], { columns: 60 }).lines()[1]!, /[▁▂▃▄▅▆▇█]{4}/, "no sparkline at 60 columns");
+	assert.match(open([fakeRun()], { columns: 120 }).lines()[1]!, /tok\/s {2}[▁▂▃▄▅▆▇█]{15,30}/, "the run header draws the last minute's rate");
+	assert.doesNotMatch(open([fakeRun()], { columns: 60 }).lines()[1]!, /[▁▂▃▄▅▆▇]{4}/, "no sparkline at 60 columns");
 });
 
 test("with NO_COLOR the view draws no color at all, and glyphs still tell the states apart", () => {

@@ -24,7 +24,7 @@ test("each state has its own glyph, so states differ without color", () => {
 	assert.equal(cellState({ state: "done", vote: true, result: { verdict: true, reason: "yes" } }), "done");
 	assert.equal(cellState({ state: "done", vote: false, result: { verdict: false } }), "done", "only voters are refuted");
 	assert.equal(cellState({ state: "stopped", vote: false }), "stopped");
-	assert.notEqual(liveFrame(1, 0), liveFrame(2, 0), "neighbours spin out of step");
+	assert.equal(liveFrame(1, 0), liveFrame(2, 0), "live cells spin in sync");
 	assert.notEqual(liveFrame(1, 0), liveFrame(1, 160));
 });
 
