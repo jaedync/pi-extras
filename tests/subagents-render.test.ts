@@ -261,7 +261,7 @@ test("every row of an agent wears its provider's color: joining, reporting, its 
 	assert.equal(colorOf(first(mail({ details: { kind: "relay", id: "m1", from: "user", to: "scout", text: "Also docs.", answered: false } } as any, { expanded: false } as any, theme)!), "→ scout"), codex);
 	assert.equal(colorOf(first(messageCallRow({ to: "scout", text: "hi" }, theme, { state: {} }, () => false, lookup)), "→ scout"), codex);
 	// An agent this session no longer knows keeps the purple.
-	assert.equal(colorOf(first(mail({ details: { id: "3", kind: "note", from: "ghost", text: "hi" } } as any, { expanded: false } as any, theme)!), "◆ ghost"), fgOf("#b294b0"));
+	assert.equal(colorOf(first(mail({ details: { id: "3", kind: "note", from: "ghost", text: "hi" } } as any, { expanded: false } as any, theme)!), "◆ ghost"), fgOf("#c5a8f7"));
 });
 
 test("what an agent was told reads as the conversation main shows: arrows from you and main, the ◆ of the agent that sent it", () => {

@@ -320,7 +320,7 @@ describe("job widget", () => {
 			assert.strictEqual(capped.length, WIDGET_MAX_ROWS + 1);
 			assert.strictEqual(bare(capped).at(-1), "  +2 more");
 			contains(bare(capped)[0], "Lost");
-			assert.strictEqual(colorOf(capped.at(-1)!, "+2 more"), fgOf("#5f5d58"));
+			assert.strictEqual(colorOf(capped.at(-1)!, "+2 more"), fgOf("#838d9c"));
 			for (const y of [-1, 4, 99]) assert.strictEqual(component.handleMouse({ type: "click", button: "left", y }), undefined);
 			assert.strictEqual(component.handleMouse({ type: "move", button: "left", y: 0 }), undefined);
 			assert.strictEqual(component.handleMouse({ type: "click", button: "right", y: 0 }), undefined);
@@ -380,7 +380,7 @@ describe("job widget", () => {
 		const bands = (busyQuiet: boolean) => jobs.map((job) => liveRow(theme, job, { width: 80, now, ...(job.id === "j2" ? { tail: "hello from the live log" } : {}), quiet: job.id === "j1" || busyQuiet }));
 		assert.deepStrictEqual(lines, bands(false));
 		assert.notStrictEqual(bands(true)[1], bands(false)[1]);
-		assert.strictEqual(colorOf(lines[0]!, frameAt(SPINNER_FRAMES, now, QUIET_FRAME_MS)), fgOf("#5f5d58"));
+		assert.strictEqual(colorOf(lines[0]!, frameAt(SPINNER_FRAMES, now, QUIET_FRAME_MS)), fgOf("#838d9c"));
 		contains(bare(lines)[1], "▸ hello from the live log");
 		appendFileSync(busyLog, "newest output from the live log\n");
 		jobsWidget.update();
@@ -458,13 +458,13 @@ describe("job rendering", () => {
 		const lineOf = (over: object) => render.renderStartCall({}, theme as any, {}, () => makeJob({ title: "Run unit tests", command: "npm test", startedAt: 1000, ...over }), () => 9000).render(80)[0]!;
 		const running = lineOf({});
 		assert.ok(bare([running])[0]!.startsWith("● Run unit tests  $ npm test"));
-		assert.strictEqual(colorOf(running, "$"), fgOf("#8fb4c8"));
-		assert.strictEqual(colorOf(running, "Run unit tests"), fgOf("#cfcdc6"));
-		assert.strictEqual(colorOf(running, "⇢ background"), fgOf("#8a8882"));
+		assert.strictEqual(colorOf(running, "$"), fgOf("#7cc0ff"));
+		assert.strictEqual(colorOf(running, "Run unit tests"), fgOf("#e7ebf0"));
+		assert.strictEqual(colorOf(running, "⇢ background"), fgOf("#9aa4b2"));
 		for (const [over, status, color] of [
-			[{ state: "done", code: 0, endedAt: 40_000 }, "✓ exit 0", "#8fae7a"],
-			[{ state: "done", code: 2, endedAt: 4000 }, "✗ exit 2", "#c97a72"],
-			[{ state: "done", signal: "SIGTERM", claimed: true, endedAt: 4000 }, "■ stopped", "#8a8882"],
+			[{ state: "done", code: 0, endedAt: 40_000 }, "✓ exit 0", "#74d4a8"],
+			[{ state: "done", code: 2, endedAt: 4000 }, "✗ exit 2", "#f28383"],
+			[{ state: "done", signal: "SIGTERM", claimed: true, endedAt: 4000 }, "■ stopped", "#9aa4b2"],
 		] as const) {
 			const line = lineOf(over);
 			assert.strictEqual(colorOf(line, status), fgOf(color));
@@ -494,8 +494,8 @@ describe("job rendering", () => {
 		const writing = bare(render.renderStartCall({ command: "make", title: "Build" }, quiet() as any, { isPartial: true, executionStarted: false }).render(40))[0]!;
 		assert.strictEqual(writing.trimEnd(), "● Build  $ make");
 		const raw = render.renderStartCall({ command: "make" }, quiet() as any, { isPartial: true, executionStarted: false }).render(40)[0]!;
-		assert.strictEqual(colorOf(raw, "●"), fgOf("#5f5d58"));
-		assert.strictEqual(colorOf(raw, "make"), fgOf("#5f5d58"));
+		assert.strictEqual(colorOf(raw, "●"), fgOf("#838d9c"));
+		assert.strictEqual(colorOf(raw, "make"), fgOf("#838d9c"));
 	});
 
 	test("a title without a command is bold on the left", () => {
@@ -664,18 +664,18 @@ describe("job rendering", () => {
 		shellJobs(app.pi as any);
 		const renderer = app.renderers.get("shell-job-complete")!;
 		for (const [details, status, color] of [
-			[{ code: 0, durationMs: 1000 }, "✓ exit 0", "#8fae7a"],
-			[{ code: 1, durationMs: 1000 }, "✗ exit 1", "#c97a72"],
-			[{ signal: "SIGKILL", durationMs: 1000 }, "✗ signal SIGKILL", "#c97a72"],
+			[{ code: 0, durationMs: 1000 }, "✓ exit 0", "#74d4a8"],
+			[{ code: 1, durationMs: 1000 }, "✗ exit 1", "#f28383"],
+			[{ signal: "SIGKILL", durationMs: 1000 }, "✗ signal SIGKILL", "#f28383"],
 		] as const) {
 			const lines = renderer(completionMessage("output", details), { expanded: true, outputPad: 1 }, quiet())!.render(100);
 			assert.strictEqual(colorOf(lines[0]!, status), fgOf(color));
 			assert.match(lines[0]!, /\x1b\[48;/, "completion head is a band");
 			assert.ok(lines.slice(1).every((line) => !/\x1b\[48;/.test(line)), "gutter has no body background");
-			assert.strictEqual(colorOf(lines[1]!, "log:"), fgOf("#5f5d58"));
-			assert.strictEqual(colorOf(lines[2]!, "│"), fgOf("#3a3936"));
-			assert.strictEqual(colorOf(lines[2]!, "output"), fgOf("#a8a69f"));
-			assert.strictEqual(colorOf(lines[3]!, "[Showing"), fgOf("#ecb64e"));
+			assert.strictEqual(colorOf(lines[1]!, "log:"), fgOf("#838d9c"));
+			assert.strictEqual(colorOf(lines[2]!, "│"), fgOf("#323842"));
+			assert.strictEqual(colorOf(lines[2]!, "output"), fgOf("#c4cbd4"));
+			assert.strictEqual(colorOf(lines[3]!, "[Showing"), fgOf("#f5c25b"));
 		}
 	});
 

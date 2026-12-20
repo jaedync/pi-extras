@@ -313,6 +313,6 @@ test("messages the agent received read as conversation rows, each sender in its 
 	const bare = open("running", told);
 	const plainRaw = bare.view.render(100);
 	assert.equal(colorOf(row(plainRaw, "you wrote"), "→ surveyor"), fgOf(agentHue("openai-codex/gpt-6-luna")));
-	assert.equal(colorOf(row(plainRaw, "◆ finder → surveyor"), "◆ finder"), fgOf("#b294b0"));
+	assert.equal(colorOf(row(plainRaw, "◆ finder → surveyor"), "◆ finder"), fgOf("#c5a8f7"));
 	bare.view.dispose();
 });

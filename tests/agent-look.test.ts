@@ -10,7 +10,7 @@ import { colorOf } from "./support/tool-rows.ts";
 import { fgOf, quiet } from "./support/quiet-theme.ts";
 
 const theme = quiet();
-const MAUVE = fgOf("#b294b0");
+const MAUVE = fgOf("#c5a8f7");
 test("an agent line starts after a two-space margin with compact groups and no rail or background", () => {
 	const segs = spaced([{ text: `${AVATAR} file-count`, color: "customMessageLabel", bold: true }], [], [{ text: "25.2s", color: "muted" }]);
 	const line = agentLine(theme, segs, 40);

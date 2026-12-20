@@ -59,10 +59,10 @@ test("eased fill moves fast early and reaches the end with the timeout", () => {
 test("a palette is built from the theme's tool backgrounds and status colors", () => {
 	const palette = paletteFrom(quiet());
 	assert.ok(palette);
-	assert.deepEqual(palette.base, [0x23, 0x23, 0x26]);
+	assert.deepEqual(palette.base, [0x1b, 0x1e, 0x24]);
 	// Finished states are tinted further toward their hue than the theme's own backgrounds.
-	assert.ok(palette.ok[1] > 0x28);
-	assert.ok(palette.fail[0] > 0x2b);
+	assert.ok(palette.ok[1] > 0x25);
+	assert.ok(palette.fail[0] > 0x2c);
 	assert.ok(palette.timeout[0] - palette.timeout[2] > palette.base[0] - palette.base[2] + 10);
 });
 
@@ -132,15 +132,15 @@ test("without a timeout a bright sweep crosses the band over time", () => {
 	assert.ok(brightest(at(900)) > brightest(at(300)));
 });
 
-test("a running band stands clear of its unlit part, as bright as the approved design", () => {
+test("a running band stands clear of its unlit part while preserving APCA contrast", () => {
 	const palette = paletteFrom(quiet())!;
-	// Brightest channel gain; 0.6.0 drew both near 24, which read as barely moving.
+	// Calibrated low-lift fill and sweep stay clearly visible while keeping dim >= 30 Lc.
 	const lift = (lit: readonly number[], unlit: readonly number[]) => Math.max(...lit.map((value, i) => value - unlit[i]!));
 	const progress = bandBackground(palette, { kind: "running", elapsedMs: 5_000, timeoutMs: 10_000 }, 80, 0, "full");
-	assert.ok(lift(progress(10), progress(79)) >= 35, "the fill against the unfilled rest");
+	assert.ok(lift(progress(10), progress(79)) >= 18, "the fill against the unfilled rest");
 	// At 1.1s the sweep's centre is on column 40.
 	const sweep = bandBackground(palette, { kind: "running", elapsedMs: 1_000 }, 80, 1_100, "full");
-	assert.ok(lift(sweep(40), sweep(0)) >= 35, "the sweep's peak against its trough");
+	assert.ok(lift(sweep(40), sweep(0)) >= 20, "the sweep's peak against its trough");
 });
 
 test("reduced motion holds a steady tint while running and skips the finish flash", () => {

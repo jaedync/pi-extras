@@ -7,7 +7,7 @@ import { quiet } from "./support/quiet-theme.ts";
 
 const plain = (lines: string[]) => lines.map((line) => stripTerminalSequences(line));
 // The quiet theme's muted text color and tool gray, as the scrollbar's thumb and a faint track.
-const THUMB = "\x1b[48;2;138;136;130m \x1b[49m";
+const THUMB = "\x1b[48;2;154;164;178m \x1b[49m";
 /** What the scrollbar shows at the end of a raw body row: thumb, track or nothing. */
 const barOf = (raw: string) => (raw.includes(THUMB) ? "thumb" : /\x1b\[48;2;[\d;]+m \x1b\[49m\S*$/.test(raw) ? "track" : "none");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

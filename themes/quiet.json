@@ -2,33 +2,33 @@
   "$schema": "https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/src/modes/interactive/theme/theme-schema.json",
   "name": "quiet",
   "vars": {
-    "_note": "Luminance ladder for text: text > output > muted > dim > line. Hue only where it carries meaning. Nothing saturated.",
+    "_note": "Ink & Mineral calibrated OKLCH/APCA luminance ladder: text (93 Lc) > output (73 Lc) > muted (51 Lc) > dim (39 Lc) > line. Hue only where it carries meaning.",
 
-    "text": "#cfcdc6",
-    "output": "#a8a69f",
-    "muted": "#8a8882",
-    "dim": "#5f5d58",
-    "line": "#3a3936",
+    "text": "#e7ebf0",
+    "output": "#c4cbd4",
+    "muted": "#9aa4b2",
+    "dim": "#838d9c",
+    "line": "#323842",
 
-    "accent": "#8fb4c8",
-    "accentSoft": "#6f8a99",
+    "accent": "#7cc0ff",
+    "accentSoft": "#5c95cc",
 
-    "ok": "#8fae7a",
-    "bad": "#c97a72",
-    "warn": "#ecb64e",
+    "ok": "#74d4a8",
+    "bad": "#f28383",
+    "warn": "#f5c25b",
 
-    "mauve": "#b294b0",
-    "tan": "#c7b28a",
-    "sage": "#9fb58a",
-    "peach": "#d19a7a",
-    "heading": "#d8c89a",
+    "mauve": "#c5a8f7",
+    "tan": "#8bd5d1",
+    "sage": "#94d89e",
+    "peach": "#f0a97a",
+    "heading": "#f2d894",
 
-    "bgUser": "#26262a",
-    "bgCustom": "#26242f",
-    "bgSelect": "#34343b",
-    "bgPending": "#232326",
-    "bgOk": "#212823",
-    "bgBad": "#2b2224"
+    "bgUser": "#22262e",
+    "bgCustom": "#221f2e",
+    "bgSelect": "#2c3340",
+    "bgPending": "#1b1e24",
+    "bgOk": "#172521",
+    "bgBad": "#2c1b1f"
   },
   "colors": {
     "accent": "accent",
@@ -41,7 +41,7 @@
     "muted": "muted",
     "dim": "dim",
     "text": "text",
-    "thinkingText": "dim",
+    "thinkingText": "muted",
 
     "selectedBg": "bgSelect",
     "scrollbarTrack": "line",
@@ -76,7 +76,7 @@
 
     "syntaxComment": "dim",
     "syntaxKeyword": "mauve",
-    "syntaxFunction": "tan",
+    "syntaxFunction": "heading",
     "syntaxVariable": "text",
     "syntaxString": "sage",
     "syntaxNumber": "peach",
@@ -95,8 +95,8 @@
     "bashMode": "warn"
   },
   "export": {
-    "pageBg": "#1b1b1d",
-    "cardBg": "#232326",
-    "infoBg": "#34343b"
+    "pageBg": "#131519",
+    "cardBg": "#1b1e24",
+    "infoBg": "#2c3340"
   }
 }

@@ -38,7 +38,7 @@ test("a job band leads with its bold title, then its command and status close to
 	assert.ok(plain(line).startsWith("● Nap  $ sleep 30  ⇢ background"), plain(line));
 	assert.equal(visibleWidth(line), 120);
 	assert.match(line, /\x1b\[1mNap/);
-	assert.equal(colorOf(line, PROMPT), fgOf("#8fb4c8"));
+	assert.equal(colorOf(line, PROMPT), fgOf("#7cc0ff"));
 	assert.ok(line.includes(expectedBg(spec.phase, 0, 120, 1000)));
 	assert.equal(promptSegs("ls")[0]!.bold, true);
 });
@@ -91,15 +91,15 @@ test("job bands never run past widths 1..120, including wide glyphs", () => {
 
 test("transcript phases use a still bullet and the phase background, including delivery failure and unstarted", () => {
 	const cases: Array<{ facts: JobFacts; state?: "writing" | "unstarted"; phase: BandPhase; color: string; status: string }> = [
-		{ facts: factsOf(job()), state: "writing", phase: { kind: "writing" }, color: "#5f5d58", status: "" },
-		{ facts: factsOf(job()), phase: { kind: "queued" }, color: "#5f5d58", status: "⇢ background" },
-		{ facts: { ...factsOf(job()), state: "unknown" }, phase: { kind: "queued" }, color: "#5f5d58", status: "⇢ background" },
-		{ facts: factsOf(job({ state: "stopping" })), phase: { kind: "queued" }, color: "#5f5d58", status: "stopping · 8.0s" },
-		{ facts: factsOf(job({ state: "done", code: 0, endedAt: 4000 })), phase: { kind: "done", outcome: "ok", sinceMs: Infinity }, color: "#8fae7a", status: "✓ exit 0 · 3.0s" },
-		{ facts: factsOf(job({ state: "done", code: 2, endedAt: 4000 })), phase: { kind: "done", outcome: "fail", sinceMs: Infinity }, color: "#c97a72", status: "✗ exit 2 · 3.0s" },
-		{ facts: factsOf(job({ state: "done", claimed: true, signal: "SIGTERM", endedAt: 5000 })), phase: { kind: "done", outcome: "aborted", sinceMs: Infinity }, color: "#8a8882", status: "■ stopped · 4.0s" },
-		{ facts: factsOf(job({ state: "done", code: 0, deliveryFailed: true, endedAt: 4000 })), phase: { kind: "done", outcome: "timeout", sinceMs: Infinity }, color: "#ecb64e", status: "not delivered · 3.0s" },
-		{ facts: factsOf(job()), state: "unstarted", phase: { kind: "done", outcome: "fail", sinceMs: Infinity }, color: "#c97a72", status: "✗ not started" },
+		{ facts: factsOf(job()), state: "writing", phase: { kind: "writing" }, color: "#838d9c", status: "" },
+		{ facts: factsOf(job()), phase: { kind: "queued" }, color: "#838d9c", status: "⇢ background" },
+		{ facts: { ...factsOf(job()), state: "unknown" }, phase: { kind: "queued" }, color: "#838d9c", status: "⇢ background" },
+		{ facts: factsOf(job({ state: "stopping" })), phase: { kind: "queued" }, color: "#838d9c", status: "stopping · 8.0s" },
+		{ facts: factsOf(job({ state: "done", code: 0, endedAt: 4000 })), phase: { kind: "done", outcome: "ok", sinceMs: Infinity }, color: "#74d4a8", status: "✓ exit 0 · 3.0s" },
+		{ facts: factsOf(job({ state: "done", code: 2, endedAt: 4000 })), phase: { kind: "done", outcome: "fail", sinceMs: Infinity }, color: "#f28383", status: "✗ exit 2 · 3.0s" },
+		{ facts: factsOf(job({ state: "done", claimed: true, signal: "SIGTERM", endedAt: 5000 })), phase: { kind: "done", outcome: "aborted", sinceMs: Infinity }, color: "#9aa4b2", status: "■ stopped · 4.0s" },
+		{ facts: factsOf(job({ state: "done", code: 0, deliveryFailed: true, endedAt: 4000 })), phase: { kind: "done", outcome: "timeout", sinceMs: Infinity }, color: "#f5c25b", status: "not delivered · 3.0s" },
+		{ facts: factsOf(job()), state: "unstarted", phase: { kind: "done", outcome: "fail", sinceMs: Infinity }, color: "#f28383", status: "✗ not started" },
 	];
 	for (const { facts, state, phase, color, status } of cases) {
 		const line = jobRow(theme, facts, { width: 100, now: 9000, ...(state ? { state } : {}) });
@@ -109,7 +109,7 @@ test("transcript phases use a still bullet and the phase background, including d
 		assert.equal(backgroundAt(line, 0), expectedBg(phase));
 		assert.equal(backgroundAt(line, 99), expectedBg(phase, 99));
 	}
-	assert.equal(expectedBg({ kind: "writing" }), bgOf("#232326"));
+	assert.equal(expectedBg({ kind: "writing" }), bgOf("#1b1e24"));
 });
 
 test("job bands fall back to theme backgrounds without a derivable palette", () => {
@@ -125,7 +125,7 @@ test("live progress is a linear fill with a lead near share × width, percent an
 	const progress = { share: .45, parts: ["31s left", "312M/690M", "10M/s"] };
 	const line = liveRow(theme, job(), { width: 100, now: 9000, progress, tail: "not shown" });
 	assert.match(plain(line), /8\.0s  45% · 31s left · 312M\/690M · 10M\/s/);
-	assert.equal(colorOf(line, "45%"), fgOf("#8fb4c8"));
+	assert.equal(colorOf(line, "45%"), fgOf("#7cc0ff"));
 	assert.match(line, /\x1b\[1m45%/);
 	assert.doesNotMatch(plain(line), /▸|not shown/);
 	for (const x of [0, 43, 44, 45, 99]) assert.equal(backgroundAt(line, x), expectedBg({ kind: "progress", share: .45 }, x));
@@ -144,7 +144,7 @@ test("a known share keeps the spinner lively and the band filling, even when the
 	// A sleep prints nothing by design; the quiet crawl would wrongly suggest it is stuck.
 	const now = 61_000;
 	const row = liveRow(theme, job(), { width: 100, now, quiet: true, progress: { share: .5, parts: ["30s left"] } });
-	assert.equal(colorOf(row, glyphAt(JOB_ANIMATION, now)), fgOf("#8fb4c8"));
+	assert.equal(colorOf(row, glyphAt(JOB_ANIMATION, now)), fgOf("#7cc0ff"));
 	assert.equal(backgroundAt(row, 10), expectedBg({ kind: "progress", share: .5 }, 10, 100, now));
 });
 
@@ -159,12 +159,12 @@ test("live rows sweep with a tail, calm down with a dim crawl, and hold the spin
 	const now = 61_000;
 	const loud = liveRow(theme, job(), { width: 100, now, tail: "checking src/band" });
 	assert.match(plain(loud), /Build  \$ make all  1m00s  ▸ checking src\/band/);
-	assert.equal(colorOf(loud, glyphAt(JOB_ANIMATION, now)), fgOf("#8fb4c8"));
+	assert.equal(colorOf(loud, glyphAt(JOB_ANIMATION, now)), fgOf("#7cc0ff"));
 	assert.equal(backgroundAt(loud, 20), expectedBg({ kind: "running", elapsedMs: 60000 }, 20, 100, now));
 	const quietRow = liveRow(theme, job(), { width: 100, now, quiet: true });
 	const crawl = glyphAt(JOB_ANIMATION, now * animationFrameMs(JOB_ANIMATION) / QUIET_FRAME_MS);
 	assert.ok(plain(quietRow).startsWith(`${crawl} Build  $`));
-	assert.equal(colorOf(quietRow, crawl), fgOf("#5f5d58"));
+	assert.equal(colorOf(quietRow, crawl), fgOf("#838d9c"));
 	assert.equal(backgroundAt(quietRow, 0), expectedBg({ kind: "calm" }, 0, 100, now));
 	assert.equal(backgroundAt(quietRow, 0), backgroundAt(quietRow, 99));
 	for (const quiet of [false, true]) for (const state of ["running", "stopping"] as const) {
@@ -176,7 +176,7 @@ test("live rows sweep with a tail, calm down with a dim crawl, and hold the spin
 	}
 	const stopping = liveRow(theme, job({ state: "stopping" }), { width: 100, now });
 	assert.match(plain(stopping), /stopping · 1m00s/);
-	assert.equal(colorOf(stopping, glyphAt(JOB_STOPPING_ANIMATION, now)), fgOf("#ecb64e"));
+	assert.equal(colorOf(stopping, glyphAt(JOB_STOPPING_ANIMATION, now)), fgOf("#f5c25b"));
 });
 
 test("finished and delivery-failed live rows are exactly the transcript band", () => {
@@ -207,7 +207,7 @@ test("output sits in a gutter under the prompt, cut to the width", () => {
 	assert.equal(text[0]!.trimEnd(), `  ${GUTTER} checked 42 files`);
 	assert.ok(visibleWidth(text[1]!) <= 30);
 	assert.ok(text[1]!.endsWith("…"), text[1]);
-	assert.equal(colorOf(lines[0]!, "checked"), fgOf("#a8a69f"));
+	assert.equal(colorOf(lines[0]!, "checked"), fgOf("#c4cbd4"));
 });
 
 test("terminal controls in output never reach the screen", () => {

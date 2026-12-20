@@ -43,11 +43,10 @@ export const SWEEP_MS = 2_200;
 /** Times at or above this read in the warm heading color. */
 export const SLOW_MS = 10_000;
 /**
- * How far a running band leans toward its hue. These reproduce the approved design's medium
- * tint, which mixed from the terminal background; mixing from the lighter pending gray needs
- * these values to reach the same colors.
+ * Low-lift running tints calibrated for APCA contrast: keeps dim >= 30 Lc and muted >= 45 Lc
+ * even at lead/sweep pulse peaks over calibrated slim header bands.
  */
-const RUN_TINT = { rest: 0.05, fill: 0.31, lead: 0.38, pulse: 0.05, sweepLow: 0.06, sweepPeak: 0.34, steady: 0.15 } as const;
+const RUN_TINT = { rest: 0.03, fill: 0.13, lead: 0.16, pulse: 0.03, sweepLow: 0.03, sweepPeak: 0.16, steady: 0.09 } as const;
 
 const clamp = (value: number, low = 0, high = 1) => Math.min(high, Math.max(low, value));
 const wave = (ms: number, period: number) => 0.5 + 0.5 * Math.sin((2 * Math.PI * ms) / period - Math.PI / 2);

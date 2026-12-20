@@ -30,10 +30,10 @@ export interface Palette {
 	readonly muted: Rgb;
 }
 
-// How far finished bands lean from the theme's backgrounds toward their hue.
-const DONE_TINT = 0.12;
-const TIMEOUT_TINT = 0.14;
-const ABORTED_TINT = 0.08;
+// How far finished bands lean from the theme's backgrounds toward their hue (calibrated for APCA >= 45 Lc).
+const DONE_TINT = 0.08;
+const TIMEOUT_TINT = 0.10;
+const ABORTED_TINT = 0.06;
 
 function read(theme: BandTheme, kind: "fg" | "bg", key: string): Rgb | undefined {
 	try {

@@ -7,7 +7,7 @@ import { NO_USAGE, type AgentRecord } from "../lib/subagents/types.ts";
 import { bgOf, quiet } from "./support/quiet-theme.ts";
 
 const theme = quiet() as never;
-const SELECTED = bgOf("#2d2d31");
+const SELECTED = bgOf("#2c3340");
 
 function record(name: string, extra: Partial<AgentRecord> = {}): AgentRecord {
 	return {

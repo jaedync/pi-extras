@@ -95,8 +95,8 @@ describe("job inspector", () => {
 		const band = (lookup: () => { quiet?: boolean }) => new JobView(quiet() as never, live.lookup, () => NOW, () => "full", lookup).band(100);
 		// The spinner in the margin is the line's first color: dim for the crawl, the accent while busy.
 		const firstColor = (line: string) => /\x1b\[38;[\d;]*m/.exec(line)?.[0];
-		assert.equal(firstColor(band(() => ({ quiet: true }))), fgOf("#5f5d58"));
-		assert.equal(firstColor(band(() => ({}))), fgOf("#8fb4c8"));
+		assert.equal(firstColor(band(() => ({ quiet: true }))), fgOf("#838d9c"));
+		assert.equal(firstColor(band(() => ({}))), fgOf("#7cc0ff"));
 	});
 
 	test("the inspector band shares progress from the widget lookup and reverts to a still row when evicted", () => {

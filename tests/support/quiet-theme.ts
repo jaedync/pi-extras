@@ -5,8 +5,8 @@ const hex = (value: string) => [1, 3, 5].map((index) => parseInt(value.slice(ind
 const fgOf = (value: string) => { const [r, g, b] = hex(value); return `\x1b[38;2;${r};${g};${b}m`; };
 const bgOf = (value: string) => { const [r, g, b] = hex(value); return `\x1b[48;2;${r};${g};${b}m`; };
 
-export const FG: Record<string, string> = { accent: "#8fb4c8", success: "#8fae7a", error: "#c97a72", warning: "#ecb64e", muted: "#8a8882", dim: "#5f5d58", text: "#cfcdc6", toolTitle: "#8fb4c8", toolOutput: "#a8a69f", mdHeading: "#d8c89a", border: "#3a3936", customMessageLabel: "#b294b0", customMessageText: "#cfcdc6" };
-export const BG: Record<string, string> = { toolPendingBg: "#232326", toolSuccessBg: "#212823", toolErrorBg: "#2b2224", selectedBg: "#2d2d31", customMessageBg: "#26242f" };
+export const FG: Record<string, string> = { accent: "#7cc0ff", success: "#74d4a8", error: "#f28383", warning: "#f5c25b", muted: "#9aa4b2", dim: "#838d9c", text: "#e7ebf0", toolTitle: "#7cc0ff", toolOutput: "#c4cbd4", mdHeading: "#f2d894", border: "#323842", customMessageLabel: "#c5a8f7", customMessageText: "#e7ebf0" };
+export const BG: Record<string, string> = { toolPendingBg: "#1b1e24", toolSuccessBg: "#172521", toolErrorBg: "#2c1b1f", selectedBg: "#2c3340", customMessageBg: "#221f2e" };
 
 export { bgOf, fgOf };
 
