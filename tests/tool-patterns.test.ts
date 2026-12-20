@@ -370,7 +370,7 @@ test("scripts/tool-patterns.mjs outputs valid JSON and Markdown reports", () => 
 			fbFile,
 			`${JSON.stringify({
 				v: 1,
-				time: "2026-12-13T12:00:00.000Z",
+				time: new Date(Date.now() - 86_400_000).toISOString(),
 				session: "cli-s1",
 				cwd: "/work",
 				tool: "pull_link",
