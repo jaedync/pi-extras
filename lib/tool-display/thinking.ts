@@ -1,6 +1,7 @@
 /**
- * Streaming thinking appears under the spinner as its newest three wrapped
- * lines. Finished thinking is one measured summary, expandable by click or
+ * Streaming thinking appears under the transcript as its newest three lines,
+ * or one line under a closed fold group (live-lines.ts), as fast as it can be
+ * followed (reveal.ts). Finished thinking is one measured summary, expandable by click or
  * Pi's thinking toggle. The full view is Pi's own markdown rendering.
  * Older hosts retain the original three-view behavior.
  *
@@ -13,14 +14,18 @@
  */
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { noteLate } from "../late-rows.ts";
 import { BULLET_GLYPH, THOUGHT_GLYPH } from "../band/glyph.ts";
 import { ROW_MARGIN } from "../band/band.ts";
 import { glowing, glowLines, type GlowTheme, type Trail } from "../band/glow.ts";
 import { elapsed } from "../fold/summary.ts";
 import { sanitize } from "./format.ts";
+import { FENCE, JOIN, LINE_MARKER, LiveLines, plainWords, type LiveLine, type Thought } from "./live-lines.ts";
 import { livePlace } from "./live-thinking.ts";
+import { shownOf } from "./reveal.ts";
+
+export { JOIN };
 
 export type ThinkingMode = "tail" | "collapsed" | "full";
 export const THINKING_MODES: readonly ThinkingMode[] = ["tail", "collapsed", "full"];
@@ -32,6 +37,7 @@ export const TAIL_MARK = "… ";
 export interface ThinkingTheme {
 	fg(key: string, text: string): string;
 	italic?(text: string): string;
+	bold?(text: string): string;
 }
 
 export interface ThinkingHost {
@@ -132,16 +138,10 @@ export function viewFor(mode: ThinkingMode, showFull: boolean, toggledBlock: boo
 	return showFull !== toggledBlock ? "full" : compact;
 }
 
-/** Joins a paragraph or list item to the text before it; the no-break space keeps `·` off the start of a line. */
-export const JOIN = "\u00a0· ";
 /** Characters from the end of a block wrapped per line of the tail; plenty, so a long block costs the same as a short one. */
 const TAIL_CHARS_PER_LINE = 3;
 
-/** Markdown that marks a line (a heading, list item or quote) rather than being part of what it says. */
-const LINE_MARKER = /^(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)+/;
 const HEADING = /^#{1,6}\s/;
-/** A code fence line. */
-const FENCE = /^\s*(?:`{3,}|~{3,})/;
 
 /**
  * A thinking block as one run of text. A line that only continues its
@@ -171,10 +171,7 @@ export function flatThinking(text: string): string {
 		// A heading or code line is a block of its own, so what follows starts another.
 		fresh = code || HEADING.test(trimmed);
 	}
-	return out
-		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-		.replace(/(\*\*|__|~~|`)/g, "")
-		.replace(/[ \t]+/g, " ");
+	return plainWords(out);
 }
 
 /**
@@ -221,23 +218,55 @@ function wrappedTail(text: string, width: number, max: number): { lines: string[
 /** New characters of a streamed text, and the time to draw them at. */
 export interface TailGlow { readonly trail: Trail | undefined; readonly now: number }
 
+/** The rail in front of live thinking and the space around it: its text starts where a live fold line's words do. */
+const LIVE_PAD = 4;
+type LiveTheme = ThinkingTheme & Partial<GlowTheme>;
+const railed = (line: string, width: number, theme: LiveTheme | undefined): string =>
+	truncateToWidth(`  ${theme?.fg("border", "┊") ?? "┊"} ${theme?.italic?.(line) ?? line}`, width, "");
+const headingStyle = (text: string, theme: ThinkingTheme | undefined): string => {
+	const colored = theme?.fg("text", text) ?? text;
+	return theme?.bold?.(colored) ?? colored;
+};
+
+/** The spinner's tail keeps its place in the thought here from frame to frame. */
+const tailOfSpinner = new LiveLines();
+
 /**
- * Live thinking belongs below the spinner, never inside the model's
- * transcript. With `glow`, new characters show brighter, then fade; the trail
+ * Live thinking belongs below the transcript, never inside the model's
+ * words. With `glow`, new characters show brighter, then fade; the trail
  * counts the raw text, so a collapsed space in the tail shifts it a column.
  */
-export function renderThinkingTail(text: string, width: number, theme: (ThinkingTheme & Partial<GlowTheme>) | undefined, glow?: TailGlow): string[] {
+export function renderThinkingTail(text: string, width: number, theme: LiveTheme | undefined, glow?: TailGlow, live: LiveLines = tailOfSpinner): string[] {
 	if (!text.trim() || width <= 0) return [];
-	const rail = theme ? theme.fg("border", "┊") : "┊";
-	const pad = `  ${rail} `;
-	const padWidth = 4;
-	const tail = tailLines(text, Math.max(1, width - padWidth));
-	const lit = glow && theme && glowing(glow.trail, glow.now) ? glowLines(tail.lines, text.length, glow.trail, glow.now, theme, "muted") : undefined;
-	return tail.lines.map((line, index) => {
-		const mark = tail.cut && index === 0 ? TAIL_MARK : "";
-		const colored = lit ? (mark ? theme!.fg("muted", mark) : "") + lit[index]! : theme?.fg("muted", mark + line) ?? mark + line;
-		return truncateToWidth(pad + (theme?.italic?.(colored) ?? colored), width, "");
-	});
+	const room = Math.max(1, width - LIVE_PAD);
+	const lines = live.lines(text, room, THINKING_TAIL_LINES);
+	const lit = glow && theme && glowing(glow.trail, glow.now) ? glowLines(lines.map((line) => line.text), text.length, glow.trail, glow.now, theme, "muted") : undefined;
+	return lines.map((line, index) => railed(line.heading ? headingStyle(truncateToWidth(line.text, room, "…"), theme) : lit?.[index] ?? theme?.fg("muted", line.text) ?? line.text, width, theme));
+}
+
+/** How a thought's line comes in: a sentence that replaced another fades up from dim, words that joined it show brighter first. */
+export interface ThoughtGlow extends TailGlow { readonly replaced: boolean }
+
+/** The one line of live thinking under a closed fold group: the block's heading, then a sentence of it, cut to the line. */
+export function renderThought(thought: Thought | undefined, width: number, theme: LiveTheme | undefined, glow?: ThoughtGlow): string[] {
+	if (!thought || width <= LIVE_PAD) return [];
+	const { heading, said } = thought;
+	const lead = heading === undefined ? "" : said ? `${heading} · ` : heading;
+	const line = cutWords(lead + said, width - LIVE_PAD);
+	const head = line.slice(0, Math.min(heading?.length ?? 0, line.length));
+	const rest = line.slice(head.length);
+	const lit = glow && theme && glowing(glow.trail, glow.now)
+		? glowLines([rest], line.length - lead.length, glow.trail, glow.now, theme, "muted", glow.replaced ? "dim" : "text")[0]
+		: undefined;
+	return [railed((head ? headingStyle(head, theme) : "") + (lit ?? theme?.fg("muted", rest) ?? rest), width, theme)];
+}
+
+/** `text` in at most `room` columns, cut after a whole word unless the last one began early in the line. */
+function cutWords(text: string, room: number): string {
+	if (visibleWidth(text) <= room) return text;
+	const cut = stripTerminalSequences(truncateToWidth(text, Math.max(0, room - 1), ""));
+	const at = /\s/.test(text[cut.length] ?? "") ? cut.length : cut.lastIndexOf(" ");
+	return `${(at > cut.length / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:·]+$/, "")}…`;
 }
 
 export interface ViewOptions {
@@ -253,13 +282,15 @@ export interface ViewOptions {
 	readonly tailPad?: number;
 	readonly host: ThinkingHost;
 	readonly toggle: () => void;
+	/** The block still streams: its tail shows as much as the reveal clock says, in lines that hold still. */
+	readonly live?: LiveLines;
 	/** Where the drawing is kept; shared by the views Pi's rebuilds make of an unchanged block. */
 	readonly memo?: ViewMemo;
 }
 
 /** A block's last drawing and what it was drawn at. */
 export interface ViewMemo {
-	drawing?: { width: number; view: ThinkingMode; label: string; theme: ThinkingTheme | undefined; lines: readonly string[] };
+	drawing?: { width: number; view: ThinkingMode; label: string; text: string; theme: ThinkingTheme | undefined; lines: readonly string[] };
 }
 
 /**
@@ -284,14 +315,15 @@ export class ThinkingView implements Component {
 		const theme = this.options.host.theme();
 		// Compared field by field: Pi asks every block of the transcript on every frame, and a key string a block would be garbage each time.
 		const label = view === "collapsed" ? this.options.label() : "";
+		const text = this.options.live && view === "tail" ? shownOf(this.options.text) : this.options.text;
 		const kept = this.memo.drawing;
-		if (kept && kept.width === width && kept.view === view && kept.label === label && kept.theme === theme) return kept.lines;
-		const lines = this.draw(width, view, theme).map((line) => truncateToWidth(line, width, ""));
-		this.memo.drawing = { width, view, label, theme, lines };
+		if (kept && kept.width === width && kept.view === view && kept.label === label && kept.text === text && kept.theme === theme) return kept.lines;
+		const lines = this.draw(width, view, theme, text).map((line) => truncateToWidth(line, width, ""));
+		this.memo.drawing = { width, view, label, text, theme, lines };
 		return lines;
 	}
 
-	private draw(width: number, view: ThinkingMode, theme: ThinkingTheme | undefined): readonly string[] {
+	private draw(width: number, view: ThinkingMode, theme: ThinkingTheme | undefined, text: string): readonly string[] {
 		const { full, pad } = this.options;
 		if (view === "full") return full.render(width);
 		const paint = (key: string, text: string) => {
@@ -305,7 +337,12 @@ export class ThinkingView implements Component {
 		// Pi's Markdown keeps `pad` columns on each side; the tail keeps the same margins.
 		const style = (text: string) => { const colored = paint("thinkingText", text); try { return theme?.italic?.(colored) ?? colored; } catch { return colored; } };
 		const left = this.options.tailPad ?? pad;
-		const tail = tailLines(this.options.text, Math.max(1, width - left - pad));
+		const room = Math.max(1, width - left - pad);
+		if (this.options.live) {
+			const row = (line: LiveLine) => (line.heading ? headingStyle(truncateToWidth(line.text, room, "…"), theme) : style(line.text));
+			return this.options.live.lines(text, room, THINKING_TAIL_LINES).map((line) => " ".repeat(left) + row(line));
+		}
+		const tail = tailLines(text, room);
 		return tail.lines.map((line, index) => " ".repeat(left) + (tail.cut && index === 0 ? paint("thinkingText", TAIL_MARK) : "") + style(line));
 	}
 
@@ -339,6 +376,15 @@ function memoFor(owner: object, run: number, text: string, streaming: boolean, p
 	const memo: ViewMemo = {};
 	byRun.set(run, { text, streaming, pad, memo });
 	return memo;
+}
+
+/** Where each streaming reply's tail is in its thought, kept while Pi rebuilds the message on every token. */
+const liveLines = new WeakMap<object, LiveLines>();
+
+function liveLinesOf(owner: object): LiveLines {
+	const kept = liveLines.get(owner) ?? new LiveLines();
+	liveLines.set(owner, kept);
+	return kept;
 }
 
 function toggleBlock(owner: object, run: number): void {
@@ -397,6 +443,7 @@ function restyle(self: Internals, message: Message, host: ThinkingHost, mode: Th
 			view: () => (live ? liveStyle(self, host, run) : finishedStyle(self, host, mode, run)),
 			label: () => host.summary?.(message, timed[run] ?? run) ?? self.hiddenThinkingLabel,
 			toggle: () => { if (live || !host.expands?.(owner)) toggleBlock(owner, run); },
+			...(live ? { live: liveLinesOf(owner) } : {}),
 			memo: memoFor(owner, run, runs[run]!, self.isStreaming, self.outputPad),
 		});
 	});

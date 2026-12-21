@@ -107,7 +107,7 @@ test("live status stays in the divider while only thinking tail precedes the que
  h.emit("before_provider_request",{},1000);layout.queue.lines=QUEUED;
  assert.deepEqual(h.queue(),QUEUED);assert.match(h.render()[0],/Sending request… 00:00\.0 ↑/);
  events.emit(DISPLAY_SETTINGS_EVENT,{hidesLiveThinking:true});h.update("thinking_delta","thought ".repeat(200)+"newest",2000);
- const queue=h.queue();assert.deepEqual(queue.slice(-QUEUED.length),QUEUED);assert.ok(queue.some(line=>line.includes("newest")));
+ const queue=h.queue(5000);assert.deepEqual(queue.slice(-QUEUED.length),QUEUED);assert.ok(queue.some(line=>line.includes("newest")));
  assert.ok(!queue.some(line=>line.includes("… (")),"no phase caption in the transcript area");
  for(const width of [80,130]){const row=h.renderAtWidth(width,15000)[0];assert.match(row,/Still thinking…/);assert.equal((row.match(/Time /g)??[]).length,1);assert.ok(!/\(\d+s/.test(row));}
 });
@@ -135,9 +135,10 @@ test("new characters of the live thinking tail show brighter, then fade; reduced
 		h.render(); h.emit("agent_start"); h.emit("before_provider_request", {}, 1000);
 		events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true, motion });
 		h.update("thinking_delta", "thought thought ", 2000);
-		h.update("thinking_delta", "newest", 2100);
+		h.queue(2000);
+		h.update("thinking_delta", "newest ", 2100);
 		const lit = h.queue(2100).join("\n");
-		assert.equal(lit.includes(`${bright}newest`), motion === "full", `${motion}: ${JSON.stringify(lit.slice(-60))}`);
+		assert.equal(lit.includes(`${bright} newest`), motion === "full", `${motion}: ${JSON.stringify(lit.slice(-60))}`);
 		assert.ok(!h.queue(5000).join("\n").includes(bright), `${motion}: faded`);
 	}
 });
@@ -648,7 +649,7 @@ test("a stale retry yields both the divider and thinking tail to the live reques
 	h.show(indicator("retry", "Retrying (1/3) in 4s..."), 1000);
 	h.emit("before_provider_request", {}, 1500);
 	h.update("thinking_delta", "live thought", 1600);
-	assert.match(h.render(1800)[0], /thinking/);
+	assert.match(h.render(1900)[0], /thinking/);
 	assert.ok(h.queue().some(line => line.includes("live thought")));
 	h.show(indicator("compaction", "Compacting context..."), 1900);
 	assert.match(h.render()[0], /Compacting context/);
@@ -662,12 +663,12 @@ test("live thinking's newest three lines sit above the queue without a phase cap
 	h.emit("agent_start");
 	h.update("thinking_delta", "thought ".repeat(200) + "newest", 100);
 	layout.queue.lines = QUEUED;
-	const lines = h.queue(200);
+	const lines = h.queue(3000);
 	assert.match(h.render()[0],/thinking/);
 	assert.equal(lines.length,4+QUEUED.length);
-	assert.match(lines[1],/^  ┊ … /);assert.match(lines[3],/newest$/);
+	assert.match(lines[1],/^  ┊ thought /);assert.match(lines[3],/newest$/);
 	assert.deepEqual(lines.slice(4),QUEUED);
-	h.update("thinking_end",undefined,2100);assert.deepEqual(h.queue(),QUEUED);
+	h.update("thinking_end",undefined,3100);assert.deepEqual(h.queue(),QUEUED);
 });
 
 test("the spinner tail requires a loaded, enabled thinking host and reuses an unchanged tail",t=>{
@@ -675,10 +676,10 @@ test("the spinner tail requires a loaded, enabled thinking host and reuses an un
  const theme={fg:(_key,text)=>text,italic:text=>{paints++;return text;}};
  const h=harness(t,events,{layout,theme});h.render();h.emit("agent_start");
  h.update("thinking_delta","thought ".repeat(200),100);
- assert.equal(h.queue().length,0,"Tool Display absent: native thinking remains in the transcript");
+ assert.equal(h.queue(3000).length,0,"Tool Display absent: native thinking remains in the transcript");
  events.emit(DISPLAY_SETTINGS_EVENT,{hidesLiveThinking:true});
  assert.equal(h.queue().length,4);
- const cached=paints;h.queue(500);h.queue(700);
+ const cached=paints;h.queue(3500);h.queue(3700);
  assert.equal(paints,cached,"timer frames reuse the thinking tail");
  events.emit(DISPLAY_SETTINGS_EVENT,{hidesLiveThinking:false});
  assert.equal(h.queue().length,0,"Tool Display off: no duplicate tail");
@@ -689,13 +690,69 @@ test("the spinner tail follows the published fold, ctrl+t and open-group state, 
  const { h } = laidOut(t,events);
  h.emit("agent_start");
  h.update("thinking_delta","thought ".repeat(200)+"newest",100);
- const tail=(settings)=>{events.emit(DISPLAY_SETTINGS_EVENT,{hidesLiveThinking:true,...settings});return h.queue().length>0;};
- assert.equal(tail({folds:true}),false,"a closed fold group shows only its line");
+ const tail=(settings)=>{events.emit(DISPLAY_SETTINGS_EVENT,{hidesLiveThinking:true,...settings});return h.queue(3000).length>2;};
+ assert.equal(tail({folds:true,thinkingVisible:false}),false,"a closed fold group has one line of it, not the tail");
+ assert.match(h.queue().join("\n"),/^\n  ┊ thought thought [^\n]*…$/);
+ events.emit(DISPLAY_SETTINGS_EVENT,{thinkingVisible:undefined});
  assert.equal(tail({folds:true,thinkingToggled:true}),true,"ctrl+t asks for the thinking: the tail, as unfolded");
  assert.equal(tail({folds:true,thinkingToggled:true,liveOpen:true}),false,"the open group draws it");
  assert.equal(tail({folds:false,liveOpen:false,thinkingToggled:false,thinking:"collapsed"}),false,"collapsed: no live view");
  assert.equal(tail({thinkingToggled:true}),true,"until ctrl+t");
  assert.equal(tail({thinking:"full",thinkingToggled:false}),true);
+});
+
+const SUMMARY = "**Checking the layout**\n\nThe container keeps its children between frames. " + "The old shape held width, children and parts, and the new one adds a list. ".repeat(6);
+
+test("a summary block that drops in whole is revealed at a readable pace, and waits for nothing once the thinking ends", t => {
+	const events = eventBus();
+	const { h } = laidOut(t, events);
+	events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true });
+	h.emit("agent_start");
+	h.update("thinking_delta", SUMMARY, 1000);
+	const words = (at) => h.queue(at).join(" ").replace(/[^\w ]/g, "").trim().split(/ +/).length;
+	assert.ok(words(1050) < 6, "it does not jump in");
+	assert.match(h.queue(1500)[1], /^  ┊ Checking the layout$/, "its heading leads");
+	assert.ok(words(1300) < words(2000) && h.queue(2000).length === 4, "it grows");
+	assert.match(h.queue(3600).at(-1), /adds a list\.$/, "whole within 2.5 seconds");
+	assert.match(h.queue(3600)[1], /^  ┊ Checking the layout$/, "and the heading stays above the newest lines");
+	h.update("thinking_delta", ` ${SUMMARY}`, 4000);
+	h.update("toolcall_start", undefined, 4100);
+	assert.deepEqual(h.queue(), [], "a call takes over at once");
+});
+
+test("a closed fold group has one line of the thought right under its own, which stays while its calls run and goes when the reply speaks", t => {
+	const events = eventBus();
+	const { h } = laidOut(t, events);
+	events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true, folds: true, thinking: "tail", thinkingVisible: false });
+	events.emit(FOLD_LIVE_EVENT, { live: true });
+	h.emit("agent_start");
+	h.update("thinking_delta", "**Checking the layout**\n\nThe container keeps its children between frames.", 1000);
+	const line = ["  ┊ Checking the layout · The container keeps its children between frames."];
+	assert.deepEqual(h.queue(3000), line, "no blank row between the group's line and it");
+	h.update("toolcall_start", undefined, 3100);
+	assert.deepEqual(h.queue(), line, "the call is written");
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "bash" }, 3200);
+	assert.deepEqual(h.queue(9000), line, "and runs");
+	h.update("text_start", undefined, 9100);
+	h.update("text_delta", "Done.", 9200);
+	assert.deepEqual(h.queue(), [], "the reply's own words take over");
+	events.emit(DISPLAY_SETTINGS_EVENT, { thinking: "collapsed" });
+	h.update("thinking_delta", "More to think about here.", 9300);
+	assert.deepEqual(h.queue(12_000), [], "the collapsed style shows none");
+});
+
+test("a run that ends or is stopped while it thinks leaves no thought behind", t => {
+	const events = eventBus();
+	const { h } = laidOut(t, events);
+	events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true, folds: true, thinking: "tail", thinkingVisible: false });
+	h.emit("agent_start");
+	h.update("thinking_delta", "The container keeps its children.", 1000);
+	assert.equal(h.queue(2000).length, 2);
+	h.emit("agent_end");
+	assert.deepEqual(h.queue(2100), []);
+	h.settle();
+	h.emit("agent_start", {}, 5000);
+	assert.deepEqual(h.queue(5100), [], "nor in the next run");
 });
 
 test("an idle agent has no transcript status, and the divider shows the last run", t => {

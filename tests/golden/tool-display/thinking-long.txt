@@ -1,20 +1,20 @@
 ## live at 80 columns, NO_COLOR
 ⠼ Thinking 10.1s
-  ┊ … has many calls. The p90 script has five calls and the p99 has nine, so the
-  ┊ list must fold past eight while it keeps every failure in view and the
-  ┊ newest running call.
+  ┊ Step 14: check how the nested call list folds when a script has many calls.
+  ┊ The p90 script has five calls and the p99 has nine, so the list must fold
+  ┊ past eight while it keeps every failure in view and the newest running call.
 
 ## live at 120 columns, NO_COLOR
 ⠼ Thinking 10.1s
-  ┊ … it keeps every failure in view and the newest running call. Step 14: check how the nested call list folds when a
-  ┊ script has many calls. The p90 script has five calls and the p99 has nine, so the list must fold past eight while
-  ┊ it keeps every failure in view and the newest running call.
+  ┊ nine, so the list must fold past eight while it keeps every failure in view and the newest running call. Step 14:
+  ┊ check how the nested call list folds when a script has many calls. The p90 script has five calls and the p99 has
+  ┊ nine, so the list must fold past eight while it keeps every failure in view and the newest running call.
 
 ## live at 120 columns, theme slots
 ‹accent›⠼ ‹›‹muted›Thinking 10.1s‹›
-  ‹border›┊‹› ‹muted›… it keeps every failure in view and the newest running call. Step 14: check how the nested call list folds when a‹›
-  ‹border›┊‹› ‹muted›script has many calls. The p90 script has five calls and the p99 has nine, so the list must fold past eight while‹›
-  ‹border›┊‹› ‹muted›it keeps every failure in view and the newest running call.‹›
+  ‹border›┊‹› ‹muted›nine, so the list must fold past eight while it keeps every failure in view and the newest running call. Step 14:‹›
+  ‹border›┊‹› ‹muted›check how the nested call list folds when a script has many calls. The p90 script has five calls and the p99 has‹›
+  ‹border›┊‹› ‹muted›nine, so the list must fold past eight while it keeps every failure in view and the newest running call.‹›
 
 ## done at 80 columns, NO_COLOR
 

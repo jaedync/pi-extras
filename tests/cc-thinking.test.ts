@@ -58,7 +58,7 @@ test("the dim italic live tail keeps newest three wrapped lines and every row fi
  const unsafe=renderThinkingTail("safe\x1b[2J\x1b]0;injected\x07 next",40,theme).join("\n");
  assert.ok(!unsafe.includes("\x1b"),"streamed model thinking cannot inject terminal controls");
  const lines=renderThinkingTail("thought ".repeat(80)+"newest",40,theme);
- assert.ok(lines[0]?.trimStart().startsWith("┊ … "));
+ assert.match(lines[0]??"",/^  ┊ thought thought/,"its lines start with their own words");
  assert.ok(lines.at(-1)?.endsWith("newest"));
 });
 
