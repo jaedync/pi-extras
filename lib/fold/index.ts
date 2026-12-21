@@ -5,6 +5,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { findTranscript, FoldView, installFold, type FoldFault, type FoldTheme, type NestedFact, type ReplyMessage } from "./transcript.ts";
+import { captureTui, type Screen } from "../pi-screen.ts";
 
 export interface FoldDeps {
 	enabled(): boolean;
@@ -27,31 +28,7 @@ export interface FoldDeps {
 	liveOpen?(open: boolean): void;
 }
 
-interface Tui {
-	requestRender(): void;
-	children?: unknown;
-}
-
-type Ui = ExtensionContext["ui"];
 const PROBE = "pi-extras.fold-probe";
-
-/**
- * The TUI, from a widget factory: Pi gives extensions no other handle on it.
- * The widget draws nothing and is taken down at once.
- */
-function captureTui(ui: Ui): Tui | undefined {
-	let tui: Tui | undefined;
-	try {
-		ui.setWidget(PROBE, (given) => {
-			tui = given as unknown as Tui;
-			return { render: () => [], invalidate() {} };
-		}, { placement: "belowEditor" });
-		ui.setWidget(PROBE, undefined);
-	} catch {
-		return undefined;
-	}
-	return tui;
-}
 
 type Entry = { type?: string; message?: { role?: string; toolCallId?: unknown; timestamp?: unknown } };
 
@@ -79,7 +56,7 @@ function faultNote(error: unknown, where: FoldFault): string {
 
 export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 	let ctx: ExtensionContext | undefined;
-	let tui: Tui | undefined;
+	let tui: Screen | undefined;
 	let chat: { invalidate?: () => void } | undefined;
 	let view: FoldView | undefined;
 	let undo: (() => void) | undefined;
@@ -129,7 +106,7 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 	/** Pi's transcript is found and patched only once folded mode is first on; until then nothing of Pi's is touched. */
 	const install = () => {
 		if (view || !ctx || ctx.mode !== "tui" || !deps.enabled()) return;
-		const found = captureTui(ctx.ui);
+		const found = captureTui(ctx.ui, PROBE);
 		const transcript = findTranscript(found);
 		if (!found || !transcript) return;
 		tui = found;

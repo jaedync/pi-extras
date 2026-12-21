@@ -5,6 +5,8 @@ export const REST_GLYPH = "●";
 export const END_GLYPH = "π";
 export const BULLET_GLYPH = "●";
 export const THOUGHT_GLYPH = "∴";
+/** In front of what the user wrote, in the transcript and in the editor. */
+export const PROMPT_GLYPH = "❯";
 export const SUCCESS_GLYPH = "✓";
 export const FAILURE_GLYPH = "✗";
 export const STOPPED_GLYPH = "■";

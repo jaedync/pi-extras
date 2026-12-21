@@ -49,6 +49,7 @@
       "extensions/computer-use.ts",
       "extensions/tool-display.ts",
       "extensions/copy-blocks.ts",
+      "extensions/transcript.ts",
       "extensions/release-notes.ts",
       "extensions/cache-compaction.ts",
       "extensions/link-context.ts",

@@ -48,6 +48,7 @@ can still conflict.
 | Tool Display | Every tool row as a colored header band with live progress and a popup with the whole call, other extensions' tools included; chained bash commands broken into steps; every finished row stays visible, ctrl+o expands them all |
 | Pull Link | `pull_link` tool: give it a link to read posts with their threads, replies and images (X, Bluesky, Threads, Mastodon, Reddit, Hacker News, LinkedIn), GitHub pages, images, any web page, and videos with transcript, thumbnail, comments and frames on request (YouTube, TikTok, Instagram, Vimeo and more); the links in your messages are read before the model starts (`/autopull`) |
 | Copy Blocks | Code blocks and quotes in replies drawn on a background of their own with a `copy` label: one click copies the exact text; `/copy-block` does it from the keyboard |
+| Transcript | Your messages and the editor carry a `❯` in the column where a reply has its `●`; scrolled up, the message you are reading under stays on the top row and a click goes to it; a mouse selection copies the text without the line breaks and margins the screen adds; the terminal draws its own cursor |
 | Release Notes | What changed in pi-extras, shown one time in the first new session after an update; `/pi-extras changelog` shows it again |
 | Auto-update | Opt-in: Pi and your unpinned packages update by themselves. Each new set is tested before use, and running sessions move to it when they are idle; `/pi-extras update` |
 | Quiet | Low-contrast theme with restrained accent colors |
@@ -2128,9 +2129,10 @@ background of their own. A code block's header shows its language and a
 has room, or on a row of its own. Click a code block's header, or a quote's
 label, and the block's exact text goes to the clipboard: the code as written,
 tabs included, and a quote without its `>` markers or the line breaks
-wrapping added. The label reads `✓ copied` for a moment after. A card ten
-rows or taller has a label at its foot too (a quote's last line, or a row
-under it), so one is in view from whichever end you scrolled to.
+wrapping added. The label reads `✓ copied` for a moment after. A card at
+least as tall as the terminal has a label at its foot too (a quote's last
+line, or a row under it), so one is in view from whichever end you scrolled
+to. A quote around a code block leaves the label to the code.
 
 Clicks need Pi's fullscreen mode (`"tuiMode": "fullscreen"`); in the regular
 mode the terminal owns the mouse, so the cards keep their background and
@@ -2140,6 +2142,31 @@ block or quote of the latest reply, and `/copy-block 2` the second.
 Drawing the cards relies on how Pi builds an assistant message, which is not
 part of Pi's extension API. If a Pi update changes it, replies are drawn as
 Pi draws them and `/copy-block` still works.
+
+## Transcript
+
+- **`❯` on what you wrote.** Your messages start with a `❯` in the column
+  where a reply has its `●` and a thought its `∴`, so one look down that
+  column finds your turns. The editor has the same `❯`, in the color of its
+  border.
+- **The prompt on top.** Scroll up in fullscreen mode, and the first line of
+  the message you are reading under stays on the top row. Click it to scroll
+  to that message; its first line then takes the same row. The line leaves
+  while a search is open, because it could cover a match.
+- **Selections copy the text.** A drag over the transcript copies what the
+  source says: a paragraph the screen wrapped is one line again, code keeps
+  its indentation and tabs, and the margin, the rail, the status glyphs and a
+  card's `copy` label stay out. Text that no message or tool result has, such
+  as a folded line, is copied row by row.
+- **The terminal's cursor.** Pi draws its cursor as a reversed cell and hides
+  the terminal's own, so a cursor style set in the terminal never shows. With
+  this extension the terminal draws it. Pi's `showHardwareCursor` setting and
+  `PI_HARDWARE_CURSOR` win where they are set.
+
+The line on top and the clean copy need Pi's fullscreen mode; in the regular
+mode the terminal owns the mouse. Both rely on parts of Pi's screen that are
+not in its extension API: where a Pi update changes them, Pi's own drawing and
+copies stay. `PI_TRANSCRIPT=off` leaves everything here to Pi.
 
 ## Pull Link
 

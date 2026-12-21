@@ -11,10 +11,11 @@
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent";
 import type { Component, MarkdownTheme, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { draw, paintFrom, type Button, type PaintTheme } from "./draw.ts";
+import { DONE, draw, LABEL, paintFrom, type Button, type PaintTheme } from "./draw.ts";
 import { newRecorder, scan, taggedTheme, type Block, type Recorder } from "./scan.ts";
 import { sourceBlocks, sourceCode, type SourceBlock } from "./source.ts";
 import { noteLate } from "../late-rows.ts";
+import { noteCopiedAs } from "../transcript/copied-as.ts";
 
 /** How long a label reads "copied" after a click. */
 export const COPIED_MS = 1_500;
@@ -101,6 +102,11 @@ export class CopyBlocksView implements Component {
 				langOf: (block) => this.recorder.codes[block.index]?.lang ?? "",
 			})
 			: { lines, buttons: [] };
+		for (const { row, block } of result.buttons) {
+			const shown = stripTerminalSequences(result.lines[row] ?? "").trimEnd();
+			// A code card's header and foot stand for its fences; a quote's label sits on a row of its text.
+			noteCopiedAs(shown, block.kind === "code" ? null : (shown.endsWith(DONE) ? DONE : LABEL).length);
+		}
 		this.drawn = { raw, width, theme, labels, copied: key, screenRows, blocks, ...result };
 		return this.drawn;
 	}

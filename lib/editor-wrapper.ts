@@ -13,6 +13,8 @@ type EditorHost = { ui: Pick<ExtensionContext["ui"], "getEditorComponent" | "set
 export interface EditorDecoration {
 	/** Redraws some of the base editor's rows; never called with an empty render. */
 	render(lines: readonly string[], width: number, editor: WrappedEditor): readonly string[];
+	/** Columns the text keeps free at each side, at least; for a glyph in front of it. */
+	readonly minPaddingX?: number;
 	/** Pi's working status changed; undefined clears it. */
 	onWorkingStatus?(indicator: StatusIndicator | undefined): void;
 	/** Observes Pi's actual cancel action, after overlays and autocomplete have consumed their own Escape. */
@@ -33,6 +35,7 @@ export class WrappedEditor extends CustomEditor {
 		this.decoration = decoration;
 		this.wantsKeyRelease = base.wantsKeyRelease;
 		if (base instanceof CustomEditor) this.actionHandlers = base.actionHandlers;
+		if (decoration.minPaddingX) this.setPaddingX(0);
 	}
 
 	// Pi's Editor gives its caller a mutable array, but the base can be any component, whose lines Pi 1.6 makes readonly.
@@ -115,8 +118,9 @@ export class WrappedEditor extends CustomEditor {
 	}
 
 	setPaddingX(padding: number): void {
-		super.setPaddingX(padding);
-		this.base.setPaddingX?.(padding);
+		const columns = Math.max(padding, this.decoration.minPaddingX ?? 0);
+		super.setPaddingX(columns);
+		this.base.setPaddingX?.(columns);
 	}
 
 	setAutocompleteMaxVisible(maxVisible: number): void {

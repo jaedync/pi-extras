@@ -45,6 +45,22 @@ export function frameSubscribers(): number {
 	return ticker?.subscribers.size ?? 0;
 }
 
+/** Asks `tui` for a frame and waits until it is drawn. */
+export async function drawn(tui: TuiAltScreen, ms = SETTLE_MS): Promise<void> {
+	// The fixed wait lets async work land (an overlay's factory, a log read). On a loaded host the TUI's throttled
+	// frame could still be pending after it (10 of 40 runs beside 30 busy loops), so wait for that frame too.
+	const pending = tui as unknown as { renderRequested: boolean; renderTimer: unknown };
+	// Private fields of pi-tui: if a release renames them, fail here, not quietly back to a bare 40 ms wait.
+	if (!("renderRequested" in pending) || !("renderTimer" in pending)) throw new Error("pi-tui no longer has renderRequested and renderTimer: update drawn()");
+	tui.requestRender();
+	await sleep(ms);
+	const until = Date.now() + RENDER_WAIT_MS;
+	while (pending.renderRequested || pending.renderTimer) {
+		if (Date.now() > until) throw new Error(`the TUI did not render within ${RENDER_WAIT_MS} ms`);
+		await sleep(5);
+	}
+}
+
 /** The transcript's first line is selectable text; its second line, at y 2, counts clicks. */
 export function fullscreen() {
 	let input: (data: string) => void = () => undefined;
@@ -63,20 +79,7 @@ export function fullscreen() {
 	const theme = quiet();
 	// SGR mouse reports, 1-based: button 0 is left, 32 marks motion.
 	const mouse = (code: number, x: number, y: number, end: "M" | "m") => input(`\x1b[<${code};${x};${y}${end}`);
-	// The fixed wait lets async work land (an overlay's factory, a log read). On a loaded host the TUI's throttled
-	// frame could still be pending after it (10 of 40 runs beside 30 busy loops), so wait for that frame too.
-	const pending = tui as unknown as { renderRequested: boolean; renderTimer: unknown };
-	// Private fields of pi-tui: if a release renames them, fail here, not quietly back to a bare 40 ms wait.
-	if (!("renderRequested" in pending) || !("renderTimer" in pending)) throw new Error("pi-tui no longer has renderRequested and renderTimer: update settle()");
-	const settle = async (ms = SETTLE_MS) => {
-		tui.requestRender();
-		await sleep(ms);
-		const until = Date.now() + RENDER_WAIT_MS;
-		while (pending.renderRequested || pending.renderTimer) {
-			if (Date.now() > until) throw new Error(`the TUI did not render within ${RENDER_WAIT_MS} ms`);
-			await sleep(5);
-		}
-	};
+	const settle = (ms = SETTLE_MS) => drawn(tui, ms);
 
 	/** Pi's showExtensionCustom for overlays: the extension gets the TUI reference, and `done` hides the overlay, then disposes it. */
 	const ui = {
