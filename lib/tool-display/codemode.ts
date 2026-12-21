@@ -1,39 +1,42 @@
 /**
- * A codemode row. The header says in words what the script did (its calls
- * counted by kind, as a folded line says them), how it ended, how long it
- * took and what its result costs in tokens. Under it, the calls the script
- * made as an aligned list with a timing bar each (calls-view.ts), so calls
- * that ran together read as a waterfall; a failed call shows the line that
- * says why. Then what the script returned, without codemode's envelope, or
- * a script error with the script line it points at. Pi's expand key shows
- * the script itself, numbered and highlighted, above the same list; the
- * header line stays the same, so the eye finds it.
+ * A codemode row. A script that made one call reads as that call's own row
+ * (codemode-one.ts). One that made several says in words what they were
+ * (counted by kind, as a folded line says them), and under it lists them:
+ * status, name, what each worked on and its time, with timing bars only when
+ * calls waited together; a failed call shows the line that says why. Then
+ * the end of what the script returned, as a bash row shows its output, or a
+ * script error with the script line it points at. A script with no call says
+ * what it is doing and its own first words. Pi's expand key shows the script
+ * itself, numbered and highlighted, and all it returned.
  *
  * JavaScript is not a shell chain: only observed calls get a line, never a
- * guess from the source.
+ * guess from the source. A dim `{}` on the rail is what marks the row as a
+ * script's.
  */
-import { SEP, CHARS_PER_TOKEN } from "../cc-phase.ts";
+import { SEP } from "../cc-phase.ts";
 import { stripVTControlCharacters } from "node:util";
 import {
 	decodeKittyPrintable,
 	getImageDimensions,
 	matchesKey,
-	stripTerminalSequences,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import type { Seg } from "../band/band.ts";
+import type { Outcome, Seg } from "../band/band.ts";
+import { draftPreview } from "../band/draft.ts";
 import type { SheetCopy, SheetImage, SheetKey, SheetTab } from "../band/sheet.ts";
 import { formatTokens } from "../status-plus-render.ts";
 import { listLines } from "./calls-view.ts";
 import { foreignSpec, type ForeignTool } from "./foreign.ts";
-import { codeLines, more, plural, resultText, shownPath, stringArg, textLines, wrapAll, type Kit } from "./kit.ts";
-import { NESTED_CALL_LIMIT, OMITTED_OUTPUT, readCalls, type CallSnapshot, type NestedCall } from "./nested.ts";
-import { BODY_INDENT, type RowState } from "./row.ts";
-import { digitsOf } from "./steps.ts";
+import { resultText, shownPath, type Kit } from "./kit.ts";
+import { OMITTED_OUTPUT, type NestedCall } from "./nested.ts";
+import { BODY_INDENT, indent, tookMs, type RowState } from "./row.ts";
 import { toolRenderers, type ToolSpec, type View } from "./tool.ts";
-import { codemodeSummary, itemOf, needsEye, scriptResult, type ScriptError } from "./codemode-view.ts";
+import { codemodeSummary, itemOf, needsEye } from "./codemode-view.ts";
+import { callsOf, scriptStart } from "./codemode-calls.ts";
+import { isFileCall, oneBelow, oneCall, oneProgress, oneTimeoutMs, oneTitle, type OneCall } from "./codemode-one.ts";
+import { doneLines, factsOf, ONE_PREVIEW_LINES, oneFailed, oneOf, outputLines, savedMs } from "./codemode-result.ts";
+import { codeOf, errorAt, hasErrorSourceLine, rawCodeOf, scriptGist, sourceLines } from "./codemode-source.ts";
 import {
 	detectNestedDrillTarget,
 	extractCodemodeResult,
@@ -44,20 +47,18 @@ import {
 	type ExtractedCodemodeResult,
 	type FormattedCodemodeOutput,
 } from "./codemode-output.ts";
-import { sanitize } from "./format.ts";
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
-const rawCodeOf = (view: View) => stringArg(view.context.args, "code", "script", "source");
-const codeOf = (view: View) => sanitize(rawCodeOf(view) ?? "").trimEnd();
-/** Newest lines of a script shown while the model writes it; the call list takes their place when it runs. */
-const SCRIPT_PREVIEW_LINES = 2;
+/** A band narrower than this leaves the result's tokens out. */
+const TOKENS_MIN_WIDTH = 72;
 /**
  * A collapsed row lists up to 6 calls inline (covering 95% of real scripts).
  * Past 6 calls, salience mode collapses consecutive homogeneous read/grep
  * bursts while pinning every edit, write, bash, subagent, and failure.
  */
 const COMPACT_AT = 6;
-const SCRIPT_PREVIEW_CHARS = 2_048;
+/** Room for `shell_job_start` and `artifact_publish` in full. */
+const NAME_MAX = 16;
 const writingSource = (view: View) => view.context.isPartial && !view.context.argsComplete && !view.context.executionStarted;
 const TAB_OUTPUT = 0;
 const TAB_SOURCE = 1;
@@ -77,45 +78,6 @@ function clipboardClean(text: string): string {
 function clipboardCodeOf(view: View): string | undefined {
 	const code = rawCodeOf(view);
 	return code === undefined ? undefined : clipboardClean(code);
-}
-
-/** The last calls a row worked out, and what they came from: a frame asks several times, with nothing changed. */
-const lastCalls = new WeakMap<RowState, { observed: CallSnapshot | undefined; result: unknown; partial: boolean; calls: CallSnapshot | undefined }>();
-
-function callsOf(view: View): CallSnapshot | undefined {
-	const observed = view.kit.nestedCalls?.(view.context.toolCallId);
-	const kept = lastCalls.get(view.row);
-	// NestedCalls replaces a record on each change, so the same object means the same calls.
-	if (kept && kept.observed === observed && kept.result === view.result && kept.partial === view.context.isPartial) return kept.calls;
-	const calls = workOutCalls(view, observed);
-	lastCalls.set(view.row, { observed, result: view.result, partial: view.context.isPartial, calls });
-	return calls;
-}
-
-function workOutCalls(view: View, observed: CallSnapshot | undefined): CallSnapshot | undefined {
-	const snapshot = snapshotOf(view, observed);
-	if (!snapshot || view.context.isPartial || !snapshot.calls.some((call) => call.status === "running")) return snapshot;
-	return { complete: false, calls: snapshot.calls.map((call) => call.status === "running" ? { ...call, status: "unfinished" as const } : call) };
-}
-
-function snapshotOf(view: View, observed: CallSnapshot | undefined): CallSnapshot | undefined {
-	const saved = readCalls((view.result as { nestedCalls?: unknown } | undefined)?.nestedCalls);
-	if (observed) {
-		const details = readCalls(view.result?.details);
-		// Reversing keeps the first duplicate detail authoritative, like the former find().
-		const detailById = new Map((details?.calls ?? []).toReversed().map((call) => [call.id, call]));
-		const observedIds = new Set(observed.calls.map((call) => call.id));
-		const calls = observed.calls.map((call) => {
-			const detail = detailById.get(call.id);
-			return detail ? { ...detail, ...call, status: detail.status === "cancelled" ? "cancelled" as const : call.status } : call;
-		});
-		const extra = details?.calls.filter((call) => !call.id.endsWith("/?") && !observedIds.has(call.id)) ?? [];
-		return { complete: observed.complete && saved?.complete !== false && details?.complete !== false && calls.length + extra.length <= NESTED_CALL_LIMIT, calls: [...calls, ...extra].slice(0, NESTED_CALL_LIMIT) };
-	}
-	const details = readCalls(view.result?.details);
-	const snapshot = saved ?? details;
-	if (snapshot) view.row.nested = snapshot;
-	return snapshot ?? view.row.nested as CallSnapshot | undefined;
 }
 
 function stepKeys(view: View): readonly string[] {
@@ -232,211 +194,29 @@ function focusedImageIndex(view: View, count: number): number | undefined {
 	return clamped;
 }
 
-/** Columns a header keeps for its margin, the `{}` mark, the gaps and the rail's time. */
-const TITLE_RESERVE = 16;
+/** Columns a header keeps for its margin, the gaps and the rail's time. */
+const TITLE_RESERVE = 13;
 
-/** When the script started, on the calls' clock: the row's own start, else its first call's. */
-function scriptStart(view: View, calls: readonly NestedCall[]): number | undefined {
-	if (view.row.startedAt !== undefined) return view.row.startedAt;
-	const starts = calls.flatMap((call) => (call.startedAt === undefined ? [] : [call.startedAt]));
-	return starts.length > 0 ? Math.min(...starts) : undefined;
-}
-
-/** The calls as an aligned list with timing bars (calls-view.ts). */
-function callList(view: View, width: number): string[] {
+/** The calls as an aligned list (calls-view.ts), its times under the header's, one column in from the edge. */
+function callList(view: View, fullWidth: number): string[] {
 	const snapshot = callsOf(view);
 	if (!snapshot) return [];
+	const width = Math.max(1, fullWidth - 1);
 	const base = scriptStart(view, snapshot.calls);
 	const items = snapshot.calls.map((call) => itemOf(call, base));
 	const lines = listLines(view.theme, items, {
 		width, indent: BODY_INDENT, nowMs: base === undefined ? 0 : view.now - base, motion: view.kit.motion(),
-		showTopology: true,
+		quietBars: true,
+		nameMax: NAME_MAX,
 		...(view.context.expanded ? { wrapNotes: true } : { compactAt: COMPACT_AT, compactMode: "salience" as const }), noun: ["call", "calls"],
 	});
-	const incomplete = snapshot.complete ? [] : [truncateToWidth(" ".repeat(BODY_INDENT) + view.paint.fg("dim", "nested call record incomplete"), width, "…")];
-	return [...lines, ...incomplete];
+	return [...lines, ...incompleteLine(view, width)];
 }
 
-/**
- * Visual column (0-based) of a 1-based UTF-16 `column` from a JS stack trace
- * on `lineIndex` (0-based), accounting for tab expansion (`sanitize`) and wide
- * characters (`visibleWidth`).
- */
-function visualColumnOf(view: View, lineIndex: number, column: number): number {
-	const rawLines = (rawCodeOf(view) ?? "").replace(/\r\n?/g, "\n").split("\n");
-	const sourceLine = rawLines[lineIndex] ?? codeOf(view).split("\n")[lineIndex] ?? "";
-	const before = sourceLine.slice(0, Math.max(0, column - 1));
-	return visibleWidth(sanitize(before));
-}
-
-/**
- * The script, numbered and highlighted: long lines soft-wrap with a hanging
- * indent behind the line-number gutter so no script text is ever lost. When
- * `error` names a source line, its caret sits directly under that line here.
- */
-function sourceLines(view: View, width: number, error?: ScriptError, indent = BODY_INDENT): string[] {
-	const code = codeOf(view);
-	if (!code || width <= 0) return [];
-	const raw = code.split("\n");
-	const digits = digitsOf(raw.length);
-	const prefixWidth = indent + digits + 2;
-	const room = Math.max(1, width - prefixWidth);
-	const hanging = " ".repeat(prefixWidth);
-	const highlighted = codeLines(view.paint, view.kit, raw, "javascript");
-	const out: string[] = [];
-	highlighted.forEach((line, index) => {
-		const lineNo = index + 1;
-		const number = view.paint.fg("dim", String(lineNo).padStart(digits));
-		const wrapped = wrapTextWithAnsi(line, room);
-		const segments = wrapped.length > 0 ? wrapped : [""];
-		const targetVisualCol = error?.line === lineNo ? visualColumnOf(view, index, error.column ?? 1) : -1;
-		const sanitizedLine = raw[index] ?? "";
-		let rawPos = 0;
-		let caretDrawn = false;
-		segments.forEach((seg, segIndex) => {
-			const prefix = segIndex === 0 ? `${" ".repeat(indent)}${number}  ` : hanging;
-			out.push(truncateToWidth(`${prefix}${seg}`, width, ""));
-			if (targetVisualCol >= 0 && !caretDrawn) {
-				const plainSeg = stripTerminalSequences(seg);
-				const foundAt = plainSeg ? sanitizedLine.indexOf(plainSeg, rawPos) : rawPos;
-				const segStart = foundAt >= 0 ? foundAt : rawPos;
-				const segStartVisual = visibleWidth(sanitizedLine.slice(0, segStart));
-				const segEndVisual = segStartVisual + visibleWidth(plainSeg);
-				if (targetVisualCol < segEndVisual || segIndex === segments.length - 1) {
-					const offset = Math.max(0, Math.min(targetVisualCol - segStartVisual, Math.max(0, room - 1)));
-					const caretCol = prefixWidth + offset;
-					if (caretCol < width) out.push(" ".repeat(caretCol) + view.paint.fg("error", "^"));
-					caretDrawn = true;
-				}
-				rawPos = segStart + plainSeg.length;
-			}
-		});
-	});
-	return out;
-}
-
-/** True when `error` points to an actual line in the row's script source. */
-function hasErrorSourceLine(view: View, error: ScriptError | undefined): boolean {
-	if (!error || error.line === undefined) return false;
-	const code = codeOf(view);
-	if (!code) return false;
-	return error.line >= 1 && error.line <= code.split("\n").length;
-}
-
-/** Slices `text` starting at or after `skipCols` visual columns without splitting wide characters or surrogate pairs. */
-function dropVisualCols(text: string, skipCols: number): { kept: string; skipped: number } {
-	let skipped = 0;
-	let index = 0;
-	for (const ch of text) {
-		if (skipped >= skipCols) break;
-		skipped += visibleWidth(ch);
-		index += ch.length;
-	}
-	return { kept: text.slice(index), skipped };
-}
-
-/** The script line an error points at, numbered and highlighted, with a caret under its column; a long line is shown around the column. */
-function errorAt(view: View, error: ScriptError, width: number): string[] {
-	const raw = codeOf(view).split("\n");
-	const line = error.line !== undefined ? raw[error.line - 1] : undefined;
-	if (line === undefined || error.line === undefined || width <= 0) return [];
-	const number = String(error.line);
-	const room = Math.max(1, width - number.length - 2);
-	const targetVisualCol = visualColumnOf(view, error.line - 1, error.column ?? 1);
-	let visible = line;
-	let caretOffset = targetVisualCol;
-	if (targetVisualCol > room - 4 && room >= 8) {
-		const wantSkip = targetVisualCol - Math.floor(room / 2);
-		const dropped = dropVisualCols(line, wantSkip + 1);
-		visible = `…${dropped.kept}`;
-		caretOffset = 1 + Math.max(0, targetVisualCol - dropped.skipped);
-	}
-	const [highlighted = visible] = codeLines(view.paint, view.kit, [visible], "javascript");
-	const caret = number.length + 2 + caretOffset;
-	return [
-		truncateToWidth(`${view.paint.fg("dim", number)}  ${highlighted}`, width, view.paint.fg("dim", "…")),
-		...(caret < width ? [" ".repeat(caret) + view.paint.fg("error", "^")] : []),
-	];
-}
-
-/** A script error: its message, its `codemode.js:LINE:COL` location, the script line when folded, and the warning about prior calls. */
-function errorLines(view: View, error: ScriptError, after: string | undefined, width: number): string[] {
-	const expanded = view.context.expanded;
-	const message = wrapAll([view.paint.fg("error", error.message)], width);
-	const locText = error.line !== undefined ? `at codemode.js:${error.line}${error.column !== undefined ? `:${error.column}` : ""}` : undefined;
-	const loc = locText ? [truncateToWidth(view.paint.fg("muted", locText), width, "…")] : [];
-	const detail = error.detail.map((line) => view.paint.fg("error", line));
-	// "Tool calls made before the failure (they are not undone)" is a warning, not dimmest text.
-	const tail = after ? [view.paint.fg("warning", after)] : [];
-	if (expanded) {
-		// Expanded view already shows the full source with the caret directly under the failing line.
-		const snippet = hasErrorSourceLine(view, error) ? [] : errorAt(view, error, width);
-		return [...message, ...loc, ...wrapAll(detail, width), ...snippet, ...wrapAll(tail, width)];
-	}
-	const shown = [...message.slice(0, 2), ...loc, ...errorAt(view, error, width)];
-	const hidden = Math.max(0, message.length - 2) + detail.length;
-	return hidden > 0 ? [...shown, truncateToWidth(more(view.paint, view.kit, plural(hidden, "more line")), width, "…")] : shown;
-}
-
-const SOFT_BREAK = /[,;/:)\]}]/;
-
-/** Wraps plain text at spaces, or after punctuation for long spaceless tokens (like JSON arrays) rather than splitting mid-word. */
-function wrapLineSmart(rawLine: string, width: number): string[] {
-	const clean = rawLine.replace(/\t/g, "  ");
-	if (width <= 1 || visibleWidth(clean) <= width) return [clean];
-	const out: string[] = [];
-	let rest = clean;
-	while (visibleWidth(rest) > width) {
-		const slice = truncateToWidth(rest, width, "");
-		const lastSpace = slice.lastIndexOf(" ");
-		const minBreak = Math.floor(slice.length * 0.4);
-		if (lastSpace >= minBreak) {
-			out.push(rest.slice(0, lastSpace));
-			rest = rest.slice(lastSpace + 1);
-			continue;
-		}
-		let punct = -1;
-		for (let i = slice.length - 1; i >= minBreak; i--) {
-			if (SOFT_BREAK.test(slice[i] ?? "")) { punct = i + 1; break; }
-		}
-		const cut = punct > 0 ? punct : Math.max(1, slice.length);
-		out.push(rest.slice(0, cut));
-		rest = rest.slice(cut);
-	}
-	if (rest.length > 0 || out.length === 0) out.push(rest);
-	return out;
-}
-
-/** What the script returned, without codemode's envelope: folded allows short 1-2 line results in full; expanded wraps cleanly. */
-function outputLines(view: View, output: string, width: number): string[] {
-	if (width <= 0) return [];
-	const raw = textLines(output);
-	if (view.context.expanded) return raw.flatMap((line) => wrapLineSmart(line, width).map((part) => truncateToWidth(view.paint.fg("toolOutput", part), width, "")));
-	const first = raw.findIndex((line) => line.trim() !== "");
-	if (first < 0) return [];
-	const remaining = raw.slice(first);
-	// A short output (like a subagent report) that fits in 2 wrapped lines shows in full without truncation.
-	if (remaining.length <= 2) {
-		const wrapped = remaining.flatMap((line) => wrapLineSmart(line, width));
-		if (wrapped.length <= 2) return wrapped.map((part) => truncateToWidth(view.paint.fg("toolOutput", part), width, ""));
-	}
-	const rest = raw.length - first - 1;
-	const full = rest > 0 ? `  ${more(view.paint, view.kit, plural(rest, "more line"))}` : "";
-	// On a narrow screen the key hint gives way, so the output keeps at least half the line.
-	const compactHint = rest > 0 ? `  ${view.paint.fg("muted", `… ${plural(rest, "more line")}`)}` : "";
-	const candidateHint = visibleWidth(full) > width / 2 ? compactHint : full;
-	const hint = visibleWidth(candidateHint) < width ? candidateHint : "";
-	const room = Math.max(1, width - visibleWidth(hint));
-	const line = (raw[first] ?? "").replace(/\t/g, "  ");
-	const cutMark = room > 1 ? view.paint.fg("dim", "…") : "";
-	return [truncateToWidth(truncateToWidth(view.paint.fg("toolOutput", line), room, cutMark) + hint, width, "")];
-}
-
-/** What the script's result costs the context, in tokens. */
-function resultTokens(view: View): number | undefined {
-	if (view.context.isPartial || !view.result) return undefined;
-	const chars = resultText(view.result).length;
-	return chars > 0 ? Math.ceil(chars / CHARS_PER_TOKEN) : undefined;
+/** Says that calls, or parts of them, are missing from the record. */
+function incompleteLine(view: View, width: number): string[] {
+	if (callsOf(view)?.complete !== false) return [];
+	return [truncateToWidth(" ".repeat(BODY_INDENT) + view.paint.fg("dim", "nested call record incomplete"), width, "…")];
 }
 
 /**
@@ -494,6 +274,7 @@ function callsTabLines(view: View, width: number): string[] {
 		nowMs: base === undefined ? 0 : view.now - base,
 		motion: view.kit.motion(),
 		showTopology: true,
+		nameMax: NAME_MAX,
 	});
 	const lines: string[] = [];
 	let rawCursor = 0;
@@ -682,14 +463,45 @@ function popupPickBody(view: View, line: number, selected: number): boolean {
 	return true;
 }
 
-/** The newest lines of a script the model writes now; the band says it is being written and how much. */
-function scriptPreview(view: View, width: number): string[] {
-	// Pi already decodes incremental JSON arguments. Source text never implies execution.
-	const source = sanitize(clipboardCodeOf(view) ?? "").trimEnd();
-	const shown = source ? source.slice(-SCRIPT_PREVIEW_CHARS).split("\n").slice(-SCRIPT_PREVIEW_LINES) : [];
-	return codeLines(view.paint, view.kit, shown, "javascript")
-		.map((line) => truncateToWidth(" ".repeat(BODY_INDENT) + line, width, view.paint.fg("dim", "…")));
+/** The end of a script the model writes now, wrapped, with a caret where it writes, as other rows show a draft. */
+function draftLines(view: View, width: number): string[] {
+	const { draft } = view.row;
+	return draft ? indent(draftPreview(draft, width - BODY_INDENT, view.now, view.theme, view.kit.motion())) : [];
 }
+
+/** A running call's newest output, as a running bash row shows it. */
+function liveLines(view: View, one: OneCall, width: number): string[] {
+	const { output } = one.call;
+	if (!output || output === OMITTED_OUTPUT || isFileCall(one)) return [];
+	return indent(outputLines({ ...view, context: { ...view.context, expanded: false } }, output, Math.max(1, width - BODY_INDENT), ONE_PREVIEW_LINES));
+}
+
+/** The lines between the header and the result: the draft, then the script when expanded, and its calls. */
+function callLines(view: View, width: number): string[] {
+	const { expanded, isPartial } = view.context;
+	const calls = callsOf(view);
+	// A nested call means the script runs, whatever the argument flags say.
+	if (writingSource(view) && !calls?.calls.length) return draftLines(view, width);
+	const one = oneCall(calls);
+	const source = expanded ? sourceLines(view, width, isPartial ? undefined : factsOf(view).parsed?.error) : [];
+	const own = one ? [...oneBelow(view, one, width), ...(isPartial ? liveLines(view, one, width) : []), ...incompleteLine(view, width)] : callList(view, width);
+	return source.length > 0 && (own.length > 0 || one) ? [...source, "", ...own] : [...source, ...own];
+}
+
+/** What a script with no call yet, or none at all, is doing, and its own first words once it is written. */
+function scriptTitle(view: View): Seg[] {
+	const { isPartial, executionStarted } = view.context;
+	const words = (text: string): Seg => ({ text, color: "text", bold: true });
+	if (writingSource(view) && view.row.live && view.kit.written?.(view.context.toolCallId) !== true) return [words("Writing a script")];
+	const gist = scriptGist(view);
+	// One with a syntax error never ran, and one still queued has not.
+	const said = isPartial ? (executionStarted ? "Running a script" : "Script") : factsOf(view).parsed?.error ? "Script" : "Ran a script";
+	return [words(said), ...(gist ? [{ text: `  ${gist}`, color: "muted" }] : [])];
+}
+
+const MARK: Seg = { text: "{}", color: "dim" };
+const GAP: Seg = { text: "  ", color: "dim" };
+const spaced = (segs: readonly Seg[]): Seg[] => segs.flatMap((seg, index) => (index === 0 ? [seg] : [GAP, seg]));
 
 function retainedCallOutput(view: View): string | undefined {
 	const calls = callsOf(view)?.calls ?? [];
@@ -761,46 +573,66 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 		...fallback,
 		label: () => `codemode${SEP}JavaScript tool calls`,
 		title(view, width) {
-			const calls = callsOf(view)?.calls ?? [];
-			const mark: Seg = { text: "{} ", color: "accent", bold: true };
-			if (calls.length === 0) return [mark, { text: "codemode", color: "text", bold: true }];
-			if (width === undefined) return [mark, { text: codemodeSummary(calls, view.context.isPartial), color: "text", bold: true }];
-			const rail = (this.lead?.(view, { kind: "queued" }) ?? []).reduce((sum, seg) => sum + visibleWidth(seg.text), 0);
-			const room = Math.max(8, width - TITLE_RESERVE - rail);
-			return [mark, { text: codemodeSummary(calls, view.context.isPartial, room), color: "text", bold: true }];
+			view.row.bandWidth = width;
+			const snapshot = callsOf(view);
+			const calls = snapshot?.calls ?? [];
+			if (calls.length === 0) return scriptTitle(view);
+			const one = oneCall(snapshot);
+			if (one) return oneTitle(view, one);
+			const rail = width === undefined ? 0 : (this.lead?.(view, { kind: "queued" }) ?? []).reduce((sum, seg) => sum + visibleWidth(seg.text), 0);
+			const room = width === undefined ? undefined : Math.max(8, width - TITLE_RESERVE - rail);
+			return [{ text: codemodeSummary(calls, view.context.isPartial, room), color: "text", bold: true }];
+		},
+		timeoutMs(view) {
+			const one = oneOf(view);
+			return one && oneTimeoutMs(view, one);
+		},
+		progress(view) {
+			const one = oneOf(view);
+			return one && oneProgress(view, one);
+		},
+		// A row from an earlier session has no clock of its own; codemode's result says how long the script took.
+		ownClock(view) {
+			if (view.context.isPartial || tookMs(view.row, view.now) !== undefined) return undefined;
+			const elapsedMs = savedMs(view);
+			return elapsedMs === undefined ? undefined : { elapsedMs, live: false };
 		},
 		lead(view) {
 			const calls = callsOf(view)?.calls ?? [];
-			const failed = calls.filter((call) => call.status === "error").length;
-			const tokens = resultTokens(view);
-			return [
-				...(failed > 0 ? [{ text: `${failed} failed`, color: "error" }, { text: "  ", color: "dim" }] : []),
-				...(tokens !== undefined ? [{ text: `${formatTokens(tokens)} tok`, color: "dim" }] : []),
-			].filter((seg, index, all) => !(index === all.length - 1 && seg.text.trim() === ""));
+			const failed = oneOf(view) ? 0 : calls.filter((call) => call.status === "error").length;
+			const { tokens } = factsOf(view);
+			const narrow = typeof view.row.bandWidth === "number" && view.row.bandWidth < TOKENS_MIN_WIDTH;
+			return spaced([
+				MARK,
+				...(failed > 0 ? [{ text: `${failed} failed`, color: "error" }] : []),
+				...(tokens !== undefined && !narrow ? [{ text: `${formatTokens(tokens)} tok`, color: "dim" }] : []),
+			]);
 		},
+		failure(view) {
+			const word = oneFailed(view)?.word ?? { text: factsOf(view).parsed?.error ? "script error" : "failed", color: "error" };
+			return spaced([MARK, word]);
+		},
+		outcome: (view): Outcome | undefined => oneFailed(view)?.outcome,
 		below(view, width) {
 			const height = heightOf(view.row, view.context.expanded);
 			const live = view.context.isPartial;
-			const error = view.context.expanded && !live ? scriptResult(resultText(view.result))?.error : undefined;
-			// A nested call means the script runs, whatever the argument flags say.
-			const own = writingSource(view) && !callsOf(view)?.calls.length ? scriptPreview(view, width)
-				: [...(view.context.expanded ? [...sourceLines(view, width, error), ...(callsOf(view)?.calls.length ? [""] : [])] : []), ...callList(view, width)];
+			const own = callLines(view, width);
 			const lines = live ? [...own, ...blankLines(height.tallest - own.length)] : own;
 			if (live) height.tallest = Math.max(height.tallest, lines.length);
 			height.below = lines.length;
 			return lines;
 		},
 		body(view, width) {
+			const { parsed } = factsOf(view);
 			// A tool without event metadata keeps its own result vocabulary and renderer.
-			if (!callsOf(view)) return fallback.body(view, width);
-			const parsed = scriptResult(resultText(view.result));
+			if (!callsOf(view) && !parsed) return fallback.body(view, width);
 			// The list above is the record of the calls; Pi's renderer would list them again from the details.
 			const unlisted = view.result === undefined ? view : { ...view, result: { ...view.result, details: withoutCalls(view.result.details) } };
-			const own = !parsed ? fallback.body(unlisted, width)
-				: parsed.error ? errorLines(view, parsed.error, parsed.after, width) : outputLines(view, parsed.output, width);
 			// Done, the result's lines fill what the live row held, so the row never shrinks as it finishes.
 			const height = heightOf(view.row, view.context.expanded);
-			return view.context.isPartial ? own : [...own, ...blankLines(height.tallest - height.below - own.length)];
+			const room = height.tallest - height.below;
+			const own = parsed ? doneLines(view, parsed, width, room) : fallback.body(unlisted, width);
+			return view.context.isPartial ? own : [...own, ...blankLines(room - own.length)];
 		},
 		details: (view) => callsOf(view)?.complete === false ? "nested call record incomplete" : "",
 		head: () => [],

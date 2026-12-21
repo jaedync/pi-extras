@@ -34,7 +34,7 @@ function random(seed: number): () => number {
 	};
 }
 
-test("a 12-call parallel script with one failure shows the earlier summary above the pinned failure, latest 6 calls, and result's first line", () => {
+test("a 12-call parallel script with one failure shows the earlier summary above the pinned failure, latest 6 calls, and the result's last lines", () => {
 	const h = setup();
 	for (let i = 1; i <= 12; i++) h.calls.observe(start(`script/${i}`));
 	h.advance(2_500);
@@ -44,9 +44,9 @@ test("a 12-call parallel script with one failure shows the earlier summary above
 	for (const width of [44, 80, 120, 190]) {
 		const lines = h.script.lines(width);
 		const where = `${width}:\n${lines.join("\n")}`;
-		assert.ok(lines.length <= 11, where);
+		assert.ok(lines.length <= 14, where);
 		// Counts tool calls (12 calls: 11 succeeded, 1 failed), never shell &&/; sub-commands.
-		assert.match(lines[0]!, width < 60 ? /\{\} Ran 11 commands/ : /\{\} Ran 11 commands, 1 command failed/, where);
+		assert.match(lines[0]!, width < 60 ? /^● Ran 11 commands/ : /^● Ran 11 commands, 1 command failed/, where);
 		assert.match(lines[1]!, /⋯ 5 earlier · 5 ok/, `${where}: earlier summary sits above shown calls with state counts`);
 		const failed = lines.findIndex((line) => /● bash.*failed/.test(line));
 		assert.ok(failed >= 2, `${where}: pinned failure sits in chronological order`);
@@ -58,7 +58,8 @@ test("a 12-call parallel script with one failure shows the earlier summary above
 			assert.match(lines[failed + 3]!, /script\/11/, `${where}: calls stay in chronological order`);
 			assert.match(lines[failed + 4]!, /script\/12/, `${where}: calls stay in chronological order`);
 		}
-		assert.match(lines.at(-1)!, /0: fulfilled +… 11 more lines/, `${where}: the result's first line, and how many more`);
+		assert.match(lines.at(-4)!, /… 9 earlier lines/, `${where}: how much more the result holds`);
+		assert.match(lines.at(-1)!, /11: fulfilled/, `${where}: and its last lines`);
 		assert.ok(h.script.raw(width).every((line) => visibleWidth(line) <= width), `${width}: fits`);
 	}
 	assert.ok(h.script.click());
@@ -90,12 +91,12 @@ test("a script of six calls or fewer keeps a line per call and no summary", () =
 	h.script.update({ executionStarted: true, isPartial: false, result: text("ok") });
 	assert.equal(h.script.lines(80).filter((line) => /● bash/.test(line)).length, 6);
 	assert.doesNotMatch(h.script.lines(80).join("\n"), /⋯/);
-	h.calls.observe(start("script/7")); h.calls.observe(end("script/7"));
+	for (const id of ["script/7", "script/8"]) { h.calls.observe(start(id)); h.calls.observe(end(id)); }
 	h.script.update({ executionStarted: true, isPartial: false, result: text("ok") });
 	const lines = h.script.lines(80);
-	assert.match(lines[1]!, /⋯ 1 earlier · 1 ok/, "a seventh bash call folds 1 earlier above");
-	assert.match(lines[2]!, /script\/2/);
-	assert.match(lines[7]!, /script\/7/);
+	assert.match(lines[1]!, /⋯ 2 earlier · 2 ok/, "eight bash calls fold 2 earlier above");
+	assert.match(lines[2]!, /script\/3/);
+	assert.match(lines[7]!, /script\/8/);
 });
 
 test("every call that did not end well keeps a line with its word: failed, stopped, unfinished", () => {
@@ -184,6 +185,8 @@ test("failures: a shell call's exit code or timeout before the bar, and the line
 	assert.deepEqual(failureOf(call("src/a.ts(3,1): error TS2304: Cannot find name 'x'.\nFound 1 error.\n\nCommand exited with code 2")), { tag: { text: "failed · exit 2", color: "error" }, note: { text: "Found 1 error.", color: "error" } });
 	assert.deepEqual(failureOf(call("building…\nstill building\nCommand timed out after 30 seconds")).tag, { text: "failed · timed out", color: "warning" });
 	assert.deepEqual(failureOf(call("ENOENT: no such file\nat read")).note, { text: "ENOENT: no such file", color: "error" });
+	assert.deepEqual(failureOf(call("main 4f2a\n0\n\nCommand exited with code 1")).note, { text: "main 4f2a", color: "error" }, "a bare number is no reason");
+	assert.deepEqual(failureOf(call("0\n---\n\nCommand exited with code 1")), { tag: { text: "failed · exit 1", color: "error" } });
 	assert.deepEqual(failureOf(call(OMITTED_OUTPUT)), {}, "the live cache's note says nothing about the failure");
 	assert.deepEqual(failureOf(call("x", "ok")), {});
 });
@@ -205,7 +208,7 @@ test("targets: what each tool worked on, in words", () => {
 });
 
 test("script results: codemode's envelope goes, an error keeps its message, its script position and the calls made before it", () => {
-	assert.deepEqual(scriptResult("Script completed\nWall time 0.3 seconds\nOutput:\nhello\nworld"), { output: "hello\nworld" });
+	assert.deepEqual(scriptResult("Script completed\nWall time 0.3 seconds\nOutput:\nhello\nworld"), { output: "hello\nworld", wallMs: 300 });
 	const failed = scriptResult("Script failed\nWall time 0.1 seconds\nOutput:\nScript error:\nTypeError: Cannot read properties of undefined (reading 'x')\n    at <anonymous> (codemode.js:3:14)\n    at run (codemode.js:9:1)\n\nTool calls made before the failure (they are not undone): read");
 	assert.equal(failed?.error?.message, "TypeError: Cannot read properties of undefined (reading 'x')");
 	assert.equal(failed?.error?.line, 3);

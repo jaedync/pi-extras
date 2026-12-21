@@ -17,7 +17,9 @@ export interface CodemodeResultLike { readonly content?: unknown; readonly detai
 export interface ExtractedImage { readonly index: number; readonly data: string; readonly mimeType: string; readonly savedPath?: string; readonly label: string }
 export interface ExtractedCodemodeResult {
 	readonly rawModelText: string; readonly cleanOutput: string; readonly images: readonly ExtractedImage[]; readonly fullOutputPath?: string;
-	readonly isError: boolean; readonly scriptError?: ScriptError; readonly scriptAfter?: string; readonly shape: PayloadShape;
+	readonly isError: boolean; readonly scriptError?: ScriptError; readonly scriptAfter?: string;
+	/** What a failed script had returned before its error. */
+	readonly scriptBefore?: string; readonly shape: PayloadShape;
 }
 export interface FormatCodemodeOptions { readonly theme: ThemeLike; readonly paint: Paint; readonly kit: Pick<Kit, "highlight" | "diff">; readonly width: number; readonly mode: "formatted" | "raw"; readonly markdownTheme?: MarkdownTheme; readonly sourceSnippet?: readonly string[] }
 export interface ImageAnchor { readonly line: number; readonly imageIndex: number }
@@ -99,6 +101,7 @@ export function extractCodemodeResult(result: CodemodeResultLike | undefined): E
 		...(fullOutputPath !== undefined ? { fullOutputPath } : {}),
 		...(parsedErr?.error !== undefined ? { scriptError: parsedErr.error } : {}),
 		...(parsedErr?.after !== undefined ? { scriptAfter: parsedErr.after } : {}),
+		...(parsedErr?.error && parsedErr.output ? { scriptBefore: parsedErr.output } : {}),
 	};
 }
 
@@ -279,6 +282,12 @@ function attachImageAnchors(lines: string[], images: readonly ExtractedImage[], 
 }
 
 /** Renders extracted codemode output for Sheet in either formatted or raw model-payload mode. */
+/** What a failed script had returned by then, under its error. */
+function beforeLines(before: string | undefined, paint: Paint, width: number): string[] {
+	if (!before) return [];
+	return ["", truncateToWidth(paint.fg("dim", "Returned before the error"), width, "…"), ...formatBoundedLines(before, paint, width, () => "toolOutput", true)];
+}
+
 export function formatCodemodeOutput(extracted: ExtractedCodemodeResult, options: FormatCodemodeOptions): FormattedCodemodeOutput {
 	const { paint, kit, mode, markdownTheme } = options, w = safeWidth(options.width), fp = extracted.fullOutputPath;
 	if (mode === "raw") {
@@ -287,7 +296,7 @@ export function formatCodemodeOutput(extracted: ExtractedCodemodeResult, options
 	}
 	let lines: string[];
 	if (extracted.shape === "empty") lines = extracted.images.length > 0 ? [] : [truncateToWidth(paint.fg("dim", "(no output)"), w, "…"), ...footerLines(paint, w, fp)];
-	else if (extracted.shape === "error") lines = extracted.scriptError ? [...formatScriptError(extracted.scriptError, extracted.scriptAfter, paint, w, options.sourceSnippet), ...footerLines(paint, w, fp)] : formatBoundedLines(extracted.cleanOutput, paint, w, () => "error", true, fp);
+	else if (extracted.shape === "error") lines = extracted.scriptError ? [...formatScriptError(extracted.scriptError, extracted.scriptAfter, paint, w, options.sourceSnippet), ...beforeLines(extracted.scriptBefore, paint, w), ...footerLines(paint, w, fp)] : formatBoundedLines(extracted.cleanOutput, paint, w, () => "error", true, fp);
 	else if (extracted.shape === "json") {
 		const parsed = parseJsonSafe(extracted.cleanOutput.trim());
 		if (parsed.ok) {

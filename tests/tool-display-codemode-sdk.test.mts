@@ -49,7 +49,7 @@ function rowFor(session: any, id: string, args: object) {
 	return row;
 }
 
-function probe(output?: string) {
+function probe(output?: string, holdMs = 110) {
 	let active = 0;
 	let peak = 0;
 	let starts = 0;
@@ -75,7 +75,7 @@ function probe(output?: string) {
 			const execution = { cell, start: Date.now(), end: 0 };
 			try {
 				if (cell === 1) { await requested; snapshots.push(plain(row)); }
-				await pause(cell === 1 ? 110 : 20);
+				await pause(cell === 1 ? holdMs : 20);
 				return { content: [{ type: "text", text: output ?? `cell ${cell} written` }], details: { cell } };
 			} finally { execution.end = Date.now(); executions.push(execution); active--; }
 		},
@@ -139,7 +139,7 @@ function assertExclusiveRun(f: any, measurements: ReturnType<typeof probe>, live
 	assert.ok(measurements.snapshots.some((lines) => lines.filter((line) => /[⠁-⣿] fixture_write/.test(line)).length === 2), "both calls show as running at once");
 	assert.match(plain(live).join("\n"), /codemode|fixture_write/, "finished root call stays visible by default");
 	const lines = unfolded(live);
-	const calls = lines.filter((line) => /● fixture_write.*\d+ms$/.test(line));
+	const calls = lines.filter((line) => /● fixture_write.*\d(?:ms|s)$/.test(line));
 	assert.equal(calls.length, 2, lines.join("\n"));
 	assert.ok(overlap(calls[0]!, calls[1]!), "their bars overlap: the lifetimes did");
 	assert.doesNotMatch(lines.join("\n"), /parallel/i);
@@ -152,12 +152,13 @@ function assertExclusiveRun(f: any, measurements: ReturnType<typeof probe>, live
 	assert.ok(call.durationMs > actual.end - actual.start + 70, "saved duration includes the exclusive queue wait");
 	const displayed = elapsedMs(calls[1]!);
 	assert.ok(displayed > actual.end - actual.start + 70, "display time is call lifetime, not execution duration");
-	assert.ok(Math.abs(displayed - call.durationMs) < 60, "live display and durable record share call-lifetime semantics");
+	assert.ok(Math.abs(displayed - call.durationMs) < 60 + 50, "live display and durable record share call-lifetime semantics");
 	return saved;
 }
 
 test("native codemode executes exclusive requests serially while cells truthfully show overlapping call lifetimes, then restores persisted nestedCalls", { skip: !modern, timeout: 20_000 }, async () => {
-	const measurements = probe();
+	// Past a second, so the row draws the bars of calls that waited together.
+	const measurements = probe(undefined, 1_050);
 	const f = await setup({ measurements });
 	let saved: any;
 	let file: string;
@@ -188,8 +189,8 @@ test("native codemode executes exclusive requests serially while cells truthfull
 		assert.equal(calls.length, 2, lines.join("\n"));
 		assert.ok(calls[1]!.endsWith(formatTime(persisted.nestedCalls.calls[1].durationMs)));
 		assert.match(lines.join("\n"), /[━╸╺]/, "persisted relative timing offsets restore staggered waterfall bars across reload");
-		assert.match(lines.join("\n"), /╭[\s\S]*╰/, "overlapping calls keep their parallel wave brackets after reload");
-		assert.doesNotMatch(lines[0]!, /\d+(?:\.\d+)?(?:ms|s)$/, "restoration does not guess a root start/finish time");
+		assert.ok(overlap(calls[0]!, calls[1]!), "and they still overlap");
+		assert.match(lines.find((line) => line !== "")!, /\d\.\ds$/, "the script's time comes back from its result");
 		assert.deepEqual(restored.errors, []);
 		assert.equal(restored.faux.state.callCount, 0, "restoration performs no provider request");
 	} finally { await restored.close(); }
@@ -261,7 +262,7 @@ test("legacy foreign codemode keeps its result vocabulary and original execute w
 		f.faux.setResponses([ai.fauxAssistantMessage(ai.fauxToolCall("codemode", { code: "return 'legacy';" })), ai.fauxAssistantMessage("Finished legacy execution.")]);
 		await f.session.prompt("Run the foreign script.");
 		const lines = unfolded(row).join("\n");
-		assert.match(lines, /\{\} codemode/);
+		assert.match(lines, /● Ran a script {2}return 'legacy';/);
 		assert.match(lines, /foreign result vocabulary/);
 		assert.doesNotMatch(lines, /ƒ\d|overlap|parallel/);
 		assert.equal(f.session.getToolDefinition("codemode").execute, execute);

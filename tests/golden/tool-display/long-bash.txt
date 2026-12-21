@@ -1,38 +1,41 @@
 ## live-3s at 80 columns, NO_COLOR
-● {} Running 1 command                                                     3.0s
-    ⠧ bash  CI=1 npm test 2>&1 | tail -20                                   2.9s
+● $ CI=1 npm test 2>&1 | tail -20                            {}   3.0s / 10m00s
 
 ## live-3s at 120 columns, NO_COLOR
-● {} Running 1 command                                                                                             3.0s
-    ⠧ bash  CI=1 npm test 2>&1 | tail -20                                                                           2.9s
+● $ CI=1 npm test 2>&1 | tail -20                                                                    {}   3.0s / 10m00s
 
 ## live-3s at 120 columns, theme slots
-‹accent›‹/b›● ‹b›{} ‹text›Running 1 command‹›‹/b›                                                                                             ‹text›3.0s‹›
-    ‹accent›⠧‹› ‹muted›bash‹›  ‹toolOutput›CI=1 npm test 2>&1 | tail -20‹›                                                                           ‹text›2.9s‹›
+‹accent›‹/b›● ‹b›$ ‹text›‹/b›CI=1 npm test 2>&1 | tail -20‹›                                                                    ‹dim›{}   ‹text›3.0s‹dim› / 10m00s‹›
 
 ## live-12s at 80 columns, NO_COLOR
-● {} Running 1 command                                                    12.0s
-    ⠋ bash  CI=1 npm test 2>&1 | tail -20                                  11.9s
+● $ CI=1 npm test 2>&1 | tail -20                           {}   12.0s / 10m00s
 
 ## live-12s at 120 columns, NO_COLOR
-● {} Running 1 command                                                                                            12.0s
-    ⠋ bash  CI=1 npm test 2>&1 | tail -20                                                                          11.9s
+● $ CI=1 npm test 2>&1 | tail -20                                                                   {}   12.0s / 10m00s
 
 ## live-12s at 120 columns, theme slots
-‹accent›‹/b›● ‹b›{} ‹text›Running 1 command‹›‹/b›                                                                                            ‹text›12.0s‹›
-    ‹accent›⠋‹› ‹muted›bash‹›  ‹toolOutput›CI=1 npm test 2>&1 | tail -20‹›                                                                          ‹mdHeading›11.9s‹›
+‹accent›‹/b›● ‹b›$ ‹text›‹/b›CI=1 npm test 2>&1 | tail -20‹›                                                                   ‹dim›{}   ‹text›12.0s‹dim› / 10m00s‹›
 
 ## done at 80 columns, NO_COLOR
-● {} Ran 1 command                                              188 tok   20.4s
-    ● bash  CI=1 npm test 2>&1 | tail -20                                  20.3s
-    ok 1 - tool-display renders row 1  … 19 more lines (ctrl+o to expand)
+● $ CI=1 npm test 2>&1 | tail -20                           {}  188 tok   20.4s
+    … 16 earlier lines (ctrl+o to expand)
+    ok 17 - tool-display renders row 17
+    ok 18 - tool-display renders row 18
+    ok 19 - tool-display renders row 19
+    # pass 4127  # fail 0  # skipped 12
 
 ## done at 120 columns, NO_COLOR
-● {} Ran 1 command                                                                                      188 tok   20.4s
-    ● bash  CI=1 npm test 2>&1 | tail -20                                                                          20.3s
-    ok 1 - tool-display renders row 1  … 19 more lines (ctrl+o to expand)
+● $ CI=1 npm test 2>&1 | tail -20                                                                   {}  188 tok   20.4s
+    … 16 earlier lines (ctrl+o to expand)
+    ok 17 - tool-display renders row 17
+    ok 18 - tool-display renders row 18
+    ok 19 - tool-display renders row 19
+    # pass 4127  # fail 0  # skipped 12
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›Ran 1 command‹›‹/b›                                                                                      ‹dim›188 tok   ‹mdHeading›20.4s‹›
-    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›CI=1 npm test 2>&1 | tail -20‹›                                                                          ‹mdHeading›20.3s‹›
-    ‹toolOutput›ok 1 - tool-display renders row 1‹›  ‹muted›… 19 more lines (‹›‹dim›ctrl+o to expand‹›‹muted›)‹›
+‹success›‹/b›● ‹accent›‹b›$ ‹text›‹/b›CI=1 npm test 2>&1 | tail -20‹›                                                                   ‹dim›{}  188 tok   ‹mdHeading›20.4s‹›
+    ‹muted›… 16 earlier lines (‹›‹dim›ctrl+o to expand‹›‹muted›)‹›
+    ‹toolOutput›ok 17 - tool-display renders row 17‹›
+    ‹toolOutput›ok 18 - tool-display renders row 18‹›
+    ‹toolOutput›ok 19 - tool-display renders row 19‹›
+    ‹toolOutput›# pass 4127  # fail 0  # skipped 12‹›
