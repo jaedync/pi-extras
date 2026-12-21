@@ -16,7 +16,7 @@ import { FoldRow } from "../lib/fold/row.ts";
 import { elapsed } from "../lib/fold/summary.ts";
 import { FoldView, installFold, type Box } from "../lib/fold/transcript.ts";
 import { thoughtFor } from "../lib/tool-display/index.ts";
-import { liveTailShown } from "../lib/tool-display/live-thinking.ts";
+import { liveTailPlace } from "../lib/tool-display/live-thinking.ts";
 import { installThinkingTail, thoughtLabel, type ThinkingMode } from "../lib/tool-display/thinking.ts";
 
 initTheme("dark");
@@ -178,7 +178,8 @@ interface Drawing {
 	/** What each layout entry draws when asked again, at once. */
 	readonly owned: string[][];
 	/** The phase spinner draws the live tail under the transcript. */
-	readonly spinnerTail: boolean;
+	/** What the phase spinner draws of the live thinking, if anything. */
+	readonly spinnerTail: "tail" | "line" | undefined;
 	/** Durations of the finished runs, in order. */
 	readonly runs: number[];
 	/** Every time text a line may say: each run's, each sum of them, the live time. */
@@ -348,7 +349,7 @@ function draw(c: Case): Drawing {
 		const owned = layout.map((entry) => entry.component.render(WIDTH).map(plain));
 		const runs = [...state.durations.values()].flat();
 		const times = new Set([...subsetSums(runs), ...subsetSums(runs).map((sum) => sum + LIVE_MS), LIVE_MS].map(elapsed));
-		return { lines, layout, owned, spinnerTail: c.streaming && liveTailShown(published()), runs, times, clicked };
+		return { lines, layout, owned, spinnerTail: c.streaming ? liveTailPlace(published()) : undefined, runs, times, clicked };
 	} finally {
 		undo();
 	}
@@ -364,11 +365,11 @@ function* cases(): Generator<Case> {
 const hiddenAfter = (c: Case) => (c.presses % 2 === 1 ? !c.hiddenAtStart : c.hiddenAtStart);
 
 /** Where the live thinking should show under authoritative hideThinkingBlock and ctrl+o tool separation. */
-function liveExpected(c: Case): "inline" | "tail" | "none" {
+function liveExpected(c: Case): "inline" | "tail" | "line" | "none" {
 	if (!hiddenAfter(c)) return "inline";
 	if (c.fold) {
 		const liveGroupOpen = c.opening === "click" || (c.opening === "ctrl+o" && c.shape.liveInToolGroup === true);
-		return liveGroupOpen ? "inline" : "none";
+		return liveGroupOpen ? "inline" : c.mode === "collapsed" ? "none" : "line";
 	}
 	return c.mode === "collapsed" ? "none" : "tail";
 }
@@ -394,7 +395,7 @@ function checkOne(c: Case, d: Drawing, fail: (invariant: string, detail: string)
 	// I3: the live thinking in at most one place, the place S3 and S6 name.
 	if (c.streaming) {
 		const inline = text.some((line) => line.includes("LIVE"));
-		const place = inline && d.spinnerTail ? "both" : inline ? "inline" : d.spinnerTail ? "tail" : "none";
+		const place = inline && d.spinnerTail ? "both" : inline ? "inline" : d.spinnerTail ?? "none";
 		if (place !== liveExpected(c)) fail("I3", `live thinking: ${place}, wanted ${liveExpected(c)}`);
 	} else if (text.some((line) => line.includes("LIVE"))) fail("I3", "no live reply, yet LIVE shows");
 	// I8: no doubled blank line. Pi pads its own rows with lines of a background color, which are not blank.
@@ -586,8 +587,8 @@ test("folded mode, ctrl+t and the thinking style can change while a reply thinks
 	const undo = installFold(chat as unknown as Box, freshView(c), () => state.fold);
 	const place = () => {
 		const inline = chat.render(WIDTH).map(plain).filter((line) => line.includes("LIVE")).length;
-		const tail = liveTailShown(published());
-		return inline > 0 && tail ? "both" : inline > 3 ? "inline full" : inline > 0 ? "inline" : tail ? "tail" : "none";
+		const tail = liveTailPlace(published());
+		return inline > 0 && tail ? "both" : inline > 3 ? "inline full" : inline > 0 ? "inline" : tail ?? "none";
 	};
 	try {
 		chat.render(WIDTH);
@@ -609,7 +610,7 @@ test("folded mode, ctrl+t and the thinking style can change while a reply thinks
 		state.fold = true;
 		assert.equal(place(), "inline", "folded again: the open group, on its first frame");
 		clickLines(chat, "ends");
-		assert.equal(place(), "none", "a closed group: only its line");
+		assert.equal(place(), "line", "a closed group: one line of it under its own");
 	} finally {
 		undo();
 	}

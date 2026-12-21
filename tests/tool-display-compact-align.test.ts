@@ -14,7 +14,7 @@ import { imageBadge } from "../lib/fold/summary.ts";
 import { FoldView, installFold, type Box } from "../lib/fold/transcript.ts";
 import { featuredItems, listLines, type ListItem } from "../lib/tool-display/calls-view.ts";
 import { codemodeRenderers } from "../lib/tool-display/codemode.ts";
-import { liveTailShown } from "../lib/tool-display/live-thinking.ts";
+import { liveTailPlace } from "../lib/tool-display/live-thinking.ts";
 import { NestedCalls } from "../lib/tool-display/nested.ts";
 import { installThinkingTail, thoughtLabel, type ThinkingMode } from "../lib/tool-display/thinking.ts";
 import { harness, row as makeToolRow, text as resultText, theme } from "./support/tool-rows.ts";
@@ -206,7 +206,7 @@ test("state matrix: (folded on/off) x (ctrl+t hideThinkingBlock true/false) x (c
 						const label = `folded=${folded} hide=${hideThinkingBlock} tools=${toolsExpanded} mode=${mode}`;
 
 						// Live thinking must never appear in both transcript and spinner tail.
-						const spinnerTail = liveTailShown({
+						const spinnerTail = liveTailPlace({
 							hidesLiveThinking: true,
 							folds: folded,
 							thinking: mode,
@@ -221,17 +221,14 @@ test("state matrix: (folded on/off) x (ctrl+t hideThinkingBlock true/false) x (c
 							assert.ok(out.includes(THINK_TOOL), `${label}: tool group thinking must show in full\n${out}`);
 							assert.ok(out.includes(THINK_ALONE), `${label}: thought-only thinking must show in full\n${out}`);
 							assert.ok(out.includes("LIVE line 1") && out.includes("LIVE line 6"), `${label}: live thinking must show in full\n${out}`);
-							assert.equal(spinnerTail, false, `${label}: spinner tail off when full thinking is inline`);
+							assert.equal(spinnerTail, undefined, `${label}: spinner tail off when full thinking is inline`);
 						} else {
 							// hideThinkingBlock === true: compact thinking everywhere; ctrl+o must NOT hijack thinking into full!
 							assert.ok(!out.includes(THINK_TOOL), `${label}: tool group thinking must stay compact\n${out}`);
 							assert.ok(!out.includes(THINK_ALONE), `${label}: thought-only thinking must stay compact\n${out}`);
 							assert.ok(!out.includes("LIVE line 1"), `${label}: live thinking must not be full\n${out}`);
-							if (!folded) {
-								assert.equal(spinnerTail, mode !== "collapsed", `${label}: unfolded live tail follows mode`);
-							} else {
-								assert.equal(spinnerTail, false, `${label}: folded closed live group uses fold line, not spinner tail`);
-							}
+							// Unfolded: its newest lines; a closed live group: one line under its own. Either follows the mode.
+							if (!liveOpen) assert.equal(spinnerTail !== undefined, mode !== "collapsed", `${label}: live thinking under the transcript follows mode`);
 						}
 
 						if (folded) {

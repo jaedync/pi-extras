@@ -24,9 +24,9 @@ import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, WORKING_STATUS_EVENT, readSect
 import { renderStatusDivider } from "../lib/status-divider.ts";
 import { CHARS_PER_TOKEN, END_ENTRY, parseEndLine, parseVerbs, pickVerb, renderEndLine, renderPiWave, renderRunStatus, smoothTokens, streamRate, type RunLine } from "../lib/cc-phase.ts";
 import { MODE_SPINNERS, PI_WAVE, PI_WAVE_MS, REDUCED_FRAME, isBlockingPeer, slotGlyph, spinnerCadence, type GlyphAnimation } from "../lib/band/glyph.ts";
-import { liveTailShown, type LiveSettings } from "../lib/tool-display/live-thinking.ts";
-import { renderThinkingTail, thinkingRuns } from "../lib/tool-display/thinking.ts";
-import { glowing, noteText, type Trail } from "../lib/band/glow.ts";
+import { liveTailPlace, type LiveSettings } from "../lib/tool-display/live-thinking.ts";
+import { LiveThought } from "../lib/tool-display/live-thought.ts";
+import { thinkingRuns } from "../lib/tool-display/thinking.ts";
 import { cancelLive, liveCompactionLines, liveShown, noteProgress, startLive, type LiveCompaction } from "../lib/compaction-live.ts";
 import { COMPACTION_PROGRESS_EVENT, readProgress } from "../lib/cache-compaction/decision.ts";
 import type { ThemeLike } from "../lib/tool-display/kit.ts";
@@ -126,12 +126,10 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	let continuationPending = false;
 	let endReason: string | undefined;
 	let cancelled = false;
-	let liveThinking = "";
+	/** The thinking that streams now, as far as it shows, and the thought a closed fold group's line keeps. */
+	const thinking = new LiveThought();
 	/** What Tool Display last published about thinking: where the live thinking shows. */
 	let liveSettings: LiveSettings = { thinking: "tail" };
-	let tailCache: { text: string; width: number; theme: ExtensionContext["ui"]["theme"]; lines: string[] } | undefined;
-	/** When the live thinking grew, so its new characters show brighter for a moment. */
-	let thinkingTrail: Trail | undefined;
 	let thoughtMs: number | undefined;
 	let thoughtEndedAt = Number.NEGATIVE_INFINITY;
 	let active = false;
@@ -369,7 +367,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		}
 		if (!activeTui) return;
 		const width = activeTui.terminal?.columns ?? 120;
-		const drawing = drawTail(width).join("\n") + borderFingerprint(now, width);
+		// In an open fold group the transcript draws the live thinking, by the same clock.
+		const drawing = drawTail(width).join("\n") + thinking.shownLength(now) + borderFingerprint(now, width);
 		ensureTimer();
 		if (drawing === lastDrawing) return;
 		lastDrawing = drawing;
@@ -393,7 +392,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 			if (phase === "think" && next !== "think") {
 				thoughtMs = now - phaseStartedAt;
 				thoughtEndedAt = now;
-				liveThinking = "";
+				thinking.end(now);
 			}
 			phase = next;
 			stepKey = nextKey;
@@ -470,7 +469,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 			lastTokenAt = now;
 			rate = { at: now, chars: 0, rate: 0, waveMs: 0 };
 			thoughtMs = undefined;
-			liveThinking = "";
+			thinking.clear();
 			lastDrawing = undefined;
 			active = true;
 			agentStartedAt = now;
@@ -504,7 +503,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 
 	function stop(persistLastRun = false): void {
 		wave = undefined;
-		tailCache = undefined;
+		thinking.clear();
 		live = undefined;
 		metrics = updateRunMetrics(metrics, { type: persistLastRun ? "settle" : "reset" });
 		if (active && persistLastRun) lastTotalElapsedMs = performance.now() - agentStartedAt;
@@ -581,20 +580,18 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	 * The editor divider owns every status and sign-off animation.
 	 */
 	function drawThinkingTail(width: number): string[] {
-		if (!linePaint || !active || runEnded || !currentContext || phase !== "think" || !liveTailShown(liveSettings)) return [];
-		if (statusView(performance.now())) return [];
-		const lines = thinkingTail(width, currentContext.ui.theme);
-		return lines.length ? ["", ...lines] : [];
-	}
-
-	function thinkingTail(width: number, theme: ExtensionContext["ui"]["theme"]): string[] {
+		if (!linePaint || !active || runEnded || !currentContext) return [];
+		const place = liveTailPlace(liveSettings);
 		const now = performance.now();
-		// While new characters fade, each frame draws them dimmer; the cache holds once they have.
-		if (!reduced && typeof theme.getFgAnsi === "function" && glowing(thinkingTrail, now)) return renderThinkingTail(liveThinking, width, theme, { trail: thinkingTrail, now });
-		if (tailCache?.text === liveThinking && tailCache.width === width && tailCache.theme === theme) return tailCache.lines;
-		const lines = renderThinkingTail(liveThinking, width, theme);
-		tailCache = { text: liveThinking, width, theme, lines };
-		return lines;
+		if (!place || statusView(now)) return [];
+		const { theme } = currentContext.ui;
+		// The line belongs to the live fold line above it, and stays under it while the calls that the thought led to run.
+		if (place === "line") {
+			const line = thinking.line(width, theme, now, reduced);
+			return line.length && !foldLive ? ["", ...line] : line;
+		}
+		const lines = phase === "think" ? thinking.tail(width, theme, now, reduced) : [];
+		return lines.length ? ["", ...lines] : [];
 	}
 
 	function waveBorder(now: number, width: number): string {
@@ -760,12 +757,15 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		});
 		if (eventType === "thinking_end") setPhase("prep", ctx, eventType);
 		else if (eventType.startsWith("thinking_")) {
-			const runs = thinkingRuns(event.message.content);
-			liveThinking = runs.at(-1) ?? (liveThinking + ("delta" in streamEvent ? streamEvent.delta : ""));
-			thinkingTrail = noteText(thinkingTrail, "thinking", liveThinking.length, performance.now());
+			const text = thinkingRuns(event.message.content).at(-1) ?? thinking.text + ("delta" in streamEvent ? streamEvent.delta : "");
+			thinking.arrive(text, performance.now(), reduced);
 			setPhase("think", ctx, eventType);
 		}
-		else if (eventType.startsWith("text_")) setPhase("text", ctx, eventType);
+		else if (eventType.startsWith("text_")) {
+			// The reply's own words take over from the thought behind them.
+			if (streamEvent.type === "text_delta" && streamEvent.delta.trim()) thinking.clear();
+			setPhase("text", ctx, eventType);
+		}
 		else if (eventType.startsWith("toolcall_")) {
 			if (eventType === "toolcall_start") callArgsChars = 0;
 			else if (eventType === "toolcall_delta" && "delta" in streamEvent && typeof streamEvent.delta === "string") callArgsChars += streamEvent.delta.length;
@@ -811,7 +811,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	});
 	pi.on("agent_end", (_event, ctx) => {
 		debugState("agent_end", ctx);
-		liveThinking = "";
+		thinking.clear();
 		reachedAgentEnd = true;
 		continuationPending = (endReason !== "stop" && endReason !== "toolUse") || ctx.hasPendingMessages();
 		if (cancelled || endReason === "aborted") finishPrompt(ctx);

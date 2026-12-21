@@ -1820,7 +1820,13 @@ their own tools again; Pi's built-in tools keep the band either way.
 
 **Thinking.** While the model thinks, its newest three lines show above queued
 messages and the editor divider. Paragraphs and list items are joined with `·`
-rather than taking lines of their own, so the three lines hold as much as fits. When thinking
+rather than taking lines of their own, so the three lines hold as much as fits.
+A full line keeps its words and only moves up. A heading, such as the
+bold title of a Claude or Codex summary, has a line of its own and stays above
+its text. Thinking that streams token by token shows as it comes, one whole
+word at a time. A summary block that arrives in one piece shows word by word,
+in 2.5 seconds or less. `/tool-display motion reduced` shows it at once. When
+the thinking ends, the next step shows with no wait. When thinking
 ends, the transcript keeps one `∴ Thought for 12.0s` row. The time shows
 tenths below one minute (`0.4s`, `54.9s`), then minutes and seconds (`1m05s`).
 Every place that tells a thinking time uses this form and the same measure.
@@ -1894,8 +1900,11 @@ Thinking in folded mode:
   second label. A click on the text or ctrl+t does not collapse it.
 - In an open run with calls, the thinking of each reply shows as a label. A
   click on the label or ctrl+t flips it to the full text and back.
-- While the model thinks and the run is closed, only the line shows. Push
-  ctrl+t to show the newest three lines above the editor.
+- While the model thinks and the run is closed, one line of the thinking shows
+  under the transcript: the heading of the block, if it has one, and its newest
+  whole sentence. Each sentence stays long enough to read. The line stays while
+  the calls that follow run, and goes when the reply starts to write. The
+  `collapsed` style does not show it.
 - While the model thinks and the run is open, the newest lines show inside
   the rule (all of them in the `full` style). A click or ctrl+t flips them.
   They then do not show above the editor, so live thinking shows in one place
