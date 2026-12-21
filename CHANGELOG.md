@@ -2,6 +2,15 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- Folded mode: Pi 1.11.0 crashed with "Cannot read properties of undefined
+  (reading '0')" when the mouse reached the transcript. Pi 1.11 changed the
+  child layout that its container keeps, and folded mode wrote the old one.
+  Folded mode now writes the layout of the Pi that runs.
+
 ## 0.50.1 - 2026-12-18
 
 ### Changed
