@@ -4,7 +4,7 @@
  * each reply thought) current from Pi's events. Tool Display owns the switch.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { findTranscript, FoldView, installFold, type FoldTheme, type NestedFact, type ReplyMessage } from "./transcript.ts";
+import { findTranscript, FoldView, installFold, type FoldFault, type FoldTheme, type NestedFact, type ReplyMessage } from "./transcript.ts";
 
 export interface FoldDeps {
 	enabled(): boolean;
@@ -65,7 +65,17 @@ export interface Fold {
 	refresh(): boolean;
 }
 
-const FAILED = "Folded mode could not draw the transcript, so Pi's own rows show. Use /tool-display folded off, or /reload.";
+const FAILED: Readonly<Record<FoldFault, string>> = {
+	draw: "Folded mode could not draw the transcript, so Pi's own rows show.",
+	mouse: "Folded mode could not handle the mouse over a row, so clicks there may do nothing.",
+};
+const REASON_MAX = 200;
+
+/** The note for a fault: what stopped working, the error itself, and what to do. */
+function faultNote(error: unknown, where: FoldFault): string {
+	const reason = (error instanceof Error ? error.message : String(error)).replace(/\n[\s\S]*$/, "").slice(0, REASON_MAX);
+	return `${FAILED[where]} Use /tool-display folded off, or /reload. Error: ${reason}`;
+}
 
 export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 	let ctx: ExtensionContext | undefined;
@@ -74,7 +84,7 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 	let view: FoldView | undefined;
 	let undo: (() => void) | undefined;
 	let stopFrames: (() => void) | undefined;
-	let warned = false;
+	let warned: ReadonlySet<FoldFault> = new Set();
 	let ended = new Map<string, number>();
 
 	const noteResult = (message: Entry["message"]) => {
@@ -101,11 +111,12 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 		shownLive = live;
 		try { deps.live?.(live); } catch { /* The status line keeps its own motion. */ }
 	};
-	const failed = () => {
-		animate(false);
-		if (warned) return;
-		warned = true;
-		try { ctx?.ui.notify(FAILED, "warning"); } catch { /* The rows still show; only the note is lost. */ }
+	const failed = (error: unknown, where: FoldFault) => {
+		// The rows still move after a mouse fault; only a frame that failed stops them.
+		if (where === "draw") animate(false);
+		if (warned.has(where)) return;
+		warned = new Set([...warned, where]);
+		try { ctx?.ui.notify(faultNote(error, where), "warning"); } catch { /* The rows still show; only the note is lost. */ }
 	};
 	const stop = () => {
 		animate(false);
@@ -147,7 +158,7 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 	pi.on("session_start", (_event, context) => {
 		stop();
 		ctx = context;
-		warned = false;
+		warned = new Set();
 		loadBranch(context);
 	});
 	pi.on("message_end", (event) => noteResult(event.message as Entry["message"]));

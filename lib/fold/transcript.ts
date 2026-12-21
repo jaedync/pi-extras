@@ -1185,11 +1185,16 @@ const SLOT = Symbol.for("pi-extras.fold.v1");
 const MOUSE = Symbol.for("pi-extras.fold.mouse.v1");
 
 interface MouseGuard {
-	failed: ((error: unknown) => void) | undefined;
+	/** Takes an error from the folded rows; false leaves it to Pi, whose own rows are on screen. */
+	failed: ((error: unknown) => boolean) | undefined;
 }
 
-/** An error in a mouse event over the transcript ends Pi, so while folded mode is installed it goes to `failed` instead. */
-function guardMouse(chat: Box, failed: (error: unknown) => void): () => void {
+/** What folded mode was doing when it threw. */
+export type FoldFault = "draw" | "mouse";
+type Failed = (error: unknown, where: FoldFault) => void;
+
+/** An error in a mouse event over the transcript ends Pi, so while folded rows are on screen it goes to `failed` instead. */
+function guardMouse(chat: Box, failed: (error: unknown) => boolean): () => void {
 	const hooked = chat as Box & { [MOUSE]?: MouseGuard };
 	let guard = hooked[MOUSE];
 	if (!guard) {
@@ -1203,7 +1208,7 @@ function guardMouse(chat: Box, failed: (error: unknown) => void): () => void {
 			try {
 				return own(event);
 			} catch (error) {
-				created.failed(error);
+				if (!created.failed(error)) throw error;
 				return undefined;
 			}
 		};
@@ -1218,7 +1223,7 @@ function guardMouse(chat: Box, failed: (error: unknown) => void): () => void {
  * called; Pi's own render stays underneath. When the view throws, that frame
  * is Pi's own and `failed` hears of it.
  */
-export function installFold(chat: Box, view: FoldView, enabled: () => boolean, failed: (error: unknown) => void = () => undefined): () => void {
+export function installFold(chat: Box, view: FoldView, enabled: () => boolean, failed: Failed = () => undefined): () => void {
 	const hooked = chat as Box & { [SLOT]?: Slot };
 	let slot = hooked[SLOT];
 	if (!slot) {
@@ -1243,12 +1248,16 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 			};
 		}
 	}
+	let folded = false;
 	const draw = (width: number) => {
+		folded = false;
 		if (!enabled()) return undefined;
 		try {
-			return view.render(chat, width);
+			const lines = view.render(chat, width);
+			folded = lines !== undefined;
+			return lines;
 		} catch (error) {
-			failed(error);
+			failed(error, "draw");
 			return undefined;
 		}
 	};
@@ -1258,7 +1267,10 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 	slot.draw = draw;
 	slot.invalidate = onInvalidate;
 	const owned = slot;
-	const unguard = guardMouse(chat, failed);
+	const unguard = guardMouse(chat, (error) => {
+		if (folded) failed(error, "mouse");
+		return folded;
+	});
 	return () => {
 		unguard();
 		if (owned.draw === draw) owned.draw = undefined;

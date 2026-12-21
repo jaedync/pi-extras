@@ -20,12 +20,17 @@ export function checkFold(): void {
 	document.children = [chat];
 	// Box names a field that pi-tui types as private.
 	const box: object = chat;
-	const undo = installFold(box as Box, view, () => enabled, (error) => { throw error; });
+	// Pi's own rows replace a frame that folded mode could not draw, so what it reports is thrown after the draw.
+	const faults: unknown[] = [];
+	const undo = installFold(box as Box, view, () => enabled, (error) => { faults.push(error); });
+	const check = () => { if (faults.length > 0) throw faults[0]; };
 	try {
 		const height = document.render(WIDTH).length;
+		check();
 		if (height !== 2) throw new Error(`folded mode drew ${height} rows for 2`);
 		for (let y = 0; y < height; y++) {
 			document.handleMouse({ type: "move", button: "none", x: 1, y, screenX: 1, screenY: y, width: WIDTH, height, shift: false, alt: false, ctrl: false });
+			check();
 		}
 		enabled = false;
 		document.render(WIDTH);

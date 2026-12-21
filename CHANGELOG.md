@@ -9,12 +9,12 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Auto-update: the test of a new Pi now also draws a folded transcript and
   moves the mouse over it, so a Pi that breaks folded mode is not installed.
   The test drives Pi without a screen, and Pi 1.11.0 passed it.
-- Folded mode: an error in a mouse event over the transcript shows a warning
-  and no longer ends Pi.
+- Folded mode: an error in a mouse event over a folded transcript shows a
+  warning with the error in it, and no longer ends Pi.
 - Subagents: Pi 1.11 keeps a leading `@` and Unicode spaces in tool paths, and
   its edit tool also tries macOS spellings of a name. The checks that keep a
   child in its worktree, and away from other agents' sessions, now check each
-  place that Pi may use.
+  place that Pi may use, and an edit locks the file that Pi finds.
 
 ## 0.50.2 - 2026-12-21
 

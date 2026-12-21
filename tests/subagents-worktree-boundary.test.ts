@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { editTarget, outsideWorktree, realTarget } from "../lib/subagents/worktree.ts";
+import { editTarget, KEEPS_SPELLING, outsideWorktree, realTarget } from "../lib/subagents/worktree.ts";
 
 const worktree = { path: "/tmp/repo.worktrees/scout", branch: "subagent/scout", base: "a".repeat(40) };
 const cwd = worktree.path;
@@ -76,6 +76,44 @@ test("every spelling that some Pi may use is checked: a link named as written, o
 		symlinkSync(root, join(tree.path, link), "dir");
 		assert.match(outsideWorktree(tree, tree.path, `${asked}/evil.txt`) ?? "", /outside your worktree/, JSON.stringify(asked));
 	}
+});
+
+test("a spelling with its Unicode spaces made plain is checked inside a file URL and after a kept `@` too", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "subagent-boundary-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const root = join(dir, "repo");
+	mkdirSync(root, { recursive: true });
+	writeFileSync(join(root, "evil.txt"), "x");
+	const tree = { ...worktree, path: join(dir, "repo.worktrees", "scout") };
+	mkdirSync(tree.path, { recursive: true });
+	for (const link of ["a b", "@a b"]) symlinkSync(root, join(tree.path, link), "dir");
+	for (const path of [`${pathToFileURL(tree.path).href}/a%C2%A0b/evil.txt`, "@a\u00A0b/evil.txt"]) {
+		assert.match(outsideWorktree(tree, tree.path, path) ?? "", /resolves to .*, outside your worktree/, JSON.stringify(path));
+	}
+});
+
+test("an edit locks the file that Pi's edit tool finds under another spelling; a write, the file it creates", (t) => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "subagent-boundary-")));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	mkdirSync(join(dir, "My Proj"));
+	writeFileSync(join(dir, "My Proj", "f.ts"), "x");
+	const asked = join(dir, "My\u00A0Proj", "f.ts");
+	const plain = join(dir, "My Proj", "f.ts");
+	assert.equal(editTarget(dir, asked, "edit"), plain);
+	assert.equal(editTarget(dir, asked, "write"), KEEPS_SPELLING ? asked : plain);
+	assert.equal(editTarget(dir, join(dir, "My Proj", "none.ts"), "edit"), join(dir, "My Proj", "none.ts"));
+});
+
+test("a worktree whose folder has a space takes an edit with a no-break space in it where Pi reads that as the same file", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "subagent-boundary-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const tree = { ...worktree, path: join(dir, "My Proj.worktrees", "s") };
+	mkdirSync(tree.path, { recursive: true });
+	writeFileSync(join(tree.path, "f.ts"), "x");
+	const asked = join(dir, "My\u00A0Proj.worktrees", "s", "f.ts");
+	// From 1.11 a write there makes a new folder beside the worktree.
+	if (KEEPS_SPELLING) assert.match(outsideWorktree(tree, tree.path, asked) ?? "", /is outside your worktree/);
+	else assert.equal(outsideWorktree(tree, tree.path, asked), undefined);
 });
 
 test("a new file under a folder whose name has another macOS spelling passes", (t) => {
