@@ -37,7 +37,7 @@ can still conflict.
 | Tool Feedback | `tool_feedback` tool: an agent reports a tool problem (gap, bug, misleading error, slow call, wrong refusal) once, at the moment it hits it, as one JSON line in a local file; no network, credentials replaced |
 | Bash Default Timeout | Adds a 120-second timeout only when a bash or powershell call omitted one |
 | Idle GC | Once the agent has been idle for 30 seconds, one full garbage collection gives the memory of the last run back to the system |
-| Loop Stall | Logs each time Pi stops answering for 500 ms or more, with what held it: main-thread CPU, GC, slow file writes and disk pressure |
+| Loop Stall | Logs each time Pi stops answering for 500 ms or more, with what held it: Pi's own work, GC, a wait for a free CPU, memory read back from swap, slow file writes |
 | Defer Tools | Opt-in: requests to a local [Meridian](https://github.com/rynfar/meridian) mark the tools you name `defer_loading`, so their declarations leave the prompt until the model searches for them |
 | Herdr Tab Name | In a [Herdr](https://herdr.dev) tab, keeps the session name and the tab label the same: `/name` renames the tab, and a session with no name takes the tab's label |
 | Rex Open | In a [Rex](https://www.superlogical.com/rex) pane, `/open` opens a link from the session on the device that shows the pane, such as your phone |
@@ -356,11 +356,11 @@ it is lower. The model guide is
 - `PI_LOOP_STALL=off`: disable Loop Stall. When Pi's main thread stops for
   500 ms or more (`PI_LOOP_STALL_MS` sets another threshold, 100 or more), Loop
   Stall adds one line to `loop-stall.log` in the agent directory. The line
-  gives the time, the length of the stall, the main thread's CPU time and the
-  GC time in it, the slow synchronous file writes that ran in it, and the disk
-  I/O pressure (Linux). CPU time close to the stall means JavaScript or GC
-  work; CPU time close to zero means a blocking system call, such as an fsync
-  on a busy disk. At 1 MB the log moves to `loop-stall.log.1`.
+  gives the time, the length and the cause of the stall, the main thread's CPU
+  time and the GC time in it, the slow synchronous file writes that ran in it,
+  and on Linux the time the thread waited for a free CPU, the memory pages it
+  read back from disk or swap, and the disk I/O pressure. `waiting for a CPU`
+  means that other programs, such as builds, kept every core busy. At 1 MB the log moves to `loop-stall.log.1`.
 - `PI_EXTRAS_DEFER_TOOLS=0`: disable Defer Tools for the run (see
   [Defer Tools](#defer-tools)).
 - `PI_HERDR_TAB_NAME=off`, or `herdrTabName.enabled: false` in

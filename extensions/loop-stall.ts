@@ -11,7 +11,7 @@ import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance, PerformanceObserver } from "node:perf_hooks";
-import { appendStallLine, formatStall, inStallOrder, isMissing, loopStallWatch, type LoopStallWatch, shortPressure, STALL_MS, stallLinesWrittenWithin } from "../lib/loop-stall.ts";
+import { appendStallLine, formatStall, inStallOrder, isMissing, loopStallWatch, type LoopStallWatch, shortPressure, STALL_MS, stallLinesWrittenWithin, threadWaits, type ThreadWaits } from "../lib/loop-stall.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
 import { syncOpsBetween } from "../lib/sync-ops.ts";
 
@@ -45,6 +45,15 @@ function ioPressure(): string | undefined {
 	}
 }
 
+/** The main thread's waits; /proc/self/schedstat is the main thread's own, not the whole process's. */
+function mainThreadWaits(): ThreadWaits | undefined {
+	try { return threadWaits(readFileSync("/proc/self/schedstat", "utf8"), process.resourceUsage().majorPageFault); }
+	catch (error) {
+		if (isMissing(error)) return undefined;
+		throw error;
+	}
+}
+
 interface Pause { start: number; duration: number }
 
 /** GC pauses, from V8's own entries; the observer runs only while the watch does. */
@@ -73,6 +82,7 @@ export function startLoopStall(logFile: string, stallMs: number, onLine?: (line:
 		now: () => performance.now(),
 		wallNow: () => Date.now(),
 		threadCpuMicros,
+		waits: mainThreadWaits,
 		gcMsBetween: gc.between,
 		syncOpsBetween,
 		ioPressure,

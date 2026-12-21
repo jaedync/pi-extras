@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import loopStallExtension, { stallThreshold, startLoopStall } from "../extensions/loop-stall.ts";
-import { appendStallLine, formatStall, inStallOrder, stallLinesWritten, loopStallWatch, SETTLE_MS, SHUTDOWN_WAIT_MS, shortPressure, STALL_MS, TICK_MS, type Stall } from "../lib/loop-stall.ts";
+import { appendStallLine, formatStall, inStallOrder, stallLinesWritten, loopStallWatch, SETTLE_MS, SHUTDOWN_WAIT_MS, shortPressure, stallCause, STALL_MS, threadWaits, TICK_MS, type Stall } from "../lib/loop-stall.ts";
 import { clearSyncOps, syncOpsBetween, timedSync, type SyncOp } from "../lib/sync-ops.ts";
 
 /** A clock and timers the test moves by hand; `block` stands for main-thread work that holds every timer back. */
@@ -45,14 +45,14 @@ function fakeTime() {
 	};
 }
 
-function setup(extra: { ops?: readonly SyncOp[]; gcMs?: number; cpu?: boolean } = {}) {
+function setup(extra: { ops?: readonly SyncOp[]; gcMs?: number; cpu?: boolean; waits?: () => { cpuQueueMs: number; majorFaults: number } } = {}) {
 	const time = fakeTime();
 	const stalls: Stall[] = [];
 	const errors: unknown[] = [];
 	const watch = loopStallWatch({
 		now: time.now, wallNow: () => Date.UTC(2026, 10, 10, 2, 0, 0), threadCpuMicros: extra.cpu === false ? () => undefined : time.cpu,
 		gcMsBetween: () => extra.gcMs ?? 0, syncOpsBetween: () => extra.ops ?? [], ioPressure: () => "some avg10=49.24 full avg10=42.87",
-		memory: () => ({ heapUsed: 300 * 1024 * 1024, rss: 540 * 1024 * 1024 }), timers: time.timers,
+		memory: () => ({ heapUsed: 300 * 1024 * 1024, rss: 540 * 1024 * 1024 }), timers: time.timers, waits: extra.waits,
 		onStall: (stall) => stalls.push(stall), onError: (error) => errors.push(error),
 	});
 	return { time, stalls, errors, watch };
@@ -114,9 +114,37 @@ test("a record that fails goes to onError and the watch goes on", () => {
 test("the log line gives the numbers and names only kinds of operations", () => {
 	const line = formatStall({ at: Date.UTC(2026, 10, 10, 2, 0, 0), lagMs: 9_612.4, windowMs: 9_700, threadCpuMs: 38.6, gcMs: 0,
 		syncOps: [{ label: "subagents index save", startedAt: 0, ms: 9_601 }], ioPressure: "some avg10=49.24 full avg10=42.87", heapMb: 312.2, rssMb: 540 });
-	assert.equal(line, "2026-11-10T02:00:00.000Z main thread stalled 9612 ms (window 9700 ms: CPU 39 ms, GC 0 ms) sync ops: subagents index save 9601 ms; io: some avg10=49.24 full avg10=42.87; heap 312 MB, rss 540 MB");
+	assert.equal(line, "2026-11-10T02:00:00.000Z main thread stalled 9612 ms, a file operation (window 9700 ms: CPU 39 ms, GC 0 ms) sync ops: subagents index save 9601 ms; io: some avg10=49.24 full avg10=42.87; heap 312 MB, rss 540 MB");
 	const unknown = formatStall({ at: 0, lagMs: 600, windowMs: 850, threadCpuMs: undefined, gcMs: 5, syncOps: [], ioPressure: undefined, heapMb: 1, rssMb: 2 });
 	assert.match(unknown, /CPU unknown, GC 5 ms\) sync ops: none recorded; io: unknown;/);
+});
+
+test("a stall names what the thread waited for: the counts are those of its own window", () => {
+	let queue = 5_000;
+	const { time, stalls } = setup({ waits: () => ({ cpuQueueMs: queue, majorFaults: queue / 100 }) });
+	time.advance(TICK_MS * 3);
+	queue += 900;
+	time.block(1_200, 60);
+	time.advance(SETTLE_MS);
+	assert.equal(stalls[0]?.cpuQueueMs, 900);
+	assert.equal(stalls[0]?.majorFaults, 9);
+	assert.match(formatStall(stalls[0]!), /stalled \d+ ms, waiting for a CPU \(window \d+ ms: CPU 60 ms, waited 900 ms for a CPU, 9 pages read from disk or swap, GC 0 ms\)/);
+});
+
+test("the cause is the largest part of the stall, and unknown when no part explains half of it", () => {
+	const stall = { at: 0, lagMs: 1_000, windowMs: 1_250, threadCpuMs: 50, gcMs: 0, syncOps: [], ioPressure: undefined, heapMb: 1, rssMb: 2, cpuQueueMs: 20, majorFaults: 0 };
+	assert.equal(stallCause(stall), "blocked in a system call");
+	assert.equal(stallCause({ ...stall, threadCpuMs: 900 }), "Pi's own work");
+	assert.equal(stallCause({ ...stall, threadCpuMs: 900, gcMs: 700 }), "garbage collection");
+	assert.equal(stallCause({ ...stall, threadCpuMs: 400, cpuQueueMs: 600 }), "waiting for a CPU");
+	assert.equal(stallCause({ ...stall, syncOps: [{ label: "index save", startedAt: 0, ms: 800 }] }), "a file operation");
+	assert.equal(stallCause({ ...stall, majorFaults: 400 }), "reading memory back from disk or swap");
+	assert.equal(stallCause({ ...stall, threadCpuMs: undefined, cpuQueueMs: undefined }), undefined, "no counters, no guess");
+});
+
+test("the kernel's counters: schedstat's second number is the wait for a CPU", () => {
+	assert.deepEqual(threadWaits("3423000000 9378000000 120", 7), { cpuQueueMs: 9_378, majorFaults: 7 });
+	assert.equal(threadWaits("", 7), undefined);
 });
 
 test("the pressure text keeps the avg10 of each line", () => {
@@ -212,7 +240,7 @@ test("end to end: a real blocked thread is logged with the slow sync operation t
 		line = await logged;
 	} finally { watch.stop(); clearSyncOps(); }
 	assert.equal(readFileSync(file, "utf8"), `${line}\n`, "the line is in the log");
-	assert.match(line, /^\[loop-stall\] \S+Z main thread stalled \d+ ms \(window \d+ ms: CPU \d+ ms, GC \d+ ms\) sync ops: probe write \d+ ms;/);
+	assert.match(line, /^\[loop-stall\] \S+Z main thread stalled \d+ ms, [\w' ]+ \(window \d+ ms: CPU \d+ ms, (?:waited \d+ ms for a CPU, \d+ pages read from disk or swap, )?GC \d+ ms\) sync ops: probe write \d+ ms;/);
 	const stalled = Number(/stalled (\d+) ms/.exec(line)![1]);
 	assert.ok(stalled >= 300 && stalled < 3_000, `stall of ${stalled} ms`);
 });

@@ -4,9 +4,10 @@
  * A timer that should fire every TICK_MS fires late when the thread was busy
  * or blocked; the lateness is the stall. For each stall the record gives the
  * main thread's own CPU time in the window (close to the stall: JavaScript or
- * GC work; close to zero: a blocking system call such as fsync, or no CPU to
- * run on), the GC pause time, the slow synchronous operations that
- * `timedSync` recorded (lib/sync-ops.ts), and the disk I/O pressure.
+ * GC work), the time it was ready to run and no CPU was free, the memory pages
+ * it had to read back from disk or swap, the GC pause time, the slow
+ * synchronous operations that `timedSync` recorded (lib/sync-ops.ts), and the
+ * disk I/O pressure. `stallCause` names the part that explains the stall.
  */
 import { appendFile, rename, stat } from "node:fs/promises";
 import type { SyncOp } from "./sync-ops.ts";
@@ -20,6 +21,17 @@ export const SETTLE_MS = 50;
 /** The log is rotated once it grows past this. */
 export const LOG_MAX_BYTES = 1024 * 1024;
 
+/** Pages read back in one stall that make memory the likely cause; a busy Pi reads a few at any time. */
+const MANY_FAULTS = 100;
+
+/** The kernel's running totals for the main thread (Linux). */
+export interface ThreadWaits {
+	/** Time the thread was ready to run and waited for a CPU. */
+	readonly cpuQueueMs: number;
+	/** Memory pages read back from disk or swap, for the whole process. */
+	readonly majorFaults: number;
+}
+
 export interface Stall {
 	/** Wall-clock time the stall was found, ms since the epoch. */
 	readonly at: number;
@@ -29,6 +41,9 @@ export interface Stall {
 	readonly windowMs: number;
 	/** Main-thread CPU time in the window; undefined where Node can't tell (before 23.9). */
 	readonly threadCpuMs: number | undefined;
+	/** The thread's waits in the window; undefined off Linux. */
+	readonly cpuQueueMs?: number;
+	readonly majorFaults?: number;
 	readonly gcMs: number;
 	readonly syncOps: readonly SyncOp[];
 	/** The first lines of /proc/pressure/io, shortened; undefined off Linux. */
@@ -43,6 +58,7 @@ export interface LoopStallDeps {
 	readonly wallNow: () => number;
 	/** The main thread's CPU time in microseconds, or undefined where unknown. */
 	readonly threadCpuMicros: () => number | undefined;
+	readonly waits?: () => ThreadWaits | undefined;
 	readonly gcMsBetween: (from: number, to: number) => number;
 	readonly syncOpsBetween: (from: number, to: number) => readonly SyncOp[];
 	readonly ioPressure: () => string | undefined;
@@ -68,10 +84,12 @@ export function loopStallWatch(deps: LoopStallDeps): LoopStallWatch {
 	let settle: unknown;
 	let armedAt = deps.now();
 	let armedCpu = deps.threadCpuMicros();
+	let armedWaits = deps.waits?.();
 
 	const arm = () => {
 		armedAt = deps.now();
 		armedCpu = deps.threadCpuMicros();
+		armedWaits = deps.waits?.();
 		timer = deps.timers.setTimeout(tick, tickMs);
 	};
 
@@ -84,6 +102,9 @@ export function loopStallWatch(deps: LoopStallDeps): LoopStallWatch {
 			const from = armedAt;
 			const cpu = deps.threadCpuMicros();
 			const threadCpuMs = cpu !== undefined && armedCpu !== undefined ? (cpu - armedCpu) / 1000 : undefined;
+			const waits = deps.waits?.();
+			const waited = waits && armedWaits
+				? { cpuQueueMs: waits.cpuQueueMs - armedWaits.cpuQueueMs, majorFaults: waits.majorFaults - armedWaits.majorFaults } : {};
 			const at = deps.wallNow();
 			settle = deps.timers.setTimeout(() => {
 				settle = undefined;
@@ -91,7 +112,7 @@ export function loopStallWatch(deps: LoopStallDeps): LoopStallWatch {
 				try {
 					const { heapUsed, rss } = deps.memory();
 					deps.onStall({
-						at, lagMs, windowMs: firedAt - from, threadCpuMs, gcMs: deps.gcMsBetween(from, firedAt),
+						at, lagMs, windowMs: firedAt - from, threadCpuMs, ...waited, gcMs: deps.gcMsBetween(from, firedAt),
 						syncOps: deps.syncOpsBetween(from, firedAt), ioPressure: deps.ioPressure(),
 						heapMb: heapUsed / MB, rssMb: rss / MB,
 					});
@@ -115,14 +136,36 @@ export function loopStallWatch(deps: LoopStallDeps): LoopStallWatch {
 
 const round = (ms: number) => Math.round(ms);
 
+/** The totals from the text of /proc/self/schedstat ("ran waited slices", in ns) and a fault count. */
+export function threadWaits(schedstat: string, majorFaults: number): ThreadWaits | undefined {
+	const waited = /^\d+ (\d+) /.exec(schedstat)?.[1];
+	return waited === undefined ? undefined : { cpuQueueMs: Number(waited) / 1e6, majorFaults };
+}
+
+/** What held the thread for at least half of the stall; undefined without the counters to tell. */
+export function stallCause(stall: Stall): string | undefined {
+	const half = stall.lagMs / 2;
+	if (stall.gcMs >= half) return "garbage collection";
+	if ((stall.cpuQueueMs ?? 0) >= half) return "waiting for a CPU";
+	if (stall.syncOps.reduce((sum, op) => sum + op.ms, 0) >= half) return "a file operation";
+	if (stall.threadCpuMs !== undefined && stall.threadCpuMs >= half) return "Pi's own work";
+	if (stall.threadCpuMs === undefined || stall.cpuQueueMs === undefined) return undefined;
+	return (stall.majorFaults ?? 0) >= MANY_FAULTS ? "reading memory back from disk or swap" : "blocked in a system call";
+}
+
 /** One log line; it names kinds of operations and numbers, never paths or content. */
 export function formatStall(stall: Stall): string {
 	const cpu = stall.threadCpuMs === undefined ? "CPU unknown" : `CPU ${round(stall.threadCpuMs)} ms`;
 	const ops = stall.syncOps.length === 0 ? "none recorded"
 		: stall.syncOps.map((op) => `${op.label} ${round(op.ms)} ms`).join(", ");
+	const cause = stallCause(stall);
+	const waits = [
+		...(stall.cpuQueueMs === undefined ? [] : [`waited ${round(stall.cpuQueueMs)} ms for a CPU`]),
+		...(stall.majorFaults === undefined ? [] : [`${stall.majorFaults} pages read from disk or swap`]),
+	];
 	return [
-		`${new Date(stall.at).toISOString()} main thread stalled ${round(stall.lagMs)} ms`,
-		`(window ${round(stall.windowMs)} ms: ${cpu}, GC ${round(stall.gcMs)} ms)`,
+		`${new Date(stall.at).toISOString()} main thread stalled ${round(stall.lagMs)} ms${cause ? `, ${cause}` : ""}`,
+		`(window ${round(stall.windowMs)} ms: ${[cpu, ...waits].join(", ")}, GC ${round(stall.gcMs)} ms)`,
 		`sync ops: ${ops};`,
 		`io: ${stall.ioPressure ?? "unknown"};`,
 		`heap ${round(stall.heapMb)} MB, rss ${round(stall.rssMb)} MB`,
