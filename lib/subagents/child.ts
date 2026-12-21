@@ -274,17 +274,20 @@ export function noShell(definition: ToolDefinition, why: string): ToolDefinition
 	};
 }
 
+/** Why the child may not `edit` or `write` a path now, or undefined when it may. */
+type EditCheck = (path: unknown, tool?: string) => string | undefined;
+
 /**
  * An edit or write tool that checks its path again as it runs. The edit guard
  * checks every call of a reply before any of them runs, so a link that an
  * earlier call of the same reply makes (a bash `ln -s`) could take the path
  * out of the worktree in between.
  */
-export function recheckedEdit(definition: ToolDefinition, check: (path: unknown) => string | undefined): ToolDefinition {
+export function recheckedEdit(definition: ToolDefinition, check: EditCheck): ToolDefinition {
 	return {
 		...definition,
 		async execute(id, params, signal, onUpdate, ctx) {
-			const reason = check((params as { path?: unknown }).path);
+			const reason = check((params as { path?: unknown }).path, definition.name);
 			if (reason) throw new Error(reason);
 			return definition.execute(id, params, signal, onUpdate, ctx);
 		},
@@ -292,28 +295,28 @@ export function recheckedEdit(definition: ToolDefinition, check: (path: unknown)
 }
 
 /** Pi's edit and write tools for the child, each checked again as it runs; they replace whichever ones the child would get. */
-function childEdits(sdk: Sdk, cwd: string, wanted: ReadonlySet<string>, check: (path: unknown) => string | undefined): ToolDefinition[] {
+function childEdits(sdk: Sdk, cwd: string, wanted: ReadonlySet<string>, check: EditCheck): ToolDefinition[] {
 	const made = { edit: () => sdk.createEditToolDefinition(cwd), write: () => sdk.createWriteToolDefinition(cwd) } as const;
 	return (["edit", "write"] as const).filter((name) => wanted.has(name)).map((name) => recheckedEdit(made[name]() as ToolDefinition, check));
 }
 
 /** The child's edit calls that run, by call id, so its own and other agents' bash calls don't count their changes. */
 export interface EditTracker {
-	start(id: string, path: unknown): void;
+	start(id: string, path: unknown, tool: string): void;
 	end(id: string): void;
 }
 
 /** Blocks, before it runs, an edit the child may not make; the reason is the call's result. */
-export function editGuard(check: (path: unknown) => string | undefined, track?: EditTracker): InlineExtension {
+export function editGuard(check: EditCheck, track?: EditTracker): InlineExtension {
 	return {
 		name: EDIT_GUARD_NAME,
 		factory(pi) {
 			pi.on("tool_call", (event) => {
 				if (!EDIT_TOOLS.has(event.toolName)) return undefined;
 				const path = (event.input as { path?: unknown }).path;
-				const reason = check(path);
+				const reason = check(path, event.toolName);
 				if (reason) return { block: true, reason };
-				track?.start(event.toolCallId, path);
+				track?.start(event.toolCallId, path, event.toolName);
 				return undefined;
 			});
 			// Also sent for a call another handler blocked, unlike tool_result.
@@ -382,8 +385,8 @@ export function defaultTimeout(seconds: number): InlineExtension {
 function editTracker(activity: HostActivity | undefined, agent: string, cwd: string): EditTracker | undefined {
 	if (!activity) return undefined;
 	return {
-		start(id, path) {
-			const target = editTarget(cwd, path);
+		start(id, path, tool) {
+			const target = editTarget(cwd, path, tool);
 			if (target !== undefined) activity.editStart(callId(agent, id), target);
 		},
 		end: (id) => activity.end(callId(agent, id)),
@@ -504,9 +507,9 @@ function childSettings(deps: LauncherDeps, cwd: string, record: AgentRecord): Se
 }
 
 /** Why the child may not edit `path` now: outside its worktree is refused before the lock is taken, so a refused edit holds nothing. */
-export function childEditCheck(deps: Pick<LauncherDeps, "claimEdit">, record: AgentRecord, cwd: string, hidden?: HiddenPaths): (path: unknown) => string | undefined {
-	return (path) => (hidden ? hiddenEdit(hidden, path, cwd) : undefined) ?? (record.worktree ? outsideWorktree(record.worktree, cwd, path) : undefined)
-		?? deps.claimEdit?.(record.name, editTarget(cwd, path));
+export function childEditCheck(deps: Pick<LauncherDeps, "claimEdit">, record: AgentRecord, cwd: string, hidden?: HiddenPaths): EditCheck {
+	return (path, tool) => (hidden ? hiddenEdit(hidden, path, cwd) : undefined) ?? (record.worktree ? outsideWorktree(record.worktree, cwd, path) : undefined)
+		?? deps.claimEdit?.(record.name, editTarget(cwd, path, tool));
 }
 
 interface LoaderInputs {

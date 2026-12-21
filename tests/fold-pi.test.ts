@@ -131,3 +131,34 @@ test("an error in a mouse event over the folded transcript is reported and does 
 	undo();
 	assert.throws(click, /bad row/, "after the undo Pi's own handler runs alone");
 });
+
+test("the updater's self-check fails when folded mode cannot draw, though Pi's own rows still show", (t) => {
+	t.mock.method(FoldView.prototype, "render", () => { throw new Error("bad fold"); });
+	assert.throws(checkFold, /bad fold/);
+});
+
+test("an error in a mouse event over Pi's own rows, with folded mode off, is Pi's to handle", () => {
+	let enabled = true;
+	const view = new FoldView({
+		enabled: () => enabled, theme: () => undefined, busy: () => false, now: () => 0, reduced: () => true,
+		toolEndedAt: () => undefined, thoughtMs: () => undefined, nestedOf: () => undefined, animate() {}, redraw() {},
+	});
+	const chat = new Container();
+	chat.children = [Object.assign(new Text("row", 0, 0), { handleMouse() { throw new Error("bad row"); } })];
+	const errors: Array<[unknown, string]> = [];
+	const box: object = chat;
+	const undo = installFold(box as Box, view, () => enabled, (error, where) => errors.push([error, where]));
+	const click = () => chat.handleMouse({ type: "click", button: "left", x: 0, y: 0, screenX: 0, screenY: 0, width: 80, height: 1, shift: false, alt: false, ctrl: false });
+	try {
+		chat.render(80);
+		click();
+		assert.deepEqual(errors.map(([, where]) => where), ["mouse"]);
+		enabled = false;
+		assert.equal(click(), undefined, "the folded rows are still on screen until the next frame");
+		chat.render(80);
+		assert.throws(click, /bad row/);
+		assert.equal(errors.length, 2);
+	} finally {
+		undo();
+	}
+});

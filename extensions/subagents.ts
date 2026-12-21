@@ -374,7 +374,7 @@ export default function subagents(pi: ExtensionAPI) {
 		if (!activity) return;
 		if (event.toolName === "bash") activity.shellStart(id, treeOf(ctx.cwd));
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
-		const target = editTarget(ctx.cwd, (event.input as { path?: unknown }).path);
+		const target = editTarget(ctx.cwd, (event.input as { path?: unknown }).path, event.toolName);
 		if (target !== undefined) activity.editStart(id, target);
 	});
 	pi.on("tool_execution_end", (event) => host()?.activity.end(callId(MAIN, event.toolCallId)));

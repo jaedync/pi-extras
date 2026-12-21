@@ -144,8 +144,8 @@ function expand(path: string): string {
 /** A path with its Unicode spaces made plain and an `@` prefix dropped, as Pi before 1.11 reads it. */
 const simplified = (path: string): string => path.replace(UNICODE_SPACES, " ").replace(/^@/, "");
 
-/** From 1.11 Pi's file tools keep a leading `@` and Unicode spaces. */
-const KEEPS_SPELLING = ((): boolean => {
+/** From 1.11 Pi's file tools keep a leading `@` and Unicode spaces, and its edit tool finds a file under another spelling. */
+export const KEEPS_SPELLING = ((): boolean => {
 	const [major = 0, minor = 0] = VERSION.split(".").map(Number);
 	return major > 1 || (major === 1 && minor >= 11);
 })();
@@ -161,15 +161,19 @@ function macNames(path: string): string[] {
 	return [path, path.replace(/ (AM|PM)\./gi, "\u202F$1."), decomposed, path.replace(/'/g, "\u2019"), decomposed.replace(/'/g, "\u2019")];
 }
 
+/** The spellings that Pi's tools try for `path` where nothing has the name as written, in Pi's order (its `forms`). */
+const spellings = (path: string): string[] => [path, path.replace(UNICODE_SPACES, " ")].flatMap(macNames);
+
 /**
  * Every place that a file tool may use for `path` from `cwd`, the write tool's first. Pi's read and edit tools try
  * other spellings when the path as written names nothing, and take one only where an entry is, so a guard checks
- * those too. The path without its `@` is always checked: a model that writes one means the path after it.
+ * those too. Where Pi keeps an `@`, the path without it is always checked: a model that writes one means the path after it.
  */
 export function toolPlaces(cwd: string, path: string): string[] {
 	const place = (spelling: string) => resolve(cwd, spelling);
-	const others = [path, simplified(path)].map(expand).flatMap(macNames).map(place).filter((spelled) => existsSync(spelled));
-	return [...new Set([place(toolPath(path)), place(expand(path.replace(/^@/, ""))), ...others])];
+	const others = [path, simplified(path)].map(expand).flatMap(spellings).map(place).filter((spelled) => existsSync(spelled));
+	const bare = KEEPS_SPELLING ? [place(expand(path.replace(/^@/, "")))] : [];
+	return [...new Set([place(toolPath(path)), ...bare, ...others])];
 }
 
 const ADVICE = "Edit only files inside it; your parent applies your changes to its checkout from your report.";
@@ -202,8 +206,11 @@ export function realTarget(path: string): string {
 }
 
 /** Where an `edit` or `write` call's `path`, read from `cwd`, lands; undefined for a malformed path. */
-export function editTarget(cwd: string, path: unknown): string | undefined {
-	return typeof path === "string" ? realTarget(resolve(cwd, toolPath(path))) : undefined;
+export function editTarget(cwd: string, path: unknown, tool = "write"): string | undefined {
+	if (typeof path !== "string") return undefined;
+	const written = resolve(cwd, toolPath(path));
+	if (tool !== "edit" || !KEEPS_SPELLING) return realTarget(written);
+	return realTarget(spellings(expand(path)).map((spelled) => resolve(cwd, spelled)).find((spelled) => existsSync(spelled)) ?? written);
 }
 
 /**
