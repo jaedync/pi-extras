@@ -2,6 +2,39 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.51.0 - 2026-12-21
+
+### Added
+
+- Transcript, a new extension (`PI_TRANSCRIPT=off` turns it off):
+  - Scrolled up in fullscreen mode, the first line of the message you are
+    reading under stays on the top row. Click it to scroll to that message.
+  - A mouse selection copies the text as it was written: a paragraph the
+    screen wrapped is one line, code keeps its indentation and tabs, and the
+    margin, the status glyphs and the `copy` labels stay out.
+  - Your messages and the editor start with a `❯`, in the column where a reply
+    has its `●`.
+  - The terminal draws its own cursor, so the cursor style set in the terminal
+    or in Rex shows in Pi. Pi's `showHardwareCursor` setting and
+    `PI_HARDWARE_CURSOR` win where they are set.
+
+### Changed
+
+- Live thinking is easier to follow. A summary block that Claude or Codex sends
+  in one piece shows word by word, within 2.5 seconds, with its heading above
+  it. Token streams show whole words, in lines that no longer re-wrap. In
+  folded mode, a closed group shows one line of the current thought.
+- Loop Stall names the cause of each stall: Pi's own work, garbage collection,
+  a file operation, a wait for a free CPU, or memory read back from swap.
+
+### Fixed
+
+- Copy Blocks: a card that fits on the screen has one `copy` label. Cards of
+  ten rows or more had two. A quote around a code block leaves the label to
+  the code.
+- Tool Display: a path that starts with `@` is shown and linked as Pi 1.11
+  reads it.
+
 ## 0.50.3 - 2026-12-21
 
 ### Fixed

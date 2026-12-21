@@ -1834,7 +1834,7 @@ Click the row to read the whole block, and again to go back; ctrl+t does the
 same for every block. `/tool-display thinking collapsed` shows just the label,
 as Pi does, and `/tool-display thinking full` shows everything. In the
 `collapsed` style, live thinking does not show until you push ctrl+t. Then its
-newest three lines show above the editor.
+full text shows in place.
 
 In the subagent inspector, a child's live thinking shows in the chat: its
 newest three lines, or all of it in the `full` style. The inspector reads
