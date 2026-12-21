@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { devNull, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { VERSION } from "@earendil-works/pi-coding-agent";
+import { KEEPS_SPELLING } from "../pi-paths.ts";
 import type { Worktree } from "./types.ts";
 
 const GIT_TIMEOUT_MS = 30_000;
@@ -143,12 +143,6 @@ function expand(path: string): string {
 
 /** A path with its Unicode spaces made plain and an `@` prefix dropped, as Pi before 1.11 reads it. */
 const simplified = (path: string): string => path.replace(UNICODE_SPACES, " ").replace(/^@/, "");
-
-/** From 1.11 Pi's file tools keep a leading `@` and Unicode spaces, and its edit tool finds a file under another spelling. */
-export const KEEPS_SPELLING = ((): boolean => {
-	const [major = 0, minor = 0] = VERSION.split(".").map(Number);
-	return major > 1 || (major === 1 && minor >= 11);
-})();
 
 /** A tool's path as the write tool of the Pi that runs reads it. */
 export function toolPath(path: string): string {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { plural, shownPath } from "../lib/tool-display/kit.ts";
+import { KEEPS_SPELLING } from "../lib/pi-paths.ts";
+import { absolutePath, plural, shownPath } from "../lib/tool-display/kit.ts";
 
 test("a path shows home as ~ only where home ends at a path separator", (t) => {
 	const saved = process.env.HOME;
@@ -32,4 +33,9 @@ test("plural is cheap enough for every frame: a small count does not go through 
 		Number.prototype.toLocaleString = original;
 	}
 	assert.equal(calls, 0);
+});
+
+test("a leading @ is shown and linked as the Pi that runs reads it", () => {
+	assert.equal(shownPath("@scope/readme.md"), KEEPS_SPELLING ? "@scope/readme.md" : "scope/readme.md");
+	assert.equal(absolutePath("@scope/readme.md", "/work"), KEEPS_SPELLING ? "/work/@scope/readme.md" : "/work/scope/readme.md");
 });

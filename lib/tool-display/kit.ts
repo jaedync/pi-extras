@@ -10,6 +10,7 @@ import type { Motion, Seg } from "../band/band.ts";
 import type { AnimationClock } from "../band/clock.ts";
 import type { PopupSource, PopupTheme } from "../band/popup.ts";
 import type { ChainRun } from "../chain/run.ts";
+import { KEEPS_SPELLING } from "../pi-paths.ts";
 import type { LiveSleeps } from "../sleep-progress.ts";
 import { outputText, sanitize } from "./format.ts";
 import type { NestedDrillTarget } from "./codemode-output.ts";
@@ -162,15 +163,21 @@ export function numberArg(args: unknown, key: string): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+/** A path on one line, without the leading `@` where the Pi that runs drops it. */
+function asRead(raw: string): string {
+	const line = sanitize(raw).replace(/\n/g, " ");
+	return KEEPS_SPELLING ? line : line.replace(/^@/, "");
+}
+
 export function absolutePath(raw: string, cwd: string): string {
-	const clean = sanitize(raw).replace(/\n/g, " ").replace(/^@/, "");
+	const clean = asRead(raw);
 	const home = homedir();
 	return isAbsolute(clean) ? clean : resolve(cwd, clean.replace(/^~(?=\/|$)/, home));
 }
 
 /** A path as Pi shows it: home as `~`. */
 export function shownPath(raw: string): string {
-	const clean = sanitize(raw).replace(/\n/g, " ").replace(/^@/, "");
+	const clean = asRead(raw);
 	const home = homedir();
 	// `/home/al` is not home for `/home/alice`: the match must end at a separator.
 	const atBoundary = clean === home || /^[\\/]/.test(clean.slice(home.length));

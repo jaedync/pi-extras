@@ -4,7 +4,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { editTarget, KEEPS_SPELLING, outsideWorktree, realTarget } from "../lib/subagents/worktree.ts";
+import { KEEPS_SPELLING } from "../lib/pi-paths.ts";
+import { editTarget, outsideWorktree, realTarget } from "../lib/subagents/worktree.ts";
 
 const worktree = { path: "/tmp/repo.worktrees/scout", branch: "subagent/scout", base: "a".repeat(40) };
 const cwd = worktree.path;
