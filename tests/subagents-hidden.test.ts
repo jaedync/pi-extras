@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { childEditCheck, readGuard } from "../lib/subagents/child.ts";
-import { hiddenFrom, hiddenReason, type HiddenPaths } from "../lib/subagents/hidden.ts";
+import { hiddenEdit, hiddenFrom, hiddenReason, type HiddenPaths } from "../lib/subagents/hidden.ts";
 import { bwrapHiding, hidingFor, seatbeltHiding, seatbeltProfile, NO_GIT_WRITES } from "../lib/subagents/sandbox.ts";
 import { NO_USAGE, type AgentRecord } from "../lib/subagents/types.ts";
 
@@ -51,6 +51,9 @@ test("a relative path, a symlink or ~ that lands in the folder is hidden too", (
 		assert.match(hiddenReason(p.hidden, "read", { path: "peek/t_impl_2.jsonl" }, p.project) ?? "", HIDDEN);
 		assert.match(hiddenReason(p.hidden, "read", { path: `../agent/sessions/subagents/s1/t_impl_2.jsonl` }, p.project) ?? "", HIDDEN);
 		assert.match(hiddenReason(p.hidden, "read", { path: `@${p.other}` }, p.project) ?? "", HIDDEN);
+		symlinkSync(join(p.dir, "s1"), join(p.project, "@peek"));
+		assert.match(hiddenReason(p.hidden, "read", { path: "@peek/t_impl_2.jsonl" }, p.project) ?? "", HIDDEN, "Pi 1.11 keeps the @");
+		assert.match(hiddenEdit(p.hidden, "@peek/t_impl_2.jsonl", p.project) ?? "", HIDDEN);
 	} finally { p.done(); }
 });
 

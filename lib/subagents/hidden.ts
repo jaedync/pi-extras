@@ -9,11 +9,11 @@
  * check. A child's bash runs with the folder covered by an empty tmpfs where
  * a sandbox tool is available (sandbox.ts).
  */
-import { resolve, sep } from "node:path";
+import { sep } from "node:path";
 import { PI_READ_TOOLS } from "./allowlist.ts";
 import type { HostTeam } from "./contract.ts";
 import type { AgentRecord } from "./types.ts";
-import { realTarget, toolPath } from "./worktree.ts";
+import { realTarget, toolPlaces } from "./worktree.ts";
 
 /** The tools whose `path` is checked. */
 export const HIDDEN_READ_TOOLS: ReadonlySet<string> = new Set(PI_READ_TOOLS);
@@ -38,11 +38,13 @@ export function hiddenReason(hidden: HiddenPaths, tool: string, input: unknown, 
 	// A malformed path fails in the tool itself.
 	if (raw !== undefined && typeof raw !== "string") return undefined;
 	const shown = raw ?? ".";
-	const target = realTarget(resolve(cwd, toolPath(shown)));
-	const refused = hiddenPath(hidden, target, shown);
-	if (refused || !SEARCH_TOOLS.has(tool)) return refused;
-	if (hidden.dirs.some((dir) => within(dir, target) && dir !== target)) return `${shown} holds a folder hidden from subagents (other agents' sessions and reports). Search a narrower folder.`;
-	if (hidden.files.some((file) => within(file, target))) return `${shown} holds a file hidden from subagents (main's session). Search a narrower folder.`;
+	for (const target of toolPlaces(cwd, shown).map(realTarget)) {
+		const refused = hiddenPath(hidden, target, shown);
+		if (refused) return refused;
+		if (!SEARCH_TOOLS.has(tool)) continue;
+		if (hidden.dirs.some((dir) => within(dir, target) && dir !== target)) return `${shown} holds a folder hidden from subagents (other agents' sessions and reports). Search a narrower folder.`;
+		if (hidden.files.some((file) => within(file, target))) return `${shown} holds a file hidden from subagents (main's session). Search a narrower folder.`;
+	}
 	return undefined;
 }
 
@@ -55,7 +57,11 @@ function hiddenPath(hidden: HiddenPaths, target: string, shown: string): string 
 /** Why an `edit` or `write` of `path` from `cwd` is refused: a child may change no file it may not read. */
 export function hiddenEdit(hidden: HiddenPaths, path: unknown, cwd: string): string | undefined {
 	if (typeof path !== "string") return undefined;
-	return hiddenPath(hidden, realTarget(resolve(cwd, toolPath(path))), path);
+	for (const place of toolPlaces(cwd, path)) {
+		const refused = hiddenPath(hidden, realTarget(place), path);
+		if (refused) return refused;
+	}
+	return undefined;
 }
 
 /** The files of the agent whose session is `sessionFile`: the session itself and each `<base>.<anything>` beside it, such as its run reports. */

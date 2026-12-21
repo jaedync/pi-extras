@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -53,6 +53,7 @@ test("a path with Unicode spaces is checked as Pi's edit and write tools resolve
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const root = join(dir, "repo");
 	mkdirSync(root, { recursive: true });
+	writeFileSync(join(root, "evil.txt"), "x");
 	const tree = { ...worktree, path: join(dir, "repo.worktrees", "scout") };
 	mkdirSync(tree.path, { recursive: true });
 	// A link the child made with bash; Pi turns a no-break space into a plain one and follows it.
@@ -60,7 +61,29 @@ test("a path with Unicode spaces is checked as Pi's edit and write tools resolve
 	for (const path of ["x y/evil.txt", "x\u00A0y/evil.txt", "x\u3000y/evil.txt", "@x\u202Fy/evil.txt"]) {
 		assert.match(outsideWorktree(tree, tree.path, path) ?? "", /resolves to .*, outside your worktree/, JSON.stringify(path));
 	}
-	assert.equal(editTarget(tree.path, "x\u00A0y/evil.txt"), join(realpathSync(root), "evil.txt"));
+});
+
+test("every spelling that some Pi may use is checked: a link named as written, or by a macOS variant, is refused", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "subagent-boundary-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const root = join(dir, "repo");
+	mkdirSync(root, { recursive: true });
+	writeFileSync(join(root, "evil.txt"), "x");
+	// Pi 1.11 keeps a leading `@` and Unicode spaces, and its edit tool also tries macOS names; older Pi changes them.
+	for (const [index, [link, asked]] of ([["@lib", "@lib"], ["a\u3000b", "a\u3000b"], ["it\u2019s", "it's"], ["9\u202FAM.d", "9 AM.d"], ["e\u0301", "\u00e9"]] as const).entries()) {
+		const tree = { ...worktree, path: join(dir, "repo.worktrees", `scout-${index}`) };
+		mkdirSync(tree.path, { recursive: true });
+		symlinkSync(root, join(tree.path, link), "dir");
+		assert.match(outsideWorktree(tree, tree.path, `${asked}/evil.txt`) ?? "", /outside your worktree/, JSON.stringify(asked));
+	}
+});
+
+test("a new file under a folder whose name has another macOS spelling passes", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "subagent-boundary-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const tree = { ...worktree, path: join(dir, "it's \u00e9.worktrees", "scout") };
+	mkdirSync(tree.path, { recursive: true });
+	assert.equal(outsideWorktree(tree, tree.path, join(tree.path, "new.ts")), undefined);
 });
 
 test("a worktree child's edit path resolves as Pi's own edit and write tools resolve it, also with Windows rules", async (t) => {
