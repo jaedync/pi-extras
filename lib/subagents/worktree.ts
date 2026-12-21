@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { devNull, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { VERSION } from "@earendil-works/pi-coding-agent";
 import type { Worktree } from "./types.ts";
 
 const GIT_TIMEOUT_MS = 30_000;
@@ -120,7 +121,7 @@ export function workspaceError(path: string): string | undefined {
 	return existsSync(path) ? undefined : `The child workspace no longer exists: ${path}. Restore this workspace before resuming.`;
 }
 
-/** The spaces Pi's `resolveToCwd` turns into plain ones before it resolves a tool's path (Pi's utils/paths.ts). */
+/** The spaces that Pi's file tools may turn into plain ones (Pi's utils/paths.ts; from 1.11 its core/tools/path-utils.ts). */
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
 /** Git Bash, MSYS, Cygwin and WSL drive paths as Windows reads them (Pi's `normalizeWindowsShellPath`). */
@@ -131,19 +132,44 @@ function windowsShellPath(path: string): string {
 	return `${match[1]!.toUpperCase()}:\\${match[2]?.replaceAll("/", "\\") ?? ""}`;
 }
 
-/**
- * A tool's path as Pi's edit and write tools read it (Pi's `normalizePath`):
- * Unicode spaces made plain, an `@` prefix dropped, Windows shell paths
- * converted on Windows, `~` and file URLs expanded.
- */
-export function toolPath(path: string): string {
-	const spaced = path.replace(UNICODE_SPACES, " ");
-	const bare = spaced.startsWith("@") ? spaced.slice(1) : spaced;
+/** Windows shell paths converted on Windows, `~` and file URLs expanded (Pi's `normalizePath`). */
+function expand(path: string): string {
 	const windows = process.platform === "win32";
-	const native = windows ? windowsShellPath(bare) : bare;
+	const native = windows ? windowsShellPath(path) : path;
 	if (native === "~") return homedir();
 	if (native.startsWith("~/") || (windows && native.startsWith("~\\"))) return join(homedir(), native.slice(2));
 	return native.startsWith("file://") ? fileURLToPath(native) : native;
+}
+
+/** A path with its Unicode spaces made plain and an `@` prefix dropped, as Pi before 1.11 reads it. */
+const simplified = (path: string): string => path.replace(UNICODE_SPACES, " ").replace(/^@/, "");
+
+/** From 1.11 Pi's file tools keep a leading `@` and Unicode spaces. */
+const KEEPS_SPELLING = ((): boolean => {
+	const [major = 0, minor = 0] = VERSION.split(".").map(Number);
+	return major > 1 || (major === 1 && minor >= 11);
+})();
+
+/** A tool's path as the write tool of the Pi that runs reads it. */
+export function toolPath(path: string): string {
+	return expand(KEEPS_SPELLING ? path : simplified(path));
+}
+
+/** The names macOS gives files that a model types otherwise (Pi's `variants`): screenshot times, decomposed accents, curly apostrophes. */
+function macNames(path: string): string[] {
+	const decomposed = path.normalize("NFD");
+	return [path, path.replace(/ (AM|PM)\./gi, "\u202F$1."), decomposed, path.replace(/'/g, "\u2019"), decomposed.replace(/'/g, "\u2019")];
+}
+
+/**
+ * Every place that a file tool may use for `path` from `cwd`, the write tool's first. Pi's read and edit tools try
+ * other spellings when the path as written names nothing, and take one only where an entry is, so a guard checks
+ * those too. The path without its `@` is always checked: a model that writes one means the path after it.
+ */
+export function toolPlaces(cwd: string, path: string): string[] {
+	const place = (spelling: string) => resolve(cwd, spelling);
+	const others = [path, simplified(path)].map(expand).flatMap(macNames).map(place).filter((spelled) => existsSync(spelled));
+	return [...new Set([place(toolPath(path)), place(expand(path.replace(/^@/, ""))), ...others])];
 }
 
 const ADVICE = "Edit only files inside it; your parent applies your changes to its checkout from your report.";
@@ -188,11 +214,13 @@ export function editTarget(cwd: string, path: unknown): string | undefined {
 export function outsideWorktree(worktree: Worktree, cwd: string, path: unknown): string | undefined {
 	// The tool refuses a missing or malformed path itself.
 	if (typeof path !== "string") return undefined;
-	const target = resolve(cwd, toolPath(path));
-	if (!within(worktree.path, target)) return `${target} is outside your worktree ${worktree.path}. ${ADVICE}`;
-	const real = realTarget(target);
-	if (within(realTarget(worktree.path), real)) return undefined;
-	return `${target} resolves to ${real}, outside your worktree ${worktree.path}. ${ADVICE}`;
+	const top = realTarget(worktree.path);
+	for (const target of toolPlaces(cwd, path)) {
+		if (!within(worktree.path, target)) return `${target} is outside your worktree ${worktree.path}. ${ADVICE}`;
+		const real = realTarget(target);
+		if (!within(top, real)) return `${target} resolves to ${real}, outside your worktree ${worktree.path}. ${ADVICE}`;
+	}
+	return undefined;
 }
 
 /** Where `dir`, a directory of the checkout `root`, is in the worktree `tree` made from it; the worktree's top when it has no such directory. */

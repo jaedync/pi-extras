@@ -66,13 +66,16 @@ function fakePi(options: { mode?: string; child?: boolean } = {}) {
 	};
 }
 
-test("in the smoke test's Pi the extension does nothing", (t) => {
-	machine(t);
+test("in the smoke test's Pi the extension only checks folded mode: no command, lease or store", (t) => {
+	const m = machine(t);
 	process.env.PI_EXTRAS_UPDATE_SMOKE = "1";
 	const fake = fakePi();
 	autoUpdate(fake.pi as never);
-	assert.equal(fake.handlers.size, 0);
+	assert.deepEqual([...fake.handlers.keys()], ["session_start"]);
 	assert.equal(fake.commands.size, 0);
+	fake.emit("session_start", { reason: "startup" });
+	assert.equal(existsSync(m.paths.root), false, "no store, no lease");
+	assert.deepEqual(fake.notices, []);
 });
 
 test("a user who never enabled it gets no files; /pi-extras update says how to turn it on", async (t) => {

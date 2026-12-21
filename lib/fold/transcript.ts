@@ -71,6 +71,7 @@ export interface Box {
 	childLines?: ChildLayout;
 	render(width: number): readonly string[];
 	invalidate?(): void;
+	handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
 }
 
 /** The parts of Pi's tool row this reads. */
@@ -1170,6 +1171,37 @@ interface Slot {
 
 // On the container and keyed globally, so a reloaded copy of this module takes over the one patch.
 const SLOT = Symbol.for("pi-extras.fold.v1");
+/** Apart from the slot, which a copy from before the mouse guard may have made. */
+const MOUSE = Symbol.for("pi-extras.fold.mouse.v1");
+
+interface MouseGuard {
+	failed: ((error: unknown) => void) | undefined;
+}
+
+/** An error in a mouse event over the transcript ends Pi, so while folded mode is installed it goes to `failed` instead. */
+function guardMouse(chat: Box, failed: (error: unknown) => void): () => void {
+	const hooked = chat as Box & { [MOUSE]?: MouseGuard };
+	let guard = hooked[MOUSE];
+	if (!guard) {
+		const own = chat.handleMouse?.bind(chat);
+		if (!own) return () => undefined;
+		const created: MouseGuard = { failed: undefined };
+		guard = created;
+		hooked[MOUSE] = created;
+		chat.handleMouse = (event) => {
+			if (!created.failed) return own(event);
+			try {
+				return own(event);
+			} catch (error) {
+				created.failed(error);
+				return undefined;
+			}
+		};
+	}
+	const owned = guard;
+	owned.failed = failed;
+	return () => { if (owned.failed === failed) owned.failed = undefined; };
+}
 
 /**
  * Draws `chat` through `view` while `enabled`, until the returned undo is
@@ -1216,7 +1248,9 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 	slot.draw = draw;
 	slot.invalidate = onInvalidate;
 	const owned = slot;
+	const unguard = guardMouse(chat, failed);
 	return () => {
+		unguard();
 		if (owned.draw === draw) owned.draw = undefined;
 		if (owned.invalidate === onInvalidate) owned.invalidate = undefined;
 	};

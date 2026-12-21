@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { AssistantMessageComponent, initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { FoldView, installFold, type Box } from "../lib/fold/transcript.ts";
+import { checkFold } from "../lib/fold/self-check.ts";
 import { installThinkingTail } from "../lib/tool-display/thinking.ts";
 
 initTheme("dark");
@@ -107,4 +108,26 @@ test("with fold mode turned off and nothing invalidated, Pi's container draws wh
 	} finally {
 		undo();
 	}
+});
+
+test("the updater's self-check passes with this Pi", () => {
+	checkFold();
+});
+
+test("an error in a mouse event over the folded transcript is reported and does not reach Pi", () => {
+	const view = new FoldView({
+		enabled: () => true, theme: () => undefined, busy: () => false, now: () => 0, reduced: () => true,
+		toolEndedAt: () => undefined, thoughtMs: () => undefined, nestedOf: () => undefined, animate() {}, redraw() {},
+	});
+	const chat = new Container();
+	chat.children = [Object.assign(new Text("row", 0, 0), { handleMouse() { throw new Error("bad row"); } })];
+	const errors: unknown[] = [];
+	const box: object = chat;
+	const undo = installFold(box as Box, view, () => true, (error) => errors.push(error));
+	const click = () => chat.handleMouse({ type: "click", button: "left", x: 0, y: 0, screenX: 0, screenY: 0, width: 80, height: 1, shift: false, alt: false, ctrl: false });
+	chat.render(80);
+	assert.equal(click(), undefined);
+	assert.match(String(errors[0]), /bad row/);
+	undo();
+	assert.throws(click, /bad row/, "after the undo Pi's own handler runs alone");
 });

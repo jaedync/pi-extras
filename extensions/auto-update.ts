@@ -12,6 +12,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getAgentDir, getMarkdownTheme, getPackageDir, keyHint, VERSION, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { checkFold } from "../lib/fold/self-check.ts";
 import { isChildSession } from "../lib/child-session.ts";
 import { processBusy } from "../lib/idle-gc.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
@@ -104,7 +105,11 @@ function processHistory(): Set<string> {
 
 export default function autoUpdate(pi: ExtensionAPI): void {
 	// The smoke test loads this package in a throwaway Pi: no lease, no timers, no cycle from there.
-	if (process.env.PI_EXTRAS_UPDATE_SMOKE === "1") return;
+	if (process.env.PI_EXTRAS_UPDATE_SMOKE === "1") {
+		// An error here fails the candidate set.
+		pi.on("session_start", () => checkFold());
+		return;
+	}
 	const launcher = launcherEnv(process.env);
 	// Real paths, as the CLI writes them into settings.json; resolved again at each session start, since the store may appear later.
 	const storeRoot = () => storePaths(realOr(storeRootFrom(process.env, process.env.HOME || homedir())));
