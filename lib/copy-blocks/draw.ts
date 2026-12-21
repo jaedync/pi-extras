@@ -13,11 +13,6 @@ export const LABEL = "copy";
 export const DONE = "✓ copied";
 /** The label's slot fits both words, so a click doesn't shift the header. */
 const SLOT = Math.max(LABEL.length, DONE.length);
-/**
- * A card this many rows tall gets a label at each end: scrolled part way, one
- * end is often out of view. Shorter cards fit on screen whole and keep one.
- */
-export const BOTH_ENDS_ROWS = 10;
 const RESET = "\x1b[0m";
 
 export interface Paint {
@@ -95,10 +90,15 @@ export interface DrawInput {
 	readonly labels: boolean;
 	readonly langOf: (block: Block) => string;
 	readonly copied?: Block;
+	/**
+	 * The terminal's rows. A card at least this tall never shows both its ends,
+	 * so it gets a label at each; any other keeps one, or two would show at once.
+	 */
+	readonly screenRows: number;
 }
 
 const same = (a: Block | undefined, b: Block) => !!a && a.kind === b.kind && a.index === b.index;
-const tall = (block: Block) => block.end - block.start + 1 >= BOTH_ENDS_ROWS;
+const holds = (outer: Block, inner: Block) => outer.start <= inner.start && inner.end <= outer.end;
 
 /** Where a label goes: on a row of the block, or on a row added above or below it. */
 type Place = "on" | "above" | "below";
@@ -109,9 +109,9 @@ type Place = "on" | "above" | "below";
  * else a row below; a tall one its first line with room in its top half,
  * else a row above, and its last line, else a row below.
  */
-function quoteLabels(block: Block, fits: (row: number) => boolean): { rows: number[]; above: boolean; below: boolean } {
+function quoteLabels(block: Block, tall: boolean, fits: (row: number) => boolean): { rows: number[]; above: boolean; below: boolean } {
 	const last = fits(block.end) ? block.end : undefined;
-	if (!tall(block)) {
+	if (!tall) {
 		const home = fits(block.start) ? block.start : last;
 		return home === undefined ? { rows: [], above: false, below: true } : { rows: [home], above: false, below: false };
 	}
@@ -128,6 +128,8 @@ export function draw(input: DrawInput): { lines: string[]; buttons: Button[] } {
 	const placed: Array<{ row: number; place: Place; from: number; to: number; block: Block }> = [];
 	const right = input.width - input.pad;
 	const label = (block: Block) => padStartVisible(same(input.copied, block) ? input.paint.done(DONE) : input.paint.label(LABEL), SLOT);
+	const tall = (block: Block) => block.end - block.start + 1 >= input.screenRows;
+	const codes = input.blocks.filter((each) => each.kind === "code");
 	// Quotes first, so a code block inside one is drawn over it.
 	for (const block of input.blocks.filter((each) => each.kind === "quote")) {
 		const bg = input.paint.quoteBg;
@@ -136,7 +138,8 @@ export function draw(input: DrawInput): { lines: string[]; buttons: Button[] } {
 		const region = right - left;
 		if (region < 2) continue;
 		const fits = (row: number) => visibleWidth(plainOf(rows[row]!).trimEnd()) - left + 1 + SLOT + 1 <= region;
-		const labelled = input.labels && region >= SLOT + 4 ? quoteLabels(block, fits) : { rows: [], above: false, below: false };
+		// The code inside a quote is what a reader copies; a second label beside its own reads as the same button twice.
+		const labelled = input.labels && region >= SLOT + 4 && !codes.some((code) => holds(block, code)) ? quoteLabels(block, tall(block), fits) : { rows: [], above: false, below: false };
 		for (let row = block.start; row <= block.end; row++) {
 			const line = rows[row]!;
 			const body = labelled.rows.includes(row)
@@ -159,7 +162,7 @@ export function draw(input: DrawInput): { lines: string[]; buttons: Button[] } {
 			placed.push({ row: block.end, place: "below", from: right - SLOT - 1, to: right, block });
 		}
 	}
-	for (const block of input.blocks.filter((each) => each.kind === "code")) {
+	for (const block of codes) {
 		const bg = input.paint.codeBg;
 		const left = plainOf(rows[block.start]!).indexOf("```");
 		const region = right - left;

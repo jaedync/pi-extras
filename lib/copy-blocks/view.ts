@@ -30,6 +30,8 @@ export interface CopyHost {
 	/** Asks Pi to draw again, so the copied mark goes away while Pi is idle. */
 	redraw?(): void;
 	now?(): number;
+	/** The terminal's rows; the process's own terminal when absent. */
+	rows?(): number;
 }
 
 /** The fields of Pi's Markdown this reads. */
@@ -50,7 +52,7 @@ export class CopyBlocksView implements Component {
 	private readonly recorder: Recorder = newRecorder();
 	private readonly source: string;
 	private sources?: SourceBlock[];
-	private drawn?: { raw: readonly string[]; width: number; theme: unknown; labels: boolean; copied: string; blocks: Block[]; lines: string[]; buttons: Button[] };
+	private drawn?: { raw: readonly string[]; width: number; theme: unknown; labels: boolean; copied: string; screenRows: number; blocks: Block[]; lines: string[]; buttons: Button[] };
 
 	private readonly original: PiMarkdown;
 	private readonly host: CopyHost;
@@ -87,18 +89,19 @@ export class CopyBlocksView implements Component {
 		const labels = this.host.clickable();
 		const copied = this.copied();
 		const key = copied ? `${copied.kind}${copied.index}` : "";
+		const screenRows = this.host.rows?.() ?? process.stdout.rows ?? Number.POSITIVE_INFINITY;
 		const kept = this.drawn;
-		if (kept && kept.raw === raw && kept.width === width && kept.theme === theme && kept.labels === labels && kept.copied === key) return kept;
+		if (kept && kept.raw === raw && kept.width === width && kept.theme === theme && kept.labels === labels && kept.copied === key && kept.screenRows === screenRows) return kept;
 		const { lines, blocks } = scan(raw);
 		const result = theme
 			? draw({
-				lines, blocks, width, labels, copied,
+				lines, blocks, width, labels, copied, screenRows,
 				pad: this.original.paddingX,
 				paint: paintFrom(theme),
 				langOf: (block) => this.recorder.codes[block.index]?.lang ?? "",
 			})
 			: { lines, buttons: [] };
-		this.drawn = { raw, width, theme, labels, copied: key, blocks, ...result };
+		this.drawn = { raw, width, theme, labels, copied: key, screenRows, blocks, ...result };
 		return this.drawn;
 	}
 

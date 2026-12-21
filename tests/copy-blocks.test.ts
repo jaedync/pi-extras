@@ -22,7 +22,7 @@ const REPLY = "Here:\n\n```ts\nconst a = 1;\n\tindented\n```\n\n> quote one\n> a
 function host(over: Partial<CopyHost> = {}): CopyHost & { copies: string[]; clock: { now: number } } {
 	const copies: string[] = [];
 	const clock = { now: 1_000 };
-	return { enabled: () => true, clickable: () => true, theme: () => quiet() as never, copy: async (text) => { copies.push(text); }, failed: () => undefined, now: () => clock.now, copies, clock, ...over };
+	return { enabled: () => true, clickable: () => true, theme: () => quiet() as never, copy: async (text) => { copies.push(text); }, failed: () => undefined, rows: () => 40, now: () => clock.now, copies, clock, ...over };
 }
 
 function click(component: { handleMouse?: (event: never) => unknown }, y: number, x: number) {
@@ -187,8 +187,47 @@ test("a reply's code blocks and quotes draw as cards with copy labels a click co
 
 const labelRows = (lines: readonly string[]) => lines.flatMap((line, row) => (plain(line).trimEnd().endsWith(LABEL) ? [row] : []));
 
-test("a tall code block has a copy label at each end, so one is in view from either end", async () => {
-	const copy = host();
+test("a card that fits on the screen has one copy label, however many rows it has", () => {
+	const undo = installCopyBlocks(host({ rows: () => 40 }));
+	try {
+		const long = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`);
+		const code = new AssistantMessageComponent(message(said(`\`\`\`sh\n${long.join("\n")}\n\`\`\``)), false).render(WIDTH);
+		assert.deepEqual(labelRows(code), [rowOf(code, "sh")]);
+		const quote = new AssistantMessageComponent(message(said(long.map((line) => `> ${line}`).join("\n"))), false).render(WIDTH);
+		assert.deepEqual(labelRows(quote), [rowOf(quote, "line 1")]);
+	} finally {
+		undo();
+	}
+});
+
+test("a card's second label comes and goes with the height of the screen", () => {
+	let rows = 40;
+	const undo = installCopyBlocks(host({ rows: () => rows }));
+	try {
+		const code = Array.from({ length: 10 }, (_, index) => `line ${index + 1}`).join("\n");
+		const component = new AssistantMessageComponent(message(said(`\`\`\`sh\n${code}\n\`\`\``)), false);
+		assert.equal(labelRows(component.render(WIDTH)).length, 1);
+		rows = 12;
+		component.invalidate();
+		assert.equal(labelRows(component.render(WIDTH)).length, 2);
+	} finally {
+		undo();
+	}
+});
+
+test("a quote around a code block leaves the one copy label to the code", () => {
+	const undo = installCopyBlocks(host());
+	try {
+		const component = new AssistantMessageComponent(message(said("> Run this:\n>\n> ```sh\n> ls\n> ```\n\n> Another quote")), false);
+		const lines = component.render(WIDTH);
+		assert.deepEqual(labelRows(lines), [rowOf(lines, "sh"), rowOf(lines, "Another quote")]);
+	} finally {
+		undo();
+	}
+});
+
+test("a code block taller than the screen has a copy label at each end, so one is in view from either end", async () => {
+	const copy = host({ rows: () => 10 });
 	const undo = installCopyBlocks(copy);
 	try {
 		const code = Array.from({ length: 10 }, (_, index) => `line ${index + 1}`).join("\n");
@@ -208,8 +247,8 @@ test("a tall code block has a copy label at each end, so one is in view from eit
 	}
 });
 
-test("a tall quote has a copy label at each end, a row of its own when the last line has no room", async () => {
-	const copy = host();
+test("a quote taller than the screen has a copy label at each end, a row of its own when the last line has no room", async () => {
+	const copy = host({ rows: () => 10 });
 	const undo = installCopyBlocks(copy);
 	try {
 		const quoted = (last: string) => [...Array.from({ length: 9 }, (_, index) => `said ${index + 1}`), last];
@@ -229,7 +268,7 @@ test("a tall quote has a copy label at each end, a row of its own when the last 
 });
 
 test("a code card inside a quote takes the clicks on its own rows", async () => {
-	const copy = host();
+	const copy = host({ rows: () => 10 });
 	const undo = installCopyBlocks(copy);
 	try {
 		const code = Array.from({ length: 10 }, (_, index) => `step ${index + 1}`).join("\n");
@@ -247,7 +286,7 @@ test("a code card inside a quote takes the clicks on its own rows", async () => 
 });
 
 test("a tall quote whose first line is full takes its top label on a later line near the top", () => {
-	const undo = installCopyBlocks(host());
+	const undo = installCopyBlocks(host({ rows: () => 10 }));
 	try {
 		const full = "z".repeat(WIDTH - 5);
 		const lines = new AssistantMessageComponent(message(said([full, ...Array.from({ length: 9 }, (_, index) => `said ${index + 1}`)].map((line) => `> ${line}`).join("\n"))), false).render(WIDTH);
@@ -258,7 +297,7 @@ test("a tall quote whose first line is full takes its top label on a later line 
 });
 
 test("a tall quote full to the edge near its top gets a label row above it", async () => {
-	const copy = host();
+	const copy = host({ rows: () => 10 });
 	const undo = installCopyBlocks(copy);
 	try {
 		const quoted = Array.from({ length: 10 }, (_, index) => `${"w".repeat(WIDTH - 8)} ${String(index).padStart(2, "0")}`);
