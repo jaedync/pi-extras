@@ -17,6 +17,7 @@
 import { Spacer, stripTerminalSequences, Text, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { FLASH_MS } from "../band/band.ts";
 import { isBlockingPeer } from "../band/glyph.ts";
+import { childLayout, type ChildLayout } from "./child-layout.ts";
 import { planFold, type FoldGroup, type FoldPlan, type PlanEntry, type PlanItem } from "./plan.ts";
 import { FoldNote, FoldRow, isImage, type FoldRowHost, type FoldTheme } from "./row.ts";
 import { foldPhrase, thoughtOnly, type FoldFacts, type FoldPhase, type ToolFact } from "./summary.ts";
@@ -64,17 +65,6 @@ export interface FoldHost extends FoldRowHost {
 	thinkingVisible?(): boolean;
 	/** The reply that streams now went into an open group or out of one: its live thinking shows there, not in the phase spinner's tail. */
 	liveOpen?(open: boolean): void;
-}
-
-/**
- * Pi's Container keeps its children's lines here (`renderChildLines` in pi-tui) and sends a click to the child
- * whose part covers its row, while the width matches. The lines are the parts joined, in order.
- */
-export interface ChildLayout {
-	readonly width: number;
-	readonly children: readonly Component[];
-	readonly parts: ReadonlyArray<readonly string[]>;
-	readonly lines: string[];
 }
 
 export interface Box {
@@ -599,7 +589,7 @@ export class FoldView {
 			const drewMembers = (shown && group.members.length > 0) || drewClosedThinking;
 			if (thoughtOnly(facts) && !drewMembers) for (const index of group.said) tucked.add(index);
 		}
-		chat.childLines = { width, children: placed, parts, lines };
+		chat.childLines = childLayout(width, placed, parts, lines);
 		this.host.animate(live);
 		return lines;
 	}

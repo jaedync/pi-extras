@@ -228,8 +228,9 @@ const isEnd = (component: Component) => component.constructor.name === "FoldEnd"
 
 /** The chat's child layout as Pi's Container keeps it (its `childLines`): each child with the height of its part. */
 function layoutOf(chat: Container): Array<{ component: Component; height: number }> {
-	const layout = (chat as unknown as Box).childLines;
-	return layout ? layout.children.map((component, index) => ({ component, height: layout.parts[index]!.length })) : [];
+	// Pi 1.11's own layout, with fold mode off, has `entries` and no `parts`.
+	const layout = (chat as unknown as Box).childLines as (NonNullable<Box["childLines"]> & { entries?: ReadonlyArray<{ lines: readonly string[] }> }) | undefined;
+	return layout ? layout.children.map((component, index) => ({ component, height: (layout.entries?.[index]?.lines ?? layout.parts[index]!).length })) : [];
 }
 
 /** Clicks each fold line once, from the top, or each rule's end, or each line of a group still open: a click opens or closes that group. */
