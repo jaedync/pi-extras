@@ -18,7 +18,7 @@ import { emptyLiveRate, liveTokensPerSecond, noteArrival, type LiveRate } from "
 import { TopBorderLink } from "../lib/top-border.ts";
 import { EditorSlot, type StatusIndicator, type WrappedEditor } from "../lib/editor-wrapper.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
-import { everyFrame } from "../lib/band/clock.ts";
+import { everyFrame, FRAME_MS } from "../lib/band/clock.ts";
 import { TailRow } from "../lib/tail-row.ts";
 import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
 import { renderStatusDivider } from "../lib/status-divider.ts";
@@ -234,8 +234,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		const animation = status?.style.animation ?? MODE_SPINNERS[peer ? "peer" : phase];
 		const cadence = spinnerCadence(animation, reduced, rate.rate, !!status && animation.kind === "fraction" && retryDelayMs !== undefined);
 		const shimmer = reduced ? 1000 : !status && phase === "api" ? SEND_REFRESH_MS : DISPLAY_REFRESH_MS;
-		// Yielding to a folded line, only the clock moves.
-		const desired = wave ? PI_WAVE.stepMs : !status && foldLive ? STEP_CLOCK_REFRESH_MS : Math.ceil(Math.min(cadence, shimmer, STEP_CLOCK_REFRESH_MS));
+		// Yielding to a folded line, only the clock moves, and the thought under that line while it is written.
+		const desired = wave ? PI_WAVE.stepMs : foldLive && thinking.moving(now) ? FRAME_MS : !status && foldLive ? STEP_CLOCK_REFRESH_MS : Math.ceil(Math.min(cadence, shimmer, STEP_CLOCK_REFRESH_MS));
 		if (stopFrames && frameMs === desired) return;
 		stopFrames?.();
 		frameMs = desired;
@@ -466,6 +466,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	function start(ctx: ExtensionContext): void {
 		if (active && reachedAgentEnd && !continuationPending) finishPrompt(ctx, false);
 		cancelWave();
+		// The last run's thought goes with it, also when this one starts before the screen was drawn.
+		if (reachedAgentEnd) thinking.clear();
 		reachedAgentEnd = false;
 		continuationPending = false;
 		endReason = undefined;
@@ -598,6 +600,9 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		}, width, colors);
 	}
 
+	/** A host that can't tell counts as yes. */
+	const mayThink = (): boolean => pi.getThinkingLevel?.() !== "off";
+
 	/**
 	 * Only live thinking belongs between the transcript and queued messages.
 	 * The editor divider owns every status and sign-off animation.
@@ -606,12 +611,18 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (!linePaint || !active || runEnded || !currentContext) return [];
 		const place = liveTailPlace(liveSettings);
 		const now = performance.now();
-		if (!place || statusView(now)) return [];
+		if (!place) return [];
 		const { theme } = currentContext.ui;
-		// The line belongs to the live fold line above it, and stays under it while the calls that the thought led to run.
+		// The line belongs to the live fold line above it and has a row as long as that one does, whatever the
+		// status line says and before the first thought too: a row that comes and goes moves all below it.
+		if (place === "line" && foldLive) {
+			const line = thinking.line(width, theme, now, reduced);
+			return line.length || !mayThink() ? line : [""];
+		}
+		if (statusView(now)) return [];
 		if (place === "line") {
 			const line = thinking.line(width, theme, now, reduced);
-			return line.length && !foldLive ? ["", ...line] : line;
+			return line.length ? ["", ...line] : [];
 		}
 		const lines = phase === "think" ? thinking.tail(width, theme, now, reduced) : [];
 		return lines.length ? ["", ...lines] : [];
@@ -700,6 +711,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		const live = (value as { live?: unknown } | undefined)?.live === true;
 		if (live === foldLive) return;
 		foldLive = live;
+		if (!live && reachedAgentEnd) thinking.clear();
 		stopFrames?.();
 		stopFrames = undefined;
 		if (active || statusIndicator || wave) ensureTimer();
@@ -839,7 +851,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	});
 	pi.on("agent_end", (_event, ctx) => {
 		debugState("agent_end", ctx);
-		thinking.clear();
+		// Under a line that is still live the thought stays, and goes with it.
+		if (!foldLive) thinking.clear();
 		reachedAgentEnd = true;
 		continuationPending = (endReason !== "stop" && endReason !== "toolUse") || ctx.hasPendingMessages();
 		if (cancelled || endReason === "aborted") finishPrompt(ctx);

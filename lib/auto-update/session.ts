@@ -38,7 +38,8 @@ export const LAUNCHER_WARNING = "auto-update: ~/.local/bin/pi was replaced; run 
 const ACTIVITY_MAX_AGE_MS = 15 * 60_000;
 /** A ready move that waits this long for idle tells the user, who can move by hand. */
 export const LONG_WAIT_MS = 30 * 60_000;
-const LONG_WAIT_TEXT = { reload: "update ready: waits for idle (/reload to use it)", restart: "update ready: waits for idle (restart to use it)" } as const;
+const BY_HAND = { reload: "/reload", restart: "restart" } as const;
+const longWaitText = (kind: keyof typeof BY_HAND, hold: string | undefined) => `update ready: waits for ${hold ?? "idle"} (${BY_HAND[kind]} to use it)`;
 const JITTER = 0.2;
 
 export interface UpdateEntryData {
@@ -321,7 +322,7 @@ export class UpdateSession {
 		const moves = decision.kind === "reload" || decision.kind === "restart";
 		if (!moves) this.waiting = undefined;
 		else if (this.waiting?.target !== decision.target) this.waiting = { target: decision.target, since: this.host.now() };
-		const long = moves && this.host.now() - this.waiting!.since >= LONG_WAIT_MS ? LONG_WAIT_TEXT[decision.kind] : undefined;
+		const long = moves && this.host.now() - this.waiting!.since >= LONG_WAIT_MS ? longWaitText(decision.kind, this.host.signals().hold) : undefined;
 		this.status(activity ?? warning ?? (decision.kind === "notice" ? decision.text : long));
 		if (!moves) return;
 		if (!this.idle(decision.kind)) return;

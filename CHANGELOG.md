@@ -2,6 +2,27 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.51.2 - 2026-12-22
+
+### Added
+
+- Auto-update: another extension can hold a session on its version while it
+  runs work that a reload or a restart would end (`pi-extras:update-hold`, see
+  the README). The status line says what an update waits for.
+
+### Changed
+
+- Folded mode: the thinking line shows the words as they arrive. New text
+  writes over the old line from the left, and the old words fade ahead of it.
+  The writing has a top speed, so the line stays readable with a model that
+  streams thousands of tokens a second.
+
+### Fixed
+
+- Folded mode: the row under the live line stays while a status such as
+  `Waiting for 1 background task` is shown, and between two thoughts. The rows
+  below it no longer move up and down each time.
+
 ## 0.51.1 - 2026-12-21
 
 ### Changed

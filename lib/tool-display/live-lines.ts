@@ -6,7 +6,7 @@
  * `noteThought` gives the one line a closed fold group has room for: the
  * heading and a sentence, held long enough to read.
  */
-import { stripTerminalSequences, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { sanitize } from "./format.ts";
 import { headingOf } from "./reveal.ts";
 
@@ -16,13 +16,23 @@ export const JOIN = "\u00a0· ";
 export const LINE_MARKER = /^(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)+/;
 /** A code fence line. */
 export const FENCE = /^\s*(?:`{3,}|~{3,})/;
-const SENTENCE_END = /[.!?:;,]$/;
+/** A line that ends so needs no mark before the next one. */
+export const SENTENCE_END = /[.!?:;,]$/;
 /** Lines kept behind the newest ones; more than any caller shows. */
 const KEPT_LINES = 8;
 
 /** A line's words without its Markdown: bold, code and strikethrough marks go, and a link keeps its text. */
 export const plainWords = (line: string): string =>
-	line.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(\*\*|__|~~|`)/g, "").replace(/[ \t]+/g, " ");
+	line.replace(/\[([^[\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1").replace(/(\*\*|__|~~|`)/g, "").replace(/[ \t]+/g, " ");
+
+/** `line` in `width` columns. Some marks measure more beside their neighbor than alone, and Pi stops at a line that is too wide. */
+export function fitted(line: string, width: number): string {
+	for (let room = width; room > 0; room--) {
+		const cut = truncateToWidth(line, room, "");
+		if (visibleWidth(cut) <= width) return cut;
+	}
+	return "";
+}
 
 export interface LiveLine {
 	readonly text: string;
@@ -104,7 +114,8 @@ export class LiveLines {
 	}
 }
 
-const clean = (text: string): string => sanitize(stripTerminalSequences(text));
+/** The text without escape sequences or characters that draw nothing. */
+export const clean = (text: string): string => sanitize(stripTerminalSequences(text));
 
 /** What the one line says. */
 export interface Thought {
@@ -119,14 +130,16 @@ export interface Thought {
 /** Only the end of a long block is searched for its newest sentence. */
 const SEARCHED_CHARS = 1_200;
 /** A shorter sentence ("Good.") says little alone, so the one before it comes with it. */
-const SHORT_SENTENCE = 24;
+export const SHORT_SENTENCE = 24;
 const READ_MS_PER_CHAR = 18;
 const READ_MIN_MS = 1_200;
 const READ_MAX_MS = 3_500;
 /** Where a sentence ends: a full stop before a space (but not `e.g.`), a CJK one, or the line's end. */
 const END = String.raw`(?:(?<!\b(?:e\.g|i\.e|vs|cf))[.!?…]+["'”’)\]]*(?=\s|$)|[。！？]+[”’」』）]*|\n)`;
-const SENTENCES = new RegExp(String.raw`\S.*?(?:${END}|$)`, "gs");
-const WHOLE = new RegExp(`${END}$`);
+/** Each sentence of a text, or what there is of the last one. */
+export const SENTENCES = new RegExp(String.raw`\S.*?(?:${END}|$)`, "gs");
+/** The text ends where a sentence does. */
+export const WHOLE = new RegExp(`${END}$`);
 const FENCES = /^\s*(?:`{3,}|~{3,})/gm;
 
 const readMs = (said: string): number => Math.max(READ_MIN_MS, Math.min(READ_MAX_MS, said.length * READ_MS_PER_CHAR));

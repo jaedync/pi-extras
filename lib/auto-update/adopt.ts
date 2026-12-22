@@ -120,6 +120,8 @@ export interface IdleSignals {
 	readonly editorEmpty: boolean;
 	/** A user `!` or `!!` command runs (see userBashRunning). A reload or restart would cut it off. */
 	readonly userBash: boolean;
+	/** Work of another extension that a reload would end too: what the update waits for (see hold.ts). */
+	readonly hold?: string;
 	readonly lastActivityAt: number;
 	readonly now: number;
 }
@@ -129,9 +131,10 @@ export interface IdleSignals {
  * a reload (both park their runtime and the next module takes it over). A
  * restart ends the process: subagents end with it, so only a restart waits
  * for them. Shell jobs survive a restart too (see backgroundBlocksRestart).
+ * A hold of another extension stops both.
  */
 export function idleFor(kind: "reload" | "restart", signals: IdleSignals): boolean {
-	if (!signals.agentIdle || signals.pendingMessages || signals.compacting || signals.promptOpen || signals.subagentRun || signals.userBash) return false;
+	if (!signals.agentIdle || signals.pendingMessages || signals.compacting || signals.promptOpen || signals.subagentRun || signals.userBash || signals.hold !== undefined) return false;
 	if (!signals.editorEmpty || signals.now - signals.lastActivityAt < QUIET_MS) return false;
 	return kind === "reload" || !signals.background;
 }

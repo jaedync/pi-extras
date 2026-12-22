@@ -1,6 +1,6 @@
 /**
  * Streaming thinking appears under the transcript as its newest three lines,
- * or one line under a closed fold group (live-lines.ts), as fast as it can be
+ * or one line under a closed fold group (thought-line.ts), as fast as it can be
  * followed (reveal.ts). Finished thinking is one measured summary, expandable by click or
  * Pi's thinking toggle. The full view is Pi's own markdown rendering.
  * Older hosts retain the original three-view behavior.
@@ -21,7 +21,7 @@ import { ROW_MARGIN } from "../band/band.ts";
 import { glowing, glowLines, type GlowTheme, type Trail } from "../band/glow.ts";
 import { elapsed } from "../fold/summary.ts";
 import { sanitize } from "./format.ts";
-import { FENCE, JOIN, LINE_MARKER, LiveLines, plainWords, type LiveLine, type Thought } from "./live-lines.ts";
+import { FENCE, fitted, JOIN, LINE_MARKER, LiveLines, plainWords, type LiveLine, type Thought } from "./live-lines.ts";
 import { livePlace } from "./live-thinking.ts";
 import { shownOf } from "./reveal.ts";
 
@@ -219,10 +219,10 @@ function wrappedTail(text: string, width: number, max: number): { lines: string[
 export interface TailGlow { readonly trail: Trail | undefined; readonly now: number }
 
 /** The rail in front of live thinking and the space around it: its text starts where a live fold line's words do. */
-const LIVE_PAD = 4;
+export const LIVE_PAD = 4;
 type LiveTheme = ThinkingTheme & Partial<GlowTheme>;
-const railed = (line: string, width: number, theme: LiveTheme | undefined): string =>
-	truncateToWidth(`  ${theme?.fg("border", "┊") ?? "┊"} ${theme?.italic?.(line) ?? line}`, width, "");
+export const railed = (line: string, width: number, theme: LiveTheme | undefined): string =>
+	fitted(`  ${theme?.fg("border", "┊") ?? "┊"} ${theme?.italic?.(line) ?? line}`, width);
 const headingStyle = (text: string, theme: ThinkingTheme | undefined): string => {
 	const colored = theme?.fg("text", text) ?? text;
 	return theme?.bold?.(colored) ?? colored;
@@ -244,21 +244,15 @@ export function renderThinkingTail(text: string, width: number, theme: LiveTheme
 	return lines.map((line, index) => railed(line.heading ? headingStyle(truncateToWidth(line.text, room, "…"), theme) : lit?.[index] ?? theme?.fg("muted", line.text) ?? line.text, width, theme));
 }
 
-/** How a thought's line comes in: a sentence that replaced another fades up from dim, words that joined it show brighter first. */
-export interface ThoughtGlow extends TailGlow { readonly replaced: boolean }
-
-/** The one line of live thinking under a closed fold group: the block's heading, then a sentence of it, cut to the line. */
-export function renderThought(thought: Thought | undefined, width: number, theme: LiveTheme | undefined, glow?: ThoughtGlow): string[] {
+/** The one line of live thinking under a closed fold group, at rest: the block's heading, then a sentence of it, cut to the line. */
+export function renderThought(thought: Thought | undefined, width: number, theme: LiveTheme | undefined): string[] {
 	if (!thought || width <= LIVE_PAD) return [];
 	const { heading, said } = thought;
 	const lead = heading === undefined ? "" : said ? `${heading} · ` : heading;
 	const line = cutWords(lead + said, width - LIVE_PAD);
 	const head = line.slice(0, Math.min(heading?.length ?? 0, line.length));
 	const rest = line.slice(head.length);
-	const lit = glow && theme && glowing(glow.trail, glow.now)
-		? glowLines([rest], line.length - lead.length, glow.trail, glow.now, theme, "muted", glow.replaced ? "dim" : "text")[0]
-		: undefined;
-	return [railed((head ? headingStyle(head, theme) : "") + (lit ?? theme?.fg("muted", rest) ?? rest), width, theme)];
+	return [railed((head ? headingStyle(head, theme) : "") + (theme?.fg("muted", rest) ?? rest), width, theme)];
 }
 
 /** `text` in at most `room` columns, cut after a whole word unless the last one began early in the line. */

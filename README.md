@@ -157,6 +157,15 @@ newest versions, run `pi update --all`.
   editor has text. A restart also waits for subagents to end. A reload
   keeps them. Shell jobs do not stop a restart: the restarted Pi takes them
   over (see Shell Jobs).
+- Another extension can hold a session on its set while it runs work that a
+  reload or a restart would end. It emits
+  `pi.events.emit("pi-extras:update-hold", { sessionId, source, waitsFor })`,
+  where `waitsFor` is a few words for the status line, and the same event
+  without `waitsFor` when the work ended. At each session start pi-extras
+  emits `pi-extras:update-hold-request` with the `sessionId`, and an extension
+  that holds answers with its event. The 30 seconds of idle start when the last
+  hold ends. The Antigravity ACP provider uses this for the work that
+  Antigravity does on its own.
 - A restart starts Pi again with the options that are safe to repeat (for
   example `--model`, `--thinking`, `--tools`, `-e` and
   `--append-system-prompt`). It does not repeat session options and
@@ -196,7 +205,8 @@ newest versions, run `pi update --all`.
   folder and move a symlink to it.
 - If a new set waits 30 minutes for the session to become idle, the status
   line shows "update ready: waits for idle (/reload to use it)". For a new
-  Pi, it shows "restart to use it".
+  Pi, it shows "restart to use it". A held session shows what it waits for in
+  place of "idle".
 - One store serves one agent directory: the one that `enable` used. A
   check with a different `PI_CODING_AGENT_DIR` changes nothing and records
   an error.
@@ -1907,10 +1917,14 @@ Thinking in folded mode:
 - In an open run with calls, the thinking of each reply shows as a label. A
   click on the label or ctrl+t flips it to the full text and back.
 - While the model thinks and the run is closed, one line of the thinking shows
-  under the transcript: the heading of the block, if it has one, and its newest
-  whole sentence. Each sentence stays long enough to read. The line stays while
-  the calls that follow run, and goes when the reply starts to write. The
-  `collapsed` style does not show it.
+  under the transcript: the heading of the block, if it has one, and its words
+  as they arrive. New text writes over the old line from the left, and the old
+  words fade ahead of it. The writing has a top speed (120 columns a second).
+  When the model is faster, the line shows a sentence for at least a second and
+  then goes to the newest one. The row stays until the reply starts to write,
+  also while calls run or a background task is awaited, so nothing below it
+  moves. With reduced motion, or in a narrow terminal, whole sentences take
+  turns instead. The `collapsed` style does not show the line.
 - While the model thinks and the run is open, the newest lines show inside
   the rule (all of them in the `full` style). A click or ctrl+t flips them.
   They then do not show above the editor, so live thinking shows in one place

@@ -22,6 +22,7 @@ import { backgroundBlocksRestart, type BashStart, type FocusView, selectorOpen, 
 import { updateEntryView } from "../lib/auto-update/entry-view.ts";
 import { parseChangelog, type NotesEntry } from "../lib/release-notes.ts";
 import { launcherEnv } from "../lib/auto-update/launcher-env.ts";
+import { HoldList, UPDATE_HOLD_EVENT, UPDATE_HOLD_REQUEST_EVENT } from "../lib/auto-update/hold.ts";
 import { fileLog } from "../lib/auto-update/log.ts";
 import { changedInPlace } from "../lib/auto-update/in-place.ts";
 import { readSettingsPackages, settingsFile } from "../lib/auto-update/settings.ts";
@@ -126,6 +127,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 	let bashStarts: BashStart[] = [];
 	let tui: FocusView | undefined;
 	const background = new Map<string, number>();
+	const holds = new HoldList();
 
 	/** True while a user `!` command runs. The starts are kept until all have ended: an end matches the oldest open start. */
 	const bashRunning = (context: ExtensionContext): boolean => {
@@ -163,6 +165,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 		prompts = 0;
 		bashStarts = [];
 		background.clear();
+		holds.clear();
 		// Subagents share the process: the main session alone leases, checks and moves.
 		if (isChildSession(context.sessionManager)) return;
 		removeSubcommand?.();
@@ -210,6 +213,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 					background: backgroundBlocksRestart(background),
 					editorEmpty: context.mode !== "tui" || context.ui.getEditorText().trim() === "",
 					userBash: bashRunning(context),
+					hold: holds.waitsFor(),
 				}),
 				dispatchApply: () => pi.sendUserMessage(`/${APPLY_COMMAND}`, { expandPromptTemplates: true }),
 				spawnCycle: spawn,
@@ -257,11 +261,16 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 		}
 		// Shell jobs and subagents publish their counts on request.
 		pi.events?.emit(BACKGROUND_REQUEST_EVENT, { sessionId: context.sessionManager.getSessionId() });
+		pi.events?.emit(UPDATE_HOLD_REQUEST_EVENT, { sessionId: context.sessionManager.getSessionId() });
 	});
 
 	pi.events?.on(BACKGROUND_EVENT, (payload) => {
 		const value = backgroundWork(payload);
 		if (value && value.sessionId === ctx?.sessionManager.getSessionId()) background.set(value.source, value.count);
+	});
+	// The quiet time starts when the work ends, as after a run.
+	pi.events?.on(UPDATE_HOLD_EVENT, (payload) => {
+		if (holds.note(payload, ctx?.sessionManager.getSessionId())) active();
 	});
 	pi.on("session_before_compact", () => {
 		compacting = true;

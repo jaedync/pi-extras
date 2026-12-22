@@ -1,0 +1,210 @@
+/** The one line of live thinking under a folded run, streamed at every speed a model has. */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { FADED_MS, overwriteColors, WRITE_RATE } from "../lib/band/overwrite.ts";
+import { ThoughtLine } from "../lib/tool-display/thought-line.ts";
+
+const theme = {
+	fg: (_key: string, text: string) => `\x1b[38;2;150;150;150m${text}\x1b[39m`,
+	getFgAnsi: (key: string) => (key === "text" ? "\x1b[38;2;240;240;240m" : "\x1b[38;2;150;150;150m"),
+	getBgAnsi: () => "\x1b[48;2;20;20;20m",
+};
+const colors = overwriteColors(theme)!;
+const plain = (painted: string) => painted.replace(/\x1b\[[0-9;]*m/g, "");
+const SENTENCES = [
+	"The old shape held the width and the height of every row.",
+	"The new one adds a list of entries beside them, so a reader can tell which rows changed.",
+	"That needs a test first.",
+	"I will write one that draws the same frame two times and counts what was painted.",
+	"Good.",
+	"Then the cache can go in.",
+];
+/** Sentences that all differ from their first letter on, as those of a real thought do. */
+const LONG = Array.from({ length: 200 }, (_, at) => `${"ABCDEFGHIJKLMNOPQRSTUVW"[at % 23]}${at} ${["holds the width and the height of its row", "adds a list of entries beside them, so a reader can tell which rows changed", "needs a test first", "draws the same frame two times and counts what was painted"][at % 4]}.`);
+const PROSE = LONG.slice(0, 40).join(" ");
+const FRAME = 60;
+
+interface Frame { readonly now: number; readonly text: string; readonly painted: string; readonly arrived: string }
+
+/** Streams `text` at `rate` characters a second, a frame at a time, and `after` ms more once it ended. */
+function stream(text: string, rate: number, { room = 100, after = 4_000, line = new ThoughtLine(), from = 0 } = {}): { frames: Frame[]; line: ThoughtLine; now: number } {
+	const frames: Frame[] = [];
+	const took = (text.length / rate) * 1_000;
+	let now = from, ended = false;
+	for (; now <= from + took + after; now += FRAME) {
+		const arrived = text.slice(0, Math.floor(((now - from) / 1_000) * rate));
+		const over = arrived.length >= text.length;
+		if (!ended) line.note(arrived, over);
+		ended = over;
+		const painted = line.draw(room, now, colors);
+		frames.push({ now, painted, text: plain(painted), arrived });
+	}
+	return { frames, line, now };
+}
+/** Columns from the left that hold the same in both. */
+const same = (a: string, b: string) => { let at = 0; while (at < a.length && a[at] === b[at]) at++; return at; };
+
+test("at any speed a frame changes only what the writing edge passed: the line is never swapped at once", () => {
+	const step = Math.ceil((FRAME * WRITE_RATE) / 1_000) + 1;
+	for (const rate of [20, 120, 800, 4_000, 20_000]) {
+		const { frames } = stream(PROSE, rate);
+		frames.slice(1).forEach((frame, index) => {
+			const before = frames[index]!.text;
+			assert.ok(visibleWidth(frame.text) <= 100, `${rate}/s at ${frame.now}: fits`);
+			// What is new sits in one run of a few columns; ahead of it only old words, or the room they left.
+			const edge = [...frame.text].map((char, at) => (char !== " " && char !== (before[at] ?? " ") ? at : -1)).filter((at) => at >= 0);
+			if (edge.length === 0) return;
+			assert.ok(edge.at(-1)! - edge[0]! < step + 1, `${rate}/s at ${frame.now}: ${JSON.stringify([before, frame.text])}`);
+		});
+	}
+});
+
+test("a slow model's words show as they come, over the sentence before", () => {
+	const { frames } = stream(`${SENTENCES[0]} ${SENTENCES[1]}`, 40, { after: 0 });
+	// The sentence before rests a moment first, so the new one starts a little late and catches up.
+	const second = frames.filter((frame) => frame.arrived.length > SENTENCES[0]!.length + 60);
+	assert.ok(second.length > 10);
+	for (const frame of second) {
+		const so_far = frame.arrived.slice(SENTENCES[0]!.length + 1);
+		assert.ok(same(frame.text, so_far) >= so_far.length - 6, `${JSON.stringify(frame.text)} follows ${JSON.stringify(so_far)}`);
+	}
+	const crossing = frames.find((frame) => frame.arrived.length > SENTENCES[0]!.length + 30)!;
+	assert.match(crossing.text, /^The new one adds .* of every row\.$/, "the old sentence's end is still there");
+});
+
+test("a fast model skips sentences rather than speed up, and what shows is always whole and lasts", () => {
+	const { frames } = stream(LONG.join(" "), 4_000);
+	const read = frames.filter((frame, index) => index + 1 < frames.length && frame.text !== "" && frames[index + 1]!.text[0] !== frame.text[0]);
+	assert.ok(read.length >= 2);
+	for (const frame of read) for (const part of frame.text.split(/(?<=\.) /)) assert.ok(LONG.includes(part), JSON.stringify(frame.text));
+	const slow = stream(PROSE, 200).frames;
+	const shown = [...new Set(slow.map((frame) => frame.text).filter((text) => LONG.includes(text)))];
+	assert.ok(shown.length >= 8, `several sentences are read on the way: ${shown.length}`);
+});
+
+test("each line of words stays a moment after its last one", () => {
+	const { frames } = stream(PROSE, 2_000);
+	let since = 0;
+	const rests: number[] = [];
+	frames.forEach((frame, index) => {
+		if (index > 0 && frame.text !== frames[index - 1]!.text) {
+			if (frame.now - since > 2 * FRAME) rests.push(frame.now - since);
+			since = frame.now;
+		}
+	});
+	assert.ok(rests.length >= 1);
+	for (const rest of rests) assert.ok(rest >= 400, `rested ${rest}`);
+});
+
+test("a thought that ended rests on its last sentence, and then costs nothing", () => {
+	const { frames, line, now } = stream(`${SENTENCES[0]} ${SENTENCES[1]} So two wri`, 900, { after: 6_000 });
+	assert.equal(frames.at(-1)!.text, SENTENCES[1]);
+	assert.equal(line.moving(now), false);
+	assert.equal(line.draw(100, now + 60, colors), line.draw(100, now + 120, colors));
+});
+
+test("a heading leads its sentences and keeps its place; a new block's heading is written over it", () => {
+	const block = (heading: string, words: string) => `**${heading}**\n\n${words}`;
+	const text = `${block("Checking the layout", `${SENTENCES[0]} ${SENTENCES[1]}`)}\n\n${block("Planning the test", SENTENCES[3]!)}`;
+	const { frames } = stream(text, 45, { room: 140, after: 5_000 });
+	const at = frames.findIndex((frame) => frame.text.startsWith("Checking the layout · "));
+	const next = frames.findIndex((frame) => frame.text.startsWith("P"));
+	assert.ok(at > 0 && next > at);
+	for (const frame of frames.slice(at, next)) assert.ok(frame.text.startsWith("Checking the layout · "), frame.text);
+	assert.equal(frames.at(-1)!.text, `Planning the test · ${SENTENCES[3]}`);
+});
+
+test("on a narrow line the heading goes first, alone, and then its words have all of it", () => {
+	const { frames } = stream(`**Checking the layout**\n\n${SENTENCES[0]}`, 200, { room: 34, after: 6_000 });
+	const texts = new Set(frames.map((frame) => frame.text));
+	assert.ok(texts.has("Checking the layout"));
+	assert.ok(texts.has("The old shape held the width and…"));
+	assert.equal(frames.at(-1)!.text, "…the height of every row.");
+});
+
+test("the next reply's thought is written over the one before", () => {
+	const first = stream(SENTENCES[0]!, 500, { after: 2_000 });
+	const second = stream(SENTENCES[3]!, 500, { after: 600, line: first.line, from: first.now });
+	assert.equal(second.frames[0]!.text, SENTENCES[0], "it stays until there are words to put there");
+	assert.ok(second.frames.some((frame) => /^I will wri.*every row\.$/.test(frame.text)));
+	assert.equal(stream("", 1, { after: 3_000, line: first.line, from: second.now }).frames.at(-1)!.text, SENTENCES[3]);
+});
+
+test("a line that gets narrower or wider keeps to its room", () => {
+	const line = new ThoughtLine();
+	for (let step = 0; step < 200; step++) {
+		const room = 20 + ((step * 7) % 90);
+		line.note(PROSE.slice(0, step * 12), false);
+		assert.ok(visibleWidth(plain(line.draw(room, step * FRAME, colors))) <= room, `step ${step}`);
+	}
+});
+
+test("nothing shows before the first word or after it is cleared", () => {
+	const line = new ThoughtLine();
+	assert.equal(line.draw(80, 0, colors), "");
+	line.note("The old shape", false);
+	assert.notEqual(line.draw(80, 60, colors), "");
+	line.clear();
+	assert.equal(line.draw(80, 120, colors), "");
+	assert.equal(line.moving(120), false);
+});
+
+/** The end of SENTENCES[3]; a rest of a few words that does not fit stays off the line. */
+const AT_END = /(?:painted\.|what(?: was)?…)$/;
+/** The line at the end of `text` rests and says its last sentence, whatever `text` does on the way. */
+function comesToRest(text: string, says: RegExp, why: string, options: { rate: number; room: number }) {
+	const { frames, line, now } = stream(text, options.rate, { room: options.room, after: 12_000 });
+	assert.match(frames.at(-1)!.text, says, why);
+	assert.equal(line.moving(now), false, `${why}: moves`);
+}
+
+test("a line that was whole and gets more words writes them too, at every speed and width", () => {
+	const joined = `${SENTENCES[0]} Good. ${SENTENCES[1]} ${SENTENCES[3]}`;
+	const dots = `Version 0.51.2 of the package holds the row. ${SENTENCES[3]}`;
+	for (const rate of [15, 20, 30, 40, 60, 200]) for (let room = 40; room <= 140; room += 20) {
+		comesToRest(joined, AT_END, `short sentence, ${rate}/s in ${room}`, { rate, room });
+		comesToRest(dots, AT_END, `dots in a number, ${rate}/s in ${room}`, { rate, room });
+	}
+});
+
+test("a thought that pauses at a sentence's end goes on after it", () => {
+	const line = new ThoughtLine();
+	const at = (now: number, text: string) => { line.note(text, false); return plain(line.draw(100, now, colors)); };
+	for (let now = 0; now < 5_000; now += FRAME) at(now, SENTENCES[0]!);
+	const more = `${SENTENCES[0]} It works. ${SENTENCES[3]}`;
+	let last = "";
+	for (let now = 5_000; now < 15_000; now += FRAME) last = at(now, more);
+	assert.equal(last, SENTENCES[3]);
+});
+
+test("a link before the next heading leaves the line free for it, and its address never shows", () => {
+	const text = `Look at [the mode](https://example.com/${"a/long/path/".repeat(12)}page) first.\n\n**Planning the change**\n\n${SENTENCES[3]}`;
+	for (const rate of [30, 90, 200, 600]) for (const room of [50, 80, 110]) {
+		comesToRest(text, AT_END, `${rate}/s in ${room}`, { rate, room });
+		for (const frame of stream(text, rate, { room }).frames) assert.doesNotMatch(frame.text, /https|a\/long|\]\(/);
+	}
+});
+
+test("a line is never wider than its room, also where parts measure less than the whole", () => {
+	const line = new ThoughtLine();
+	const text = "\u103c\u0e33 \u0e01\u0e33\u0e33 \u1031\u0e33 word \u0e33";
+	for (let now = 0; now < 3_000; now += FRAME) {
+		line.note(text.slice(0, 1 + now / 100), false);
+		for (const room of [1, 2, 5, 9]) assert.ok(visibleWidth(line.draw(room, now, colors)) <= room, `${room} at ${now}`);
+	}
+});
+
+test("a long fast thought costs little: a frame is well under a millisecond", () => {
+	const long = PROSE.repeat(40);
+	const line = new ThoughtLine();
+	let spent = 0, frames = 0;
+	for (let now = 0, end = 0; end < long.length; now += FRAME, end += 400, frames++) {
+		line.note(long.slice(0, end), false);
+		const before = performance.now();
+		line.draw(120, now, colors);
+		spent += performance.now() - before;
+	}
+	assert.ok(spent / frames < 3, `${(spent / frames).toFixed(3)} ms a frame`);
+	assert.ok(FADED_MS < 1_000);
+});

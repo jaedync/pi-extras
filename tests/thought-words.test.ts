@@ -1,0 +1,133 @@
+/** Which words of a live thought the one line under a folded run holds. */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { LAG_CHARS, nextFrom, stretchAt, wordsOf, type ThoughtWords } from "../lib/tool-display/thought-words.ts";
+
+const last = (words: ThoughtWords) => words.blocks.at(-1)!;
+const FIRST = "The old shape held the width and the height of every row.";
+const SECOND = "The new one adds a list of entries beside them.";
+
+test("a thought's words are the same however it is cut into arrivals", () => {
+	const raw = `**Checking the layout**\n\nThe \`old\` shape held **width**.\n\n- one [link](http://x.y) here\n- two\n\n\`\`\`ts\nconst a = 1;\n\`\`\`\nAfter the code.\n\n## Planning the test\n\nWrite it first.`;
+	const whole = wordsOf(undefined, raw, true);
+	assert.deepEqual(whole.blocks.map(({ heading, text }) => ({ heading, text })), [
+		{ heading: undefined, text: "" },
+		{ heading: "Checking the layout", text: "The old shape held width.\none link here\ntwo\nAfter the code.\n" },
+		{ heading: "Planning the test", text: "Write it first." },
+	]);
+	let words: ThoughtWords | undefined;
+	for (let end = 1; end <= raw.length; end++) words = wordsOf(words, raw.slice(0, end), end === raw.length);
+	assert.deepEqual(words?.blocks, whole.blocks);
+});
+
+test("a line that could still turn into a heading, a list marker or a fence waits until it is known", () => {
+	for (const open of ["**Checking the la", "**Checking the layout**", "## Plan", "#", "- ", "12.", "``"]) {
+		const words = wordsOf(undefined, open, false);
+		assert.deepEqual([words.blocks.length, last(words).text], [1, ""], open);
+	}
+	assert.equal(last(wordsOf(undefined, "**Note** that it holds", false)).text, "Note that it holds");
+	assert.equal(last(wordsOf(undefined, "**Checking the layout**", true)).heading, "Checking the layout", "the end settles it");
+});
+
+test("a link waits until it is whole, and words with a mark that is still open only grow", () => {
+	const raw = "See [the `mode`](https://x.y/z) and a[0] or [this] **now** ~~then~~.";
+	let words: ThoughtWords | undefined, before = "";
+	for (let end = 1; end <= raw.length; end++) {
+		words = wordsOf(words, raw.slice(0, end), end === raw.length);
+		const { text } = last(words);
+		assert.ok(text.startsWith(before.trimEnd()), JSON.stringify([before, text]));
+		assert.doesNotMatch(text, /https|\]\(/);
+		before = text;
+	}
+	assert.equal(before, "See the mode and a[0] or [this] now then.");
+	assert.equal(last(wordsOf(undefined, "It ends [in a link", true)).text, "It ends [in a link", "the end settles it");
+	assert.equal(last(wordsOf(undefined, `An open [${"x".repeat(400)}`, false)).text.length, 409, "a bracket that nothing closes is a word");
+	assert.equal(last(wordsOf(undefined, `See [${"a long name ".repeat(8)}here](https://x.y/z`, false)).text, `See ${"a long name ".repeat(8)}here`, "nor does the address of a long link show");
+});
+
+test("a bracket that is no link holds back no more than a few words, and none in code", () => {
+	/** The most characters that wait at any moment. */
+	const waits = (raw: string) => Math.max(...Array.from({ length: raw.length }, (_, end) => raw.slice(0, end + 1).replace(/[`*]/g, "").length - last(wordsOf(undefined, raw.slice(0, end + 1), false)).text.length));
+	const more = " and then it goes on and on for a good while, as a thought does that has much to say about it";
+	assert.ok(waits(`The range [0, n) is half open${more}`) <= 7);
+	assert.ok(waits(`The log says [warn${more}`) <= 42);
+	assert.ok(waits(`It writes \`\\x1b[31m\` first${more}`) <= 2);
+	assert.ok(waits(`It splits on \`[\` first${more}`) <= 2);
+});
+
+test("a link is found behind brackets that nothing closes, with round brackets in its address", () => {
+	const words = (raw: string) => last(wordsOf(undefined, raw, true)).text;
+	assert.equal(words("[a [b [the mode](https://x.y/a_(b)) holds"), "[a [b the mode holds");
+	assert.equal(words('A [titled](https://x.y "Its title") one'), "A titled one");
+});
+
+test("a stretch is one sentence, open while it is written, and starts where the one before ended", () => {
+	const text = `${FIRST} ${SECOND}`;
+	assert.deepEqual(stretchAt(text.slice(0, 20), 0, 100, false), { said: "The old shape held t", to: 20, whole: false });
+	const first = stretchAt(text, 0, 100, false);
+	assert.deepEqual(first, { said: FIRST, to: FIRST.length, whole: true });
+	assert.deepEqual(stretchAt(text, first.to, 100, false), { said: SECOND, to: text.length, whole: true });
+});
+
+test("a short sentence shares the line with what is beside it", () => {
+	assert.deepEqual(stretchAt("Good.", 0, 100, false), { said: "Good.", to: 5, whole: false }, "it waits for more");
+	assert.equal(stretchAt("Good. The new one adds a list of entries.", 0, 100, false).said, "Good. The new one adds a list of entries.");
+	assert.equal(stretchAt(`${FIRST} Good.`, 0, 100, false).said, `${FIRST} Good.`);
+	assert.equal(stretchAt(`${FIRST} Good.`, 0, FIRST.length + 2, false).said, FIRST, "but only where it fits");
+	assert.equal(stretchAt("one\ntwo\n", 0, 100, true).said, "one\u00a0· two", "lines without a full stop keep a mark between them");
+});
+
+test("a sentence longer than the line goes on in the next stretch, with a mark on both sides of the cut", () => {
+	const sentence = "The container keeps its children between frames, so a row that did not change is drawn once and only copied after that.";
+	const seen: string[] = [];
+	for (let from = 0; from < sentence.length;) {
+		const stretch = stretchAt(sentence, from, 50, true);
+		assert.ok(stretch.to > from && visibleWidth(stretch.said) <= 50);
+		seen.push(stretch.said);
+		from = stretch.to;
+	}
+	assert.deepEqual(seen, [
+		"The container keeps its children between frames…",
+		"…so a row that did not change is drawn once and…",
+		"…only copied after that.",
+	]);
+});
+
+test("every stretch fits and moves on, whatever the text and the room", () => {
+	const texts = [FIRST.repeat(4), "先检查缓存的世代编号是否与内存中的编号一致并且记录下来。然后重新读取最后一页。", "x".repeat(300), "👩‍💻 ".repeat(60), "a\nb\nc\n", "e.g. this, i.e. that. Good. Fine."];
+	for (const text of texts) for (let room = 8; room < 90; room += 3) {
+		for (let from = 0, steps = 0; from < text.trimEnd().length; steps++) {
+			const stretch = stretchAt(text, from, room, true);
+			assert.ok(stretch.to > from, `moves on at ${from} in ${room}`);
+			assert.ok(visibleWidth(stretch.said) <= room, `fits ${room}: ${stretch.said}`);
+			assert.ok(steps < 400);
+			from = stretch.to;
+		}
+	}
+});
+
+test("the next stretch goes on where the last one ended, and jumps to the newest sentence when far behind", () => {
+	assert.equal(nextFrom(`${FIRST} ${SECOND}`, FIRST.length, false), FIRST.length + 1);
+	assert.equal(nextFrom(`${FIRST} The`, FIRST.length, false), undefined, "a few letters wait for the rest of the sentence's start");
+	assert.equal(nextFrom(`${FIRST} The new one`, FIRST.length, false), FIRST.length + 1);
+	assert.equal(nextFrom(FIRST, FIRST.length, false), undefined);
+	const far = `${FIRST} ${SECOND.repeat(1)} ${"It goes on for a while here. ".repeat(LAG_CHARS / 20)}Now the newest`;
+	assert.equal(far.slice(nextFrom(far, FIRST.length, false)), "Now the newest");
+});
+
+test("a sentence without an end does not hold the line back for ever", () => {
+	const words = "one two three four five ".repeat(200);
+	const from = nextFrom(words, 100, false)!;
+	assert.ok(words.length - from <= LAG_CHARS + 8);
+	assert.match(words.slice(from), /^(?:one|two|three|four|five) /, "it starts with a whole word");
+	assert.match(stretchAt(words, from, 80, false).said, /^…/);
+});
+
+test("a thought that ended rests on its last whole sentence", () => {
+	const cut = `${FIRST} ${SECOND} So two writers on the same page`;
+	assert.equal(nextFrom(cut, FIRST.length, true), FIRST.length + 1);
+	assert.equal(nextFrom(cut, FIRST.length + 1 + SECOND.length, true), undefined, "a sentence that was cut off does not replace it");
+	assert.equal(nextFrom("Let me run the tests now and see", 0, true), 0, "a lone fragment still shows");
+	assert.equal(nextFrom(`${FIRST} Good.`, FIRST.length, true), undefined, "nor does a word alone");
+});

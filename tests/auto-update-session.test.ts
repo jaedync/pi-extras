@@ -48,6 +48,12 @@ test("idle: every signal blocks a move; background work blocks only a restart", 
 	assert.equal(idleFor("restart", { ...IDLE, background: true }), false, "a restart ends them");
 });
 
+test("idle: work of another extension that a reload would end holds back both", () => {
+	assert.equal(idleFor("reload", { ...IDLE, hold: "background work" }), false);
+	assert.equal(idleFor("restart", { ...IDLE, hold: "background work" }), false);
+	assert.equal(idleFor("reload", { ...IDLE, hold: undefined }), true);
+});
+
 test("background work that blocks a restart: subagents do, shell jobs do not (they hand over to the next Pi)", () => {
 	assert.equal(backgroundBlocksRestart(new Map()), false);
 	assert.equal(backgroundBlocksRestart(new Map([["shell-jobs", 3]])), false, "shell jobs survive a restart");
@@ -587,6 +593,32 @@ test("a ready update that waits 30 minutes for idle says so in the status line",
 		session.poll();
 		assert.equal(h.statuses.at(-1), text);
 		h.signals = { ...h.signals, editorEmpty: true };
+		session.poll();
+		assert.deepEqual(h.calls, ["dispatch"]);
+		session.stop("quit");
+	}
+});
+
+test("a held session neither reloads nor restarts, also by the apply command, and says what it waits for", async (t) => {
+	const old = (root: string) => set(root, "1.4.0", "0.29.0");
+	for (const [next, text] of [
+		[(root: string) => set(root, "1.4.0", "0.30.0"), "update ready: waits for Antigravity's work (/reload to use it)"],
+		[(root: string) => set(root, "1.4.1", "0.29.0"), "update ready: waits for Antigravity's work (restart to use it)"],
+	] as const) {
+		const h = harness(t, old, next, { previous: old });
+		const session = new UpdateSession(h.host);
+		switchSettings(h, next(h.paths.root));
+		h.signals = { ...h.signals, hold: "Antigravity's work" };
+		session.start("startup");
+		for (let minute = 0; minute <= 30; minute++) {
+			session.poll();
+			await session.apply(actions(h));
+			h.clock += 60_000;
+		}
+		session.poll();
+		assert.deepEqual(h.calls, []);
+		assert.equal(h.statuses.at(-1), text);
+		h.signals = { ...h.signals, hold: undefined };
 		session.poll();
 		assert.deepEqual(h.calls, ["dispatch"]);
 		session.stop("quit");

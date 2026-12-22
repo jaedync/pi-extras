@@ -4,25 +4,39 @@
  * caller's frame timer moves it, so nothing here runs while the agent rests.
  */
 import { glowing, noteText, type GlowTheme, type Trail } from "../band/glow.ts";
+import { overwriteColors, type OverwriteColors } from "../band/overwrite.ts";
 import { noteThought, type Thought } from "./live-lines.ts";
 import { noteArrival, publishShown, revealed, type Reveal } from "./reveal.ts";
-import { renderThinkingTail, renderThought, type ThinkingTheme } from "./thinking.ts";
+import { LIVE_PAD, railed, renderThinkingTail, renderThought, type ThinkingTheme } from "./thinking.ts";
+import { ThoughtLine } from "./thought-line.ts";
 
-type LiveTheme = ThinkingTheme & Partial<GlowTheme>;
+type LiveTheme = ThinkingTheme & Partial<GlowTheme> & { getBgAnsi?(key: string): string };
 
 interface Drawn { readonly of: unknown; readonly width: number; readonly theme: LiveTheme; readonly lines: string[] }
 
-/** Sentences that begin alike are one that grew. */
-const SAME_START = 12;
+/** `ctx.ui.theme` is one object for every theme; this is the theme behind it. */
+const PI_THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
+const themeBehind = (theme: LiveTheme): LiveTheme => (globalThis as { [PI_THEME]?: LiveTheme })[PI_THEME] ?? theme;
+
+/** A line that was not drawn for this long is gone from the screen. */
+const HIDDEN_MS = 2_000;
+
+/** A narrower line has no room for words to pass over each other. */
+const STREAM_MIN = 16;
 
 export class LiveThought {
 	private reveal: Reveal | undefined;
 	/** When what shows grew, so its new characters show brighter for a moment. */
 	private trail: Trail | undefined;
+	/** The line as a whole sentence at a time, where nothing may move. */
 	private thought: Thought | undefined;
-	private thoughtTrail: Trail | undefined;
-	private replaced = false;
+	/** The line as it streams. */
+	private readonly stream = new ThoughtLine();
+	private colors: { readonly theme: LiveTheme; readonly of: OverwriteColors | undefined } | undefined;
 	private drawn: Drawn | undefined;
+	/** The thought before, when nothing came between: a reply's next block has it at its start. */
+	private said = "";
+	private streamedAt = Number.NEGATIVE_INFINITY;
 
 	/** All the thinking that arrived. */
 	get text(): string {
@@ -31,13 +45,22 @@ export class LiveThought {
 
 	arrive(text: string, now: number, still: boolean): void {
 		if (!text) return;
+		if (!this.reveal && this.said && text.startsWith(this.said)) {
+			this.reveal = { text: this.said, shown: this.said.length, rate: 0, at: now };
+			this.stream.goOn();
+		}
+		this.said = "";
 		this.reveal = noteArrival(this.reveal, text, now, still);
 		this.show(now);
 	}
 
 	/** The thinking is over: the line says its last sentence, and nothing more of it shows. */
 	end(now: number): void {
-		if (this.reveal) this.say(noteThought(this.thought, this.reveal.text, now, true));
+		if (this.reveal) {
+			this.thought = noteThought(this.thought, this.reveal.text, now, true);
+			this.stream.note(this.reveal.text, true);
+			this.said = this.reveal.text;
+		}
 		this.stop();
 	}
 
@@ -45,7 +68,8 @@ export class LiveThought {
 	clear(): void {
 		this.stop();
 		this.thought = undefined;
-		this.thoughtTrail = undefined;
+		this.said = "";
+		this.stream.clear();
 		this.drawn = undefined;
 	}
 
@@ -63,17 +87,33 @@ export class LiveThought {
 		return this.keep(text, width, theme, () => renderThinkingTail(text, width, theme));
 	}
 
-	/** One sentence of the thinking, and its block's heading. */
+	/**
+	 * One line of the thinking: its words written over the ones before them,
+	 * after its block's heading. With reduced motion, or a theme whose colors
+	 * can't be read, one whole sentence takes the place of another.
+	 */
 	line(width: number, theme: LiveTheme, now: number, still: boolean): string[] {
-		if (this.reveal) this.say(noteThought(this.thought, this.show(now), now));
+		const colors = still || width - LIVE_PAD < STREAM_MIN ? undefined : this.colorsOf(theme);
+		if (colors) {
+			this.streamedAt = now;
+			if (this.reveal) this.stream.note(this.show(now), false);
+			const line = this.stream.draw(width - LIVE_PAD, now, colors);
+			return line ? [railed(line, width, theme)] : [];
+		}
+		if (this.reveal) this.thought = noteThought(this.thought, this.show(now), now);
 		const { thought } = this;
-		if (!thought) return [];
-		const key = `${thought.heading ?? ""}\n${thought.said.slice(0, SAME_START)}`;
-		if (this.thoughtTrail?.key !== key) this.replaced = !thought.growing;
-		this.thoughtTrail = noteText(this.thoughtTrail, key, thought.said.length, now);
-		const { thoughtTrail: trail, replaced } = this;
-		if (!still && theme.getFgAnsi && glowing(trail, now)) return renderThought(thought, width, theme, { trail, now, replaced });
-		return this.keep(thought, width, theme, () => renderThought(thought, width, theme));
+		return thought ? this.keep(thought, width, theme, () => renderThought(thought, width, theme)) : [];
+	}
+
+	/** The line still moves, so it needs every frame. */
+	moving(now: number): boolean {
+		return now - this.streamedAt < HIDDEN_MS && this.stream.moving(now);
+	}
+
+	private colorsOf(given: LiveTheme): OverwriteColors | undefined {
+		const theme = themeBehind(given);
+		if (this.colors?.theme !== theme) this.colors = { theme, of: overwriteColors(theme) };
+		return this.colors.of;
 	}
 
 	private show(now: number): string {
@@ -81,10 +121,6 @@ export class LiveThought {
 		const shown = revealed(this.reveal, now);
 		publishShown({ text: this.reveal.text, shown });
 		return shown;
-	}
-
-	private say(thought: Thought | undefined): void {
-		this.thought = thought;
 	}
 
 	private stop(): void {

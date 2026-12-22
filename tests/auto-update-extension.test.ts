@@ -4,14 +4,18 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { getPackageDir, VERSION } from "@earendil-works/pi-coding-agent";
 import autoUpdate, { reloadFailureText } from "../extensions/auto-update.ts";
 import { processReloadGuard } from "../lib/auto-update/reload-guard.ts";
 import { markChildSession } from "../lib/child-session.ts";
 import { writeConfig } from "../lib/auto-update/config.ts";
+import { QUIET_MS } from "../lib/auto-update/adopt.ts";
+import { UPDATE_HOLD_EVENT, UPDATE_HOLD_REQUEST_EVENT } from "../lib/auto-update/hold.ts";
+import { flipPiCurrent } from "../lib/auto-update/switch.ts";
 import { launcherEnv } from "../lib/auto-update/launcher-env.ts";
 import { storePaths } from "../lib/auto-update/paths.ts";
 import { APPLY_COMMAND, UPDATE_ENTRY } from "../lib/auto-update/session.ts";
@@ -196,4 +200,45 @@ test("an error that the reload guard caught reaches the main session as a warnin
 	main.emit("session_shutdown", { reason: "reload" });
 	process.emit("unhandledRejection", new Error("after shutdown"), Promise.resolve());
 	assert.equal(main.notices.length, 2, "a stale context gets nothing");
+});
+
+test("a hold from another extension keeps the session where it is; the quiet time starts when it ends", (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_800_000_000_000 });
+	const m = machine(t);
+	const entry = join(m.paths.root, "packages", "npm-pi-extras", "99.0.0", "node_modules", "pi-extras");
+	const current = { pi: { version: VERSION, dir: realpathSync(getPackageDir()) }, packages: { "npm-pi-extras": { origin: "npm:pi-extras", id: "99.0.0", dir: join(m.paths.root, "packages", "npm-pi-extras", "99.0.0"), entry, label: "pi-extras 99.0.0" } } };
+	mkdirSync(entry, { recursive: true });
+	flipPiCurrent(m.paths, current.pi.dir);
+	writeState(m.paths.state, { ...emptyState(), current, lastCheck: Date.now() });
+	// A check that comes due would start a real updater process.
+	writeConfig(m.agentDir, { enabled: true, intervalMinutes: 24 * 60 });
+	const settings = join(m.agentDir, "settings.json");
+	writeFileSync(settings, JSON.stringify({ packages: [] }));
+	const fake = fakePi();
+	const handlers = new Map<string, (data: unknown) => void>();
+	const requests: unknown[] = [];
+	const commands: string[] = [];
+	const hold = (waitsFor?: string) => handlers.get(UPDATE_HOLD_EVENT)!({ sessionId: "s1", source: "agy", waitsFor });
+	const events = {
+		on: (name: string, handler: (data: unknown) => void) => handlers.set(name, handler),
+		// The other extension is busy already: it answers the request.
+		emit: (name: string, data: unknown) => {
+			if (name !== UPDATE_HOLD_REQUEST_EVENT) return;
+			requests.push(data);
+			hold("Antigravity's work");
+		},
+	};
+	autoUpdate({ ...fake.pi, events, sendUserMessage: (text: string) => commands.push(text) } as never);
+	fake.emit("session_start", { reason: "startup" });
+	writeFileSync(settings, JSON.stringify({ packages: [entry] }));
+	assert.deepEqual(requests, [{ sessionId: "s1" }]);
+	t.mock.timers.tick(5 * 60_000);
+	assert.deepEqual(commands, [], "held");
+	hold();
+	t.mock.timers.tick(QUIET_MS - 1_000);
+	assert.deepEqual(commands, [], "the session was quiet for less than 30 s");
+	t.mock.timers.tick(20_000);
+	assert.equal(commands[0], `/${APPLY_COMMAND}`);
+	// Here, not in t.after: it writes to the folder that machine() removes there.
+	fake.emit("session_shutdown", { reason: "quit" });
 });

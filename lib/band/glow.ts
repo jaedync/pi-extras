@@ -48,7 +48,8 @@ export interface GlowTheme {
 	getColorMode?(): ColorMode;
 }
 
-function colorOf(theme: GlowTheme, key: string): Rgb | undefined {
+/** A theme color as a value to mix; undefined when the theme can't give it. */
+export function colorOf(theme: GlowTheme, key: string): Rgb | undefined {
 	try { return theme.getFgAnsi ? parseAnsiColor(theme.getFgAnsi(key)) : undefined; } catch { return undefined; }
 }
 
