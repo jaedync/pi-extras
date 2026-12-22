@@ -49,6 +49,16 @@ test("an edit through a symlink out of the worktree is refused; one that stays i
 	}
 });
 
+test("a dangling link under another spelling, which Pi's edit tool takes for the file, is refused", { skip: !KEEPS_SPELLING }, (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "subagent-boundary-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const tree = { ...worktree, path: join(dir, "repo.worktrees", "scout") };
+	mkdirSync(tree.path, { recursive: true });
+	symlinkSync(join(dir, "repo-missing.txt"), join(tree.path, "dang\u2019le.txt"));
+	assert.match(outsideWorktree(tree, tree.path, "dang'le.txt") ?? "", /outside your worktree/);
+	assert.equal(editTarget(tree.path, "dang'le.txt", "edit"), join(realpathSync(dir), "repo-missing.txt"));
+});
+
 test("a path with Unicode spaces is checked as Pi's edit and write tools resolve it", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "subagent-boundary-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));

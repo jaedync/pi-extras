@@ -88,6 +88,33 @@ test("a click on the line scrolls to the message, whose first line takes the sam
 	assert.doesNotMatch(s.top(), /❯/, "nothing of the user's is above the first message");
 });
 
+test("each click goes to the message the line names, also with messages above that one", async (t) => {
+	const s = await screen(t, () => ["first", "second", "third"].flatMap((name) => [new UserMessageComponent(`${name} question`), said(list(name, 20))]));
+	s.view.scrollTo(s.view.scrollTop - 5);
+	await s.draw();
+	for (const [name, below] of [["third", "third 1"], ["second", "second 1"], ["first", "first 1"]] as const) {
+		assert.equal(s.top(), `❯ ${name} question`);
+		await s.click(5, 0);
+		assert.equal(s.top(), `❯ ${name} question`, "the message itself, not covered by the one before it");
+		assert.match(s.rows().slice(1, 5).join("\n"), new RegExp(below), "with its reply under it");
+		await s.scroll(s.view.scrollTop - 4);
+	}
+});
+
+test("an image on the top row stays: Pi crops it, and a line over it would take it away", async (t) => {
+	const image = "\x1b_Ga=T,f=100,c=10,r=6;AAAA\x1b\\";
+	const rows = [image, "", "", "", "", "", ...Array.from({ length: 30 }, (_, index) => `row ${index}`)];
+	const s = await screen(t, () => [new UserMessageComponent("draw it"), { render: () => rows, invalidate() {} }]);
+	const top = 3;
+	const under: string[] = [];
+	const proto = TuiAltScreen.prototype as unknown as { compositeScrollToEndIndicator(screen: string[], layout: object, width: number): string[] };
+	await s.scroll(top + 6);
+	assert.equal(s.top(), "❯ draw it");
+	const layout = (s.tui as unknown as { currentLayout: object }).currentLayout;
+	under.push(...proto.compositeScrollToEndIndicator.call(s.tui, [image, ...Array.from({ length: ROWS - 1 }, () => "")], layout, WIDTH));
+	assert.equal(under[0], image);
+});
+
 test("the line shows the mouse on it, and only there", async (t) => {
 	const s = await screen(t, talk);
 	await s.scroll(12);
@@ -122,6 +149,13 @@ test("a selection copies the source's text: no wrap, no margin, no glyph, no car
 	await s.drag(0, s.rows().findIndex((line) => line.startsWith("  please") || line.includes("please")), WIDTH - 1, last);
 	assert.equal(s.copies.length, 1);
 	assert.equal(s.copies[0], `${LONG}, and then say so.\n\n- one\n- two\n\nls -la`);
+});
+
+test("a row that is only the word `copy` is copied, also under a code card with no language", async (t) => {
+	const s = await screen(t, () => [said("```\nls -la\n```\n\ncopy\n\npaste")]);
+	const at = (word: string) => s.rows().findIndex((line) => line.trim() === word);
+	await s.drag(0, at("ls -la") - 1, WIDTH - 1, at("paste"));
+	assert.deepEqual(s.copies, ["ls -la\n\ncopy\n\npaste"]);
 });
 
 test("a selection of the user's own message has no ❯ in it", async (t) => {

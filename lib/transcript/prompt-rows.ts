@@ -38,11 +38,12 @@ function promptAt(lines: readonly string[], start: number): PromptRow | undefine
 	return undefined;
 }
 
-/** The user message whose first line is above the row at the top of the screen, nearest first. */
+/** The user message whose first line is above the row at the top of the screen, nearest first; none when that row is a message's first line. */
 export function promptAbove(lines: readonly string[], top: number): PromptRow | undefined {
 	for (let row = Math.min(top, lines.length) - 1; row >= 0; row--) {
 		if (!lines[row]?.startsWith(PROMPT_MARK)) continue;
 		const found = promptAt(lines, row);
+		if (found?.row === top) return undefined;
 		if (found && found.row < top) return found;
 	}
 	return undefined;

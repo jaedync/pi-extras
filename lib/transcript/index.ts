@@ -16,6 +16,9 @@ import { installPromptGlyph } from "./user-message.ts";
 
 const DISABLED = new Set(["0", "off", "false", "no"]);
 const PROBE = "pi-extras.transcript-probe";
+/** How often, and how long, a reload is watched for the end that sets Pi's own cursor again. */
+const RELOAD_CHECK_MS = 100;
+const RELOAD_LIMIT_MS = 30_000;
 
 export function transcriptEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
 	return !DISABLED.has((env.PI_TRANSCRIPT ?? "").trim().toLowerCase());
@@ -50,6 +53,29 @@ export function useTerminalCursor(screen: Screen | undefined, setting: boolean |
 	return true;
 }
 
+/**
+ * Pi sets the cursor from its own setting once more when a /reload ends, after
+ * session_start and with no event. Calls `apply` then, once; the returned
+ * undo ends the watch.
+ */
+function onCursorReset(screen: Screen | undefined, apply: () => void): () => void {
+	const shown = (screen as { getShowHardwareCursor?: () => unknown } | undefined)?.getShowHardwareCursor;
+	if (typeof shown !== "function") return () => undefined;
+	let checks = 0;
+	const timer = setInterval(() => {
+		// Pi does not catch an error in a timer, and one ends it.
+		try {
+			if (shown.call(screen) !== false && ++checks * RELOAD_CHECK_MS < RELOAD_LIMIT_MS) return;
+			clearInterval(timer);
+			if (shown.call(screen) === false) apply();
+		} catch {
+			clearInterval(timer);
+		}
+	}, RELOAD_CHECK_MS);
+	timer.unref();
+	return () => clearInterval(timer);
+}
+
 export default function transcript(pi: Pick<ExtensionAPI, "on">, deps: TranscriptDeps = productionDeps()): void {
 	if (!transcriptEnabled(deps.env)) return;
 	const editor = new EditorSlot();
@@ -59,7 +85,7 @@ export default function transcript(pi: Pick<ExtensionAPI, "on">, deps: Transcrip
 		undo = [];
 	};
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", (event, ctx) => {
 		stop();
 		if (ctx.mode !== "tui") return;
 		const { ui } = ctx;
@@ -73,7 +99,9 @@ export default function transcript(pi: Pick<ExtensionAPI, "on">, deps: Transcrip
 		];
 		editor.install(ctx, editorMark);
 		undo = [...undo, () => editor.restore(ctx)];
-		useTerminalCursor(captureTui(ui, PROBE), deps.cursorSetting(ctx), deps.env);
+		const tui = captureTui(ui, PROBE);
+		const useCursor = () => useTerminalCursor(tui, deps.cursorSetting(ctx), deps.env);
+		if (useCursor() && event.reason === "reload") undo = [...undo, onCursorReset(tui, useCursor)];
 		// Messages a reload built before now are drawn again, with their glyph.
 		redrawLateMessages();
 	});

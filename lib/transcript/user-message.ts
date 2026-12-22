@@ -12,6 +12,8 @@ import { markPrompt } from "./prompt-rows.ts";
 
 /** The glyph and the space after it. */
 export const GUTTER = 2;
+/** With fewer columns than two margins and a letter, a message keeps Pi's own margin. */
+const NARROW = 2 * GUTTER + 2;
 
 export interface PromptHost {
 	/** The glyph as drawn on a message's background. */
@@ -37,6 +39,8 @@ function patch(proto: Row & { [SLOT]?: Slot }): Slot {
 	proto[SLOT] = slot;
 	const own = proto.render;
 	const drawn = new WeakMap<object, { source: readonly string[]; glyph: string; lines: string[] }>();
+	/** Pi's margin of each part whose margin was made wider. */
+	const paddings = new WeakMap<object, number>();
 	proto.render = function (width) {
 		const { host } = slot;
 		if (!host) {
@@ -44,8 +48,12 @@ function patch(proto: Row & { [SLOT]?: Slot }): Slot {
 			return own.call(this, width);
 		}
 		for (const child of this.children) {
-			if (typeof child.paddingX !== "number" || child.paddingX >= GUTTER) continue;
-			child.paddingX = GUTTER;
+			if (typeof child.paddingX !== "number") continue;
+			const own = paddings.get(child) ?? child.paddingX;
+			const padding = width < NARROW ? own : Math.max(own, GUTTER);
+			if (child.paddingX === padding) continue;
+			paddings.set(child, own);
+			child.paddingX = padding;
 			child.invalidate?.();
 		}
 		const source = own.call(this, width);

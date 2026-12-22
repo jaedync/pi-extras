@@ -82,14 +82,24 @@ export function loopStallWatch(deps: LoopStallDeps): LoopStallWatch {
 	let stopped = false;
 	let timer: unknown;
 	let settle: unknown;
+	let waitsFailed = false;
+	/** The counters are extra: one that cannot be read (no file handle left, say) must not end Pi from this timer. */
+	const readWaits = (): ThreadWaits | undefined => {
+		try { return deps.waits?.(); }
+		catch (error) {
+			if (!waitsFailed) deps.onError(error);
+			waitsFailed = true;
+			return undefined;
+		}
+	};
 	let armedAt = deps.now();
 	let armedCpu = deps.threadCpuMicros();
-	let armedWaits = deps.waits?.();
+	let armedWaits = readWaits();
 
 	const arm = () => {
 		armedAt = deps.now();
 		armedCpu = deps.threadCpuMicros();
-		armedWaits = deps.waits?.();
+		armedWaits = readWaits();
 		timer = deps.timers.setTimeout(tick, tickMs);
 	};
 
@@ -102,7 +112,7 @@ export function loopStallWatch(deps: LoopStallDeps): LoopStallWatch {
 			const from = armedAt;
 			const cpu = deps.threadCpuMicros();
 			const threadCpuMs = cpu !== undefined && armedCpu !== undefined ? (cpu - armedCpu) / 1000 : undefined;
-			const waits = deps.waits?.();
+			const waits = readWaits();
 			const waited = waits && armedWaits
 				? { cpuQueueMs: waits.cpuQueueMs - armedWaits.cpuQueueMs, majorFaults: waits.majorFaults - armedWaits.majorFaults } : {};
 			const at = deps.wallNow();

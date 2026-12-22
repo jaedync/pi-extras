@@ -10,6 +10,7 @@
  * the shape it finds, and anything unexpected leaves Pi's own result.
  */
 import { sliceByColumn, stripTerminalSequences, TuiAltScreen, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { isImage } from "../fold/row.ts";
 import { copiedAs } from "./copied-as.ts";
 import { copyText, type SelectedRow } from "./copy-text.ts";
 import { promptAbove, type PromptRow } from "./prompt-rows.ts";
@@ -133,8 +134,9 @@ function selectedRows(screen: AltScreen): SelectedRow[] | undefined {
 	const selection = screen.getSelectionBounds();
 	if (!selection) return undefined;
 	const view = selection.start.scrollView;
-	const lines = view ? screen.currentLayout && boxOf(screen.currentLayout.root, view)?.scrollContentLines : screen.previousScreen;
-	if (!lines) return undefined;
+	const box = screen.currentLayout && (view ? boxOf(screen.currentLayout.root, view) : screen.currentLayout.root);
+	const lines = view ? box?.scrollContentLines : screen.previousScreen;
+	if (!box || !lines) return undefined;
 	return Array.from({ length: selection.end.row - selection.start.row + 1 }, (_, offset) => {
 		const row = selection.start.row + offset;
 		const line = lines[row] ?? "";
@@ -143,6 +145,7 @@ function selectedRows(screen: AltScreen): SelectedRow[] | undefined {
 			full: stripTerminalSequences(line).trimEnd(),
 			text: stripTerminalSequences(sliceByColumn(line, start, Math.max(0, end - start), true)).trimEnd(),
 			from: stripTerminalSequences(sliceByColumn(line, 0, start, true)).length,
+			room: box.clip.width,
 		};
 	});
 }
@@ -176,7 +179,8 @@ function patch(proto: AltScreen & { [SLOT]?: Slot }): Slot {
 		if (!host) return own;
 		try {
 			const sticky = stickyOf(this, layout);
-			if (!sticky) return own;
+			// Pi crops an image by its first row; a line over that row would take the image away.
+			if (!sticky || isImage(own[sticky.rect.y] ?? "")) return own;
 			const rows = drawSticky(sticky, own, width, host.paint, state.hovered);
 			state.sticky = sticky;
 			return rows;

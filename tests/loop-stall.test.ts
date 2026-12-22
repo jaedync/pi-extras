@@ -142,6 +142,17 @@ test("the cause is the largest part of the stall, and unknown when no part expla
 	assert.equal(stallCause({ ...stall, threadCpuMs: undefined, cpuQueueMs: undefined }), undefined, "no counters, no guess");
 });
 
+test("a counter that cannot be read is reported once and never ends Pi", () => {
+	const broken = () => { throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" }); };
+	const { time, stalls, errors } = setup({ waits: broken });
+	time.advance(5_000);
+	time.block(1_000, 100);
+	time.advance(SETTLE_MS);
+	assert.equal(stalls.length, 1, "the stall is still logged");
+	assert.equal(stalls[0]?.cpuQueueMs, undefined);
+	assert.equal(errors.length, 1);
+});
+
 test("the kernel's counters: schedstat's second number is the wait for a CPU", () => {
 	assert.deepEqual(threadWaits("3423000000 9378000000 120", 7), { cpuQueueMs: 9_378, majorFaults: 7 });
 	assert.equal(threadWaits("", 7), undefined);

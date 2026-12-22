@@ -155,6 +155,12 @@ function macNames(path: string): string[] {
 	return [path, path.replace(/ (AM|PM)\./gi, "\u202F$1."), decomposed, path.replace(/'/g, "\u2019"), decomposed.replace(/'/g, "\u2019")];
 }
 
+/** Whether anything has this name, a dangling link too: Pi's tools take a spelling by the same test. */
+function isEntry(path: string): boolean {
+	try { return lstatSync(path) !== undefined; }
+	catch { return false; }
+}
+
 /** The spellings that Pi's tools try for `path` where nothing has the name as written, in Pi's order (its `forms`). */
 const spellings = (path: string): string[] => [path, path.replace(UNICODE_SPACES, " ")].flatMap(macNames);
 
@@ -165,7 +171,7 @@ const spellings = (path: string): string[] => [path, path.replace(UNICODE_SPACES
  */
 export function toolPlaces(cwd: string, path: string): string[] {
 	const place = (spelling: string) => resolve(cwd, spelling);
-	const others = [path, simplified(path)].map(expand).flatMap(spellings).map(place).filter((spelled) => existsSync(spelled));
+	const others = [path, simplified(path)].map(expand).flatMap(spellings).map(place).filter(isEntry);
 	const bare = KEEPS_SPELLING ? [place(expand(path.replace(/^@/, "")))] : [];
 	return [...new Set([place(toolPath(path)), ...bare, ...others])];
 }
@@ -204,7 +210,7 @@ export function editTarget(cwd: string, path: unknown, tool = "write"): string |
 	if (typeof path !== "string") return undefined;
 	const written = resolve(cwd, toolPath(path));
 	if (tool !== "edit" || !KEEPS_SPELLING) return realTarget(written);
-	return realTarget(spellings(expand(path)).map((spelled) => resolve(cwd, spelled)).find((spelled) => existsSync(spelled)) ?? written);
+	return realTarget(spellings(expand(path)).map((spelled) => resolve(cwd, spelled)).find(isEntry) ?? written);
 }
 
 /**

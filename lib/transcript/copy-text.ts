@@ -1,12 +1,16 @@
 /**
  * What a mouse selection over the transcript copies. The screen's rows are
  * not the text: a long line is wrapped over several, and each has the
- * transcript's margin, rail and status glyph in front. This takes the margin
- * off and puts back the line breaks the source has, by finding the letters
- * around each row's end in the source. Where no source has them, the rows
- * stay as they are.
+ * transcript's margin, rail and status glyph in front (margin.ts). This takes
+ * the margin off and puts back the line breaks the source has, by finding the
+ * letters around each row's end in the source (source-gaps.ts). Where no
+ * source has them, the rows stay as they are. A copy never has more line
+ * breaks than the screen.
  */
+import { visibleWidth } from "@earendil-works/pi-tui";
 import type { CopiedAs } from "./copied-as.ts";
+import { withoutRails } from "./margin.ts";
+import { lettersOf, SourceGaps } from "./source-gaps.ts";
 
 export interface SelectedRow {
 	/** The selected part, without terminal codes and trailing spaces. */
@@ -15,6 +19,8 @@ export interface SelectedRow {
 	readonly full: string;
 	/** Columns of the row before the selected part. */
 	readonly from: number;
+	/** Columns the screen has for the row. */
+	readonly room: number;
 }
 
 export interface CopyDeps {
@@ -24,115 +30,40 @@ export interface CopyDeps {
 	now(): number;
 }
 
-/** Letters compared on each side of a row's end. */
-const CONTEXT = 32;
-/** Fewer letters than this around a row's end may be somewhere else in the source by chance. */
-const ENOUGH = 12;
-/** Source text looked at around a word of the row. */
-const WINDOW = 4_000;
-const TRIES_PER_SOURCE = 24;
+/** Letters compared on each side of a row's end, over this many rows; then fewer, for a row with a link near its end. */
+const CONTEXTS = [{ rows: 3, letters: 32 }, { rows: 1, letters: 32 }, { rows: 1, letters: 8 }] as const;
+/** Columns a full row may leave free at its end beside the next word: the margins of the transcript, a card and a scrollbar. */
+const SLACK = 8;
 /** Time for searching the sources; a copy must feel instant, and rows past it keep their breaks. */
 const BUDGET_MS = 150;
 
-const LETTER = /[\p{L}\p{N}]/u;
-const lettersOf = (text: string): string => text.replace(/[^\p{L}\p{N}]+/gu, "");
-const wordsOf = (text: string): string[] => text.match(/[\p{L}\p{N}]+/gu) ?? [];
-const isBlank = (row: SelectedRow): boolean => row.full.trim() === "";
+/** A row that has text, with its margin blanked and its letters. */
+interface Line {
+	readonly bare: string;
+	readonly text: string;
+	readonly room: number;
+	/** The selection starts before the row's text. */
+	readonly whole: boolean;
+	/** Its place in the selection, counting blank rows. */
+	readonly index: number;
+	readonly letters: string;
+}
 
-/** A status glyph in front of a row's text counts as margin. */
-const GLYPH = /^([ │]*)[●○❯∴π✓✗■\u2800-\u28ff](?= )/;
-const marginOf = (full: string): number => /^[ │]*/.exec(full.replace(GLYPH, "$1 "))?.[0].length ?? 0;
+const spacesOf = (text: string): number => /^ */.exec(text)?.[0].length ?? 0;
+const wordsOf = (text: string): string[] => text.match(/[\p{L}\p{N}]+/gu) ?? [];
 
 /** The rows as the selection copies them: cut or left out where a row says so, and without the margin they share. */
-function withoutMargin(rows: readonly SelectedRow[], copiedAs: CopyDeps["copiedAs"]): SelectedRow[] {
-	const kept = rows.flatMap((row): SelectedRow[] => {
+function linesOf(rows: readonly SelectedRow[], copiedAs: CopyDeps["copiedAs"]): Line[] {
+	const kept = rows.flatMap((row) => {
 		const cut = copiedAs(row.full);
-		if (cut === undefined) return [row];
 		if (cut === null) return [];
-		const full = row.full.trimEnd().slice(0, -cut).trimEnd();
-		return [{ ...row, full, text: full.slice(row.from, row.from + row.text.length) }];
+		const full = cut === undefined ? row.full : row.full.trimEnd().slice(0, -cut).trimEnd();
+		const bare = withoutRails(full);
+		return [{ bare, text: bare.slice(row.from, row.from + row.text.length).trimEnd(), from: row.from, room: row.room }];
 	});
-	const margins = kept.filter((row) => !isBlank(row)).map((row) => marginOf(row.full));
-	const margin = margins.length > 0 ? Math.min(...margins) : 0;
-	return kept.map((row) => ({ ...row, text: row.text.slice(Math.max(0, margin - row.from)) }));
-}
-
-/** What the source has between the letters `before` and `after`, or undefined when it does not have them together. */
-function between(source: string, probe: string, before: string, after: string): string | undefined {
-	let at = source.indexOf(probe);
-	for (let tries = 0; at >= 0 && tries < TRIES_PER_SOURCE; tries++) {
-		const start = Math.max(0, at - WINDOW);
-		const part = source.slice(start, at + WINDOW);
-		let letters = "";
-		const places: number[] = [];
-		let index = 0;
-		for (const char of part) {
-			if (LETTER.test(char)) {
-				for (let unit = 0; unit < char.length; unit++) places.push(index + unit);
-				letters += char;
-			}
-			index += char.length;
-		}
-		const found = letters.indexOf(before + after);
-		const end = places[found + before.length - 1];
-		const next = places[found + before.length];
-		if (found >= 0 && end !== undefined && next !== undefined) return part.slice(end + 1, next);
-		at = source.indexOf(probe, at + WINDOW);
-	}
-	return undefined;
-}
-
-class Joints {
-	private readonly deps: CopyDeps;
-	private readonly until: number;
-	private last: string | undefined;
-
-	constructor(deps: CopyDeps) {
-		this.deps = deps;
-		this.until = deps.now() + BUDGET_MS;
-	}
-
-	/**
-	 * The source's text between the letters of two rows; undefined when no source has them together. The source must
-	 * have the word `probe`, so most are passed over at once.
-	 */
-	find(probe: string, before: string, after: string): string | undefined {
-		if (probe === "" || before.length + after.length < ENOUGH) return undefined;
-		const kept = this.last === undefined ? undefined : between(this.last, probe, before, after);
-		if (kept !== undefined) return kept;
-		for (const source of this.deps.sources()) {
-			if (this.deps.now() > this.until) return undefined;
-			const found = source === this.last ? undefined : between(source, probe, before, after);
-			if (found === undefined) continue;
-			this.last = source;
-			return found;
-		}
-		return undefined;
-	}
-
-	/** The indentation the source gives a row that is a whole line of it, as code is. */
-	indentOf(line: string): string | undefined {
-		if (line === "") return undefined;
-		const kept = this.last === undefined ? undefined : lineIndent(this.last, line);
-		if (kept !== undefined) return kept;
-		for (const source of this.deps.sources()) {
-			if (this.deps.now() > this.until) return undefined;
-			const found = lineIndent(source, line);
-			if (found !== undefined) return found;
-		}
-		return undefined;
-	}
-}
-
-/** The indentation of the source line that is exactly `line`, or undefined when there is none. */
-function lineIndent(source: string, line: string): string | undefined {
-	for (let at = source.indexOf(line); at >= 0; at = source.indexOf(line, at + line.length)) {
-		const start = source.lastIndexOf("\n", at - 1) + 1;
-		const end = source.indexOf("\n", at);
-		const before = at === 0 ? "" : source.slice(start, at);
-		if (before.trim() === "" && source.slice(at, end < 0 ? undefined : end).trimEnd() === line) return before;
-	}
-	return undefined;
+	const filled = kept.map((row, index) => ({ ...row, index })).filter((row) => row.bare.trim() !== "");
+	const margin = filled.reduce((least, row) => Math.min(least, spacesOf(row.bare)), Number.POSITIVE_INFINITY);
+	return filled.map(({ bare, text, from, room, index }) => ({ bare, text: text.slice(Math.max(0, margin - from)), whole: from < spacesOf(bare), room, index, letters: lettersOf(bare) }));
 }
 
 /** The longest word of the rows around a joint that the wrap cannot have cut. */
@@ -142,42 +73,121 @@ function probeOf(above: string, below: string): string {
 	return words.reduce((longest, word) => (word.length > longest.length ? word : longest), "");
 }
 
-/** A row that starts a line, with the source's indentation where Pi draws a deeper one: a nested item, a tab, code in a card. */
-function indented(text: string, source: string | undefined): string {
-	const own = /^[ │]*/.exec(text)?.[0] ?? "";
-	return source !== undefined && source.length < own.length ? source + text.slice(own.length) : text;
+/** Marks without spaces, and one bullet for the three that Markdown reads alike. */
+const marksOf = (text: string): string => text.replace(/\s+/g, "").replace(/[*+•]/g, "-");
+
+/** Whether `marks` are all in `text`, in their order; the text may have more, which Markdown takes out. */
+function hasInOrder(text: string, marks: string): boolean {
+	let at = 0;
+	for (const mark of marks) {
+		at = text.indexOf(mark, at) + 1;
+		if (at === 0) return false;
+	}
+	return true;
 }
 
-/** The blanks after a gap's last line break. */
-const indentAfter = (gap: string): string => /^[ \t]*/.exec(gap.split("\n").at(-1) ?? "")?.[0] ?? "";
+/** Whether the screen can have wrapped a line after `above`: the next word had no room there. */
+function canWrap(above: Line, below: Line): boolean {
+	const word = below.bare.trimStart().split(/\s/, 1)[0] ?? "";
+	return below.index === above.index + 1 && visibleWidth(above.bare) + 1 + visibleWidth(word) + SLACK >= above.room;
+}
+
+/** The rows from one with letters to the next, `lines[first]` to `lines[last]`, and what the source has between those two. */
+interface Stretch {
+	readonly first: number;
+	readonly last: number;
+	readonly gap: string | undefined;
+	/** The end of the line of `lines[first]`, such as `});`, that the screen wrapped onto a row of its own. */
+	readonly carried: string | undefined;
+	/** The indentation of `lines[first]`. */
+	readonly start: string | undefined;
+}
+
+const tailOf = (line: Line | undefined): string => /[^\p{L}\p{N}]*$/u.exec(line?.bare ?? "")?.[0] ?? "";
+const headOf = (line: Line | undefined): string => /^[^\p{L}\p{N}]*/u.exec(line?.bare ?? "")?.[0] ?? "";
+
+/** The end of the line of `above` in the gap, when it is all that the row `next` has; with the space in front of it. */
+function carriedIn(gap: string, above: Line | undefined, next: Line | undefined): string | undefined {
+	if (!above || !next || !canWrap(above, next)) return undefined;
+	const end = (gap.split("\n", 1)[0] ?? "").trimEnd();
+	const marks = next.bare.trim();
+	// The line's end is what the row above shows of it, and then this row.
+	if (!end.endsWith(marks) || marksOf(end) !== marksOf(tailOf(above) + marks)) return undefined;
+	return (/\s$/.test(end.slice(0, -marks.length)) ? " " : "") + marks;
+}
+
+const letterless = (line: Line | undefined): boolean => line?.letters === "";
+
+/** The stretch the joint above `lines[at]` is in; past either end of the selection there may be no row with letters. */
+function stretchAt(lines: readonly Line[], at: number, gaps: SourceGaps): Stretch {
+	let first = at - 1;
+	while (letterless(lines[first])) first--;
+	let last = at;
+	while (letterless(lines[last])) last++;
+	const [above, below] = [lines[first], lines[last]];
+	const between = lines.slice(first + 1, last);
+	const marks = marksOf([tailOf(above), ...between.map((line) => line.bare), headOf(below)].join(""));
+	// All on one line of the source, at most one of the rows without letters: `??` between two long names.
+	const wrapped = above !== undefined && below !== undefined && between.length <= 1 && [...between, below].every((line, index) => canWrap(index === 0 ? above : between[0] ?? above, line));
+	const fits = (gap: string) => (wrapped || gap.includes("\n")) && hasInOrder(marksOf(gap), marks);
+	const probe = probeOf(above?.bare ?? "", below?.bare ?? "");
+	const lettersFrom = (from: number, to: number) => lines.slice(Math.max(0, from), Math.max(0, to)).map((line) => line.letters).join("");
+	for (const { rows, letters } of CONTEXTS) {
+		const gap = gaps.find({ probe, before: lettersFrom(first + 1 - rows, first + 1).slice(-letters), after: lettersFrom(last, last + rows).slice(0, letters), fits });
+		if (gap === undefined) continue;
+		const carried = carriedIn(gap, above, last > first + 1 ? lines[first + 1] : undefined);
+		return { first, last, gap: withoutFences(gap), carried, start: above && gaps.indentAbove(above.letters) };
+	}
+	return { first, last, gap: undefined, carried: undefined, start: undefined };
+}
+
+/** The gap without the lines that open and close a code block, which the screen does not draw. */
+const withoutFences = (gap: string): string => gap.replace(/\n[ \t>]*(?:`{3,}|~{3,})[ \t]*(?=\n)/g, "");
+
+const blanksOf = (line: string): string => /^[ \t]*/.exec(line)?.[0] ?? "";
+
+/** The indentation the source has for `line`, the row `at` of the stretch, from the text around it. */
+function indentIn(gap: string, { first, last, carried }: Stretch, at: number, line: Line): string | undefined {
+	const parts = gap.split("\n");
+	if (at === last) return blanksOf(parts.at(-1) ?? "");
+	// Rows without letters are the gap's own lines, counted from the end that has letters; its last part is that end's line.
+	const own = parts.slice(1, first >= 0 ? undefined : -1).filter((each) => each.trim() !== "");
+	const same = first >= 0 ? own[at - first - (carried === undefined ? 1 : 2)] : own[own.length - (last - at)];
+	return same?.trim() === line.bare.trim() ? blanksOf(same) : undefined;
+}
+
+/** A row that starts a line, with the source's indentation in place of the one Pi draws: a nested item, a tab, code in a card. */
+const indented = (line: Line, source: string | undefined): string => (line.whole && source !== undefined ? source + line.text.trimStart() : line.text);
+
+/** The row `at` of a selection as it follows the row above it. */
+function joined(lines: readonly Line[], at: number, stretch: Stretch, gaps: SourceGaps): string {
+	const line = lines[at];
+	const above = lines[at - 1];
+	if (!line || !above) return "";
+	const { first, gap, carried } = stretch;
+	const shown = line.index - above.index;
+	if (gap === undefined) return "\n".repeat(shown) + indented(line, gaps.indentOf(line.bare.trim()));
+	if (carried !== undefined && at === first + 1) return carried;
+	if (!gap.includes("\n")) return (/\s/.test(gap) ? " " : "") + line.text.trimStart();
+	return "\n".repeat(Math.min(shown, gap.split("\n").length - 1)) + indented(line, indentIn(gap, stretch, at, line));
+}
+
+/** The first row, with the indentation it has where the joint under it was found. */
+function top(line: Line, under: Stretch | undefined, gaps: SourceGaps): string {
+	if (under?.gap === undefined) return indented(line, gaps.indentOf(line.bare.trim()));
+	return indented(line, under.first === 0 ? under.start : indentIn(under.gap, under, 0, line));
+}
 
 /** The text a selection of `rows` copies; blank rows at its ends are left out. */
 export function copyText(rows: readonly SelectedRow[], deps: CopyDeps): string {
-	const shown = withoutMargin(rows, deps.copiedAs);
-	const joints = new Joints(deps);
-	const text = shown.filter((row) => !isBlank(row));
-	let copied = "";
-	let previous: { readonly row: SelectedRow; readonly index: number } | undefined;
-	let filled = -1;
-	shown.forEach((row, index) => {
-		if (isBlank(row)) return;
-		filled++;
-		if (!previous) {
-			copied = row.text;
-			previous = { row, index };
-			return;
-		}
-		const above = previous.row;
-		const letters = (part: readonly SelectedRow[]) => lettersOf(part.map((each) => each.full).join(" "));
-		const before = letters(text.slice(Math.max(0, filled - 3), filled)).slice(-CONTEXT);
-		const after = letters(text.slice(filled, filled + 3)).slice(0, CONTEXT);
-		const probe = probeOf(above.full, row.full);
-		const gap = joints.find(probe, before, after)
-			?? joints.find(probe, lettersOf(above.full).slice(-CONTEXT), lettersOf(row.full).slice(0, CONTEXT));
-		const breaks = gap === undefined ? index - previous.index : gap.split("\n").length - 1;
-		if (breaks > 0) copied += "\n".repeat(breaks) + indented(row.text, gap === undefined ? joints.indentOf(row.full.trim()) : indentAfter(gap));
-		else copied += (/\s/.test(gap ?? "") ? " " : "") + row.text.replace(/^[ │]+/, "");
-		previous = { row, index };
-	});
-	return copied;
+	const until = deps.now() + BUDGET_MS;
+	const gaps = new SourceGaps({ sources: deps.sources, late: () => deps.now() > until });
+	const lines = linesOf(rows, deps.copiedAs);
+	let stretch = lines.length > 1 ? stretchAt(lines, 1, gaps) : undefined;
+	return lines.map((line, at) => {
+		if (at === 0 || !stretch) return top(line, stretch, gaps);
+		// Rows without letters share one stretch, and one search.
+		if (at > stretch.last) stretch = stretchAt(lines, at, gaps);
+		return joined(lines, at, stretch, gaps);
+	}).join("");
 }
