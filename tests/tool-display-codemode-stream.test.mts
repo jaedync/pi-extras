@@ -30,10 +30,10 @@ function setup() {
 	return { ...h, component };
 }
 
-test("real Pi row shows writing fallback, then incremental decoded JavaScript even while collapsed", () => {
+test("real Pi row says the script is being written, then incremental decoded JavaScript even while collapsed", () => {
 	const h = setup();
 	try {
-		assert.match(plain(h.component)[0]!, /\{\} codemode.*writing/, "the band says the script is being written");
+		assert.match(plain(h.component)[0]!, /Writing a script .*writing/, "the band says the script is being written");
 		for (const code of ["await tools.", 'await tools.bash({ command: "printf', 'await tools.bash({ command: "printf \\\"界😀\\\"" });\nreturn']) {
 			const partial = JSON.stringify({ code }).slice(0, -2);
 			h.component.updateArgs(parseStreamingJson(partial));
@@ -47,7 +47,7 @@ test("real Pi row shows writing fallback, then incremental decoded JavaScript ev
 		assert.doesNotMatch(plain(h.component).join("\n"), /writing/);
 		assert.match(plain(h.component).join("\n"), /queued/);
 		h.component.markExecutionStarted();
-		assert.doesNotMatch(plain(h.component).join("\n"), /writing|return 'complete'|ƒ\d/, "running, the preview gives way to the call list");
+		assert.doesNotMatch(plain(h.component).join("\n"), /writing|▍|ƒ\d/i, "running, the preview gives way to the calls");
 	} finally { h.kit.clock.stop(); }
 });
 
@@ -60,7 +60,7 @@ test("streaming source preview is bounded, sanitized, updates after invalidation
 				h.component.updateArgs({ [key]: Array.from({ length: 100 }, (_, i) => `// ${i} ${"界😀".repeat(200)}`).join("\n") + "\nawait tools.read({" });
 				const lines = plain(h.component);
 				assert.ok(lines.length <= 7, `preview stays restrained: ${lines.length} lines`);
-				assert.match(lines.join("\n"), /…$/m, "a long line is cut, not wrapped");
+				assert.ok(lines.at(-1)!.endsWith("▍"), "the preview ends where the model writes");
 				assert.match(lines.join("\n"), /await tools.read/);
 				for (const width of [1, 2, 4, 8, 20, 40]) assert.ok(h.component.render(width).every((line: string) => tui.visibleWidth(line) <= width), `width ${width}`);
 			}

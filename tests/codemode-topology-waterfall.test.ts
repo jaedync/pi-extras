@@ -129,6 +129,7 @@ test("clicking a finished codemode row with nested calls opens directly on the W
 
 test("review H5, H6 & M3: compacted list never emits orphaned brackets, keeps brackets at 76 cols, and counts burst weights", () => {
 	const items: ListItem[] = [
+		{ key: "0", state: "ok", name: "grep", target: "x", startMs: 0, endMs: 100, durationMs: 100 },
 		{ key: "1", state: "ok", name: "read", target: "a.ts", startMs: 0, endMs: 100, durationMs: 100 },
 		{ key: "2", state: "ok", name: "read", target: "b.ts", startMs: 10, endMs: 110, durationMs: 100 },
 		{ key: "3", state: "error", name: "edit", target: "c.ts", startMs: 20, endMs: 120, durationMs: 100, note: { text: "boom", color: "error" } },
@@ -143,11 +144,11 @@ test("review H5, H6 & M3: compacted list never emits orphaned brackets, keeps br
 	// Item 3 (edit) has its overlapping siblings (items 1-2) hidden in `⋯ 2 earlier`; it must not draw an orphaned ╰ bracket!
 	const editLine = rendered.find((l) => l.includes("edit") && l.includes("c.ts"));
 	assert.ok(editLine && !editLine.includes("╰") && !editLine.includes("│"), `orphaned bracket on compacted row:\n${rendered.join("\n")}`);
-	// Summary line must count the 2 underlying reads in the collapsed burst, not 1
-	assert.ok(rendered[0]!.includes("2 earlier · 2 ok"), `expected underlying burst weight 2 in summary:\n${rendered[0]}`);
+	// Summary line must count the 2 underlying reads in the collapsed burst, not 1, beside the grep
+	assert.ok(rendered[0]!.includes("3 earlier · 3 ok"), `expected underlying burst weight 2 in summary:\n${rendered[0]}`);
 
 	// 80-col terminal passes ~76 cols after sheet/body margins: must keep ╭│╰ brackets
-	const w76 = listLines(theme, items.slice(0, 3), { width: 76, indent: 2, nowMs: 200, motion: "reduced", showTopology: true }).map(stripTerminalSequences);
+	const w76 = listLines(theme, items.slice(1, 4), { width: 76, indent: 2, nowMs: 200, motion: "reduced", showTopology: true }).map(stripTerminalSequences);
 	assert.ok(w76.some((l) => l.includes("╭")) && w76.some((l) => l.includes("╰")), `expected topology brackets at width 76:\n${w76.join("\n")}`);
 });
 

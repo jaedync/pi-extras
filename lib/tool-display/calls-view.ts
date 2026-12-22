@@ -78,6 +78,10 @@ export interface ListOptions {
 	readonly compactMode?: CompactMode;
 	/** Show staggered waterfall bars on all multi-call lists and parallel wave (`╭│╰`) / error-recovery (`↳`) connectors at `>= 80` cols. */
 	readonly showTopology?: boolean;
+	/** The widest name column. */
+	readonly nameMax?: number;
+	/** Bars only when calls waited together: at once for OVERLAP_MS, in a list of SPAN_MS. Otherwise the target gets their room. */
+	readonly quietBars?: boolean;
 	/** Wrap error/failure notes across multiple lines (expanded view) instead of cutting to one line. */
 	readonly wrapNotes?: boolean;
 }
@@ -88,9 +92,12 @@ export const FOLD_EDGE = 4;
 const COMPACT_FEATURED = 2;
 /** Blank columns between a status/failure tag and the timing bar or time column. */
 const TAG_GAP = 2;
-/** The widest name column; longer names are cut. */
+/** The widest name column, unless the list says otherwise; longer names are cut. */
 const NAME_MAX = 14;
 const TIME_WIDTH = 6;
+/** With `quietBars`: a list over sooner than this was not waited for, and a shorter overlap shows as nothing. */
+const SPAN_MS = 1_000;
+const OVERLAP_MS = 100;
 /** Round axis ends while calls run, so bars move in steps. */
 const AXIS_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1_800, 3_600].map((seconds) => seconds * 1_000);
 
@@ -150,6 +157,23 @@ export function hasOverlap(items: readonly ListItem[], nowMs: number): boolean {
 		if (span.end > maxEnd) maxEnd = span.end;
 	}
 	return false;
+}
+
+/** True when two calls ran at once long enough, in a list long enough, for a bar to say something. */
+function waitedTogether(items: readonly ListItem[], nowMs: number): boolean {
+	const spans = items
+		.flatMap((item) => {
+			const end = endOf(item, nowMs);
+			return finite(item.startMs) && finite(end) ? [{ start: item.startMs, end }] : [];
+		})
+		.sort((a, b) => a.start - b.start);
+	let last = Number.NEGATIVE_INFINITY;
+	let together = 0;
+	for (const span of spans) {
+		together = Math.max(together, Math.min(last, span.end) - span.start);
+		last = Math.max(last, span.end);
+	}
+	return last >= SPAN_MS && together >= OVERLAP_MS;
 }
 
 interface DurationStats {
@@ -279,7 +303,8 @@ function collapseReadBursts(items: readonly ListItem[]): ListItem[] {
 		const startMs = starts.length > 0 ? Math.min(...starts) : undefined;
 		const endMs = ends.length > 0 ? Math.max(...ends) : undefined;
 		const durationMs = startMs !== undefined && endMs !== undefined ? Math.max(0, endMs - startMs)
-			: durs.length > 0 ? durs.reduce((a, b) => a + b, 0) : undefined;
+			// Without start times they may have run at once, so only the longest is sure.
+			: durs.length > 0 ? Math.max(...durs) : undefined;
 		out.push({
 			key: `burst:${first.key}:${count}`,
 			state: "ok",
@@ -345,13 +370,13 @@ function columnsOf(items: readonly ListItem[], options: ListOptions, topoGutter 
 	const stats = durationStats(items, nowMs);
 	const durationOnlyBars = options.showTopology === true && timed.length < 2 && items.length >= 2 && stats.maxMs > 0;
 	const axisMs = durationOnlyBars ? stats.maxMs : live ? axisEnd(Math.max(last, nowMs)) : last;
-	const name = Math.min(NAME_MAX, Math.max(1, ...items.map((item) => visibleWidth(cleanText(item.name)))));
+	const name = Math.min(options.nameMax ?? NAME_MAX, Math.max(1, ...items.map((item) => visibleWidth(cleanText(item.name)))));
 	const tag = Math.max(0, ...items.map((item) => (item.tag ? visibleWidth(cleanText(item.tag.text)) : 0)));
 	const anyTime = items.some((item) => durationOf(item, nowMs) !== undefined);
 	// In topology mode, show waterfall bars for any multi-call list (overlapping or staggered, plus duration-only fallback); otherwise only on overlap.
 	const wantsBar = options.showTopology === true
 		? (timed.length >= 2 || durationOnlyBars)
-		: hasOverlap(timed, nowMs);
+		: options.quietBars ? waitedTogether(timed, nowMs) : hasOverlap(timed, nowMs);
 	let bar = wantsBar ? barWidth(options.width) : 0;
 	// The target keeps at least a third of the line; the bar gives way first, then the tag.
 	const fixed = () => options.indent + topoGutter + 2 + name + 2 + (tag ? tag + TAG_GAP : 0) + (bar ? bar + 2 : 0) + (anyTime ? TIME_WIDTH : 0);
@@ -595,6 +620,9 @@ function salienceFeatured(items: readonly ListItem[], compactAt: number): boolea
 	return picked;
 }
 
+/** A summary takes a line of its own, so it never stands for a single one. */
+const showLoneHidden = (picked: readonly boolean[]): readonly boolean[] => (picked.filter((shown) => !shown).length === 1 ? picked.map(() => true) : picked);
+
 export function listLines(theme: BandTheme, items: readonly ListItem[], options: ListOptions): string[] {
 	if (items.length === 0 || options.width <= 0) return [];
 	const mode = options.compactMode ?? "latest";
@@ -604,7 +632,7 @@ export function listLines(theme: BandTheme, items: readonly ListItem[], options:
 	const nowMs = finite(options.nowMs) ? options.nowMs : 0;
 	if (options.compactAt !== undefined && working.length > options.compactAt) {
 		const featured = mode === "salience"
-			? salienceFeatured(working, options.compactAt)
+			? showLoneHidden(salienceFeatured(working, options.compactAt))
 			: featuredItems(working, options.compactAt, options.nowMs, mode);
 		const visible = working.filter((_, index) => featured[index]);
 		const hidden = working.filter((_, index) => !featured[index]);

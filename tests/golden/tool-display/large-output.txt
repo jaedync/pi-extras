@@ -1,25 +1,33 @@
 ## done at 80 columns, NO_COLOR
-● {} Ran 1 command                                              12k tok   110ms
-    ● bash  cat package-lock.json | head -400                               75ms
-        "node_modules/pkg-0": { "version":…  … 399 more lines (ctrl+o to expand)
+● $ cat package-lock.json | head -400                       {}  12k tok   110ms
+    … 396 earlier lines (ctrl+o to expand)
+        "node_modules/pkg-396": { "version": "1.396.0", "resolved": "https://r…
+        "node_modules/pkg-397": { "version": "1.397.0", "resolved": "https://r…
+        "node_modules/pkg-398": { "version": "1.398.0", "resolved": "https://r…
+        "node_modules/pkg-399": { "version": "1.399.0", "resolved": "https://r…
 
 ## done at 120 columns, NO_COLOR
-● {} Ran 1 command                                                                                      12k tok   110ms
-    ● bash  cat package-lock.json | head -400                                                                       75ms
-        "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.…  … 399 more lines (ctrl+o to expand)
+● $ cat package-lock.json | head -400                                                               {}  12k tok   110ms
+    … 396 earlier lines (ctrl+o to expand)
+        "node_modules/pkg-396": { "version": "1.396.0", "resolved": "https://registry.npmjs.org/pkg-396/-/pkg-396-1.39…
+        "node_modules/pkg-397": { "version": "1.397.0", "resolved": "https://registry.npmjs.org/pkg-397/-/pkg-397-1.39…
+        "node_modules/pkg-398": { "version": "1.398.0", "resolved": "https://registry.npmjs.org/pkg-398/-/pkg-398-1.39…
+        "node_modules/pkg-399": { "version": "1.399.0", "resolved": "https://registry.npmjs.org/pkg-399/-/pkg-399-1.39…
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›Ran 1 command‹›‹/b›                                                                                      ‹dim›12k tok   ‹muted›110ms‹›
-    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›cat package-lock.json | head -400‹›                                                                       ‹muted›75ms‹›
-    ‹toolOutput›    "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.‹dim›…‹›  ‹muted›… 399 more lines (‹›‹dim›ctrl+o to expand‹›‹muted›)‹›
+‹success›‹/b›● ‹accent›‹b›$ ‹text›‹/b›cat package-lock.json | head -400‹›                                                               ‹dim›{}  12k tok   ‹muted›110ms‹›
+    ‹muted›… 396 earlier lines (‹›‹dim›ctrl+o to expand‹›‹muted›)‹›
+    ‹toolOutput›    "node_modules/pkg-396": { "version": "1.396.0", "resolved": "https://registry.npmjs.org/pkg-396/-/pkg-396-1.39…‹›
+    ‹toolOutput›    "node_modules/pkg-397": { "version": "1.397.0", "resolved": "https://registry.npmjs.org/pkg-397/-/pkg-397-1.39…‹›
+    ‹toolOutput›    "node_modules/pkg-398": { "version": "1.398.0", "resolved": "https://registry.npmjs.org/pkg-398/-/pkg-398-1.39…‹›
+    ‹toolOutput›    "node_modules/pkg-399": { "version": "1.399.0", "resolved": "https://registry.npmjs.org/pkg-399/-/pkg-399-1.39…‹›
 
 ## done-expanded at 80 columns, NO_COLOR
-● {} Ran 1 command                                              12k tok   110ms
+● $ cat package-lock.json | head -400                       {}  12k tok   110ms
     1  const r = await tools.bash({ command: "cat package-lock.json | head -400"
        });
     2  return r.output;
 
-    ● bash  cat package-lock.json | head -400                               75ms
         "node_modules/pkg-0": { "version": "1.0.0", "resolved":
     "https://registry.npmjs.org/pkg-0/-/pkg-0-1.0.0.tgz" },
         "node_modules/pkg-1": { "version": "1.1.0", "resolved":
@@ -54,14 +62,14 @@
     "https://registry.npmjs.org/pkg-15/-/pkg-15-1.15.0.tgz" },
         "node_modules/pkg-16": { "version": "1.16.0", "resolved":
     "https://registry.npmjs.org/pkg-16/-/pkg-16-1.16.0.tgz" },
-(766 more lines)
+        "node_modules/pkg-17": { "version": "1.17.0", "resolved":
+(765 more lines)
 
 ## done-expanded at 120 columns, NO_COLOR
-● {} Ran 1 command                                                                                      12k tok   110ms
+● $ cat package-lock.json | head -400                                                               {}  12k tok   110ms
     1  const r = await tools.bash({ command: "cat package-lock.json | head -400" });
     2  return r.output;
 
-    ● bash  cat package-lock.json | head -400                                                                       75ms
         "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/pkg-0/-/pkg-0-1.0.0.tgz" },
         "node_modules/pkg-1": { "version": "1.1.0", "resolved": "https://registry.npmjs.org/pkg-1/-/pkg-1-1.1.0.tgz" },
         "node_modules/pkg-2": { "version": "1.2.0", "resolved": "https://registry.npmjs.org/pkg-2/-/pkg-2-1.2.0.tgz" },
@@ -97,14 +105,14 @@
         "node_modules/pkg-21": { "version": "1.21.0", "resolved":
     "https://registry.npmjs.org/pkg-21/-/pkg-21-1.21.0.tgz" },
         "node_modules/pkg-22": { "version": "1.22.0", "resolved":
-(755 more lines)
+    "https://registry.npmjs.org/pkg-22/-/pkg-22-1.22.0.tgz" },
+(754 more lines)
 
 ## done-expanded at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›{} ‹text›Ran 1 command‹›‹/b›                                                                                      ‹dim›12k tok   ‹muted›110ms‹›
+‹success›‹/b›● ‹accent›‹b›$ ‹text›‹/b›cat package-lock.json | head -400‹›                                                               ‹dim›{}  12k tok   ‹muted›110ms‹›
     ‹dim›1‹›  ‹syntaxKeyword›const‹›‹text› r = ‹›‹syntaxKeyword›await‹›‹text› tools.bash({ ‹›‹text›command‹›‹text›: ‹›‹syntaxString›"cat package-lock.json | head -400"‹›‹text› });‹›
     ‹dim›2‹›  ‹syntaxKeyword›return‹›‹text› r.output;‹›
 
-    ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›cat package-lock.json | head -400‹›                                                                       ‹muted›75ms‹›
     ‹toolOutput›    "node_modules/pkg-0": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/pkg-0/-/pkg-0-1.0.0.tgz" },‹›
     ‹toolOutput›    "node_modules/pkg-1": { "version": "1.1.0", "resolved": "https://registry.npmjs.org/pkg-1/-/pkg-1-1.1.0.tgz" },‹›
     ‹toolOutput›    "node_modules/pkg-2": { "version": "1.2.0", "resolved": "https://registry.npmjs.org/pkg-2/-/pkg-2-1.2.0.tgz" },‹›
@@ -140,4 +148,5 @@
     ‹toolOutput›    "node_modules/pkg-21": { "version": "1.21.0", "resolved":‹›
     ‹toolOutput›"https://registry.npmjs.org/pkg-21/-/pkg-21-1.21.0.tgz" },‹›
     ‹toolOutput›    "node_modules/pkg-22": { "version": "1.22.0", "resolved":‹›
-(755 more lines)
+    ‹toolOutput›"https://registry.npmjs.org/pkg-22/-/pkg-22-1.22.0.tgz" },‹›
+(754 more lines)

@@ -7,6 +7,7 @@
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { Seg } from "../band/band.ts";
 import type { ListItem } from "./calls-view.ts";
+import { cutStrings } from "./codemode-text.ts";
 import { keyArg } from "./foreign.ts";
 import { sanitize } from "./format.ts";
 import { shownPath } from "./kit.ts";
@@ -50,6 +51,7 @@ const TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
 	postbox_send: ["to"], postbox_ask: ["to"], shell_job_start: ["title", "command"], shell_job: ["id", "action"],
 	artifact_publish: ["title", "path"], artifact_ask: ["title"],
 };
+const SHELLS: ReadonlySet<string> = new Set(["bash", "shell"]);
 const PATH_TOOLS = new Set(["read", "edit", "write", "ls"]);
 /** What a call says after its target, for tools whose target is a who: an agent's task, a message's words. */
 const SAID_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -68,16 +70,37 @@ const text = (value: unknown): string | undefined => {
 	return undefined;
 };
 
+/** Arguments as an object; ones cut to the live cache's size still give the strings they start with. */
+export function argsOf(args: string | undefined): Record<string, unknown> | undefined {
+	const whole = parse(args) as Record<string, unknown> | null | undefined;
+	return whole ?? (args === undefined ? undefined : cutStrings(args));
+}
+
+/** A folder name longer than this is cut to its last part in a call's line. */
+const FOLDER_MAX = 16;
+const LEADING_CD = /^cd (?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))(?=\s*(?:&&|;))/;
+
+/** A command for one line: a long folder it first goes to keeps its last part, so the command itself shows. */
+export function shortCommand(command: string): string {
+	const match = LEADING_CD.exec(command);
+	const folder = match?.[1] ?? match?.[2] ?? match?.[3];
+	if (!match || folder === undefined) return command;
+	const home = shownPath(folder);
+	const last = home.replace(/\/+$/, "").split("/").at(-1) ?? "";
+	return `cd ${home.length > FOLDER_MAX && home.includes("/") && last ? `…/${last}` : home}${command.slice(match[0].length)}`;
+}
+
 /** What a call worked on, as its line shows it: a path (home as `~`), a command, a query, a URL, an agent's name. */
 export function targetOf(name: string, args: string | undefined): { text?: string; cutStart: boolean } {
 	const tool = shortName(name);
-	const parsed = parse(args) as Record<string, unknown> | undefined;
-	if (!parsed || typeof parsed !== "object") {
+	const parsed = argsOf(args);
+	if (!parsed) {
 		const fallback = args ? clean(args).replace(/\s+/g, " ").trim() : "";
 		return { ...(fallback ? { text: fallback } : {}), cutStart: false };
 	}
 	const keys = TARGET_KEYS[tool] ?? [];
 	const found = keys.map((key) => text(parsed[key])).find((value) => value !== undefined);
+	if (found !== undefined && SHELLS.has(tool)) return { text: shortCommand(found), cutStart: false };
 	if (tool === "grep" && found && typeof parsed.path === "string") return { text: `${found} in ${shownPath(clean(parsed.path))}`, cutStart: false };
 	const said = (SAID_KEYS[tool] ?? []).map((key) => text(parsed[key])).find((value) => value !== undefined);
 	if (tool === "subagent") {
@@ -97,9 +120,9 @@ export function targetOf(name: string, args: string | undefined): { text?: strin
 /** Words in a line of output that say it is the error. */
 const ERROR_WORDS = /error|fail|fatal|denied|not found|no such|cannot|can't|invalid|unknown|refused|traceback|exception|✗|✕/i;
 
-/** The line of a command's output that says why it failed: the last one that names an error, else the last one. */
+/** The line of a command's output that says why it failed: the last one that names an error, else the last with a word in it (a count alone is no reason). */
 function telling(lines: readonly string[]): Seg | undefined {
-	const line = [...lines].reverse().find((candidate) => ERROR_WORDS.test(candidate)) ?? lines.at(-1);
+	const line = [...lines].reverse().find((candidate) => ERROR_WORDS.test(candidate)) ?? lines.findLast((candidate) => /\p{L}/u.test(candidate));
 	return line ? { text: line, color: "error" } : undefined;
 }
 
@@ -121,7 +144,9 @@ export function failureOf(call: NestedCall): { tag?: Seg; note?: Seg } {
 	const timeout = /^Command timed out after ([\d.]+) seconds?$/.exec(last);
 	if (timeout) return { tag: { text: "failed · timed out", color: "warning" }, ...optional("note", telling(lines.slice(0, -1))) };
 	if (/^(?:Command|Operation) aborted$/.test(last)) return { tag: { text: "stopped", color: "muted" }, ...optional("note", telling(lines.slice(0, -1))) };
-	return optional("note", lines[0] ? { text: lines[0], color: "error" } : undefined);
+	// Pi saves the start of a long output, without the exit line: its first line is then no reason, unless it is all there is.
+	const reason = SHELLS.has(shortName(call.name)) && lines.length > 2 ? lines.findLast((line) => ERROR_WORDS.test(line)) : lines[0];
+	return optional("note", reason ? { text: reason, color: "error" } : undefined);
 }
 
 const optional = <K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } => (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
@@ -162,14 +187,19 @@ export interface ScriptError {
 }
 
 export interface ScriptResult {
-	/** What the script returned, as codemode wrote it. */
+	/** What the script returned, as codemode wrote it; for a failed one, what it had returned before. */
 	readonly output: string;
+	/** How long codemode says the script took. */
+	readonly wallMs?: number;
 	readonly error?: ScriptError;
 	/** Codemode's closing words after an error: which calls were made before it. */
 	readonly after?: string;
 }
 
-const ENVELOPE = /^Script (completed|failed)\nWall time [^\n]*\nOutput:\n?/;
+const ENVELOPE = /^Script (completed|failed)\nWall time ([^\n]*)\nOutput:\n?/;
+const SECONDS = /^([\d.]+) seconds?$/;
+/** Codemode writes the error after whatever text the script had returned. */
+const THROWN = /(?:^|\n)Script error:\n/g;
 const CALLS_AFTER = /\n\n(?=Tool calls made before the failure|No tool calls were made)/;
 const OUTPUT_PART_HEADER = /^[ \t]*==> text \d+\/\d+ <==[ \t]*$/gm;
 const CONSOLE_TAG = /^[ \t]*<\/?console_output>[ \t]*$/gm;
@@ -185,15 +215,19 @@ export function scriptResult(raw: string): ScriptResult | undefined {
 	const head = ENVELOPE.exec(raw);
 	if (!head) return undefined;
 	const rest = raw.slice(head[0].length);
-	if (head[1] === "completed") return { output: stripOutputDelimiters(rest) };
-	const thrown = /^Script error:\n([\s\S]*)$/.exec(rest);
-	const body = thrown?.[1] ?? rest;
+	const seconds = Number(SECONDS.exec(head[2] ?? "")?.[1] ?? Number.NaN);
+	const wall = Number.isFinite(seconds) ? { wallMs: Math.round(seconds * 1_000) } : {};
+	if (head[1] === "completed") return { output: stripOutputDelimiters(rest), ...wall };
+	const thrown = [...rest.matchAll(THROWN)].at(-1);
+	const before = thrown ? stripOutputDelimiters(rest.slice(0, thrown.index)).trim() : "";
+	const body = thrown ? rest.slice(thrown.index + thrown[0].length) : rest;
 	const [error = "", ...after] = body.split(CALLS_AFTER);
 	const lines = error.split("\n");
 	const position = lines.map((line) => /codemode\.js:(\d+):(\d+)/.exec(line)).find((match) => match !== null);
 	const kept = lines.filter((line) => !/^\s+at\s/.test(line) && line.trim() !== "");
 	return {
-		output: "",
+		output: before,
+		...wall,
 		error: {
 			message: kept[0]?.trim() ?? "Script failed",
 			detail: kept.slice(1),
