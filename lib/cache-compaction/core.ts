@@ -3,6 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { summaryOutputFloor } from "./estimate.ts";
 import { providerFamily } from "../provider-family.ts";
 import { loadWarmConfig, type WarmConfig } from "./warm.ts";
+import type { HashedItems, View } from "./content.ts";
 
 // Resolve pi-ai's native effort type through the SDK, without a direct pi-ai dependency.
 declare const complete: ModelRuntime["complete"];
@@ -114,11 +115,15 @@ function markedText(value: unknown): string | undefined {
 	return part.type === "text" && typeof part.text === "string" && object(part.cache_control) && Object.keys(part).every((name) => ["type", "text", "cache_control"].includes(name)) ? part.text : undefined;
 }
 /** Cache breakpoints move to the new suffix on normal turns; all conversation content must still match. */
-export function payloadHashes(api: string, payload: unknown): string[] | undefined {
+const unmarked: View = (name, value) => name === "cache_control" ? undefined : value;
+const unmarkedText: View = (name, value) => name === "content" ? markedText(value) ?? value : unmarked(name, value);
+/** With `known`, only the items that differ from the last request's at the same place are hashed. */
+export function payloadHashes(api: string, payload: unknown, known?: HashedItems, share?: (text: string) => string): string[] | undefined {
 	const key = conversationKey(api);
 	if (!key || !object(payload) || !Array.isArray(payload[key])) return undefined;
-	const collapse = api === "openai-completions";
-	return payload[key].map((item: unknown) => createHash("sha256").update(JSON.stringify(item, (name, value: unknown) => name === "cache_control" ? undefined : collapse && name === "content" ? markedText(value) ?? value : value)).digest("hex"));
+	const view = api === "openai-completions" ? unmarkedText : unmarked;
+	if (known) return known.hashes(payload[key], view, share);
+	return payload[key].map((item: unknown) => createHash("sha256").update(JSON.stringify(item, view)).digest("hex"));
 }
 function preserveEffortMarker(api: string, generated: RecordValue, prefix?: readonly string[]): RecordValue {
 	if (api !== "anthropic-messages" || !prefix?.length || !Array.isArray(generated.messages)) return generated;
