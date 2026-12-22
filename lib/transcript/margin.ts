@@ -64,8 +64,11 @@ function firstOf(run: readonly Draft[], fits: (row: Draft) => boolean): readonly
 function ownBars(run: readonly Draft[], at: number, beside: readonly (Draft | undefined)[], hasLine: (line: string) => boolean): boolean {
 	const lettered = firstOf(run, (row) => /[\p{L}\p{N}]/u.test(row.bare));
 	const asked = lettered.length > 0 ? lettered : firstOf(run, () => true);
-	const drawn = isTable(run, at, beside) || run.every((row) => BRANCH.test(row.bare.slice(at)));
-	if (!drawn && !asked.some((row) => hasLine(row.bare.slice(at).trim()))) return false;
+	const branches = run.every((row) => BRANCH.test(row.bare.slice(at)));
+	const barred = asked.some((row) => hasLine(row.bare.slice(at).trim()));
+	// A tree can have a file's name in two folders, so one of its lines without the bar says little.
+	if (branches && barred) return true;
+	if (!branches && !barred && !isTable(run, at, beside)) return false;
 	return !asked.some((row) => hasLine(row.bare.slice(at + 1).trim()));
 }
 

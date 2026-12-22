@@ -238,6 +238,45 @@ test("a tree's only line in a folder and a compiler's empty gutter keep their ba
 	assert.equal(copyText(rows(...error.split("\n").map((line) => `  │ ${line}`)), deps([error])), error);
 });
 
+test("a tree keeps its bars when a file name is in it twice, or in another text", () => {
+	const tree = ["├── index.ts", "├── lib", "│   ├── index.ts", "│   └── util.ts", "└── readme.md"];
+	const shown = rows(...tree.map((line) => `  ${line}`));
+	assert.equal(copyText(shown, deps([tree.join("\n")])), tree.join("\n"));
+	assert.equal(copyText(shown, deps(["├── index.ts\n└── util.ts", tree.join("\n")])), tree.join("\n"));
+	assert.equal(copyText(rows("  │   ├── index.ts", "  │   └── util.ts"), deps(["src\n  ├── index.ts\n  └── util.ts"])), "├── index.ts\n└── util.ts", "output that is an indented tree");
+});
+
+test("a later message with nearly the same words does not take a blank line away", () => {
+	const messages = ["Again: we fix the bug.\n\nThen run the tests and look.", "First we fix the bug.\nThen run the tests twice."];
+	const shown = ["  First we fix the bug.", "  Then run the tests twice.", "", "  Again: we fix the bug.", "", "  Then run the tests and look."];
+	for (const sources of [messages, [...messages].reverse()]) {
+		assert.equal(copyText(rows(...shown), deps(sources)), "First we fix the bug.\nThen run the tests twice.\n\nAgain: we fix the bug.\n\nThen run the tests and look.");
+	}
+});
+
+test("a nested list keeps its depths after any kind of code block", () => {
+	const list = "- one item\n  - nested item\n- two items";
+	const before = ["1. ```bash\n   make all\n   ```", "```make all``` is the command.", "````md\n```\nmake all\n````"];
+	for (const block of before) {
+		const source = `${block}\n\n${list}`;
+		assert.equal(copyText(rows("  - one item", "      - nested item", "  - two items"), deps([source])), list, block);
+	}
+	const code = "- one item\n      - nested item\n- two items";
+	assert.equal(copyText(rows("    - one item", "          - nested item", "    - two items"), deps([`\`\`\`\`yaml\n\`\`\`\n${code}\n\`\`\`\``])), code, "inside the longer fence it is code");
+});
+
+test("a reply with many code blocks is read alone, however many texts there are", () => {
+	const header = "  sh                      copy";
+	const parts = ["alpha", "bravo", "charlie", "delta"];
+	const reply = parts.map((name) => `Now run the ${name} command here:\n\n\`\`\`sh\nmake ${name}\nmake test-${name}\n\`\`\``).join("\n\n");
+	let read = 0;
+	const sources = function* () { yield reply; for (let index = 0; index < 1_000; index++) { read++; yield `other text ${index}: now run make with a command`; } };
+	const shown = parts.flatMap((name) => [`  Now run the ${name} command here:`, "", header, `    make ${name}`, `    make test-${name}`, "", ""]);
+	const copied = copyText(rows(...shown), { sources, copiedAs: (row) => (row === header ? null : undefined), now: () => 0 });
+	assert.equal(copied, reply.replace(/```(?:sh)?\n?/g, "").replace(/\n{3,}/g, "\n\n").trim());
+	assert.equal(read, 0);
+});
+
 test("a rail stays margin when another text has a table that starts like the output", () => {
 	const table = "┌────┬──────┐\n│ id │ name │\n│ 7  │ x    │\n└────┴──────┘";
 	const output = "id\n7\n9";
