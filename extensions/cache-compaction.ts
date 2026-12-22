@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { operationalLine } from "../lib/operational-log.ts";
 import { routedModel } from "../lib/routed-model.ts";
 import { COMPACTION_DECISION_EVENT, COMPACTION_PROGRESS_EVENT, PROGRESS_TAIL_CHARS, compactionKey, type CompactionDecision } from "../lib/cache-compaction/decision.ts";
+import { contentMemo, hashedItems, sharedStrings } from "../lib/cache-compaction/content.ts";
 import { foldProjection } from "../lib/cache-compaction/system-fold.ts";
 import { estimateRequestContext, contextSafetyTokens, summaryOutputFloor } from "../lib/cache-compaction/estimate.ts";
 import { createWarmer, realTimers, type Timers } from "../lib/cache-compaction/warmer.ts";
@@ -160,6 +161,10 @@ export default function cacheCompaction(pi: ExtensionAPI, options: CacheCompacti
 	let pending: Captured | undefined;
 	let latest: Captured | undefined;
 	let captureMiss: string | undefined;
+	// Each turn sends the whole conversation again. Only what is new since the last one is copied and hashed.
+	const contents = contentMemo<Message>(fingerprint);
+	const payloads = hashedItems(fingerprint);
+	let added: readonly Message[] = [];
 	let settings: RequestSettings | undefined;
 	let held: Held | undefined;
 	/** The held summary while a compaction waits for it, so a reset still stops it. */
@@ -170,7 +175,7 @@ export default function cacheCompaction(pi: ExtensionAPI, options: CacheCompacti
 	const miss = (reason: string) => { clear(); captureMiss = reason; };
 	// An unused summary would only cost tokens; stop it.
 	const drop = () => { held?.controller.abort(); using?.controller.abort(); held = undefined; using = undefined; };
-	const reset = () => { clear(); drop(); };
+	const reset = () => { clear(); drop(); contents.clear(); payloads.clear(); added = []; };
 	pi.on("session_start", (_event, ctx) => {
 		reset();
 		try {
@@ -275,16 +280,20 @@ export default function cacheCompaction(pi: ExtensionAPI, options: CacheCompacti
 			const request = identity(ctx, now());
 			if (!request) { captureMiss = "capture-no-model"; return; }
 			const projection = ctx.sessionManager.buildSessionProjection();
-			const hash = hashOnce();
+			const turn = contents.turn();
+			const hash = (message: Message) => turn.of(message).hash;
+			// The session's messages come first, so that a copy shares its strings with the session.
 			const hashes = projection.messages.map(hash);
 			// A pruning context hook makes Pi replay system deltas into one leading
 			// checkpoint. Accept only that exact deterministic fold, not arbitrary rewrites.
 			const folded = foldProjection(projection.messages, event.messages, hash);
-			const mapped = positionsFor(folded.messages, folded.messages.map(hash), event.messages.map(hash));
+			const sent = event.messages.map((message) => turn.of(message));
+			const mapped = positionsFor(folded.messages, folded.messages === projection.messages ? hashes : folded.messages.map(hash), sent.map((content) => content.hash));
 			if (!mapped) { captureMiss = "capture-projection"; return; }
 			const positions = folded.indices.map((index) => mapped[index]);
-			// Pi and later extensions may mutate these messages after this observational hook.
-			pending = { ...request, ids: ctx.sessionManager.getBranch().map((entry) => entry.id), hashes, positions, messages: structuredClone(event.messages) };
+			added = turn.added;
+			// Pi and later extensions may mutate these messages after this observational hook: keep private copies.
+			pending = { ...request, ids: ctx.sessionManager.getBranch().map((entry) => entry.id), hashes, positions, messages: sent.map((content) => content.copy) };
 		} catch { miss("capture-failed"); }
 	});
 	pi.on("before_provider_headers", (event) => {
@@ -296,7 +305,11 @@ export default function cacheCompaction(pi: ExtensionAPI, options: CacheCompacti
 		// cache warmer do; the warmer stops Pi's for the APIs it owns, so here the request is a real one.
 		warmer.cancel();
 		try {
-			const hashes = latest ? payloadHashes(latest.api, event.payload) : undefined;
+			const share = sharedStrings(added);
+			added = [];
+			const hashesFor = (api: string) => payloadHashes(api, event.payload, payloads, share);
+			const before = latest?.api;
+			const hashes = before === undefined ? undefined : hashesFor(before);
 			if (latest?.payloadPrefix && hashes && hashes.length === latest.payloadPrefix.length && hashes.every((hash, i) => hash === latest!.payloadPrefix![i])) {
 				latest = { ...latest, at: now() };
 				warmer.rearm(ctx);
@@ -309,7 +322,7 @@ export default function cacheCompaction(pi: ExtensionAPI, options: CacheCompacti
 			const current = identity(ctx, now());
 			if (!current || current.provider !== request.provider || current.id !== request.id || current.api !== request.api || current.baseUrl !== request.baseUrl || current.sessionId !== request.sessionId) { captureMiss = "capture-identity"; return; }
 			const payload = capturePayload(request.api, event.payload);
-			const payloadPrefix = payloadHashes(request.api, event.payload);
+			const payloadPrefix = request.api === before ? hashes : hashesFor(request.api);
 			if (payload && payloadPrefix) { latest = { ...request, at: now(), payload, payloadPrefix, effort: request.api === "anthropic-messages" ? requestEffort(event.payload) : undefined }; captureMiss = undefined; warmer.rearm(ctx); }
 			else captureMiss = "capture-payload";
 		} catch { miss("capture-payload"); }
