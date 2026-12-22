@@ -2,14 +2,16 @@
  * What a mouse selection over the transcript copies. The screen's rows are
  * not the text: a long line is wrapped over several, and each has the
  * transcript's margin, rail and status glyph in front (margin.ts). This takes
- * the margin off and puts back the line breaks the source has, by finding the
+ * those off and puts back the line breaks the source has, by finding the
  * letters around each row's end in the source (source-gaps.ts). Where no
  * source has them, the rows stay as they are. A copy never has more line
- * breaks than the screen.
+ * breaks than the screen, and its rows are indented against each other as on
+ * the screen (indents.ts).
  */
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { CopiedAs } from "./copied-as.ts";
-import { withoutRails } from "./margin.ts";
+import { indentsOf } from "./indents.ts";
+import { withoutMargin } from "./margin.ts";
 import { lettersOf, SourceGaps } from "./source-gaps.ts";
 
 export interface SelectedRow {
@@ -34,36 +36,54 @@ export interface CopyDeps {
 const CONTEXTS = [{ rows: 3, letters: 32 }, { rows: 1, letters: 32 }, { rows: 1, letters: 8 }] as const;
 /** Columns a full row may leave free at its end beside the next word: the margins of the transcript, a card and a scrollbar. */
 const SLACK = 8;
+/** Columns a bar in front of a row takes: itself and a space. */
+const BAR_WIDTH = 2;
+/** A row that is an item of a list. */
+const ITEM = /^ *(?:[-*+•]|\d+[.)]) /;
 /** Time for searching the sources; a copy must feel instant, and rows past it keep their breaks. */
 const BUDGET_MS = 150;
 
-/** A row that has text, with its margin blanked and its letters. */
+/** A row that has text, with its margin blanked. */
 interface Line {
 	readonly bare: string;
 	readonly text: string;
+	readonly from: number;
 	readonly room: number;
-	/** The selection starts before the row's text. */
-	readonly whole: boolean;
+	/** The column of its text, without the columns of bars in front. */
+	readonly column: number;
 	/** Its place in the selection, counting blank rows. */
 	readonly index: number;
 	readonly letters: string;
+	/** A card's header or foot is between the row before it and this one; the letters of the language it names. */
+	readonly card: string | undefined;
 }
 
 const spacesOf = (text: string): number => /^ */.exec(text)?.[0].length ?? 0;
 const wordsOf = (text: string): string[] => text.match(/[\p{L}\p{N}]+/gu) ?? [];
+/** A card's header is its language, a wide gap and its label; a foot has the label alone. */
+const languageIn = (header: string): string => /^(\S+) {2,}\S/.exec(header.trim())?.[1] ?? "";
 
-/** The rows as the selection copies them: cut or left out where a row says so, and without the margin they share. */
-function linesOf(rows: readonly SelectedRow[], copiedAs: CopyDeps["copiedAs"]): Line[] {
+/** The rows with text as the selection copies them: cut or left out where a row says so, and without margin. */
+function linesOf(rows: readonly SelectedRow[], deps: CopyDeps, gaps: SourceGaps): Line[] {
+	let card: string | undefined;
 	const kept = rows.flatMap((row) => {
-		const cut = copiedAs(row.full);
-		if (cut === null) return [];
+		const cut = deps.copiedAs(row.full);
+		if (cut === null) {
+			card = (card ?? "") + lettersOf(languageIn(row.full));
+			return [];
+		}
 		const full = cut === undefined ? row.full : row.full.trimEnd().slice(0, -cut).trimEnd();
-		const bare = withoutRails(full);
-		return [{ bare, text: bare.slice(row.from, row.from + row.text.length).trimEnd(), from: row.from, room: row.room }];
+		const made = { ...row, full, card };
+		if (full.trim() !== "") card = undefined;
+		return [made];
 	});
-	const filled = kept.map((row, index) => ({ ...row, index })).filter((row) => row.bare.trim() !== "");
-	const margin = filled.reduce((least, row) => Math.min(least, spacesOf(row.bare)), Number.POSITIVE_INFINITY);
-	return filled.map(({ bare, text, from, room, index }) => ({ bare, text: text.slice(Math.max(0, margin - from)), whole: from < spacesOf(bare), room, index, letters: lettersOf(bare) }));
+	const bare = withoutMargin(kept.map((row) => row.full), (text) => gaps.has(text));
+	return kept.flatMap(({ text, from, room, card: opened }, index) => {
+		const row = bare[index];
+		if (!row || row.bare.trim() === "") return [];
+		const column = spacesOf(row.bare) - BAR_WIDTH * row.bars;
+		return [{ bare: row.bare, text: row.bare.slice(from, from + text.length).trimEnd(), from, room, column, index, letters: lettersOf(row.bare), card: opened }];
+	});
 }
 
 /** The longest word of the rows around a joint that the wrap cannot have cut. */
@@ -92,31 +112,71 @@ function canWrap(above: Line, below: Line): boolean {
 	return below.index === above.index + 1 && visibleWidth(above.bare) + 1 + visibleWidth(word) + SLACK >= above.room;
 }
 
+/** A line of the source between two rows with letters: its text there, its indentation, and the line breaks in front of it. */
+interface GapLine {
+	readonly text: string;
+	readonly indent: string;
+	readonly breaks: number;
+	/** The line in front of it opens or closes a code block. */
+	readonly opens: boolean;
+}
+interface Gap {
+	readonly text: string;
+	/** The end of the first row's line. */
+	readonly head: string;
+	/** Lines without letters between the two rows. */
+	readonly between: readonly GapLine[];
+	/** The start of the second row's line. */
+	readonly tail: GapLine;
+}
+
+const FENCE = /^[ \t>]*(?:`{3,}|~{3,})/;
+
+/** The gap by lines, without the lines that open and close a code block, which the screen does not draw as text. */
+function gapOf(text: string): Gap {
+	const [head = "", ...rest] = text.split("\n");
+	let opens = false;
+	let breaks = 0;
+	const lines = rest.flatMap((line): GapLine[] => {
+		if (FENCE.test(line)) {
+			opens = true;
+			return [];
+		}
+		breaks++;
+		const made = { text: line.trim(), indent: /^[ \t]*/.exec(line)?.[0] ?? "", breaks, opens };
+		if (made.text !== "") opens = false;
+		return [made];
+	});
+	const last = lines.at(-1);
+	return { text, head, between: lines.slice(0, -1).filter((line) => line.text !== ""), tail: { text: last?.text ?? "", indent: last?.indent ?? "", breaks, opens: opens || last?.opens === true } };
+}
+
 /** The rows from one with letters to the next, `lines[first]` to `lines[last]`, and what the source has between those two. */
 interface Stretch {
 	readonly first: number;
 	readonly last: number;
-	readonly gap: string | undefined;
-	/** The end of the line of `lines[first]`, such as `});`, that the screen wrapped onto a row of its own. */
-	readonly carried: string | undefined;
+	readonly gap: Gap | undefined;
+	/** The row after `lines[first]` has only the end of its line, such as `});`, which the screen wrapped. */
+	readonly carried: boolean;
 	/** The indentation of `lines[first]`. */
 	readonly start: string | undefined;
 }
 
 const tailOf = (line: Line | undefined): string => /[^\p{L}\p{N}]*$/u.exec(line?.bare ?? "")?.[0] ?? "";
 const headOf = (line: Line | undefined): string => /^[^\p{L}\p{N}]*/u.exec(line?.bare ?? "")?.[0] ?? "";
-
-/** The end of the line of `above` in the gap, when it is all that the row `next` has; with the space in front of it. */
-function carriedIn(gap: string, above: Line | undefined, next: Line | undefined): string | undefined {
-	if (!above || !next || !canWrap(above, next)) return undefined;
-	const end = (gap.split("\n", 1)[0] ?? "").trimEnd();
-	const marks = next.bare.trim();
-	// The line's end is what the row above shows of it, and then this row.
-	if (!end.endsWith(marks) || marksOf(end) !== marksOf(tailOf(above) + marks)) return undefined;
-	return (/\s$/.test(end.slice(0, -marks.length)) ? " " : "") + marks;
-}
-
 const letterless = (line: Line | undefined): boolean => line?.letters === "";
+
+/** Whether `next` is the end of the line of `above`: what the row above shows of it, and then this row. */
+const isCarried = (gap: Gap, above: Line | undefined, next: Line | undefined): boolean =>
+	above !== undefined && next !== undefined && canWrap(above, next) && gap.head.trimEnd().endsWith(next.bare.trim()) && marksOf(gap.head) === marksOf(tailOf(above) + next.bare);
+
+/** Whether the gap has as many line breaks as the screen, from `above` or the first row without letters to `below` or the last one. */
+function hasBreaksOf(gap: Gap, above: Line | undefined, between: readonly Line[], below: Line | undefined): boolean {
+	const [from, to] = [above ?? between[0], below ?? between.at(-1)];
+	const start = above ? 0 : gap.between[gap.between.length - between.length]?.breaks;
+	const end = below ? gap.tail.breaks : gap.between[between.length - 1]?.breaks;
+	return from !== undefined && to !== undefined && start !== undefined && end !== undefined && end - start === to.index - from.index;
+}
 
 /** The stretch the joint above `lines[at]` is in; past either end of the selection there may be no row with letters. */
 function stretchAt(lines: readonly Line[], at: number, gaps: SourceGaps): Stretch {
@@ -129,65 +189,69 @@ function stretchAt(lines: readonly Line[], at: number, gaps: SourceGaps): Stretc
 	const marks = marksOf([tailOf(above), ...between.map((line) => line.bare), headOf(below)].join(""));
 	// All on one line of the source, at most one of the rows without letters: `??` between two long names.
 	const wrapped = above !== undefined && below !== undefined && between.length <= 1 && [...between, below].every((line, index) => canWrap(index === 0 ? above : between[0] ?? above, line));
-	const fits = (gap: string) => (wrapped || gap.includes("\n")) && hasInOrder(marksOf(gap), marks);
-	const probe = probeOf(above?.bare ?? "", below?.bare ?? "");
+	const hidden = lines.slice(Math.max(0, first + 1), last + 1).map((line) => line.card ?? "").join("");
+	const seam = {
+		hidden, probe: probeOf(above?.bare ?? "", below?.bare ?? ""),
+		fits: (gap: string) => (wrapped || gap.includes("\n")) && hasInOrder(marksOf(gap), marks),
+		matches: (gap: string) => wrapped || hasBreaksOf(gapOf(gap), above, between, below),
+	};
 	const lettersFrom = (from: number, to: number) => lines.slice(Math.max(0, from), Math.max(0, to)).map((line) => line.letters).join("");
 	for (const { rows, letters } of CONTEXTS) {
-		const gap = gaps.find({ probe, before: lettersFrom(first + 1 - rows, first + 1).slice(-letters), after: lettersFrom(last, last + rows).slice(0, letters), fits });
-		if (gap === undefined) continue;
-		const carried = carriedIn(gap, above, last > first + 1 ? lines[first + 1] : undefined);
-		return { first, last, gap: withoutFences(gap), carried, start: above && gaps.indentAbove(above.letters) };
+		const found = gaps.find({ ...seam, before: lettersFrom(first + 1 - rows, first + 1).slice(-letters), after: lettersFrom(last, last + rows).slice(0, letters) });
+		if (found === undefined) continue;
+		const gap = gapOf(found);
+		return { first, last, gap, carried: between.length > 0 && isCarried(gap, above, lines[first + 1]), start: above && gaps.indentAbove(above.letters) };
 	}
-	return { first, last, gap: undefined, carried: undefined, start: undefined };
+	return { first, last, gap: undefined, carried: false, start: undefined };
 }
 
-/** The gap without the lines that open and close a code block, which the screen does not draw. */
-const withoutFences = (gap: string): string => gap.replace(/\n[ \t>]*(?:`{3,}|~{3,})[ \t]*(?=\n)/g, "");
-
-const blanksOf = (line: string): string => /^[ \t]*/.exec(line)?.[0] ?? "";
-
-/** The indentation the source has for `line`, the row `at` of the stretch, from the text around it. */
-function indentIn(gap: string, { first, last, carried }: Stretch, at: number, line: Line): string | undefined {
-	const parts = gap.split("\n");
-	if (at === last) return blanksOf(parts.at(-1) ?? "");
-	// Rows without letters are the gap's own lines, counted from the end that has letters; its last part is that end's line.
-	const own = parts.slice(1, first >= 0 ? undefined : -1).filter((each) => each.trim() !== "");
-	const same = first >= 0 ? own[at - first - (carried === undefined ? 1 : 2)] : own[own.length - (last - at)];
-	return same?.trim() === line.bare.trim() ? blanksOf(same) : undefined;
+/** What the source says of the line that the row `at` of a stretch starts; undefined where it does not have the row. */
+function sourceLine({ first, last, gap, carried, start }: Stretch, at: number, line: Line): GapLine | undefined {
+	if (!gap) return undefined;
+	if (at === first) return start === undefined ? undefined : { text: "", indent: start, breaks: 0, opens: false };
+	if (at === last) return gap.tail;
+	// Rows without letters are the gap's own lines, counted from the end that has letters.
+	const same = first >= 0 ? gap.between[at - first - (carried ? 2 : 1)] : gap.between[gap.between.length - (last - at)];
+	return same?.text === line.bare.trim() ? same : undefined;
 }
 
-/** A row that starts a line, with the source's indentation in place of the one Pi draws: a nested item, a tab, code in a card. */
-const indented = (line: Line, source: string | undefined): string => (line.whole && source !== undefined ? source + line.text.trimStart() : line.text);
+/** A row as it follows the one above it: on the same line after `space`, or `breaks` line breaks later. */
+interface Joint { readonly line: Line; readonly space: string | undefined; readonly breaks: number; readonly source: GapLine | undefined }
 
-/** The row `at` of a selection as it follows the row above it. */
-function joined(lines: readonly Line[], at: number, stretch: Stretch, gaps: SourceGaps): string {
-	const line = lines[at];
-	const above = lines[at - 1];
-	if (!line || !above) return "";
-	const { first, gap, carried } = stretch;
+function jointAt(lines: readonly Line[], at: number, line: Line, stretch: Stretch | undefined, gaps: SourceGaps): Joint {
+	const above = at > 0 ? lines[at - 1] : undefined;
+	const gap = stretch?.gap;
+	const known = stretch && sourceLine(stretch, at, line);
+	const whole = gap ? undefined : gaps.indentOf(line.bare.trim());
+	const source = known ?? (whole === undefined ? undefined : { text: "", indent: whole, breaks: 0, opens: false });
+	if (!above) return { line, space: undefined, breaks: 0, source };
 	const shown = line.index - above.index;
-	if (gap === undefined) return "\n".repeat(shown) + indented(line, gaps.indentOf(line.bare.trim()));
-	if (carried !== undefined && at === first + 1) return carried;
-	if (!gap.includes("\n")) return (/\s/.test(gap) ? " " : "") + line.text.trimStart();
-	return "\n".repeat(Math.min(shown, gap.split("\n").length - 1)) + indented(line, indentIn(gap, stretch, at, line));
-}
-
-/** The first row, with the indentation it has where the joint under it was found. */
-function top(line: Line, under: Stretch | undefined, gaps: SourceGaps): string {
-	if (under?.gap === undefined) return indented(line, gaps.indentOf(line.bare.trim()));
-	return indented(line, under.first === 0 ? under.start : indentIn(under.gap, under, 0, line));
+	if (!gap || !stretch) return { line, space: undefined, breaks: shown, source };
+	if (stretch.carried && at === stretch.first + 1) return { line, space: /\s/.test(gap.head.trimEnd().slice(0, -line.bare.trim().length).slice(-1)) ? " " : "", breaks: 0, source: undefined };
+	// Pi draws a link as its text and then its address in brackets, with a space the source does not have.
+	if (gap.tail.breaks === 0) return { line, space: /\s|\]\(/.test(gap.text) ? " " : "", breaks: 0, source: undefined };
+	const before = sourceLine(stretch, at - 1, above)?.breaks ?? 0;
+	return { line, space: undefined, breaks: Math.max(1, Math.min(shown, (known?.breaks ?? gap.tail.breaks) - before)), source };
 }
 
 /** The text a selection of `rows` copies; blank rows at its ends are left out. */
 export function copyText(rows: readonly SelectedRow[], deps: CopyDeps): string {
 	const until = deps.now() + BUDGET_MS;
 	const gaps = new SourceGaps({ sources: deps.sources, late: () => deps.now() > until });
-	const lines = linesOf(rows, deps.copiedAs);
+	const lines = linesOf(rows, deps, gaps);
 	let stretch = lines.length > 1 ? stretchAt(lines, 1, gaps) : undefined;
-	return lines.map((line, at) => {
-		if (at === 0 || !stretch) return top(line, stretch, gaps);
+	const joints = lines.map((line, at) => {
 		// Rows without letters share one stretch, and one search.
-		if (at > stretch.last) stretch = stretchAt(lines, at, gaps);
-		return joined(lines, at, stretch, gaps);
+		if (stretch && at > stretch.last) stretch = stretchAt(lines, at, gaps);
+		return jointAt(lines, at, line, stretch, gaps);
+	});
+	const starts = joints.filter((joint) => joint.space === undefined);
+	const indents = indentsOf(starts.map(({ line, source }) => ({ column: line.column, source: source?.indent, opens: line.card !== undefined || source?.opens === true, item: ITEM.test(line.bare) })));
+	const indentOf = new Map(starts.map(({ line }, index) => [line, indents[index] ?? ""]));
+	return joints.map(({ line, space, breaks }) => {
+		if (space !== undefined) return space + line.text.trimStart();
+		// A selection that starts inside a row's text has none of its indentation.
+		const indent = line.text.trim() !== "" && line.from <= spacesOf(line.bare) ? indentOf.get(line) ?? "" : "";
+		return "\n".repeat(breaks) + indent + (line.from <= spacesOf(line.bare) ? line.text.trimStart() : line.text);
 	}).join("");
 }

@@ -10,7 +10,7 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   - Scrolled up in fullscreen mode, the first line of the message you are
     reading under stays on the top row. Click it to scroll to that message.
   - A mouse selection copies the text as it was written: a paragraph the
-    screen wrapped is one line, code keeps its indentation and tabs, and the
+    screen wrapped is one line, code keeps its shape and its tabs, and the
     margin, the status glyphs and the `copy` labels stay out.
   - Your messages and the editor start with a `❯`, in the column where a reply
     has its `●`.

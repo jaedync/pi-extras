@@ -21,8 +21,12 @@ export interface Seam {
 	readonly probe: string;
 	readonly before: string;
 	readonly after: string;
+	/** Letters the source has between those and the screen does not show there: a code block's language. */
+	readonly hidden: string;
 	/** Whether the rows can have come from a source with this between them. */
 	fits(gap: string): boolean;
+	/** Whether it is all that the screen shows between them, line breaks too. */
+	matches(gap: string): boolean;
 }
 
 export interface SourceDeps {
@@ -63,10 +67,10 @@ function placeOf({ starts, places }: Letters, at: number): number {
 	return (places[low] ?? 0) + at - (starts[low] ?? 0);
 }
 
-/** The source's text in front of the letter `at`, back to the letter before it. */
-function gapAt(letters: Letters, at: number): string {
-	const from = at === 0 ? 0 : placeOf(letters, at - 1) + 1;
-	return letters.source.slice(from, at < letters.text.length ? placeOf(letters, at) : undefined);
+/** The source's text from after the letter in front of `from` to the letter `to`. */
+function gapAt(letters: Letters, from: number, to: number): string {
+	const start = from === 0 ? 0 : placeOf(letters, from - 1) + 1;
+	return letters.source.slice(start, to < letters.text.length ? placeOf(letters, to) : undefined);
 }
 
 /** The indentation of the source line that is exactly `line`, or undefined when there is none. */
@@ -111,19 +115,35 @@ export class SourceGaps {
 		return undefined;
 	}
 
-	private within(letters: Letters, { before, after, fits }: Seam, from: number): string | undefined {
-		let found = letters.text.indexOf(before + after, from);
-		for (let tries = 0; found >= 0 && tries < TRIES_PER_SOURCE; tries++) {
-			const gap = gapAt(letters, found + before.length);
+	/** The first place that is like the screen in full, else the first that fits: a source can have nearly the same text twice. */
+	private within(letters: Letters, { before, hidden, after, fits, matches }: Seam, from: number): string | undefined {
+		const wanted = before + hidden + after;
+		let best: { readonly at: number; readonly gap: string } | undefined;
+		let at = letters.text.indexOf(wanted, from);
+		for (let tries = 0; at >= 0 && tries < TRIES_PER_SOURCE; tries++) {
+			const end = at + before.length;
+			const gap = gapAt(letters, end, end + hidden.length);
 			if (fits(gap)) {
-				this.last = letters;
-				this.at = found;
-				this.end = found + before.length;
-				return gap;
+				const full = matches(gap);
+				if (full || !best) best = { at, gap };
+				if (full) break;
 			}
-			found = letters.text.indexOf(before + after, found + 1);
+			at = letters.text.indexOf(wanted, at + 1);
 		}
-		return undefined;
+		if (!best) return undefined;
+		this.last = letters;
+		this.at = best.at;
+		this.end = best.at + before.length;
+		return best.gap;
+	}
+
+	/** Whether a source has exactly these characters. */
+	has(text: string): boolean {
+		for (const source of this.deps.sources()) {
+			if (this.deps.late()) return false;
+			if (source.includes(text)) return true;
+		}
+		return false;
 	}
 
 	/** The indentation in front of the row with `letters` above the last joint found; empty when the row starts inside a line. */

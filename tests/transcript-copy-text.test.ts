@@ -13,6 +13,13 @@ const rowsOn = (room: number, full: readonly string[]): SelectedRow[] => full.ma
 const rows = (...full: string[]) => rowsOn(200, full);
 const drawn = (source: string, width: number) => rowsOn(width, new Markdown(source, 2, 0, getMarkdownTheme()).render(width).map((line) => stripTerminalSequences(line)));
 
+/** The lines without the indentation they share, as an editor's "dedent" gives them. */
+const dedent = (lines: readonly string[]): string => {
+	const kept = lines.filter((line) => line.trim() !== "");
+	const shared = Math.min(...kept.map((line) => /^[ \t]*/.exec(line)![0].length));
+	return lines.map((line) => line.slice(shared).trimEnd()).join("\n");
+};
+
 test("a line the screen wrapped is copied as one line", () => {
 	const source = "The hub reads only the herdr agent list, which now returns no agents at all.";
 	const shown = drawn(source, 34);
@@ -100,23 +107,59 @@ test("a table and a rule copy with the rows they have on the screen", () => {
 
 test("marks on a row of their own go to the line they are from", () => {
 	const wrapped = "\treturn settings.project().showHardwareCursor ?? settings.global().showHardwareCursor;";
-	assert.equal(copyText(rowsOn(50, ["       return settings.project().showHardwareCursor", "    ??", "    settings.global().showHardwareCursor;"]), deps([`{\n${wrapped}\n}`])), wrapped);
+	assert.equal(copyText(rowsOn(50, ["       return settings.project().showHardwareCursor", "    ??", "    settings.global().showHardwareCursor;"]), deps([`{\n${wrapped}\n}`])), wrapped.trim());
 	const closed = "\ttry { return shimmer(segments, tone); } catch { return undefined; }\n}";
-	assert.equal(copyText(rowsOn(74, ["       try { return shimmer(segments, tone); } catch { return undefined; }", "    }"]), deps([`{\n${closed}\nnext one`])), closed);
+	assert.equal(copyText(rowsOn(74, ["       try { return shimmer(segments, tone); } catch { return undefined; }", "    }"]), deps([`{\n${closed}\nnext one`])), closed, "one more level than its brace");
 });
 
-test("a selection that starts with a comment's opener keeps its indentation", () => {
+test("a selection that starts with a comment's opener keeps the rows' places", () => {
 	const code = "\t/**\n\t * Moves the row to the right.\n\t */\n\tmove(): void;";
-	assert.equal(copyText(rows("       /**", "        * Moves the row to the right.", "        */", "       move(): void;"), deps([`class Row {\n\tid = 1;\n\n${code}\n}`])), code);
+	assert.equal(copyText(rows("       /**", "        * Moves the row to the right.", "        */", "       move(): void;"), deps([`class Row {\n\tid = 1;\n\n${code}\n}`])), dedent(code.split("\n")));
 });
 
-test("nested code is copied with its source's indentation on every row, also after a wrapped line", () => {
+test("a part of nested code is copied from its own first column, in the source's tabs, also after a wrapped line", () => {
 	const code = "\t\tconst found = await search({ query, limit: 20, order: 'newest' });\n\t\tif (!found) {\n\t\t\treturn [];\n\t\t}\n\t};";
 	const source = `Then:\n\n\`\`\`ts\n${code}\n\`\`\``;
 	const shown = ["          const found = await search({ query, limit: 20, order: 'newest'", "    });", "          if (!found) {", "             return [];", "          }", "       };"];
-	assert.equal(copyText(rowsOn(74, shown), deps([source])), code);
+	assert.equal(copyText(rowsOn(74, shown), deps([source])), "\tconst found = await search({ query, limit: 20, order: 'newest' });\n\tif (!found) {\n\t\treturn [];\n\t}\n};");
 	const from: SelectedRow = { full: shown[2]!, text: "if (!found) {", from: 10, room: 74 };
-	assert.equal(copyText([from, ...rowsOn(74, shown.slice(3, 5))], deps([source])), "if (!found) {\n\t\t\treturn [];\n\t\t}", "a selection that starts at the text starts with it");
+	assert.equal(copyText([from, ...rowsOn(74, shown.slice(3, 5))], deps([source])), "if (!found) {\n\treturn [];\n}");
+});
+
+const PYTHON = "def total(rows):\n    result = 0\n    for row in rows:\n        result += row.size\n        return result\n";
+const FIXED = PYTHON.replace("        return result", "\n    return result");
+
+test("of two nearly equal blocks the one on the screen is copied, with its own indentation and blank lines", () => {
+	const source = `Before:\n\n\`\`\`python\n${PYTHON}\`\`\`\n\nAfter:\n\n\`\`\`python\n${FIXED}\`\`\``;
+	for (const code of [PYTHON, FIXED]) {
+		const lines = code.trimEnd().split("\n");
+		for (let from = 0; from < lines.length; from++) {
+			for (let to = from + 1; to <= lines.length; to++) {
+				if (lines[from]!.trim() === "" || lines[to - 1]!.trim() === "") continue;
+				const part = lines.slice(from, to);
+				assert.equal(copyText(rows(...part.map((line) => (line === "" ? "" : `    ${line}`))), deps([source])), dedent(part));
+			}
+		}
+	}
+});
+
+test("a selection that starts with a closing mark has the blank lines after that one, not after another like it", () => {
+	const source = "def one():\n    \"\"\"\n    if self.nodes is None:\n        pass\n\ndef two():\n    \"\"\"\n\n    if self.nodes is None:\n        pass";
+	assert.equal(copyText(rows("    \"\"\"", "", "    if self.nodes is None:"), deps([source])), "\"\"\"\n\nif self.nodes is None:");
+	assert.equal(copyText(rows("    \"\"\"", "    if self.nodes is None:"), deps([source])), "\"\"\"\nif self.nodes is None:");
+});
+
+test("text above a code block and the block keep one indentation each, also for a first line without letters", () => {
+	const header = "  json                    copy";
+	const copiedAs = (shown: string) => (shown === header ? null : undefined);
+	const json = "{\n  \"name\": \"alpha\",\n  \"list\": [\n    1\n  ]\n}";
+	const source = `The settings file is this one:\n\n\`\`\`json\n${json}\n\`\`\`\n\nSave it and start again.`;
+	const shown = ["  The settings file is this one:", "", header, ...json.split("\n").map((line) => `    ${line}`), "", "", "  Save it and start again."];
+	const text = `The settings file is this one:\n\n${json}\n\nSave it and start again.`;
+	assert.equal(copyText(rows(...shown), deps([source], { copiedAs })), text);
+	let looks = 0;
+	const cut = copyText(rows(...shown), deps([source], { copiedAs, now: () => (looks++ < 4 ? 0 : 10_000) }));
+	assert.equal(dedent(cut.split("\n").slice(2, 8)), json, "the block keeps its shape when the time ends inside it");
 });
 
 test("a heading with no blank line under it in the source is copied without one", () => {
@@ -142,8 +185,50 @@ test("a glyph or a rule the text itself has is copied", () => {
 });
 
 test("the rule of an open group, and the rail inside it, are margin", () => {
-	assert.equal(copyText(rows("│ ● bash", "│   │ one", "│   │", "│   │ two"), deps()), "bash\n  one\n\n  two");
+	assert.equal(copyText(rows("│ ● bash", "│   │ one", "│   │", "│   │ two"), deps()), "bash\none\n\ntwo");
 	assert.equal(copyText(rows("  │   │ one", "  │   │   two"), deps()), "one\n  two");
+});
+
+test("bars the text itself has stay: a tree or a table in a message, in the editor, in a tool's output", () => {
+	const tree = "src\n│   ├── a.ts\n│   └── b.ts\n└── c.ts";
+	const inMessage = tree.split("\n").map((line, index) => `${index === 0 ? "❯" : " "} ${line}`);
+	assert.equal(copyText(rows(...inMessage), deps([tree])), tree);
+	assert.equal(copyText(rows(inMessage[1]!), deps([tree])), "│   ├── a.ts");
+	assert.equal(copyText(rows("  │ heading", "  │   │ one", "  │   │ two"), deps(["heading\n  │ one\n  │ two"])), "heading\n  │ one\n  │ two", "a tool's output with a bar of its own");
+	const box = ["┌─────┬───────┐", "│  1  │ alpha │", "│     │ bravo │", "└─────┴───────┘"];
+	const table = box.join("\n");
+	assert.equal(copyText(rows(...box.map((line) => `  ${line}`)), deps()), table, "in a reply");
+	assert.equal(copyText(rows(...box.map((line) => `  │ ${line}`)), deps([table])), table, "in a rail");
+	assert.equal(copyText(rows(...box.map((line) => `  │   │ ${line}`)), deps([table])), table, "in an open group under a reply");
+	assert.equal(copyText(rows(...box.slice(1, 3).map((line) => `  │   │ ${line}`)), deps([table])), box.slice(1, 3).join("\n"), "some of its rows");
+	assert.equal(copyText(rows(...box.slice(1, 3).map((line) => `  ${line}`)), deps()), box.slice(1, 3).join("\n"));
+});
+
+test("a nested list keeps its source's depths, and a list in code the screen's", () => {
+	for (const step of [2, 3, 4]) {
+		const source = ["- one item", "- two items", `${" ".repeat(step)}- nested item`, `${" ".repeat(step * 2)}- deeper item`, "- last item"].join("\n");
+		assert.equal(copyText(drawn(source, 80), deps([source])), source, `${step} columns`);
+	}
+	const yaml = "jobs:\n  - name: build\n    steps:\n      - run: make all";
+	const other = yaml.replace("      - run", "    - run");
+	const source = `\`\`\`yaml\n${yaml}\n\`\`\`\n\n\`\`\`yaml\n${other}\n\`\`\``;
+	for (const code of [yaml, other]) assert.equal(copyText(rows(...code.split("\n").map((line) => `    ${line}`)), deps([source])), code);
+});
+
+test("a quote's bar is margin, also on a reply's first row", () => {
+	const source = "> quoted text here\n> and more of it\n\nThe answer to that.";
+	assert.equal(copyText(rows("● │ quoted text here", "  │ and more of it", "", "  The answer to that."), deps([source])), "quoted text here\nand more of it\n\nThe answer to that.");
+});
+
+test("a selection that ends inside a wrapped line's last marks copies only up to there", () => {
+	const source = "{\n\tcall({ query, limit: 20, order: 'newest' });\n}";
+	const last: SelectedRow = { full: "    });", text: "    }", from: 0, room: 46 };
+	assert.equal(copyText([...rowsOn(46, ["       call({ query, limit: 20, order: 'newest'"]), last], deps([source])), "call({ query, limit: 20, order: 'newest' }");
+});
+
+test("a link's address on the next row keeps the space in front of it", () => {
+	const source = "Read [the long guide](https://example.com/some/long/address) first.";
+	assert.equal(copyText(rowsOn(24, ["  Read the long guide", "  (https://example.com/some/long/address)", "  first."]), deps([source])), "Read the long guide (https://example.com/some/long/address) first.");
 });
 
 test("a link near a row's end does not leave a break in its paragraph", () => {
@@ -167,15 +252,24 @@ test("a large copy keeps to its time, whatever the text", () => {
 	assert.equal(copyText(shown, deps([source])), source, "and in full where the time allows it");
 });
 
-test("any part of a real code file comes back exactly, at any width", () => {
+test("any part of a real code file comes back as it is on the screen, at any width", () => {
 	const folder = new URL("../lib/transcript/", import.meta.url);
+	const card = (source: string, width: number) => new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text: source }], stopReason: "stop" } as never, false).render(width).map((line) => stripTerminalSequences(line).trimEnd());
 	for (const file of readdirSync(folder)) {
-		const source = `Here it is:\n\n\`\`\`ts\n${readFileSync(new URL(file, folder), "utf8").trimEnd()}\n\`\`\``;
-		for (const width of [50, 80, 170]) {
-			const shown = rowsOn(width, new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text: source }], stopReason: "stop" } as never, false).render(width).map((line) => stripTerminalSequences(line)));
-			for (let from = 5; from + 30 < shown.length; from += 37) {
-				const copied = copyText(shown.slice(from, from + 30), deps(["noise", source]));
-				assert.ok(source.includes(copied), `${file}, width ${width}, row ${from}:\n${copied}`);
+		const code = readFileSync(new URL(file, folder), "utf8").trimEnd();
+		const lines = code.split("\n");
+		const source = `Here it is:\n\n\`\`\`ts\n${code}\n\`\`\``;
+		const parts = Array.from({ length: Math.floor(lines.length / 17) }, (_, index) => ({ from: index * 17, to: index * 17 + 1 + (index * 7) % 30 }))
+			.filter(({ from, to }) => to <= lines.length && lines[from]!.trim() !== "" && lines[to - 1]!.trim() !== "");
+		for (const width of [60, 110, 400]) {
+			// Where each line of the code starts on the screen: a longer source has the rows of the shorter one first.
+			const shown = card(source, width);
+			const starts = Array.from({ length: lines.length + 1 }, (_, count) => card(`Here it is:\n\n\`\`\`ts\n${lines.slice(0, count).join("\n")}${count > 0 ? "\n" : ""}\`\`\``, width).length - (count === 0 ? 1 : 0));
+			const first = shown.findIndex((line) => line.includes("```ts")) + 1;
+			const rowOf = (line: number) => first + starts[line]! - starts[0]!;
+			for (const { from, to } of parts) {
+				const copied = copyText(rowsOn(width, shown.slice(rowOf(from), rowOf(to))), deps(["noise", source]));
+				assert.equal(copied, dedent(lines.slice(from, to)), `${file}, width ${width}, lines ${from + 1} to ${to}`);
 			}
 		}
 	}
