@@ -6,6 +6,7 @@
  * it; the present ("Searching for …") is for a line that says it runs.
  */
 import { homedir } from "node:os";
+import { redactSecrets } from "../secret-redact.ts";
 import { cleanLabel } from "../tool-phrase.ts";
 
 export interface Deed {
@@ -14,7 +15,7 @@ export interface Deed {
 	readonly things?: readonly string[];
 	/** Where, or with what: `in engine`, `with cargo`. */
 	readonly where?: string;
-	/** The host it is done on; said once, after the last deed done there. */
+	/** The host it is done on, when that is not this one. */
 	readonly host?: string;
 	/** Said last: `(2 of 3)`. */
 	readonly note?: string;
@@ -28,22 +29,42 @@ export interface Deed {
 const NAMED = 3;
 const THING_MAX = 40;
 
-/** Model text for one line: nothing that moves the cursor, no line breaks, and not long. */
+/** Any text a key can be in; most have none of this, and the search for keys is slow. */
+const KEY_LIKE = /[\w~+/=-]{16}|[:=@]|bearer|basic|token/i;
+
+/** Model text for one line: nothing that moves the cursor, no line breaks, nothing that looks like a key, and not long. */
 export function brief(text: string, max = THING_MAX): string {
 	// Only the start can show, and a text can be a whole file.
-	const flat = cleanLabel(text.slice(0, max * 8));
+	const clean = cleanLabel(text.slice(0, max * 8));
+	const flat = KEY_LIKE.test(clean) ? redactSecrets(clean).text : clean;
 	return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
 }
 
-/** A path's last part: `summary.ts`. */
-export const nameOf = (path: string): string => brief(path.replace(/\/+$/, "").split("/").at(-1) || path);
+const SCHEME = /^[\w+.-]+:\/\//;
+const UNKNOWN_ADDRESS = "an address";
+/**
+ * An address without what can hold a key: only its host and path. A password
+ * can hold `/`, `?` and `@` that nobody escaped, so what comes before the
+ * last `@` goes when the host does not look like one.
+ */
+export function addressOf(url: string): string {
+	const rest = url.replace(SCHEME, "");
+	const [authority = ""] = rest.split(/[/?#]/);
+	const after = rest.slice(authority.length);
+	const port = /^[^[\]]*:(.*)$/.exec(authority)?.[1];
+	const hides = !authority.includes("@") && port !== undefined && after.includes("@");
+	if (hides && /^\d*$/.test(port) && !/^(?:localhost|[\d.]+):/.test(authority)) return UNKNOWN_ADDRESS;
+	const shown = hides && !/^\d*$/.test(port) ? rest.slice(rest.lastIndexOf("@") + 1) : authority.slice(authority.lastIndexOf("@") + 1) + after;
+	return brief(shown.replace(/[?#].*$/s, "").replace(/\/$/, "")) || UNKNOWN_ADDRESS;
+}
 
-/** An address without what can hold a key: only its host and path. */
-export const addressOf = (url: string): string => brief(url.replace(/^\w+:\/\//, "").replace(/^[^/@]*@/, "").replace(/[?#].*$/s, "").replace(/\/$/, ""));
+/** A path's last part: `summary.ts`. */
+export const nameOf = (path: string): string => (SCHEME.test(path) ? addressOf(path) : brief(path.replace(/\/+$/, "").split("/").at(-1) || path));
 
 const PLACE_MAX = 24;
 /** A folder by enough of its path to know it; a file by its name. */
 export function placeOf(path: string): string {
+	if (SCHEME.test(path)) return addressOf(path);
 	const home = homedir();
 	const whole = (path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path).replace(/(?<=.)\/+$/, "");
 	const name = nameOf(whole);
@@ -51,7 +72,7 @@ export function placeOf(path: string): string {
 	return whole.length <= PLACE_MAX ? brief(whole) : brief(whole.split("/").slice(-2).join("/"));
 }
 
-const DOUBLED = new Set(["run", "commit", "stop", "get", "set"]);
+const DOUBLED = new Set(["run", "commit", "stop", "get", "set", "reset", "cut"]);
 /** `run the tests` as `running the tests`. */
 function present(verb: string): string {
 	const [word = "", ...rest] = verb.split(" ");
@@ -59,10 +80,11 @@ function present(verb: string): string {
 	return [`${stem}ing`, ...rest].join(" ");
 }
 
+/** The deed without its host. */
 function sayOne(deed: Deed, form: "do" | "now"): string {
 	const things = deed.things ?? [];
 	const named = things.slice(0, NAMED).join(", ") + (things.length > NAMED ? ` +${things.length - NAMED}` : "");
-	return [form === "now" ? present(deed.verb) : deed.verb, named, deed.where, deed.host ? `on ${deed.host}` : "", deed.note].filter(Boolean).join(" ");
+	return [form === "now" ? present(deed.verb) : deed.verb, named, deed.where, deed.note].filter(Boolean).join(" ");
 }
 
 /** The things of a deed, the last with its place. */
@@ -74,11 +96,12 @@ export function tidy(deeds: readonly Deed[]): readonly Deed[] {
 	const main = deeds.filter((deed) => (deed.small ?? 0) === rank).slice(0, rank === 2 ? 1 : undefined);
 	const seen = new Set<string>();
 	return main.reduce<readonly Deed[]>((kept, deed) => {
-		const key = sayOne(deed, "do");
+		const key = JSON.stringify([deed.host, sayOne(deed, "do")]);
 		if (seen.has(key)) return kept;
 		seen.add(key);
 		const last = kept.at(-1);
-		if (!last?.things || !deed.things || last.verb !== deed.verb || last.host) return [...kept, deed];
+		const alike = last?.verb === deed.verb && last.host === deed.host && last.note === undefined && deed.note === undefined;
+		if (!alike || !last.things || !deed.things) return [...kept, deed];
 		// `Search for one in a.ts, two in b.ts`: what each is done to keeps its place.
 		const together = last.where === deed.where && deed.where === undefined;
 		const things = [...new Set([...(together ? last.things : placed(last)), ...(together ? deed.things : placed(deed))])];
@@ -92,8 +115,30 @@ export const isBare = (deeds: readonly Deed[]): boolean => deeds.every((deed) =>
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** The deeds one by one, each as a phrase of its own. */
-export const phrases = (deeds: readonly Deed[], form: "do" | "now" = "do"): readonly string[] => tidy(deeds).map((deed) => sayOne(deed, form));
+/**
+ * The deeds one by one, each as a phrase of its own. Which host each is done
+ * on is never left open: `delete a, delete b on prod`, and for several there
+ * `on prod: delete b, list c, here: delete a`.
+ */
+export function phrases(deeds: readonly Deed[], form: "do" | "now" = "do"): readonly string[] {
+	const said = tidy(deeds);
+	return said.map((deed, at) => {
+		const phrase = sayOne(deed, form);
+		const [before, after] = [said[at - 1], said[at + 1]];
+		const starts = at === 0 || before?.host !== deed.host;
+		if (!starts) return phrase;
+		if (deed.host === undefined) return at > 0 ? `here: ${phrase}` : phrase;
+		return after?.host === deed.host ? `on ${deed.host}: ${phrase}` : `${phrase} on ${deed.host}`;
+	});
+}
+/** What a phrase of `phrases` says about the host for those after it: `on prod: `. */
+const HOST_LEAD = /^(?:on \S+|here): /;
+/** The words that must stand before the phrase at `at` when a line starts with it. */
+export function leadOf(said: readonly string[], at: number): string {
+	if (HOST_LEAD.test(said[at] ?? "")) return "";
+	const lead = said.slice(0, at).map((phrase) => HOST_LEAD.exec(phrase)?.[0]).findLast((found) => found !== undefined);
+	return lead === undefined || lead === "here: " || / on \S+$/.test(said[at] ?? "") ? "" : lead;
+}
 
 /** The deeds as one line; `now`: in the present. */
 export const say = (deeds: readonly Deed[], form: "do" | "now" = "do"): string => capital(phrases(deeds, form).join(", "));

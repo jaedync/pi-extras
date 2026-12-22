@@ -7,6 +7,8 @@
 
 export interface Simple {
 	readonly words: readonly string[];
+	/** The commands inside its words: `$(…)`, `` `…` `` and `<(…)`. */
+	readonly inner: readonly string[];
 	/** The file its output goes to. */
 	readonly out?: string;
 	/** Its input is written in the command itself. */
@@ -25,9 +27,13 @@ const BLANK = /[ \t\r]/;
 /** Parts inside each other that are followed; text nested deeper is no command anyone wrote. */
 const NESTED_MAX = 50;
 
+/** Commands in one word that are read. */
+const INNER_MAX = 8;
+
 /** Where the part that starts with an opening quote or `$(` at `at` ends, or the text's end. */
 function skip(text: string, at: number, depth = 0): number {
 	if (depth > NESTED_MAX) return text.length + 1;
+	if (isSum(text, at)) return skipSum(text, at);
 	const open = text[at];
 	if (open === "'") return end(text, text.indexOf("'", at + 1));
 	if (open === "`") return end(text, text.indexOf("`", at + 1));
@@ -54,6 +60,31 @@ function skip(text: string, at: number, depth = 0): number {
 	}
 	return text.length + 1;
 }
+/** Past `((…))`, a sum: nothing in it is a command, and `<<` in it is no here-document. */
+function skipSum(text: string, at: number): number {
+	let depth = 0;
+	for (let i = at; i < text.length; i++) {
+		if (text[i] === "(") depth++;
+		else if (text[i] === ")" && --depth === 0) return i + 1;
+	}
+	return text.length + 1;
+}
+const isSum = (text: string, at: number): boolean => text[at] === "(" && text[at + 1] === "(";
+
+/** The commands in a part of a word: all of `$(…)` or `` `…` ``, and those a double-quoted text holds. */
+function innerOf(part: string): readonly string[] {
+	const found: string[] = [];
+	for (let i = 0; i < part.length && found.length < INNER_MAX; i++) {
+		if (part[i] === "\\") i++;
+		else if (part[i] === "`" || (part[i] === "$" && part[i + 1] === "(")) {
+			const from = part[i] === "`" ? i : i + 1;
+			const to = isSum(part, from) ? skipSum(part, from) : skip(part, from);
+			if (!isSum(part, from)) found.push(part.slice(from + 1, to - 1));
+			i = to - 1;
+		}
+	}
+	return found;
+}
 const end = (text: string, found: number): number => (found < 0 ? text.length + 1 : found + 1);
 
 const DOC = /^<<-?[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|<>()'"]+))/;
@@ -76,6 +107,7 @@ export function simpleCommands(text: string, open = false): readonly Simple[] {
 	const found: Simple[] = [];
 	const docs: string[] = [];
 	let words: string[] = [], word: string | undefined, out: string | undefined;
+	let inner: string[] = [];
 	let doc = false, piped = false, target: "out" | "none" | undefined;
 	let read = 0;
 
@@ -88,8 +120,9 @@ export function simpleCommands(text: string, open = false): readonly Simple[] {
 	};
 	const endCommand = (pipes: boolean, more = false) => {
 		endWord();
-		if (words.length > 0 || out !== undefined) found.push({ words, ...(out !== undefined ? { out } : {}), doc, piped, open: more });
+		if (words.length > 0 || out !== undefined || inner.length > 0) found.push({ words, inner, ...(out !== undefined ? { out } : {}), doc, piped, open: more });
 		words = [];
+		inner = [];
 		out = undefined;
 		doc = false;
 		target = undefined;
@@ -107,6 +140,7 @@ export function simpleCommands(text: string, open = false): readonly Simple[] {
 			const to = skip(text, from);
 			if (to > text.length && open) return [...found, ...unfinished()];
 			const part = char === "'" || char === '"' ? text.slice(i + 1, Math.min(to, text.length + 1) - 1) : text.slice(i, to);
+			if (char !== "'") inner.push(...innerOf(part));
 			word = (word ?? "") + (char === '"' ? part.replace(/\\(["\\$`])/g, "$1") : part);
 			i = to;
 		} else if (char === "<" || char === ">") {
@@ -119,7 +153,12 @@ export function simpleCommands(text: string, open = false): readonly Simple[] {
 				docs.push(mark[1] ?? mark[2] ?? mark[3] ?? "");
 				doc = true;
 				i += mark[0].length;
-			} else if (next === "(") i = skip(text, i + 1);
+			} else if (next === "(") {
+				const to = skip(text, i + 1);
+				if (to > text.length && open) return [...found, ...unfinished()];
+				inner.push(text.slice(i + 2, to - 1));
+				i = to;
+			}
 			else {
 				const sign = /^(?:<<<|<>|<&|<|>>|>&|>\||>)/.exec(text.slice(i, i + 3))?.[0] ?? char;
 				target = char === ">" && sign !== ">&" && (stream === undefined || stream === "1") ? "out" : "none";
@@ -136,6 +175,8 @@ export function simpleCommands(text: string, open = false): readonly Simple[] {
 			const pipes = char === "|" && next !== "|";
 			endCommand(pipes);
 			i += next === char || (pipes && next === "&") ? 2 : 1;
+		} else if (isSum(text, i) && word === undefined && words.length === 0) {
+			i = skipSum(text, i);
 		} else if (char === "(" && word === undefined) {
 			endCommand(false);
 			i++;

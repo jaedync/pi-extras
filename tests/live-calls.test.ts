@@ -55,6 +55,25 @@ test("once a step was named, the ones after it follow at once, so the line never
 	assert.deepEqual(calls.parts(5_110), ["read the git diff (4 of 4)"]);
 });
 
+test("a later step with nothing to say gives its number, not the whole call again", () => {
+	const calls = new LiveCalls();
+	calls.start("a", "bash", { command: "npm run build && . ./env.sh && npm test" });
+	calls.step({ toolCallId: "a", command: "npm run build", at: 1, of: 3 }, 0);
+	assert.deepEqual(calls.parts(1_000), ["build with npm (1 of 3)"]);
+	calls.step({ toolCallId: "a", command: ". ./env.sh", at: 2, of: 3 }, 2_000);
+	assert.deepEqual(calls.parts(2_010), ["run step 2 of 3"]);
+	assert.equal(calls.phrase(2_010), "running step 2 of 3");
+});
+
+test("two chains side by side keep their own steps", () => {
+	const calls = new LiveCalls();
+	for (const [id, file] of [["a", "x"], ["b", "y"]] as const) {
+		calls.start(id, "bash", { command: `rm ${file}; date` });
+		calls.step({ toolCallId: id, command: `rm ${file}`, at: 1, of: 2 }, 0);
+	}
+	assert.deepEqual(calls.parts(1_000), ["delete x (1 of 2)", "delete y (1 of 2)"]);
+});
+
 test("what a call says is worked out once, however often it is drawn", () => {
 	const calls = new LiveCalls();
 	let reads = 0;

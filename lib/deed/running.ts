@@ -40,7 +40,10 @@ function stepDeeds(call: RunningCall, now: number): readonly Deed[] {
 	if (!step || !stepShows(call, now)) return [];
 	const deeds = tidy(shellDeeds(step.command));
 	const last = deeds.at(-1);
-	return !last || isBare(deeds) ? [] : [...deeds.slice(0, -1), { ...last, note: `(${step.at} of ${step.of})` }];
+	const place = `${step.at} of ${step.of}`;
+	if (last && !isBare(deeds)) return [...deeds.slice(0, -1), { ...last, note: `(${place})` }];
+	// After a step that was named, the whole command would name steps that are over.
+	return step.follows ? [{ verb: "run", things: [`step ${place}`] }] : [];
 }
 
 function deedsOf(call: RunningCall, now: number): readonly Deed[] {

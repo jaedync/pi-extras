@@ -5,6 +5,7 @@
  * to its next steps; a call that is all there keeps what the line holds.
  */
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { leadOf } from "../deed/deed.ts";
 import { cutLine, LAG_CHARS, type Stretch } from "./thought-words.ts";
 
 export interface CallWords {
@@ -19,7 +20,8 @@ const capital = (text: string): string => text.charAt(0).toUpperCase() + text.sl
 
 /** The steps from `from` on that fit in `room` columns, and the start of the next; `to` is the first that does not show whole. */
 export function pageAt({ parts, whole }: CallWords, from: number, room: number): Stretch {
-	const line = (to: number): string => capital(parts.slice(from, to).join(SEP));
+	const lead = leadOf(parts, from);
+	const line = (to: number): string => capital(lead + parts.slice(from, to).join(SEP));
 	const fits = (to: number): boolean => visibleWidth(line(to)) < room;
 	let to = from + 1;
 	if (!fits(to)) return { said: cutLine(line(to), room), to, whole: true };

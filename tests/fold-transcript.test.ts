@@ -660,3 +660,9 @@ test("a live swarm tool row stays expanded in compact mode, and settles folded o
 	const doneLines = text(viewOf(settled).render(doneChat, 100));
 	assert.ok(!doneLines.some((line) => line.includes("│ ● swarm")), `settled swarm group folds cleanly:\n${doneLines.join("\n")}`);
 });
+
+test("a search of Antigravity counts as what its title says it is", () => {
+	const kinds = (title: string) => factsOfCall("agy_search", { title }, false, undefined).map((fact) => fact.name);
+	assert.deepEqual(kinds("\"x y\" on Web"), ["agy_search"]);
+	assert.deepEqual(kinds("Search \"kv\" in lib"), ["agy_file_search"]);
+});

@@ -10,7 +10,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   step, while the call is written and while it runs: `Search for kv_pool in
   engine, check git status, run the tests`. A script reads as the calls in it.
   A step of a chained command that takes a while is named: `Run the tests (2
-  of 3)`.
+  of 3)`. A delete, a push, an upload and work on another host are always
+  said, also at the end of a pipe: `Find *.log, delete them`.
 - Phase Spinner: the status line says what runs (`Reading a.ts, b.ts`,
   `Waiting for reviewer`) in place of the tool's name, and `Writing a command`
   in place of `Writing bash call`. While the folded row says it, the status

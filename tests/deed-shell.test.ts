@@ -50,7 +50,7 @@ test("reading and listing name the file, by its last part", () => {
 	assert.equal(does("wc -l lib/a.ts"), "Count lines in a.ts");
 	assert.equal(does("sed -i 's/a/b/' lib/a.ts"), "Edit a.ts");
 	assert.equal(does("cat > notes.md <<'EOF'\nrm -rf everything && x\nEOF"), "Write notes.md");
-	assert.equal(does("cat x | tee copy.md"), "Read x");
+	assert.equal(does("cat x | tee copy.md"), "Read x, write copy.md");
 });
 
 test("git and gh say what they do", () => {
@@ -111,7 +111,7 @@ test("scripts, waits, copies and the network", () => {
 test("a command it does not know is named by its first plain words", () => {
 	assert.equal(does("rex capture -w owner --trim"), "Run rex capture");
 	assert.equal(does("owner-daily-check"), "Run owner-daily-check");
-	assert.equal(does("/home/me/.cargo/bin/cargo fmt"), "Run cargo fmt");
+	assert.equal(does("/home/me/.cargo/bin/cargo vendor"), "Run cargo vendor");
 	assert.equal(does("postbox watch --thread 01a27 --once"), "Run postbox watch");
 	assert.equal(does("sqlite3 db.sqlite 'select 1'"), "Run sqlite3 db.sqlite");
 	assert.equal(does("tool --token abc123"), "Run tool", "an option's value is never shown");
@@ -128,7 +128,7 @@ test("wrappers and settings step aside for the command they run", () => {
 });
 
 test("a remote command says what it does there", () => {
-	assert.equal(does("ssh fw01 'ls -la ~/crucible; df -h; git status'"), "List ~/crucible, check git status on fw01");
+	assert.equal(does("ssh fw01 'ls -la ~/crucible; df -h; git status'"), "On fw01: list ~/crucible, check git status");
 	assert.equal(does(`ssh -o BatchMode=yes me@fw01 "systemctl --user status kiln"`), "Check kiln on fw01");
 	assert.equal(does("ssh fw01"), "Connect to fw01");
 	assert.equal(does("ssh fw01 'python3 - <<X' <<'EOF'\nx\nEOF"), "Run a Python script on fw01");
@@ -153,7 +153,7 @@ test("loops, groups and quotes do not confuse it", () => {
 	assert.equal(does("npm test & sleep 5; wait"), "Run the tests, wait 5 s");
 	assert.equal(does(`git commit -m "a; b && c"`), "Commit a; b && c");
 	assert.equal(does("cat <<EOF > out.txt\n$(git push)\nEOF\ngit status"), "Write out.txt, check git status");
-	assert.equal(does("VAR=$(git rev-parse HEAD) && echo $VAR"), "Print a line");
+	assert.equal(does("VAR=$(git rev-parse HEAD) && echo $VAR"), "Check a git commit");
 });
 
 test("while a command is still written, what is known only grows", () => {

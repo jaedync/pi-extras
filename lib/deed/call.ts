@@ -50,7 +50,8 @@ const script: Reader = (call) => {
 };
 const web = about("search the web for", "search the web", ["query"], title);
 /** Antigravity's search is one of the web when its title says so. */
-const agySearch: Reader = (call) => (/\bweb\b/i.test(call.text("title") ?? "") ? web(call) : about("search for", "search", ["query"])(call));
+export const isWebSearch = (title: unknown): boolean => typeof title === "string" && /\bweb\b/i.test(title);
+const agySearch: Reader = (call) => (isWebSearch(call.text("title")) ? web(call) : about("search for", "search", ["query"])(call));
 const fetch: Reader = (call) => {
 	const url = call.text("url");
 	const urls = url ? [url] : call.list("urls");
@@ -70,10 +71,12 @@ const agyTool: Reader = (call) => {
 	return plan ? one("update the plan:", title(plan)) : about("use", "use a tool", ["tool"])(call);
 };
 
+/** The names a file's path goes by, here and in Antigravity. */
+const PATH = ["path", "Path", "file_path"];
 const PUBLISH = about("publish", "publish a page", ["title", "path"], title);
 const READERS: Readonly<Record<string, Reader>> = {
 	bash: shell, shell, codemode: script,
-	read: about("read", "read a file", ["path"], nameOf), edit: about("edit", "edit a file", ["path"], nameOf), write: about("write", "write a file", ["path"], nameOf),
+	read: about("read", "read a file", PATH, nameOf), edit: about("edit", "edit a file", PATH, nameOf), write: about("write", "write a file", PATH, nameOf),
 	ls: about("list", "list this folder", ["path"], placeOf), grep: search("search for", "search the files"), find: search("find", "find files"),
 	web_search: web, kagi_search: web, gov_search: web, search: agySearch, fetch_content: fetch, pull_link: fetch,
 	subagent: about("start agent", "start an agent", ["name", "agentRole"]), message, postbox_send: message, postbox_ask: message, agent_send: message, agent_request: message, intercom,

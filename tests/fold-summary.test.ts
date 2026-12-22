@@ -70,6 +70,7 @@ test("Antigravity's calls count by their kind", () => {
 	const text = foldPhrase(facts({ tools: [tool("agy_bash"), tool("agy_read"), tool("agy_read"), { ...tool("agy_edit"), file: "a.ts" }, tool("agy_search"), tool("agy_subagent"), tool("bash")] }));
 	assert.equal(text, "Ran 2 commands, read 2 files, edited a.ts, searched the web 1 time, started 1 subagent");
 	assert.equal(foldPhrase(facts({ tools: [{ ...tool("agy_write"), file: "a.md" }] })), "Wrote a.md");
+	assert.equal(foldPhrase(facts({ tools: [tool("agy_file_search"), tool("grep")] })), "Searched for 2 patterns");
 	assert.equal(foldPhrase(facts({ tools: [tool("agy_bash"), tool("agy_tool"), tool("agy_tool")] })), "Ran 1 command, called agy_tool 2 times");
 });
 

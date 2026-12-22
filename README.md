@@ -1938,14 +1938,18 @@ Thinking in folded mode:
   ```
 
   The words come from the call itself, so they cost no tokens. A shell command
-  reads as what its common programs do; another program is
-  named (`Run rex capture`). A codemode script reads as the calls in it, and
-  then as each call that runs. Once a step of a chained command runs for a
-  second, the line names it: `Run the tests (2 of 3)`. The words stay until
-  the next thought, so they are there while the call is written, while it runs
-  and while the model is awaited. Of an address only the host and the path
-  show; the values of options and variables do not. The status line then says
-  only `Writing…`, `Running…` or `Waiting…`.
+  reads as what its common programs do; another program is named (`Run rex
+  capture`). Of a pipe the line says the first command, and a later one when
+  it changes or sends something: `Find *.log, delete them`. Work on another
+  host names it: `Delete build, delete old on prod`. A codemode script reads
+  as the calls in it, and then as each call that runs. Once a step of a
+  chained command runs for a second, the line names it: `Run the tests (2 of
+  3)`. The words stay until the next thought, so they are there while the call
+  is written, while it runs and while the model is awaited. The status line
+  then says only `Writing…`, `Running…` or `Waiting…`.
+
+  Of an address only the host and the path show. Text in the shape of a known
+  kind of key shows as `***`.
 - The row stays until the run's line ends, also while a background task is
   awaited, so nothing below it moves.
 - While the model thinks and the run is open, the newest lines show inside

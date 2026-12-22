@@ -95,6 +95,7 @@ const KINDS: Readonly<Record<string, Kind>> = {
 	agy_edit: naming(kind("edited", "file")),
 	agy_write: naming(kind("wrote", "file")),
 	agy_search: kind("searched the web", "time"),
+	agy_file_search: SEARCH,
 	agy_subagent: kind("started", "subagent"),
 	// The artifact extension (its rows: tool-display/artifact.ts). Old names count with the new ones.
 	artifact_publish: PUBLISH,

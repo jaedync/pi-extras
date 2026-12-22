@@ -22,6 +22,7 @@ import { planFold, type FoldGroup, type FoldPlan, type PlanEntry, type PlanItem 
 import { FoldNote, FoldRow, isImage, type FoldRowHost, type FoldTheme } from "./row.ts";
 import { foldPhrase, thoughtOnly, type FoldFacts, type FoldPhase, type ToolFact } from "./summary.ts";
 import { CHARS_PER_TOKEN } from "../cc-phase.ts";
+import { isWebSearch } from "../deed/call.ts";
 import { commandsIn, isShell } from "../tool-count.ts";
 import { cleanLabel, fileOf } from "../tool-phrase.ts";
 import { swarmSource } from "../tool-row.ts";
@@ -193,6 +194,9 @@ function namesOf(name: string, args: unknown, failed: boolean): Pick<ToolFact, "
 	return { ...(file ? { file } : {}), ...(label ? { label } : {}) };
 }
 
+/** Antigravity has one tool for searches of the web and of files; the row under the line tells them apart too. */
+const kindName = (name: string, args: unknown): string => (name === "agy_search" && !isWebSearch((argsOf(args) as { title?: unknown } | null | undefined)?.title) ? "agy_file_search" : name);
+
 /** One call as the words count it: a script's own calls in its place, and a chain's steps. */
 export function factsOfCall(name: string, args: unknown, failed: boolean, nested: readonly NestedFact[] | undefined, going = false): ToolFact[] {
 	if (nested && nested.length > 0) {
@@ -207,7 +211,7 @@ export function factsOfCall(name: string, args: unknown, failed: boolean, nested
 		// The script is counted through its calls; it still says when it fails itself.
 		return failed ? [...inner, { name, failed, count: 0 }] : inner;
 	}
-	return [{ name, failed, ...(isShell(name) ? { count: commandsIn(args) } : {}), ...namesOf(name, args, failed), ...(going ? { going } : {}) }];
+	return [{ name: kindName(name, args), failed, ...(isShell(name) ? { count: commandsIn(args) } : {}), ...namesOf(name, args, failed), ...(going ? { going } : {}) }];
 }
 
 /** Output tokens: the reported count, or an estimate from the characters while it streams. */
