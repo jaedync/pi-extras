@@ -34,18 +34,19 @@ const rows: Point[] = range(24).map(i => [Math.floor(i/6)%2 ? 5-i%6 : i%6,Math.f
 const snake = [...rows,...rows.slice().reverse()];
 const animation = (frames: readonly string[], ms: number, still = 0, kind: GlyphAnimation["kind"] = "frames"): GlyphAnimation => ({frames,durationsMs:frames.map(()=>ms),still,kind});
 
+// Each step lasts a whole number of redraws (FRAME_MS), so every one shows, for equally long.
 // Draft picks ported from the MS/MODES canvas in spinners.html. Each pick is one constant edit.
-export const SONAR = animation([.7,1.6,2.5,3.2,-1,-1].map(r=>braille(r<0?[]:ring(r))),130,2);
+export const SONAR = animation([.7,1.6,2.5,3.2,-1,-1].map(r=>braille(r<0?[]:ring(r))),120,2);
 export const IMPLODE = animation([3.2,2.5,1.6,.7,.7,-1,-1].map(r=>braille(r<0?[]:ring(r))),120,3);
 export const HELIX = animation(range(16).map(t=>braille(range(6).flatMap(x=>{
 	const p=x*.95-t*Math.PI/8;return [[x,sinY(Math.sin(p))],[x,sinY(-Math.sin(p))]] as Point[];
-}))),75);
-export const WAVE = animation(range(16).map(t=>braille(range(6).map(x=>[x,sinY(Math.sin(x*.9-t*Math.PI/8))]))),70,0,"rate");
+}))),60);
+export const WAVE = animation(range(16).map(t=>braille(range(6).map(x=>[x,sinY(Math.sin(x*.9-t*Math.PI/8))]))),60,0,"rate");
 export const SCANNER = animation(scan.map((x,i)=>{const d=i<6?-1:1;return braille(range(4).flatMap(y=>[[x,y],[x+d,y],...(y%2?[[x+2*d,y] as Point]:[])] as Point[]));}),60,2);
-export const COMET = animation(range(12).map(t=>braille([0,1,2].map(k=>perimeter[(t-k+12)%12]!))),70);
-export const TWIN_ORBIT = animation(range(12).map(t=>braille([0,1,6,7].map(k=>perimeter[(t-k+12)%12]!))),75);
-export const SNAKE = animation(snake.map((_,t)=>braille(range(5).map(k=>snake[(t-k+snake.length)%snake.length]!))),50);
-export const DRAIN = animation(range(25).map(t=>braille(range(24-t).map(i=>[Math.floor(i/4),3-i%4]))),140,0,"fraction");
+export const COMET = animation(range(12).map(t=>braille([0,1,2].map(k=>perimeter[(t-k+12)%12]!))),60);
+export const TWIN_ORBIT = animation(range(12).map(t=>braille([0,1,6,7].map(k=>perimeter[(t-k+12)%12]!))),60);
+export const SNAKE = animation(snake.map((_,t)=>braille(range(5).map(k=>snake[(t-k+snake.length)%snake.length]!))),60);
+export const DRAIN = animation(range(25).map(t=>braille(range(24-t).map(i=>[Math.floor(i/4),3-i%4]))),120,0,"fraction");
 export type SpinnerMode = "prep"|"api"|"first_token"|"slow_api"|"stalled"|"think"|"text"|"tool"|"run"|"peer"|"compaction"|"retry"|"branchSummary"|"fallback";
 export const MODE_SPINNERS: Readonly<Record<SpinnerMode,GlyphAnimation>> = {
 	prep:SONAR,api:SONAR,first_token:SONAR,slow_api:SONAR,stalled:SONAR,think:HELIX,text:WAVE,tool:SCANNER,run:COMET,peer:TWIN_ORBIT,
@@ -55,7 +56,7 @@ export const WAVE_TOKENS_PER_SECOND = 34;
 export const HERO_ANIMATION = SONAR;
 /** A call being written: a pen tip that runs down one column and up the next. */
 export const PEN_FRAMES: readonly string[] = [..."⡀⠄⠂⠁⠂⠄⡀⢀⠠⠐⠈⠐⠠⢀"];
-export const PEN_FRAME_MS = 70;
+export const PEN_FRAME_MS = 60;
 /** While a call's arguments wait, its pen moves this many times slower. */
 export const PEN_HELD_SLOWER = 4;
 export const penGlyph = (elapsedMs: number, flowing: boolean): string =>
@@ -68,9 +69,9 @@ export const COMPACTION_ANIMATION = IMPLODE;
 export const RETRY_ANIMATION = DRAIN;
 export const BRANCH_SUMMARY_ANIMATION = SNAKE;
 export const STATUS_ANIMATION = COMET;
-export const JOB_ANIMATION = animation([..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"],80);
-export const JOB_STOPPING_ANIMATION = animation([..."◐◓◑◒"],250);
-export const TOOL_ORBIT_ANIMATION = animation([..."⠁⠈⠐⠠⢀⡀⠄⠂"],150);
+export const JOB_ANIMATION = animation([..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"],60);
+export const JOB_STOPPING_ANIMATION = animation([..."◐◓◑◒"],240);
+export const TOOL_ORBIT_ANIMATION = animation([..."⠁⠈⠐⠠⢀⡀⠄⠂"],120);
 export const TOOL_TIMEOUT_FRAMES = ["○","◔","◑","◕","●"] as const;
 export type ToolIndicatorMode = "blink"|"breath"|"timeout"|"orbit"|"still";
 export const TOOL_KINDS = {shell:"timeout",peer:"orbit",web:"breath",other:"still"} as const;
@@ -116,8 +117,8 @@ export function slotGlyph(value: GlyphAnimation, ms: number, context: GlyphConte
 export function spinnerGlyph(ms: number, reduced = false): string {return slotGlyph(HERO_ANIMATION,ms,{reduced});}
 export function spinnerCadence(value: GlyphAnimation, reduced: boolean, _tokensPerSecond = 0, fraction = false): number {
 	if(reduced&&!fraction)return 1000;
-	// Rate changes advance the wave's phase, not its timer. All consumers stay on a 40ms grid.
-	return Math.ceil(Math.min(200,Math.min(...value.durationsMs))/40)*40;
+	// Rate changes advance the wave's phase, not its timer. everyFrame puts it on the frame grid.
+	return Math.min(200,...value.durationsMs);
 }
 export function toolIndicator(elapsedMs: number, timeoutFraction?: number, mode: ToolIndicatorMode = "still"): {glyph:string;blend:number} {
 	const ms=Math.max(0,Number.isFinite(elapsedMs)?elapsedMs:0),fraction=Math.max(0,Math.min(1,timeoutFraction??0));

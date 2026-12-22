@@ -1853,7 +1853,8 @@ that made the calls, set in two columns with no blank line between them:
 ```
 
 The words count the calls by kind. Each step of a chained command counts as a
-command, and the calls in a codemode script count in its place. When all the
+command. The calls in a codemode script count in its place, one a call, as in
+the script's own header. When all the
 edits (or all the writes) in a run are to one file, the line names that file
 (`edited footer.ts`). The artifact tools have kinds too: `published 2 pages`,
 `asked 1 form`, `checked 1 page`, `searched artifacts 1 time` and `read the
@@ -1866,23 +1867,28 @@ words do not fit the width,
 the line shows the total count, for example `● Used 45 tools`. After the words
 come the tokens that the replies sent (`↑`, cache included) and received
 (`↓`), and the time. The words are gray and the bullet and figures are a
-darker gray. While the model works, the line is live and its figures count
-up. The words tell only what the model did: a call counts as soon as it
-shows, in the past tense, so the words never change when the run ends. The
-phase spinner's own spinner, 3 cells wide, takes the bullet's place and
-tells what the model does now: the ping while it waits for the model, the
-helix while thinking text streams, the print head while it writes a call,
-the comet while a call runs, and the two comets while every running call
-waits on another agent. While the line is live, the phase spinner's status
-line above the editor shows no spinner, so only one spinner moves. A line
-under a reply has room for it in its margin,
-so its words stay where they settle. A line at the left edge has no margin,
-so its words start 2 columns further in while it is live. The words of a
-live line keep the same gray, and a soft band of light crosses them from
-left to right, as on the phase spinner's word. With
-`/tool-display motion reduced`, the words and the spinner do not move. A run
-with no calls yet shows no line until thinking text comes. Then the line
-says how long the model has thought, for example `Thought for 2.5s`. A reply that thinks
+darker gray.
+
+While the model works, the line is live and its figures count up. It starts
+with what the model does now, then lists the calls that ended:
+
+```
+⡱⣉⢎ Thinking…  ran 5 commands, read 2 files, ↑1.8k ↓378 9.7s
+```
+
+The word is `Thinking…`, `Writing…` (a call or the reply), `Running…` or
+`Waiting…` (for the model, or for another agent). It comes from the phase spinner, so the
+line and the status line above the editor always name the same state. The
+phase spinner's own spinner, 3 cells wide, takes the bullet's place: the ping
+while it waits for the model, the helix while it thinks, the print head while
+it writes a call, the comet while a call runs, and the two comets while every
+running call waits on another agent. The status line shows no spinner then,
+so only one spinner moves. The words keep the same gray, and a soft band of
+light crosses the line from left to right, as on the phase spinner's word.
+With `/tool-display motion reduced`, the words and the spinner do not move.
+The line is there from the moment the model starts to think, before any call
+and before any text of the thought. Once text comes, it says how long the
+model has thought: `Thinking… for 2.5s`. A reply that thinks
 and then writes keeps its thinking in a line above its words: the line of the
 calls before it, or a line of its own directly above the words, such as
 `∴ Thought for 2.5s`. That line looks like a finished thinking block in the

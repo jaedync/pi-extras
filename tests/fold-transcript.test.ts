@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Container, Spacer, stripTerminalSequences, Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { glyphAt, MODE_SPINNERS, type SpinnerMode } from "../lib/band/glyph.ts";
+import type { FoldPhase } from "../lib/fold/summary.ts";
 import { commandsIn, cut, factsOfCall, findTranscript, FoldRow, FoldView, installFold, prefixRow, speaks, tokensOf, type Box, type FoldHost, type ReplyMessage } from "../lib/fold/transcript.ts";
 
 /** A stand-in row: fixed lines, counting renders. */
@@ -128,8 +129,7 @@ test("the last group is live while the agent runs, and asks for frames", () => {
 	const chat = chatOf([new Reply(said({ timestamp: 1 })), new ToolRow("edit", "c", true), streaming]);
 	const lines = text(viewOf(value).render(chat, 100));
 	// The reply that made the call counts too; reduced motion holds the run spinner's still frame, in the margin and the bullet's place.
-	assert.equal(lines.at(-1), `${RUN} Edited 1 file, ↓150 9.9s`);
-	assert.equal(lines.at(-1)!.indexOf("Edited"), "  ● ".length, "a hung line's words start where they settle");
+	assert.equal(lines.at(-1), `${RUN} Running… ↓150 9.9s`);
 	assert.deepEqual(calls.animate, [true]);
 	const { value: idle, calls: idleCalls } = host();
 	viewOf(idle).render(chat, 100);
@@ -240,47 +240,47 @@ test("a notice Pi adds mid-run, such as ctrl+o's status line, neither splits the
 	const later = new ToolRow("read", "b", true);
 	const chat = chatOf([new Reply(said({ timestamp: 1 })), new ToolRow("bash", "a"), new Spacer(1), note, later]);
 	const lines = text(viewOf(value).render(chat, 100));
-	assert.ok(lines[2]!.startsWith(`${RUN} Ran 1 command, read 1 file`), lines[2]);
+	assert.ok(lines[2]!.startsWith(`${RUN} Running…  ran 1 command`), lines[2]);
 	assert.deepEqual(lines.slice(3), ["", " Tool output: expanded"]);
 });
 
 test("a group with a call still running stays live when a reply follows it", () => {
 	const { value } = host({ busy: () => true });
 	const chat = chatOf([new ToolRow("bash", "a", true), new Reply(said())]);
-	assert.equal(text(viewOf(value).render(chat, 100))[1]!, `${RUN} Ran 1 command`);
+	assert.equal(text(viewOf(value).render(chat, 100))[1]!, `${RUN} Running…`);
 });
 
 test("a call the model still writes reads as written, then by its kind once its arguments are complete", () => {
 	const { value } = host({ busy: () => true });
 	const call = Object.assign(new ToolRow("subagent", "a", true), { argsComplete: false, executionStarted: false });
 	const chat = chatOf([call, new Reply(said())]);
-	assert.equal(text(viewOf(value).render(chat, 100))[1]!, `${WRITE} Started 1 subagent`, "counted by its kind; the spinner says it is still written");
+	assert.equal(text(viewOf(value).render(chat, 100))[1]!, `${WRITE} Writing…`, "not started yet, so it is not in the list");
 	call.argsComplete = true;
-	assert.equal(text(viewOf(value).render(chat, 100))[1]!, `${RUN} Started 1 subagent`);
+	assert.equal(text(viewOf(value).render(chat, 100))[1]!, `${RUN} Running…`);
 	const written = host({ busy: () => true, written: (id: string) => id === "c" }).value;
 	const second = Object.assign(new ToolRow("subagent", "c", true), { argsComplete: false, executionStarted: false });
-	assert.equal(text(viewOf(written).render(chatOf([second, new Reply(said())]), 100))[1]!, `${RUN} Started 1 subagent`, "its toolcall_end came");
+	assert.equal(text(viewOf(written).render(chatOf([second, new Reply(said())]), 100))[1]!, `${RUN} Running…`, "its toolcall_end came");
 });
 
-test("the spinner, not the words, shows what the model does now", () => {
+test("the spinner and the first word both say what the model does now", () => {
 	const { value } = host({ busy: () => true });
 	const line = (...children: Component[]) => text(viewOf(value).render(chatOf(children), 100))[1]!;
 	const glyph = (...children: Component[]) => line(...children).slice(0, 3);
 	const streaming = (content: ReplyMessage["content"]) => new Reply({ content, timestamp: 9_000 }, true);
-	assert.equal(line(new ToolRow("bash", "a")), `${WAIT} Ran 1 command`, "the calls are done and no reply has come: it waits for the model");
+	assert.equal(line(new ToolRow("bash", "a")), `${WAIT} Waiting…  ran 1 command`, "the calls are done and no reply has come: it waits for the model");
 	assert.equal(glyph(new ToolRow("bash", "a"), streaming([])), WAIT, "a reply with nothing in it yet still waits");
-	assert.equal(glyph(new ToolRow("bash", "a"), streaming([{ type: "thinking", thinking: "" }])), WAIT, "thinking that has no text yet is no thinking to show");
+	assert.equal(glyph(new ToolRow("bash", "a"), streaming([{ type: "thinking", thinking: "" }])), THINK, "thinking that has no text yet is thinking, as the status line says");
 	assert.equal(glyph(new ToolRow("bash", "a"), streaming([{ type: "thinking", thinking: "next" }])), THINK, "it thinks");
 	assert.equal(glyph(new ToolRow("bash", "a"), streaming([{ type: "thinking", thinking: "next" }, { type: "text", text: "" }])), WAIT, "what it streams last is what it does now");
 	const asking = Object.assign(new ToolRow("subagent", "b", true), { args: { task: "x", wait: true } });
-	assert.equal(line(asking), `${PEER} Started 1 subagent`, "a call that waits on another agent");
+	assert.equal(line(asking), `${PEER} Waiting…`, "a call that waits on another agent");
 	assert.equal(glyph(asking, new ToolRow("bash", "c", true)), RUN, "unless a call of its own runs too");
 	const waiting = Object.assign(new ToolRow("bash", "d", true), { argsComplete: true, executionStarted: false });
 	const writing = Object.assign(new ToolRow("read", "e", true), { argsComplete: false, executionStarted: false });
 	assert.equal(glyph(waiting, writing), WRITE, "a written call waits for the reply to end, so the model writes");
 	assert.equal(glyph(waiting), RUN, "and then it is about to run");
 	assert.equal(new Set([WAIT, THINK, WRITE, RUN, PEER]).size, 5);
-	assert.ok(!line(new ToolRow("bash", "a"), streaming([{ type: "thinking", thinking: "next" }])).includes("thinking"), "the words never say thinking");
+	assert.equal(line(new ToolRow("bash", "a"), streaming([{ type: "thinking", thinking: "next" }])), `${THINK} Thinking…  ran 1 command, ↓1 1.0s`, "commands that are done do not read as what happens now");
 });
 
 test("a live run with no calls draws once the model thinks, and says how long it has thought", () => {
@@ -292,7 +292,76 @@ test("a live run with no calls draws once the model thinks, and says how long it
 	assert.deepEqual(text(view.render(chat, 80)), ["", " prompt"], "nothing is done yet, and the phase spinner shows the wait");
 	assert.deepEqual(calls.animate, [false], "no line drawn is no line live: the status line keeps its spinner");
 	reply.lastMessage = { content: [{ type: "thinking", thinking: "plan the change" }], usage: { input: 2_000 }, timestamp: 9_000 };
-	assert.deepEqual(text(viewOf(value).render(chat, 80)), ["", " prompt", "", `${THINK} Thought for 1.5s, ↑2.0k ↓4`], "the time is in the words, so the figures leave it out; at the left edge the words start 2 columns further in");
+	assert.deepEqual(text(viewOf(value).render(chat, 80)), ["", " prompt", "", `${THINK} Thinking… for 1.5s, ↑2.0k ↓4`], "the time is in the words, so the figures leave it out; at the left edge the words start 2 columns further in");
+});
+
+test("a live line takes its state from the phase spinner, so the two cannot disagree; its own reading is the fallback", () => {
+	let phase: FoldPhase | undefined = "think";
+	const { value } = host({ busy: () => true, phase: () => phase });
+	const line = (...children: Component[]) => text(viewOf(value).render(chatOf(children), 100))[1]!;
+	assert.equal(line(new ToolRow("bash", "a")), `${THINK} Thinking…  ran 1 command`, "no reply is in the transcript yet, and the status line already says it thinks");
+	phase = "tool";
+	assert.equal(line(new ToolRow("bash", "a")), `${WRITE} Writing…  ran 1 command`);
+	phase = undefined;
+	assert.equal(line(new ToolRow("bash", "a")), `${WAIT} Waiting…  ran 1 command`);
+	phase = "think";
+	const lines = text(viewOf(value).render(chatOf([new ToolRow("bash", "a", true), new Reply(said()), new ToolRow("read", "b")]), 100));
+	assert.ok(lines.some((row) => row.startsWith(`${RUN} Running…`)), "an earlier group whose call still runs says so");
+	assert.ok(lines.some((row) => row.startsWith(`${THINK} Thinking…  read 1 file`)), "the newest group has the state of now");
+});
+
+test("thinking has its line from the moment it starts, with no call before it and no text yet", () => {
+	const { value, calls } = host({ busy: () => true, phase: () => "think", thoughtMs: () => undefined });
+	const reply = new Reply({ content: [{ type: "thinking", thinking: "" }], timestamp: 9_000 }, true);
+	const chat = chatOf([new Row(["", " prompt"]), reply]);
+	const view = viewOf(value);
+	assert.deepEqual(text(view.render(chat, 80)).slice(0, 3), ["", " prompt", ""]);
+	assert.ok(text(view.render(chat, 80))[3]!.startsWith(`${THINK} Thinking…`), text(view.render(chat, 80))[3]);
+	assert.equal(calls.animate.at(-1), true, "it is live, so the status line yields its motion");
+	reply.lastMessage = { content: [{ type: "thinking", thinking: "" }, { type: "text", text: "Done." }], timestamp: 9_000 };
+	assert.ok(!text(view.render(chat, 80)).some((row) => row.includes("Thinking")), "the words take its place");
+});
+
+test("on a narrow line the word for now does not squeeze the count: the figures go first", () => {
+	const { value } = host({ busy: () => true, phase: () => "think" });
+	const chat = chatOf([new Reply(said({ timestamp: 1, usage: { input: 681_000, output: 6_900 } })), ...Array.from({ length: 14 }, (_, at) => new ToolRow(at % 2 ? "read" : "bash", `t${at}`))]);
+	for (let width = 30; width <= 80; width++) {
+		const line = text(viewOf(value).render(chat, width))[2]!;
+		assert.match(line, /Thinking…  (used 14 tools|ran 7 commands, read 7 files)/, `${width}: ${line}`);
+	}
+});
+
+test("an image from a call that still runs reads cleanly", () => {
+	const { value } = host({ busy: () => true, phase: () => "run" });
+	const row = new ToolRow("bash", "a", true);
+	row.result = { content: [{ type: "image" }] } as never;
+	assert.match(text(viewOf(value).render(chatOf([new Reply(said({ timestamp: 1 })), row]), 100))[2]!, /Running… [^·,]*1 image, ↓50/);
+});
+
+test("a lone script's open group keeps one shape while the script runs, whatever its header says", () => {
+	const { value } = host({ busy: () => true, phase: () => "run", nestedOf: () => [{ name: "bash", status: "ok" }] });
+	const shapes = ["Running 1 command", "Ran 1 command, script still running"].map((header) => {
+		const row = Object.assign(new ToolRow("codemode", "s", true), { render: () => ["", `● ${header}`] });
+		const chat = chatOf([row, new Spacer(1)]);
+		const view = viewOf(value);
+		view.render(chat, 100);
+		(chat as unknown as Container).handleMouse({ type: "click", button: "left", x: 6, y: 1, width: 100, height: 100, screenX: 6, screenY: 1, shift: false, alt: false, ctrl: false } as never);
+		return text(view.render(chat, 100)).find((line) => line.includes("Running…"));
+	});
+	assert.equal(shapes[0], shapes[1]);
+});
+
+test("a settled line has no word for now", () => {
+	const { value } = host({ busy: () => false, phase: () => "think" });
+	assert.equal(text(viewOf(value).render(chatOf([new ToolRow("bash", "a")]), 100))[1]!, "● Ran 1 command");
+});
+
+test("the word for now keeps its width, so the words behind it hold still as the state changes", () => {
+	const at = (["wait", "think", "tool", "run", "peer"] as const).map((phase) => {
+		const { value } = host({ busy: () => true, phase: () => phase });
+		return stripTerminalSequences(viewOf(value).render(chatOf([new ToolRow("bash", "a")]), 100)[1]!).indexOf("ran 1");
+	});
+	assert.equal(new Set(at).size, 1, `${at}`);
 });
 
 test("with ctrl+o's rows expanded, a click closes a group; an open group keeps its spacers", () => {
@@ -353,13 +422,13 @@ test("a live line is no brighter than a settled one: its words rest on the settl
 	const keys: string[] = [];
 	const { value } = host({ busy: () => true, theme: () => ({ fg: (key: string, text: string) => { keys.push(key); return text; } }) });
 	viewOf(value).render(chatOf([new ToolRow("bash", "a", true)]), 80);
-	assert.deepEqual(keys, ["muted", "accent", "dim"], "the words muted, the spinner in the accent, the figures dim");
+	assert.deepEqual(keys, ["accent", "muted", "accent", "dim"], "the word for now and the spinner in the accent, the words muted, the figures dim");
 });
 
 test("a live line's words shimmer as time passes, and hold still with reduced motion", () => {
 	const theme = (styled: string[]) => ({
 		fg: (_key: string, text: string) => text,
-		colors: { muted: { kind: "rgb", r: 100, g: 100, b: 100 }, text: { kind: "rgb", r: 200, g: 200, b: 200 } },
+		colors: { muted: { kind: "rgb", r: 100, g: 100, b: 100 }, accent: { kind: "rgb", r: 50, g: 90, b: 200 }, text: { kind: "rgb", r: 200, g: 200, b: 200 } },
 		style: (text: string, options: { fg?: { r: number } }) => { styled.push(`${Math.round(options.fg!.r)}:${text}`); return text; },
 	}) as never;
 	const frames = (reduced: boolean) => [0, 400, 800].map((now) => {
@@ -411,15 +480,15 @@ test("a chained command counts each step, and a leading cd is a place, not a ste
 test("a script counts the calls it made in its place, and still says when it fails", () => {
 	const nested = [{ name: "bash", status: "ok", args: '{"command":"a && b"}' }, { name: "read", status: "error" }];
 	assert.deepEqual(factsOfCall("codemode", {}, false, nested), [
-		{ name: "bash", failed: false, count: 2 },
+		{ name: "bash", failed: false, count: 1 },
 		{ name: "read", failed: true, count: 1, label: "read" },
-	]);
+	], "one a call, as the script's own header counts them");
 	assert.deepEqual(factsOfCall("codemode", {}, true, []), [{ name: "codemode", failed: true, label: "codemode" }], "no calls known: the script itself");
 	assert.deepEqual(factsOfCall("codemode", {}, true, nested).at(-1), { name: "codemode", failed: true, count: 0 });
 	const { value } = host({ nestedOf: (id) => (id === "s" ? nested : undefined) });
 	const chat = chatOf([new ToolRow("codemode", "s"), new ToolRow("bash", "b")]);
 	(chat.children[1] as unknown as { args: unknown }).args = { command: "ls; pwd; date" };
-	assert.match(text(viewOf(value).render(chat, 100))[1]!, /^● Ran 5 commands, read 1 file, read failed/, "the one failed call is named");
+	assert.match(text(viewOf(value).render(chat, 100))[1]!, /^● Ran 4 commands, read 1 file, read failed/, "the one failed call is named");
 });
 
 /** A tool row that notes the clicks it gets. */

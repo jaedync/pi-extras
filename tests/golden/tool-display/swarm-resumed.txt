@@ -7,8 +7,8 @@
     phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
 
     ⋯ 7 earlier · 6 ok, 1 running · slowest fl…               ━━━━━━━╸──   20.0s
-    ⠴ flash  verify auth/logout finding                       ╺━━━━━━╸──   19.1s
-    ⠴ flash  verify users/:id finding                         ─━━━━━━╸──   18.2s
+    ⠦ flash  verify auth/logout finding                       ╺━━━━━━╸──   19.1s
+    ⠦ flash  verify users/:id finding                         ─━━━━━━╸──   18.2s
     ● flash  verify users/:id/roles finding     restarted ×1  ─╺━───────    4.3s
 
 ## running at 120 columns, NO_COLOR
@@ -20,8 +20,8 @@
     phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
 
     ⋯ 7 earlier · 6 ok, 1 running · slowest flash verify auth/login finding                 ╸━━━━━━━━━━━━━━─────   20.0s
-    ⠴ flash  verify auth/logout finding                                                     ─╺━━━━━━━━━━━━━─────   19.1s
-    ⠴ flash  verify users/:id finding                                                       ──╺━━━━━━━━━━━━─────   18.2s
+    ⠦ flash  verify auth/logout finding                                                     ─╺━━━━━━━━━━━━━─────   19.1s
+    ⠦ flash  verify users/:id finding                                                       ──╺━━━━━━━━━━━━─────   18.2s
     ● flash  verify users/:id/roles finding                                   restarted ×1  ───━━━──────────────    4.3s
 
 ## running at 120 columns, theme slots
@@ -33,8 +33,8 @@
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 6/6‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 1/4‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
     ‹dim›⋯‹› ‹muted›7 earlier · 6 ok, 1 running · slowest flash verify auth/login finding‹›                 ‹accent›╸━━━━━━━━━━━━━━─────‹›   ‹mdHeading›20.0s‹›
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›─‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›19.1s‹›
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›──‹›‹accent›╺━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›18.2s‹›
+    ‹accent›⠦‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›─‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›19.1s‹›
+    ‹accent›⠦‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›──‹›‹accent›╺━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›18.2s‹›
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id/roles finding‹›                                   ‹muted›restarted ×1‹›  ‹border›───‹›‹muted›━━━‹›‹border›──────────────‹›    ‹muted›4.3s‹›
 
 ## expanded at 80 columns, NO_COLOR
@@ -58,9 +58,9 @@
     ● flash  scout users/:id/roles                    reused  ╸─────────     1ms
     ● flash  scout billing/invoices                   reused  ╸─────────     1ms
     ● flash  scout billing/webhook                    reused  ╸─────────     1ms
-    ⠴ flash  verify auth/login finding                        ╺━━━━━━╸──   20.0s
-    ⠴ flash  verify auth/logout finding                       ╺━━━━━━╸──   19.1s
-    ⠴ flash  verify users/:id finding                         ─━━━━━━╸──   18.2s
+    ⠦ flash  verify auth/login finding                        ╺━━━━━━╸──   20.0s
+    ⠦ flash  verify auth/logout finding                       ╺━━━━━━╸──   19.1s
+    ⠦ flash  verify users/:id finding                         ─━━━━━━╸──   18.2s
     ● flash  verify users/:id/roles finding     restarted ×1  ─╺━───────    4.3s
 
 ## expanded at 120 columns, NO_COLOR
@@ -82,9 +82,9 @@
     ● flash  scout users/:id/roles                                                  reused  ╸───────────────────     1ms
     ● flash  scout billing/invoices                                                 reused  ╸───────────────────     1ms
     ● flash  scout billing/webhook                                                  reused  ╸───────────────────     1ms
-    ⠴ flash  verify auth/login finding                                                      ─━━━━━━━━━━━━━━─────   20.0s
-    ⠴ flash  verify auth/logout finding                                                     ─╺━━━━━━━━━━━━━─────   19.1s
-    ⠴ flash  verify users/:id finding                                                       ──╺━━━━━━━━━━━━─────   18.2s
+    ⠦ flash  verify auth/login finding                                                      ─━━━━━━━━━━━━━━─────   20.0s
+    ⠦ flash  verify auth/logout finding                                                     ─╺━━━━━━━━━━━━━─────   19.1s
+    ⠦ flash  verify users/:id finding                                                       ──╺━━━━━━━━━━━━─────   18.2s
     ● flash  verify users/:id/roles finding                                   restarted ×1  ───━━━──────────────    4.3s
 
 ## expanded at 120 columns, theme slots
@@ -106,7 +106,7 @@
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                  ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                 ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                  ‹dim›reused‹›  ‹muted›╸‹›‹border›───────────────────‹›     ‹muted›1ms‹›
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/login finding‹›                                                      ‹border›─‹›‹accent›━━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›20.0s‹›
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›─‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›19.1s‹›
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›──‹›‹accent›╺━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›18.2s‹›
+    ‹accent›⠦‹› ‹muted›flash‹›  ‹toolOutput›verify auth/login finding‹›                                                      ‹border›─‹›‹accent›━━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›20.0s‹›
+    ‹accent›⠦‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›─‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›19.1s‹›
+    ‹accent›⠦‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›──‹›‹accent›╺━━━━━━━━━━━━‹›‹border›─────‹›   ‹mdHeading›18.2s‹›
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id/roles finding‹›                                   ‹muted›restarted ×1‹›  ‹border›───‹›‹muted›━━━‹›‹border›──────────────‹›    ‹muted›4.3s‹›

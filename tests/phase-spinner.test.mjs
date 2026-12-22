@@ -19,7 +19,7 @@ const jiti = createJiti(import.meta.url, {
 const phaseSpinner = await jiti.import("../extensions/phase-spinner.ts", { default: true });
 const { TopBorderLink } = await jiti.import("../lib/top-border.ts");
 const { MODE_SPINNERS, REDUCED_FRAME, SPINNER_FRAMES, slotGlyph } = await jiti.import("../lib/band/glyph.ts");
-const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, WORKING_STATUS_EVENT } = await jiti.import("../lib/extras-config.ts");
+const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT } = await jiti.import("../lib/extras-config.ts");
 const { foregroundAnsi } = await jiti.import("@earendil-works/pi-tui");
 const { renderPiWave } = await jiti.import("../lib/cc-phase.ts");
 const quietTheme = await jiti.import("./support/quiet-theme.ts");
@@ -125,6 +125,61 @@ test("while a folded line is live, the status line drops its spinner and the spa
 	assert.match(slot(yielded), /─ $/, "the word follows the divider's dash, with no blank slot");
 	events.emit(FOLD_LIVE_EVENT, { live: false });
 	assert.match(slot(h.render()[0]), /[\u2801-\u28ff]/, "the line settled: the helix is back");
+});
+
+test("the state behind the status line is told to the folded line on each change, and only then", t => {
+	const events = eventBus(), told = [];
+	events.on(RUN_PHASE_EVENT, value => told.push(value.phase));
+	const h = harness(t, events, { verbs: null });
+	h.render(); told.length = 0;
+	h.emit("agent_start"); h.emit("before_provider_request", {}, 1000);
+	assert.deepEqual(told, ["wait"], "preparing, sending and waiting are one state there");
+	h.update("thinking_start", undefined, 2000);
+	assert.match(h.render()[0], /Thinking…/);
+	assert.deepEqual(told, ["wait", "think"], "thinking counts from its start, before it has text");
+	h.update("toolcall_start", undefined, 3000);
+	h.emit("tool_execution_start", { toolCallId: "s", toolName: "codemode", args: {} }, 4000);
+	h.emit("tool_execution_start", { toolCallId: "s/1", toolName: "bash", args: {}, parentToolCallId: "s" }, 4100);
+	h.emit("tool_execution_end", { toolCallId: "s/1", toolName: "bash" }, 4200);
+	h.emit("tool_execution_end", { toolCallId: "s", toolName: "codemode" }, 4300);
+	h.emit("tool_execution_update", { toolCallId: "s/1", toolName: "bash" }, 4350);
+	assert.doesNotMatch(h.render()[0], /Running/, "output that arrives after its call ended does not bring the call back");
+	h.update("thinking_start", undefined, 5000);
+	assert.deepEqual(told, ["wait", "think", "tool", "run", "wait", "think"]);
+	h.emit("tool_execution_start", { toolCallId: "p", toolName: "subagent", args: { wait: true } }, 6000);
+	h.emit("tool_execution_end", { toolCallId: "p", toolName: "subagent" }, 6100);
+	h.update("text_start", undefined, 7000);
+	assert.deepEqual(told.slice(6), ["peer", "wait", "tool"], "a reply that has no visible words yet: the status line says Writing reply");
+	h.finish(1, 8000); h.emit("agent_end"); h.settle();
+	assert.equal(told.at(-1), undefined);
+});
+
+test("a label from another extension gives way once the model thinks, even with no text yet", t => {
+	const events = eventBus(), h = harness(t, events, { verbs: null });
+	h.render(); h.emit("agent_start"); h.emit("before_provider_request", {}, 1000);
+	events.emit(WORKING_STATUS_EVENT, { message: "Waiting for 5 background tasks" });
+	assert.match(h.render(1500)[0], /Waiting for 5 background tasks/);
+	h.update("thinking_start", undefined, 2000);
+	assert.match(h.render()[0], /Thinking…/);
+	assert.doesNotMatch(h.render()[0], /background tasks/);
+});
+
+test("the folded line waits while another extension's label for a wait is up, whatever came before it", t => {
+	const events = eventBus(), told = [];
+	events.on(RUN_PHASE_EVENT, value => told.push(value.phase));
+	const h = harness(t, events, { verbs: null });
+	h.render(); h.emit("agent_start"); h.emit("before_provider_request", {}, 1000);
+	h.update("thinking_start", undefined, 2000); h.update("thinking_delta", "plan", 2100);
+	assert.equal(told.at(-1), "think");
+	events.emit(WORKING_STATUS_EVENT, { message: "Waiting for 5 background tasks" });
+	assert.match(h.render(3000)[0], /Waiting for 5 background tasks/);
+	assert.equal(told.at(-1), "peer");
+	h.update("thinking_delta", " more", 4000);
+	assert.match(h.render()[0], /Thinking…/);
+	assert.equal(told.at(-1), "think", "the label went, and both say so");
+	events.emit(WORKING_STATUS_EVENT, { message: "Waiting for 1 subagent" });
+	events.emit(WORKING_STATUS_EVENT, {});
+	assert.equal(told.at(-1), "think", "taken back by its sender");
 });
 
 test("new characters of the live thinking tail show brighter, then fade; reduced motion keeps them dim", t => {
@@ -516,13 +571,13 @@ test("full motion redraws on the frame grid while preparing and sending, and ski
 	const h=harness(t,events,{layout:piLayout(),theme});
 	events.emit(DISPLAY_SETTINGS_EVENT,{motion:"full"});h.render();h.emit("agent_start");
 	const prepared=h.renders;
-	h.advance(40,40);h.advance(80,40);assert.equal(h.renders,prepared,"nothing redraws between two frames");
-	h.advance(240,160);assert.ok(h.renders>prepared,"the preparation clock advances on a frame");
+	h.advance(40,40);assert.equal(h.renders,prepared,"nothing redraws before the first frame");
+	h.advance(240,200);assert.ok(h.renders>prepared,"the preparation clock advances on a frame");
 	h.emit("before_provider_request",{},240);const sending=h.renders;
-	h.advance(300,60);assert.equal(h.renders,sending,"the sending shimmer waits for the next frame too");
-	h.advance(480,180);assert.ok(h.renders>sending,"the sending shimmer moves");
-	assert.ok(h.renders-sending<=2,"at most one redraw a frame");
-	const unchanged=h.renders;h.advance(480,80);assert.equal(h.renders,unchanged);
+	h.advance(280,40);assert.equal(h.renders,sending,"the sending shimmer waits for the next frame too");
+	h.advance(480,200);assert.ok(h.renders>sending,"the sending shimmer moves");
+	assert.ok(h.renders-sending<=4,"at most one redraw a frame");
+	const unchanged=h.renders;h.advance(480,40);assert.equal(h.renders,unchanged);
 });
 
 test("reduced motion keeps tenths ticking once a frame (8 redraws a second) and none while idle", t => {

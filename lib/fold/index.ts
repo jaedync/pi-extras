@@ -5,6 +5,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { findTranscript, FoldView, installFold, type FoldFault, type FoldTheme, type NestedFact, type ReplyMessage } from "./transcript.ts";
+import type { FoldPhase } from "./summary.ts";
 import { captureTui, type Screen } from "../pi-screen.ts";
 
 export interface FoldDeps {
@@ -18,6 +19,8 @@ export interface FoldDeps {
 	thoughtMs(message: ReplyMessage, live?: boolean): number | undefined;
 	/** The calls a script made inside a call, as Tool Display keeps them. */
 	nestedOf(toolCallId: string): readonly NestedFact[] | undefined;
+	/** What the model does now, as the status line has it. */
+	phase?(): FoldPhase | undefined;
 	/** The model has written this call of the reply it streams. */
 	written?(toolCallId: string): boolean;
 	/** Pi's thinking visibility (ctrl+t): true when hideThinkingBlock is false. */
@@ -121,6 +124,7 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 			toolEndedAt: (id) => ended.get(id),
 			thoughtMs: deps.thoughtMs,
 			nestedOf: deps.nestedOf,
+			...(deps.phase ? { phase: deps.phase } : {}),
 			...(deps.written ? { written: deps.written } : {}),
 			...(deps.thinkingVisible ? { thinkingVisible: deps.thinkingVisible } : {}),
 			...(deps.liveOpen ? { liveOpen: deps.liveOpen } : {}),

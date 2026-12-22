@@ -1,8 +1,9 @@
 /**
  * What a folded line says: the calls by kind, counted, in the order each kind
- * first ran ("Read 2 files, ran 3 commands"), then the group's figures. The
- * words tell what was done, a call still going too; what happens now is the
- * live line's spinner to show.
+ * first ran ("Read 2 files, ran 3 commands"), then the group's figures. A
+ * live line starts with what happens now, in the spinner's color, so done
+ * work never reads as the present, and lists only the calls that ended:
+ * "Thinking…  read 2 files, ran 3 commands".
  */
 import { formatTime } from "../band/band.ts";
 import { formatTokens } from "../status-plus-render.ts";
@@ -15,6 +16,8 @@ export interface ToolFact {
 	readonly count?: number;
 	/** The file it works on, by name, once its path is known. */
 	readonly file?: string;
+	/** It is still written or runs, so a live line does not list it yet. */
+	readonly going?: boolean;
 	/** What it ran, short (`ls node_modules`, `read b.ts`), to name it when it is the one call that failed. */
 	readonly label?: string;
 }
@@ -31,12 +34,27 @@ export interface FoldFacts {
 	/** Input tokens those replies sent, cache reads and writes included. */
 	readonly sent?: number;
 	readonly elapsedMs?: number;
-	/** While live, what the model does now; the line's spinner shows it. */
+	/** While live, what the model does now; the line's spinner and first word show it. */
 	readonly phase?: FoldPhase;
 	/** How long its replies thought (so far, while live), as each reply's Thought label measures it. */
 	readonly thoughtMs?: number;
+	/** Its newest reply has a thinking block, though maybe no text of it: a provider can send that late, or never. */
+	readonly begun?: boolean;
 	/** Count of image blocks in the group's hidden tool results. */
 	readonly imageCount?: number;
+}
+
+const NOW: Readonly<Record<FoldPhase, string>> = { wait: "Waiting…", think: "Thinking…", tool: "Writing…", run: "Running…", peer: "Waiting…" };
+/** One width for every word and two columns of space, so the words behind hold still as the state changes. */
+const NOW_WIDTH = Math.max(...Object.values(NOW).map((word) => word.length)) + 2;
+/** The calls that ended. */
+const done = (facts: FoldFacts): readonly ToolFact[] => facts.tools.filter((tool) => !tool.going);
+/** What a live line starts with; undefined once it settled. */
+export function nowWord(facts: FoldFacts): string | undefined {
+	if (!facts.live) return undefined;
+	const word = NOW[facts.phase ?? "wait"];
+	// With no calls to list, what follows is one phrase with it: `Thinking… for 2.5s`.
+	return done(facts).length > 0 ? word.padEnd(NOW_WIDTH) : `${word} `;
 }
 
 interface Kind {
@@ -157,12 +175,11 @@ export function foldPhrase(facts: FoldFacts, brief = false): FoldPhrase {
 	const counted = tallies(facts.tools);
 	const total = counted.reduce((sum, tally) => sum + tally.count, 0);
 	const parts = brief && total > 0 ? [says({ label: "|tools", kind: TOOLS, count: total, files: new Set(), unnamed: true })] : counted.map(says);
-	// What the model does now is the spinner's to show; the words say what it has done.
 	const text = parts.length > 0 ? parts.join(", ") : thoughtFor(facts);
 	const failures = facts.tools.filter((tool) => tool.failed);
 	const named = !brief && failures.length === 1 ? failures[0]!.label : undefined;
 	return {
-		said: text[0]!.toUpperCase() + text.slice(1),
+		said: text.charAt(0).toUpperCase() + text.slice(1),
 		...(failures.length > 0 ? { failed: named ? `${named} failed` : `${failures.length} failed` } : {}),
 	};
 }
@@ -177,6 +194,18 @@ const thoughtFor = (facts: FoldFacts) => {
 	const ms = timeSaid(facts);
 	return ms !== undefined ? `thought for ${elapsed(ms)}` : "thought";
 };
+
+/** A live line's words, going on from the word for now: `ran 1 command`, `for 2.5s` while it thinks, or nothing yet. */
+export function livePhrase(facts: FoldFacts, brief = false): FoldPhrase {
+	const tools = done(facts);
+	if (tools.length > 0) {
+		const phrase = foldPhrase({ ...facts, tools }, brief);
+		return { ...phrase, said: phrase.said.charAt(0).toLowerCase() + phrase.said.slice(1) };
+	}
+	if (facts.tools.length > 0) return { said: "" };
+	const time = facts.thoughtMs === undefined ? "" : `for ${elapsed(facts.thoughtMs)}`;
+	return { said: time && facts.phase !== "think" ? `thought ${time}` : time };
+}
 
 /** Crisp badge text for image results hidden inside a closed fold group. */
 export function imageBadge(count: number | undefined): string | undefined {

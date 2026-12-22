@@ -320,11 +320,11 @@ test("the opened view redraws only through the gate, and stops asking once its r
 		env: {}, frames: (fn, ms) => { tick = fn; paced = ms; return () => { tick = undefined; }; },
 	});
 	assert.ok(made);
-	assert.equal(paced, 160, "spinners step every 160 ms");
-	for (let frame = 0; frame < 4; frame++) { now += 160; tick?.(); }
+	assert.equal(paced, 180, "spinners step every 180 ms");
+	for (let frame = 0; frame < 4; frame++) { now += 180; tick?.(); }
 	assert.equal(renders, 4, "each spinner step asks the gate once");
 	(run as { state: string }).state = "done";
-	for (let frame = 0; frame < 4; frame++) { now += 160; tick?.(); }
+	for (let frame = 0; frame < 4; frame++) { now += 180; tick?.(); }
 	assert.equal(renders, 4, "no redraws once nothing moves");
 	assert.ok(open([run]).view.keys().every((key) => !/pause|stop/.test(key.label)), "an ended run offers no pause or stop");
 	finish?.();

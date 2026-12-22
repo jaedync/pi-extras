@@ -8,9 +8,9 @@
     ⋯ 40 earlier · 30 ok, 9 running, 1 queued · slow…         ━━━━╸─────   1m15s
     ● flash  scout files/upload                       failed  ━─────────   15.5s
       ╰ the worker ended without a reply: provider 429 after 3 retries
-    ⠴ flash  verify sessions finding                          ──╺━╸─────   53.0s
-    ⠴ flash  verify exports finding                           ──╺━╸─────   50.5s
-    ⠴ flash  verify imports finding                           ──╺━╸─────   48.0s
+    ⠸ flash  verify sessions finding                          ──╺━╸─────   53.0s
+    ⠸ flash  verify exports finding                           ──╺━╸─────   50.5s
+    ⠸ flash  verify imports finding                           ──╺━╸─────   48.0s
 
 ## running at 120 columns, NO_COLOR
 ● swarm audit-routes                                                30/52  12 live  4.9k tok/s  1.80/3.00 units   2m14s
@@ -22,9 +22,9 @@
     ⋯ 40 earlier · 30 ok, 9 running, 1 queued · slowest flash verify admin/audit f…         ━━╺━━━━━━───────────   1m15s
     ● flash  scout files/upload                                                     failed  ━╸──────────────────   15.5s
       ╰ the worker ended without a reply: provider 429 after 3 retries
-    ⠴ flash  verify sessions finding                                                        ─────━━━━───────────   53.0s
-    ⠴ flash  verify exports finding                                                         ─────╺━━━───────────   50.5s
-    ⠴ flash  verify imports finding                                                         ─────╺━━━───────────   48.0s
+    ⠸ flash  verify sessions finding                                                        ─────━━━━───────────   53.0s
+    ⠸ flash  verify exports finding                                                         ─────╺━━━───────────   50.5s
+    ⠸ flash  verify imports finding                                                         ─────╺━━━───────────   48.0s
 
 ## running at 120 columns, theme slots
 ‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                ‹text›30/52‹dim›  ‹accent›12 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›1.80/3.00 units‹dim›   ‹text›2m14s‹›
@@ -36,9 +36,9 @@
     ‹dim›⋯‹› ‹muted›40 earlier · 30 ok, 9 running, 1 queued · slowest flash verify admin/audit f…‹›         ‹accent›━━╺━━━━━━───────────‹›   ‹mdHeading›1m15s‹›
     ‹error›●‹› ‹muted›flash‹›  ‹toolOutput›scout files/upload‹›                                                     ‹error›failed‹›  ‹error›━╸‹›‹border›──────────────────‹›   ‹error›15.5s‹›
       ‹dim›╰ ‹›‹error›the worker ended without a reply: provider 429 after 3 retries‹›
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify sessions finding‹›                                                        ‹border›─────‹›‹accent›━━━━‹›‹border›───────────‹›   ‹text›53.0s‹›
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify exports finding‹›                                                         ‹border›─────‹›‹accent›╺━━━‹›‹border›───────────‹›   ‹text›50.5s‹›
-    ‹accent›⠴‹› ‹muted›flash‹›  ‹toolOutput›verify imports finding‹›                                                         ‹border›─────‹›‹accent›╺━━━‹›‹border›───────────‹›   ‹text›48.0s‹›
+    ‹accent›⠸‹› ‹muted›flash‹›  ‹toolOutput›verify sessions finding‹›                                                        ‹border›─────‹›‹accent›━━━━‹›‹border›───────────‹›   ‹text›53.0s‹›
+    ‹accent›⠸‹› ‹muted›flash‹›  ‹toolOutput›verify exports finding‹›                                                         ‹border›─────‹›‹accent›╺━━━‹›‹border›───────────‹›   ‹text›50.5s‹›
+    ‹accent›⠸‹› ‹muted›flash‹›  ‹toolOutput›verify imports finding‹›                                                         ‹border›─────‹›‹accent›╺━━━‹›‹border›───────────‹›   ‹text›48.0s‹›
 
 ## expanded at 80 columns, NO_COLOR
 ● swarm audit-routes        30/52  12 live  4.9k tok/s  1.80/3.00 units   2m14s

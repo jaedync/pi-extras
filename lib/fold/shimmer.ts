@@ -12,7 +12,7 @@ export interface ShimmerTheme {
 	style?(text: string, options: { fg?: Color }): string;
 }
 
-/** Columns a second the band moves: about one a frame, slow enough to read as calm. */
+/** Columns a second the band moves: under one a frame, slow enough to read as calm. */
 export const SHIMMER_SPEED = 12;
 /** Half the band's width in columns; its light falls off softly to nothing there. */
 export const SHIMMER_REACH = 5;
@@ -38,28 +38,31 @@ export function lightAt(at: number, center: number): number {
 }
 
 /**
- * The segments painted at `ms`: those in `tone` lit by the band, the rest in
- * their own color. Undefined when the theme can't give the colors to mix.
+ * The segments painted at `ms`: those in `tone` and the `lit` ones lit by the
+ * band, each from its own color, and the rest in theirs. Undefined when the
+ * theme can't give the colors to mix.
  */
-export function shimmerWords(segments: readonly { key: string; text: string }[], tone: string, ms: number, theme: ShimmerTheme): string | undefined {
+export function shimmerWords(segments: readonly { key: string; text: string; lit?: boolean }[], tone: string, ms: number, theme: ShimmerTheme): string | undefined {
 	const base = theme.colors?.[tone];
 	const top = theme.colors?.text;
 	const style = theme.style?.bind(theme);
 	if (!base || !top || !style) return undefined;
 	const length = segments.reduce((sum, segment) => sum + visibleWidth(segment.text), 0);
 	const center = shimmerAt(length, ms);
-	const colors = new Map<number, Color>();
-	const colorAt = (level: number) => {
-		const kept = colors.get(level);
+	const colors = new Map<string, Color>();
+	const colorAt = (key: string, from: Color, level: number) => {
+		const at = `${key}|${level}`;
+		const kept = colors.get(at);
 		if (kept) return kept;
-		const color = level === 0 ? base : mixColors(base, top, (SHIMMER_PEAK * level) / LEVELS);
-		colors.set(level, color);
+		const color = level === 0 ? from : mixColors(from, top, (SHIMMER_PEAK * level) / LEVELS);
+		colors.set(at, color);
 		return color;
 	};
 	let column = 0;
 	let out = "";
 	for (const segment of segments) {
-		if (segment.key !== tone) {
+		const from = segment.key === tone ? base : segment.lit ? theme.colors?.[segment.key] : undefined;
+		if (!from) {
 			out += theme.fg(segment.key, segment.text);
 			column += visibleWidth(segment.text);
 			continue;
@@ -68,13 +71,13 @@ export function shimmerWords(segments: readonly { key: string; text: string }[],
 		let runLevel = -1;
 		for (const { segment: grapheme } of graphemes.segment(segment.text)) {
 			const level = Math.round(lightAt(column, center) * LEVELS);
-			if (level !== runLevel && run) out += style(run, { fg: colorAt(runLevel) });
+			if (level !== runLevel && run) out += style(run, { fg: colorAt(segment.key, from, runLevel) });
 			if (level !== runLevel) run = "";
 			run += grapheme;
 			runLevel = level;
 			column += visibleWidth(grapheme);
 		}
-		if (run) out += style(run, { fg: colorAt(runLevel) });
+		if (run) out += style(run, { fg: colorAt(segment.key, from, runLevel) });
 	}
 	return out;
 }

@@ -53,6 +53,8 @@ export interface FoldHost extends FoldRowHost {
 	toolEndedAt(toolCallId: string): number | undefined;
 	/** How long a reply thought, if known; `live`: with a run still going, its time so far. */
 	thoughtMs(message: ReplyMessage, live?: boolean): number | undefined;
+	/** What the model does now, as the phase spinner's status line has it; undefined when it has nothing to say. */
+	phase?(): FoldPhase | undefined;
 	/** The calls a script (codemode) made inside a call, if any are known. */
 	nestedOf(toolCallId: string): readonly NestedFact[] | undefined;
 	/** The model has written this call, though Pi completes its arguments only when the reply ends. */
@@ -192,18 +194,20 @@ function namesOf(name: string, args: unknown, failed: boolean): Pick<ToolFact, "
 }
 
 /** One call as the words count it: a script's own calls in its place, and a chain's steps. */
-export function factsOfCall(name: string, args: unknown, failed: boolean, nested: readonly NestedFact[] | undefined): ToolFact[] {
+export function factsOfCall(name: string, args: unknown, failed: boolean, nested: readonly NestedFact[] | undefined, going = false): ToolFact[] {
 	if (nested && nested.length > 0) {
 		const inner = nested.map((call): ToolFact => ({
 			name: call.name,
 			failed: call.status === "error",
-			count: isShell(call.name) ? commandsIn(call.args) : 1,
+			// One a call, as the script's own header counts them.
+			count: 1,
 			...namesOf(call.name, call.args, call.status === "error"),
+			...(going && call.status === "running" ? { going } : {}),
 		}));
 		// The script is counted through its calls; it still says when it fails itself.
 		return failed ? [...inner, { name, failed, count: 0 }] : inner;
 	}
-	return [{ name, failed, ...(isShell(name) ? { count: commandsIn(args) } : {}), ...namesOf(name, args, failed) }];
+	return [{ name, failed, ...(isShell(name) ? { count: commandsIn(args) } : {}), ...namesOf(name, args, failed), ...(going ? { going } : {}) }];
 }
 
 /** Output tokens: the reported count, or an estimate from the characters while it streams. */
@@ -395,10 +399,10 @@ interface Run {
 }
 
 /**
- * What the model does now in a live group, as the phase spinner names it: a
- * call that runs; else a call it writes, though calls it wrote before wait
- * for the reply to end; else one about to run; else whether its newest reply
- * thinks. Thinking counts once it has text; until then it waits.
+ * What the model does now in a live group, read from its rows, for when the
+ * phase spinner doesn't say: a call that runs; else a call it writes, though
+ * calls it wrote before wait for the reply to end; else one about to run;
+ * else whether its newest reply thinks, from the block's start, as there.
  */
 function phaseOf(runs: readonly Run[], writes: boolean, streaming: Reply | undefined): FoldPhase {
 	const started = runs.filter((run) => run.started);
@@ -406,7 +410,7 @@ function phaseOf(runs: readonly Run[], writes: boolean, streaming: Reply | undef
 	if (shown.length > 0) return shown.every((run) => run.peer) ? "peer" : "run";
 	if (writes) return "tool";
 	const last = streaming?.lastMessage?.content.at(-1);
-	return last?.type === "thinking" && typeof last.thinking === "string" && last.thinking.trim() !== "" ? "think" : "wait";
+	return last?.type === "thinking" ? "think" : "wait";
 }
 
 /** The reply each tool row belongs to: Pi adds a reply's rows right after it. */
@@ -566,8 +570,8 @@ export class FoldView {
 			const group = plan.groups[entry.group]!;
 			const { row, facts, open: shown, hung } = groups[entry.group]!;
 			if (!shown && !facts.live && facts.tools.length === 0 && facts.tokens === 0) continue;
-			// Live with nothing done yet: no call and no thinking. The phase spinner shows the wait.
-			if (facts.live && facts.tools.length === 0 && facts.thoughtMs === undefined && facts.phase !== "think") continue;
+			// Live with nothing done yet: no call and no thinking begun. The phase spinner shows the wait.
+			if (facts.live && facts.tools.length === 0 && facts.thoughtMs === undefined && !facts.begun) continue;
 			// Only a line drawn is live: the phase spinner yields its motion to it.
 			live ||= facts.live;
 			const slim = shown && this.isRedundantHeader(group, facts, children, rows);
@@ -641,6 +645,8 @@ export class FoldView {
 		if (!isToolRow(tool)) return false;
 		const firstLine = rows[toolIndex]?.map((line) => stripTerminalSequences(line).trim()).find((line) => line.length > 0);
 		if (!firstLine) return false;
+		// A running script's header changes tense between its calls; the group's line must not change shape with it.
+		if (facts.live && tool.toolName === "codemode") return true;
 		const said = foldPhrase(facts).said.toLowerCase();
 		if (said && firstLine.toLowerCase().includes(said)) return true;
 		return tool.toolName === "codemode" && firstLine.includes("{}");
@@ -1110,7 +1116,7 @@ export class FoldView {
 			if (running && !writing) runs.push({ peer: isBlockingPeer(child.toolName, child.args), started: child.executionStarted !== false });
 			writes ||= writing;
 			imageCount += imagesIn(child.result);
-			tools.push(...factsOfCall(child.toolName, child.args, !child.isPartial && child.result?.isError === true, this.nestedOf(child.toolCallId)));
+			tools.push(...factsOfCall(child.toolName, child.args, !child.isPartial && child.result?.isError === true, this.nestedOf(child.toolCallId), running));
 			const at = this.host.toolEndedAt(child.toolCallId);
 			if (at !== undefined) ended = Math.max(ended ?? at, at);
 		}
@@ -1129,7 +1135,11 @@ export class FoldView {
 		// A line of thinking alone says how long it thought, as the replies' own labels do.
 		const thoughtMs = live ? this.thinkingSoFar(own, true) : tools.length === 0 ? this.thinkingSoFar([...replies], false) : undefined;
 		const thinking = thoughtMs !== undefined ? { thoughtMs } : {};
-		return live ? { ...timed, phase: phaseOf(runs, writes, streaming), ...thinking } : { ...timed, ...thinking };
+		if (!live) return { ...timed, ...thinking };
+		// The status line speaks of the newest work; an earlier group is live only for a call of its own that still runs.
+		const phase = (group.last ? this.host.phase?.() : undefined) ?? phaseOf(runs, writes, streaming);
+		const begun = streaming?.lastMessage?.content.some((part) => part.type === "thinking") === true;
+		return { ...timed, phase, ...(begun ? { begun } : {}), ...thinking };
 	}
 
 	/** The replies' tokens, and when the group's work started and ended (`ended` so far: its last call's end). */

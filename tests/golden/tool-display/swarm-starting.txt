@@ -6,9 +6,9 @@
     phases   ◆ Scout 0/8  ○ Verify  ○ Synthesize
 
     ⋯ 5 earlier · 3 running, 2 queued · slowest flash scout … ─╺━━━━━━━─    1.5s
-    ⠹ flash  scout users/:id/roles                            ──━━━━━━━─    1.3s
-    ⠹ flash  scout billing/invoices                           ──━━━━━━━─    1.3s
-    ⠹ flash  scout billing/webhook                            ──╺━━━━━━─    1.3s
+    ⠋ flash  scout users/:id/roles                            ──━━━━━━━─    1.3s
+    ⠋ flash  scout billing/invoices                           ──━━━━━━━─    1.3s
+    ⠋ flash  scout billing/webhook                            ──╺━━━━━━─    1.3s
 
 ## running at 120 columns, NO_COLOR
 ● swarm audit-routes                                                   0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
@@ -18,9 +18,9 @@
     phases   ◆ Scout 0/8  ○ Verify  ○ Synthesize
 
     ⋯ 5 earlier · 3 running, 2 queued · slowest flash scout auth/login                      ───━━━━━━━━━━━━━━━──    1.5s
-    ⠹ flash  scout users/:id/roles                                                          ────━━━━━━━━━━━━━━──    1.3s
-    ⠹ flash  scout billing/invoices                                                         ────╺━━━━━━━━━━━━━──    1.3s
-    ⠹ flash  scout billing/webhook                                                          ─────━━━━━━━━━━━━━──    1.3s
+    ⠋ flash  scout users/:id/roles                                                          ────━━━━━━━━━━━━━━──    1.3s
+    ⠋ flash  scout billing/invoices                                                         ────╺━━━━━━━━━━━━━──    1.3s
+    ⠋ flash  scout billing/webhook                                                          ─────━━━━━━━━━━━━━──    1.3s
 
 ## running at 120 columns, theme slots
 ‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                   ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.01/3.00 units‹dim›   ‹text›1.8s‹›
@@ -30,9 +30,9 @@
     ‹dim›phases   ‹›‹accent›◆ Scout‹›‹text› 0/8‹›‹dim›  ‹›‹dim›○ Verify‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
     ‹dim›⋯‹› ‹muted›5 earlier · 3 running, 2 queued · slowest flash scout auth/login‹›                      ‹accent›───━━━━━━━━━━━━━━━──‹›    ‹muted›1.5s‹›
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                          ‹border›────‹›‹accent›━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹border›────‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹border›─────‹›‹accent›━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                          ‹border›────‹›‹accent›━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹border›────‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹border›─────‹›‹accent›━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
 
 ## expanded at 80 columns, NO_COLOR
 ● swarm audit-routes           0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
@@ -48,12 +48,12 @@
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ◆ Scout 0/8  ○ Verify  ○ Synthesize
 
-    ⠹ flash  scout auth/login                                 ─╺━━━━━━━─    1.5s
-    ⠹ flash  scout auth/logout                                ─╺━━━━━━━─    1.4s
-    ⠹ flash  scout users/:id                                  ─╺━━━━━━━─    1.4s
-    ⠹ flash  scout users/:id/roles                            ──━━━━━━━─    1.3s
-    ⠹ flash  scout billing/invoices                           ──━━━━━━━─    1.3s
-    ⠹ flash  scout billing/webhook                            ──╺━━━━━━─    1.3s
+    ⠋ flash  scout auth/login                                 ─╺━━━━━━━─    1.5s
+    ⠋ flash  scout auth/logout                                ─╺━━━━━━━─    1.4s
+    ⠋ flash  scout users/:id                                  ─╺━━━━━━━─    1.4s
+    ⠋ flash  scout users/:id/roles                            ──━━━━━━━─    1.3s
+    ⠋ flash  scout billing/invoices                           ──━━━━━━━─    1.3s
+    ⠋ flash  scout billing/webhook                            ──╺━━━━━━─    1.3s
     ○ flash  scout admin/flags
     ○ flash  scout admin/audit
 
@@ -69,12 +69,12 @@
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ◆ Scout 0/8  ○ Verify  ○ Synthesize
 
-    ⠹ flash  scout auth/login                                                               ───━━━━━━━━━━━━━━━──    1.5s
-    ⠹ flash  scout auth/logout                                                              ───━━━━━━━━━━━━━━━──    1.4s
-    ⠹ flash  scout users/:id                                                                ───╺━━━━━━━━━━━━━━──    1.4s
-    ⠹ flash  scout users/:id/roles                                                          ────━━━━━━━━━━━━━━──    1.3s
-    ⠹ flash  scout billing/invoices                                                         ────╺━━━━━━━━━━━━━──    1.3s
-    ⠹ flash  scout billing/webhook                                                          ─────━━━━━━━━━━━━━──    1.3s
+    ⠋ flash  scout auth/login                                                               ───━━━━━━━━━━━━━━━──    1.5s
+    ⠋ flash  scout auth/logout                                                              ───━━━━━━━━━━━━━━━──    1.4s
+    ⠋ flash  scout users/:id                                                                ───╺━━━━━━━━━━━━━━──    1.4s
+    ⠋ flash  scout users/:id/roles                                                          ────━━━━━━━━━━━━━━──    1.3s
+    ⠋ flash  scout billing/invoices                                                         ────╺━━━━━━━━━━━━━──    1.3s
+    ⠋ flash  scout billing/webhook                                                          ─────━━━━━━━━━━━━━──    1.3s
     ○ flash  scout admin/flags
     ○ flash  scout admin/audit
 
@@ -90,11 +90,11 @@
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹accent›◆ Scout‹›‹text› 0/8‹›‹dim›  ‹›‹dim›○ Verify‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout auth/login‹›                                                               ‹border›───‹›‹accent›━━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.5s‹›
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout auth/logout‹›                                                              ‹border›───‹›‹accent›━━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.4s‹›
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id‹›                                                                ‹border›───‹›‹accent›╺━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.4s‹›
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                          ‹border›────‹›‹accent›━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹border›────‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
-    ‹accent›⠹‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹border›─────‹›‹accent›━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout auth/login‹›                                                               ‹border›───‹›‹accent›━━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.5s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout auth/logout‹›                                                              ‹border›───‹›‹accent›━━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.4s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id‹›                                                                ‹border›───‹›‹accent›╺━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.4s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout users/:id/roles‹›                                                          ‹border›────‹›‹accent›━━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout billing/invoices‹›                                                         ‹border›────‹›‹accent›╺━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
+    ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹border›─────‹›‹accent›━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
     ‹dim›○‹› ‹dim›flash‹›  ‹dim›scout admin/flags‹›
     ‹dim›○‹› ‹dim›flash‹›  ‹dim›scout admin/audit‹›

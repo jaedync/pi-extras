@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { ansi256ToRgb, bgSgr, mix, parseAnsiColor, rgbTo256 } from "../lib/band/color.ts";
-import { AnimationClock, REDUCED_FRAME_MS } from "../lib/band/clock.ts";
+import { AnimationClock, FRAME_MS, REDUCED_FRAME_MS } from "../lib/band/clock.ts";
 import { bandBackground, easedFill, formatTime, formatWhole, isAnimated, renderBand, type BandPhase, type Motion, type Seg } from "../lib/band/band.ts";
 import { BULLET_GLYPH, PEN_FRAME_MS, PEN_FRAMES, PEN_HELD_SLOWER, SPINNER_CYCLE_MS, SPINNER_FRAME_MS, SPINNER_FRAMES, spinnerGlyph } from "../lib/band/glyph.ts";
 import { paletteFrom, type BandTheme } from "../lib/band/palette.ts";
@@ -170,7 +170,7 @@ test("the animation clock ticks only while something is registered", () => {
 	let ticks = 0;
 	const off = clock.add(() => { ticks++; });
 	assert.equal(timers.length, 1);
-	assert.equal(timers[0]!.ms, 120);
+	assert.equal(timers[0]!.ms, FRAME_MS);
 	timers[0]!.fn();
 	assert.equal(ticks, 1);
 	clock.add(() => { ticks += 10; });

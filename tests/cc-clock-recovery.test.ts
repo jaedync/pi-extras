@@ -13,14 +13,14 @@ test("Wave's timer stays fixed as its smoothed rate drifts",t=>{
  let off:(()=>void)|undefined,previous:number|undefined;
  for(const rate of [0,4,12,34,70,19,2]){
   const cadence=spinnerCadence(MODE_SPINNERS.text,false,rate);
-  assert.equal(cadence%40,0);
+  assert.equal(cadence%FRAME_MS,0);
   if(cadence!==previous){off?.();off=everyFrame(()=>{},cadence);previous=cadence;}
  }
  off?.();assert.equal(created,1);
 });
 test("consumers faster than a frame tick together once a frame, without jitter",t=>{
  t.mock.timers.enable({apis:["setInterval"]});const ticks:string[]=[];
- const fast=everyFrame(()=>ticks.push("fast"),70),slow=everyFrame(()=>ticks.push("slow"),100);
+ const fast=everyFrame(()=>ticks.push("fast"),40),slow=everyFrame(()=>ticks.push("slow"),50);
  t.after(()=>{fast();slow();});t.mock.timers.tick(2*FRAME_MS);
  assert.deepEqual(ticks,["fast","slow","fast","slow"]);
 });

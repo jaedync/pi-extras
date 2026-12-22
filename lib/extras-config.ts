@@ -17,6 +17,11 @@ export const CONFIG_FILE = join(getAgentDir(), "pi-extras.json");
 export const DISPLAY_SETTINGS_EVENT = "pi-extras:tool-display-settings";
 /** Tool Display's folded mode: `{ live }`, when a folded line starts or stops moving, so the phase spinner yields its motion to it. */
 export const FOLD_LIVE_EVENT = "pi-extras:fold-live";
+/**
+ * The phase spinner's `{ phase }` on each change: what its status line shows, in a folded line's terms (`FoldPhase`), or
+ * undefined when no run is on. The folded line draws this, so the two never disagree.
+ */
+export const RUN_PHASE_EVENT = "pi-extras:run-phase";
 /** Cross-extension working status override: `{ sessionId, message, kind }`, e.g. while an ACP bridge waits on background work. */
 export const WORKING_STATUS_EVENT = "pi-extras:working-status";
 

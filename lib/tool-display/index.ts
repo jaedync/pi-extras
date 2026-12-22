@@ -21,7 +21,7 @@
  * extensions' tools with their own words in it (see foreign.ts).
  */
 import { randomBytes } from "node:crypto";
-import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, UnreadableJsonError } from "../extras-config.ts";
+import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, UnreadableJsonError } from "../extras-config.ts";
 import { pathToFileURL } from "node:url";
 import {
 	createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition,
@@ -66,6 +66,7 @@ import { usageSpec } from "./usage.ts";
 import { govSearchSpec, webSearchSpec } from "./web.ts";
 import { linkSpec } from "./link.ts";
 import { watchFold } from "../fold/index.ts";
+import type { FoldPhase } from "../fold/summary.ts";
 import { installThinkingTail, prepareThinkingTail, THINKING_MODES, thinkingRunIndices, thoughtLabel, type ThinkingMode, type ThinkingTheme } from "./thinking.ts";
 
 export const TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
@@ -239,6 +240,10 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 	const thinkingDuration = watchThinking(pi, deps.host.now);
 	// Its own clock: Tool Display stops `clock` at each session start, which would strand a live line's frames.
 	const foldClock = new AnimationClock();
+	let runPhase: FoldPhase | undefined;
+	pi.events.on(RUN_PHASE_EVENT, (value) => {
+		runPhase = (value as { phase?: FoldPhase } | undefined)?.phase;
+	});
 	const fold = watchFold(pi, {
 		enabled: folding,
 		reduced: () => settings.motion === "reduced",
@@ -247,6 +252,7 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 		frames: (tick) => foldClock.add(tick),
 		thoughtMs: (message, live) => thoughtFor(message, (reply, index) => thinkingDuration(reply, index, live)),
 		nestedOf: (id) => nested.get(id)?.calls,
+		phase: () => runPhase,
 		written: run.written,
 		thinkingVisible: () => !hideThinking,
 		live: (live) => pi.events.emit(FOLD_LIVE_EVENT, { live }),

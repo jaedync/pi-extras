@@ -581,7 +581,7 @@ export function codemodeSpec(tool: ForeignTool): ToolSpec {
 			if (one) return oneTitle(view, one);
 			const rail = width === undefined ? 0 : (this.lead?.(view, { kind: "queued" }) ?? []).reduce((sum, seg) => sum + visibleWidth(seg.text), 0);
 			const room = width === undefined ? undefined : Math.max(8, width - TITLE_RESERVE - rail);
-			return [{ text: codemodeSummary(calls, view.context.isPartial, room), color: "text", bold: true }];
+			return [{ text: codemodeSummary(calls, view.context.isPartial, room, view.now), color: "text", bold: true }];
 		},
 		timeoutMs(view) {
 			const one = oneOf(view);

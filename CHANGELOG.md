@@ -2,6 +2,28 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Changed
+
+- Animations are smooth again: spinners, bands and clocks redraw up to 16
+  times a second (8 before), and each step of a spinner shows for equally long.
+- Folded mode: a live line starts with what the model does now, for example
+  `Thinking…  ran 5 commands, read 2 files`, and lists only the calls that
+  ended. It takes the state from the phase spinner, so the line and the status
+  line always agree. The line is there from the moment the model starts to
+  think, also before the first tool call and before any text of the thought.
+
+### Fixed
+
+- Codemode: the header of a running script keeps the present tense only for
+  calls that still run: `Read 3 files, ran 2 commands, searching the web`. When
+  every call ended and the script goes on, it says `script still running`.
+- Folded mode counts each call in a script once, as the script's own header
+  does: a script with 5 shell calls no longer reads as `Ran 10 commands`.
+- Phase Spinner: output that arrives after its call ended no longer turns
+  `Thinking…` back into `Running…`.
+
 ## 0.51.0 - 2026-12-21
 
 ### Added

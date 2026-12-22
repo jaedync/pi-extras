@@ -7,7 +7,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { paletteFrom } from "../lib/band/palette.ts";
-import { CELL_GLYPH, cellState, hiveRows, legend, liveColor, liveFrame, LIVE_FRAMES, paintCell, sparkline, stateCounts } from "../lib/swarm/hive.ts";
+import { CELL_GLYPH, cellState, hiveRows, legend, liveColor, LIVE_FRAME_MS, liveFrame, LIVE_FRAMES, paintCell, sparkline, stateCounts } from "../lib/swarm/hive.ts";
+import { FRAME_MS } from "../lib/band/clock.ts";
 import { RunRates } from "../lib/swarm/rates.ts";
 import { REDRAW_MS, RedrawGate } from "../lib/swarm/redraw.ts";
 import { quiet } from "./support/quiet-theme.ts";
@@ -25,7 +26,8 @@ test("each state has its own glyph, so states differ without color", () => {
 	assert.equal(cellState({ state: "done", vote: false, result: { verdict: false } }), "done", "only voters are refuted");
 	assert.equal(cellState({ state: "stopped", vote: false }), "stopped");
 	assert.equal(liveFrame(1, 0), liveFrame(2, 0), "live cells spin in sync");
-	assert.notEqual(liveFrame(1, 0), liveFrame(1, 160));
+	assert.notEqual(liveFrame(1, 0), liveFrame(1, LIVE_FRAME_MS));
+	assert.equal(LIVE_FRAME_MS % FRAME_MS, 0, "on the frame grid, so each step shows for equally long");
 });
 
 test("honeycomb rows fit every width and set every other row in by one", () => {

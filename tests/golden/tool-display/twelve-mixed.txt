@@ -1,32 +1,32 @@
 ## live-2s at 80 columns, NO_COLOR
-● Reading 2 files, running 3 commands, editing 2 files                {}   2.0s
+● Read 2 files, running 3 commands, editing 2 files                   {}   2.0s
     ● read  lib/a0.ts                                                     250ms
     ● bash  npm run lint -- lib/a1.ts                                     250ms
     ● edit  lib/a2.ts                                                     250ms
     ● bash  git diff --stat                                               250ms
     ● read  lib/a4.ts                                                     250ms
     ● bash  npm run lint -- lib/a5.ts                                     250ms
-    ⠴ edit  lib/a6.ts                                                     200ms
+    ⠸ edit  lib/a6.ts                                                     200ms
 
 ## live-2s at 120 columns, NO_COLOR
-● Reading 2 files, running 3 commands, editing 2 files                                                        {}   2.0s
+● Read 2 files, running 3 commands, editing 2 files                                                           {}   2.0s
     ● read  lib/a0.ts                                                                                             250ms
     ● bash  npm run lint -- lib/a1.ts                                                                             250ms
     ● edit  lib/a2.ts                                                                                             250ms
     ● bash  git diff --stat                                                                                       250ms
     ● read  lib/a4.ts                                                                                             250ms
     ● bash  npm run lint -- lib/a5.ts                                                                             250ms
-    ⠴ edit  lib/a6.ts                                                                                             200ms
+    ⠸ edit  lib/a6.ts                                                                                             200ms
 
 ## live-2s at 120 columns, theme slots
-‹accent›‹/b›● ‹text›‹b›Reading 2 files, running 3 commands, editing 2 files‹›‹/b›                                                        ‹dim›{}   ‹text›2.0s‹›
+‹accent›‹/b›● ‹text›‹b›Read 2 files, running 3 commands, editing 2 files‹›‹/b›                                                           ‹dim›{}   ‹text›2.0s‹›
     ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/a0.ts‹›                                                                                             ‹muted›250ms‹›
     ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›npm run lint -- lib/a1.ts‹›                                                                             ‹muted›250ms‹›
     ‹success›●‹› ‹muted›edit‹›  ‹toolOutput›lib/a2.ts‹›                                                                                             ‹muted›250ms‹›
     ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›git diff --stat‹›                                                                                       ‹muted›250ms‹›
     ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/a4.ts‹›                                                                                             ‹muted›250ms‹›
     ‹success›●‹› ‹muted›bash‹›  ‹toolOutput›npm run lint -- lib/a5.ts‹›                                                                             ‹muted›250ms‹›
-    ‹accent›⠴‹› ‹muted›edit‹›  ‹toolOutput›lib/a6.ts‹›                                                                                             ‹text›200ms‹›
+    ‹accent›⠸‹› ‹muted›edit‹›  ‹toolOutput›lib/a6.ts‹›                                                                                             ‹text›200ms‹›
 
 ## done at 80 columns, NO_COLOR
 ● Read 3 files, ran 6 commands, 3 more calls        {}  1 failed  14 tok   3.7s

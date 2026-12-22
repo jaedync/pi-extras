@@ -1,23 +1,23 @@
 ## live-3s at 80 columns, NO_COLOR
-● Reading 1 file, 1 edit failed, running 1 command          {}  1 failed   3.0s
+● Read 1 file, 1 edit failed, running 1 command             {}  1 failed   3.0s
     ● read  lib/status-plus-footer.ts                                      35ms
     ● edit  lib/status-plus-footer.ts                            failed    30ms
       ╰ Could not find edits[0] in lib/status-plus-footer.ts. The old text mu…
-    ⠧ bash  npm run typecheck 2>&1 | tail -5                               2.9s
+    ⠋ bash  npm run typecheck 2>&1 | tail -5                               2.9s
 
 ## live-3s at 120 columns, NO_COLOR
-● Reading 1 file, 1 edit failed, running 1 command                                                  {}  1 failed   3.0s
+● Read 1 file, 1 edit failed, running 1 command                                                     {}  1 failed   3.0s
     ● read  lib/status-plus-footer.ts                                                                              35ms
     ● edit  lib/status-plus-footer.ts                                                                    failed    30ms
       ╰ Could not find edits[0] in lib/status-plus-footer.ts. The old text must match exactly including all whitespac…
-    ⠧ bash  npm run typecheck 2>&1 | tail -5                                                                       2.9s
+    ⠋ bash  npm run typecheck 2>&1 | tail -5                                                                       2.9s
 
 ## live-3s at 120 columns, theme slots
-‹accent›‹/b›● ‹text›‹b›Reading 1 file, 1 edit failed, running 1 command‹›‹/b›                                                  ‹dim›{}  ‹error›1 failed‹dim›   ‹text›3.0s‹›
+‹accent›‹/b›● ‹text›‹b›Read 1 file, 1 edit failed, running 1 command‹›‹/b›                                                     ‹dim›{}  ‹error›1 failed‹dim›   ‹text›3.0s‹›
     ‹success›●‹› ‹muted›read‹›  ‹toolOutput›lib/status-plus-footer.ts‹›                                                                              ‹muted›35ms‹›
     ‹error›●‹› ‹muted›edit‹›  ‹toolOutput›lib/status-plus-footer.ts‹›                                                                    ‹error›failed‹›    ‹error›30ms‹›
       ‹dim›╰ ‹›‹error›Could not find edits[0] in lib/status-plus-footer.ts. The old text must match exactly including all whitespac…‹›
-    ‹accent›⠧‹› ‹muted›bash‹›  ‹toolOutput›npm run typecheck 2>&1 | tail -5‹›                                                                       ‹text›2.9s‹›
+    ‹accent›⠋‹› ‹muted›bash‹›  ‹toolOutput›npm run typecheck 2>&1 | tail -5‹›                                                                       ‹text›2.9s‹›
 
 ## done at 80 columns, NO_COLOR
 ● Read 1 file, 1 edit failed, ran 1 command         {}  1 failed  35 tok   6.4s

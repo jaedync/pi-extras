@@ -20,7 +20,7 @@ import { EditorSlot, type StatusIndicator, type WrappedEditor } from "../lib/edi
 import { errorText, operationalError } from "../lib/operational-log.ts";
 import { everyFrame } from "../lib/band/clock.ts";
 import { TailRow } from "../lib/tail-row.ts";
-import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
+import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
 import { renderStatusDivider } from "../lib/status-divider.ts";
 import { CHARS_PER_TOKEN, END_ENTRY, parseEndLine, parseVerbs, pickVerb, renderEndLine, renderPiWave, renderRunStatus, smoothTokens, streamRate, type RunLine } from "../lib/cc-phase.ts";
 import { MODE_SPINNERS, PI_WAVE, PI_WAVE_MS, REDUCED_FRAME, isBlockingPeer, slotGlyph, spinnerCadence, type GlyphAnimation } from "../lib/band/glyph.ts";
@@ -30,6 +30,7 @@ import { thinkingRuns } from "../lib/tool-display/thinking.ts";
 import { cancelLive, liveCompactionLines, liveShown, noteProgress, startLive, type LiveCompaction } from "../lib/compaction-live.ts";
 import { COMPACTION_PROGRESS_EVENT, readProgress } from "../lib/cache-compaction/decision.ts";
 import type { ThemeLike } from "../lib/tool-display/kit.ts";
+import type { FoldPhase } from "../lib/fold/summary.ts";
 
 type ActivePhase = "prep" | "api" | "first_token" | "think" | "text" | "tool" | "run";
 type VisualPhase = ActivePhase | "slow_api" | "stalled";
@@ -154,6 +155,26 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		const parents = new Set(tools.map(([,tool]) => tool.parent).filter(Boolean));
 		return tools.filter(([id]) => !parents.has(id)).map(([,tool]) => tool);
 	};
+	/** What the folded line was last told. */
+	let toldPhase: FoldPhase | undefined;
+	/** What the status line shows, in a folded line's terms; undefined when no run is on. */
+	const foldPhase = (): FoldPhase | undefined => {
+		if (!active) return undefined;
+		// Another extension's label for a wait takes the status line, whatever came before it.
+		if (workingStatus) return "peer";
+		if (phase === "think") return "think";
+		// A reply with no visible words yet still has the folded line live: both say it writes.
+		if (phase === "tool" || phase === "text") return "tool";
+		if (phase !== "run") return "wait";
+		const tools = leafTools();
+		return tools.length > 0 && tools.every((tool) => tool.blocking) ? "peer" : "run";
+	};
+	function tellPhase(): void {
+		const next = foldPhase();
+		if (next === toldPhase) return;
+		toldPhase = next;
+		pi.events?.emit(RUN_PHASE_EVENT, { phase: next });
+	}
 	let pendingToolName: string | undefined;
 	let pendingToolArgs: unknown;
 	// Argument characters of the newest tool call; 0 while its provider holds them back.
@@ -345,6 +366,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	}
 
 	function tick(now = performance.now()): void {
+		tellPhase();
 		if (wave && now - wave.at >= PI_WAVE_MS) {
 			wave = undefined;
 			lastDrawing = undefined;
@@ -515,6 +537,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		pendingToolName = undefined;
 		pendingToolArgs = undefined;
 		renderedPhase = undefined;
+		tellPhase();
 		releaseLoader();
 		releaseTimer();
 		announceBusy();
@@ -745,6 +768,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (event.message.role !== "assistant") return;
 		const streamEvent = event.assistantMessageEvent;
 		const eventType = streamEvent.type;
+		// The model works again: another extension's label for the wait is over, though this block may have no text yet.
+		if (eventType.endsWith("_start")) workingStatus = undefined;
 		if ("delta" in streamEvent && typeof streamEvent.delta === "string" && eventType.endsWith("_delta")) {
 			streamedChars += streamEvent.delta.length;
 			lastTokenAt = performance.now();
@@ -796,7 +821,10 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		runningTools = new Map(runningTools).set(event.toolCallId, { name: event.toolName, blocking: isBlockingPeer(event.toolName, event.args), parent: (event as {parentToolCallId?:string}).parentToolCallId });
 		setPhase("run", ctx, "tool_execution_start", true, { tool: event.toolName });
 	});
-	pi.on("tool_execution_update", (_event, ctx) => setPhase("run", ctx, "tool_execution_update"));
+	// A call's last output can arrive after its end; by then the model may think already.
+	pi.on("tool_execution_update", (event, ctx) => {
+		if (runningTools.has(event.toolCallId)) setPhase("run", ctx, "tool_execution_update");
+	});
 	pi.on("tool_execution_end", (event, ctx) => {
 		const nextTools = new Map(runningTools);
 		nextTools.delete(event.toolCallId);

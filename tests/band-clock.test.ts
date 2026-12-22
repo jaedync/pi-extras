@@ -10,17 +10,18 @@ test("a faster request (a 40ms word sweep) ticks with the bands on the frame gri
 	t.after(() => { band(); sweep(); });
 	t.mock.timers.tick(40);
 	assert.deepEqual(ticks, []);
-	t.mock.timers.tick(80);
+	t.mock.timers.tick(FRAME_MS - 40);
 	assert.deepEqual(ticks, ["band", "sweep"]);
 });
 
-test("whatever rates are asked, the shared timer fires at most 1000 / FRAME_MS times a second (10 or fewer)", (t) => {
+test("whatever rates are asked, the shared timer fires at most 1000 / FRAME_MS times a second, between 15 and 20", (t) => {
 	t.mock.timers.enable({ apis: ["setInterval", "Date"] });
 	const fired = new Set<number>();
 	const stops = [40, 60, 70, 80, 100, FRAME_MS, 130, 200, REDUCED_FRAME_MS].map((ms) => everyFrame(() => fired.add(Date.now()), ms));
 	t.after(() => { for (const stop of stops) stop(); });
 	t.mock.timers.tick(3_000);
-	assert.ok(FRAME_MS >= 100, "10 redraws a second at most");
+	assert.ok(FRAME_MS >= 50, "20 redraws a second at most, for the cost");
+	assert.ok(FRAME_MS <= 67, "15 at least, or motion looks slow and skips steps");
 	assert.ok(fired.size <= Math.ceil(3_000 / FRAME_MS), `${fired.size} distinct frames in 3 s`);
 	assert.equal(REDUCED_FRAME_MS % FRAME_MS, 0, "reduced motion ticks on the same grid");
 });
@@ -28,7 +29,7 @@ test("whatever rates are asked, the shared timer fires at most 1000 / FRAME_MS t
 test("the timer runs at one frame while any animation is active, and stops when none is",t=>{
  t.mock.timers.enable({apis:["setInterval"]});
  const state=()=> (globalThis as Record<symbol,{period?:number}>)[Symbol.for("pi-extras.frame-ticker.v5")]!;
- const band=everyFrame(()=>{},100);assert.equal(state().period,FRAME_MS);
+ const band=everyFrame(()=>{},FRAME_MS-5);assert.equal(state().period,FRAME_MS);
  const wave=everyFrame(()=>{},40);assert.equal(state().period,FRAME_MS);
  wave();assert.equal(state().period,FRAME_MS);band();assert.equal(state().period,undefined);
 });

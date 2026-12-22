@@ -1,28 +1,28 @@
 ## live-1.5s at 80 columns, NO_COLOR
-● Reading 3 files, running 2 commands, 3 more calls                   {}   1.5s
+● Read 3 files, ran 2 commands, searching the web, 2 more calls       {}   1.5s
     ● read ×3        lib/tool-display/codemode.ts +2         ╸─────────    55ms
     ● bash           git log --oneline -20 -- lib/tool-disp… ━━╸───────   394ms
     ● bash           rg -n 'renderCall' lib | head -40       ━╸────────   232ms
-    ⠇ web_search     browser devtools network waterfall des… ━━━━━━━╸──    1.4s
-    ⠇ fetch_content  https://developer.chrome.com/docs/devt… ━━━━━━━╸──    1.4s
+    ⠴ web_search     browser devtools network waterfall des… ━━━━━━━╸──    1.4s
+    ⠴ fetch_content  https://developer.chrome.com/docs/devt… ━━━━━━━╸──    1.4s
     ● grep           numberedLine in lib                     ━─────────    86ms
 
 ## live-1.5s at 120 columns, NO_COLOR
-● Reading 3 files, running 2 commands, searching the web, fetching 1 page, searching 1 pattern                {}   1.5s
+● Read 3 files, ran 2 commands, searching the web, fetching 1 page, searched 1 pattern                        {}   1.5s
     ● read ×3        lib/tool-display/codemode.ts +2                                       ━───────────────────    55ms
     ● bash           git log --oneline -20 -- lib/tool-display                             ━━━━╸───────────────   394ms
     ● bash           rg -n 'renderCall' lib | head -40                                     ━━━─────────────────   232ms
-    ⠇ web_search     browser devtools network waterfall design                             ━━━━━━━━━━━━━━━─────    1.4s
-    ⠇ fetch_content  https://developer.chrome.com/docs/devtools/network                    ━━━━━━━━━━━━━━━─────    1.4s
+    ⠴ web_search     browser devtools network waterfall design                             ━━━━━━━━━━━━━━━─────    1.4s
+    ⠴ fetch_content  https://developer.chrome.com/docs/devtools/network                    ━━━━━━━━━━━━━━━─────    1.4s
     ● grep           numberedLine in lib                                                   ━╸──────────────────    86ms
 
 ## live-1.5s at 120 columns, theme slots
-‹accent›‹/b›● ‹text›‹b›Reading 3 files, running 2 commands, searching the web, fetching 1 page, searching 1 pattern‹›‹/b›                ‹dim›{}   ‹text›1.5s‹›
+‹accent›‹/b›● ‹text›‹b›Read 3 files, ran 2 commands, searching the web, fetching 1 page, searched 1 pattern‹›‹/b›                        ‹dim›{}   ‹text›1.5s‹›
     ‹success›●‹› ‹muted›read ×3‹›        ‹toolOutput›lib/tool-display/codemode.ts +2‹›                                       ‹muted›━‹›‹border›───────────────────‹›    ‹muted›55ms‹›
     ‹success›●‹› ‹muted›bash‹›           ‹toolOutput›git log --oneline -20 -- lib/tool-display‹›                             ‹muted›━━━━╸‹›‹border›───────────────‹›   ‹muted›394ms‹›
     ‹success›●‹› ‹muted›bash‹›           ‹toolOutput›rg -n 'renderCall' lib | head -40‹›                                     ‹muted›━━━‹›‹border›─────────────────‹›   ‹muted›232ms‹›
-    ‹accent›⠇‹› ‹muted›web_search‹›     ‹toolOutput›browser devtools network waterfall design‹›                             ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
-    ‹accent›⠇‹› ‹muted›fetch_content‹›  ‹toolOutput›https://developer.chrome.com/docs/devtools/network‹›                    ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
+    ‹accent›⠴‹› ‹muted›web_search‹›     ‹toolOutput›browser devtools network waterfall design‹›                             ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
+    ‹accent›⠴‹› ‹muted›fetch_content‹›  ‹toolOutput›https://developer.chrome.com/docs/devtools/network‹›                    ‹accent›━━━━━━━━━━━━━━━‹›‹border›─────‹›    ‹text›1.4s‹›
     ‹success›●‹› ‹muted›grep‹›           ‹toolOutput›numberedLine in lib‹›                                                   ‹muted›━╸‹›‹border›──────────────────‹›    ‹muted›86ms‹›
 
 ## done at 80 columns, NO_COLOR

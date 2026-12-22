@@ -7,7 +7,7 @@ import { stripTerminalSequences, truncateToWidth, visibleWidth, type Color, type
 import { ROW_MARGIN } from "../band/band.ts";
 import { BULLET_GLYPH, MODE_SPINNERS, slotGlyph, THOUGHT_GLYPH, type GlyphAnimation } from "../band/glyph.ts";
 import { shimmerWords } from "./shimmer.ts";
-import { foldPhrase, foldStats, imageBadge, thoughtOnly, type FoldFacts, type FoldPhase } from "./summary.ts";
+import { type FoldFacts, type FoldPhase, foldPhrase, foldStats, imageBadge, livePhrase, nowWord, thoughtOnly } from "./summary.ts";
 
 export interface FoldTheme {
 	fg(key: string, text: string): string;
@@ -31,6 +31,8 @@ const MIN_WORDS = 16;
 interface Segment {
 	readonly key: string;
 	readonly text: string;
+	/** The band of light crosses it, though it has a color of its own. */
+	readonly lit?: boolean;
 }
 
 /** Segments cut to `room` columns, ending `…` without a dangling comma or space when cut. */
@@ -43,14 +45,14 @@ export function cut(segments: readonly Segment[], room: number): Segment[] {
 		if (left <= 0) break;
 		// Pi's cut adds a color reset; the segments are plain text and get their color after.
 		const text = stripTerminalSequences(truncateToWidth(segment.text, left, ""));
-		out.push({ key: segment.key, text });
+		out.push({ ...segment, text });
 		left -= visibleWidth(text);
 	}
 	while (out.length > 0) {
 		const last = out.at(-1)!;
-		const trimmed = last.text.replace(/[\s,]+$/u, "");
+		const trimmed = last.text.replace(/[\s,…]+$/u, "");
 		if (trimmed) {
-			out[out.length - 1] = { key: last.key, text: `${trimmed}…` };
+			out[out.length - 1] = { ...last, text: `${trimmed}…` };
 			return out;
 		}
 		out.pop();
@@ -162,8 +164,8 @@ export class FoldRow implements Component {
 	 * line become the total count of calls; on a narrower line they are cut,
 	 * and the figures go only when even short words wouldn't fit beside them.
 	 * While live, the phase spinner's own spinner for what the model does now
-	 * takes the bullet's place and the margin before it, so a hung line's
-	 * words stay where they settle.
+	 * takes the bullet's place and the margin before it, and the word for it
+	 * comes first.
 	 */
 	private draw(width: number, glyph: string, theme: FoldTheme | undefined): string[] {
 		const paint = paintWith(theme);
@@ -185,27 +187,31 @@ export class FoldRow implements Component {
 			const stats = foldStats(this.facts).join(" ");
 			const corner = paint("borderMuted", RULE_TOP);
 			const head = live
-				? `${indent}${corner} ${paint("accent", glyph)}${stats ? ` ${paint("dim", stats)}` : ""}`
+				? `${indent}${corner} ${paint("accent", `${glyph} ${nowWord(this.facts)?.trimEnd() ?? ""}`)}${stats ? ` ${paint("dim", stats)}` : ""}`
 				: `${indent}${corner}${stats ? ` ${paint("dim", stats)}` : ""}`;
 			return placed(head);
 		}
 		const stats = foldStats(this.facts).join(" ");
-		const tail = stats ? `, ${stats}` : "";
+		const now = nowWord(this.facts);
+		const wordsOf = live ? livePhrase : foldPhrase;
+		const badge = !open ? imageBadge(this.facts.imageCount) : undefined;
+		const { said } = wordsOf(this.facts);
+		const tail = !stats ? "" : said || badge ? `, ${stats}` : stats;
 		const lead = live ? "" : indent;
 		// The glyph, a space, and a column to spare.
 		const before = lead.length + visibleWidth(glyph) + 2;
 		const room = width - before - visibleWidth(tail);
-		const fits = room >= MIN_WORDS;
+		const fits = room >= visibleWidth(now ?? "") + (said || !now ? MIN_WORDS : 0);
 		const space = Math.max(1, fits ? room : width - before);
 		// A live line rests on the settled gray and shimmers; an open one is brighter.
 		const tone = open && !live ? "text" : "muted";
-		const badge = !open ? imageBadge(this.facts.imageCount) : undefined;
 		const segments = (brief: boolean): Segment[] => {
-			const phrase = foldPhrase(this.facts, brief);
+			const phrase = wordsOf(this.facts, brief);
 			return [
+				...(now ? [{ key: "accent", text: now, lit: true }] : []),
 				{ key: tone, text: phrase.said },
 				...(phrase.failed ? [{ key: tone, text: ", " }, { key: "error", text: phrase.failed }] : []),
-				...(badge ? [{ key: tone, text: " · " }, { key: "accent", text: badge }] : []),
+				...(badge ? [...(phrase.said ? [{ key: tone, text: " · " }] : []), { key: "accent", text: badge }] : []),
 			];
 		};
 		const full = segments(false);

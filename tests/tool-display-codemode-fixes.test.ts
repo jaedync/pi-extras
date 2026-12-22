@@ -20,6 +20,16 @@ test("codemode header counts tool calls (not shell &&/; sub-commands), states fa
 	const oneBash: NestedCall[] = [{ id: "1", name: "bash", status: "running", args: JSON.stringify({ command: "git status && git log; echo hi" }) }];
 	assert.equal(codemodeSummary(oneBash, true), "Running 1 command");
 	assert.equal(codemodeSummary([{ ...oneBash[0]!, status: "ok" }], false), "Ran 1 command");
+	const five = [1, 2, 3, 4, 5].map((id) => ({ ...oneBash[0]!, id: `${id}`, status: "ok" as const }));
+	assert.equal(codemodeSummary([...five.slice(1), { ...five[0]!, status: "running" }], true), "Running 5 commands", "one still runs");
+	assert.equal(codemodeSummary(five, true), "Ran 5 commands, script still running", "all are done and the script goes on");
+	assert.equal(codemodeSummary(five, false), "Ran 5 commands");
+	const ended = five.map((call) => ({ ...call, startedAt: 1_000, durationMs: 200 }));
+	assert.equal(codemodeSummary(ended, true, undefined, 1_300), "Running 5 commands", "the script may be about to make its next call");
+	assert.equal(codemodeSummary(ended, true, undefined, 1_800), "Ran 5 commands, script still running");
+	const mixed: NestedCall[] = [{ id: "r", name: "read", status: "ok", startedAt: 0, durationMs: 50 }, ...ended, { id: "w", name: "web_search", status: "running", startedAt: 1_000 }];
+	assert.equal(codemodeSummary(mixed, true, undefined, 9_000), "Read 1 file, ran 5 commands, searching the web", "only what runs is in the present tense");
+	assert.equal(codemodeSummary(five, true, 20), "Ran 5 commands", "no room for the rest");
 
 	const mixedFail: NestedCall[] = [
 		{ id: "1", name: "read", status: "ok", args: JSON.stringify({ path: "a.ts" }) },
@@ -35,7 +45,7 @@ test("codemode header counts tool calls (not shell &&/; sub-commands), states fa
 		{ id: "3", name: "bash", status: "ok", args: JSON.stringify({ command: "npm run typecheck" }) },
 	];
 	assert.equal(codemodeSummary(allEditFail, false), "Read 1 file, 1 edit failed, ran 1 command");
-	assert.equal(codemodeSummary([{ ...allEditFail[0]! }, { ...allEditFail[1]! }, { ...allEditFail[2]!, status: "running" }], true), "Reading 1 file, 1 edit failed, running 1 command");
+	assert.equal(codemodeSummary([{ ...allEditFail[0]! }, { ...allEditFail[1]! }, { ...allEditFail[2]!, status: "running" }], true), "Read 1 file, 1 edit failed, running 1 command");
 
 	const web: NestedCall[] = [{ id: "1", name: "web_search", status: "ok", args: JSON.stringify({ query: "waterfall" }) }];
 	assert.equal(codemodeSummary(web, false), "Searched the web");

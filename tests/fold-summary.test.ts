@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { foldPhrase as phrase, foldStats, phraseText, type FoldFacts } from "../lib/fold/summary.ts";
+import { foldPhrase as phrase, foldStats, livePhrase, nowWord, phraseText, type FoldFacts } from "../lib/fold/summary.ts";
 
 const foldPhrase = (facts: FoldFacts, brief = false) => phraseText(phrase(facts, brief));
 
@@ -12,13 +12,26 @@ test("finished calls are counted by kind, in the order they first ran", () => {
 	assert.equal(text, "Searched for 1 pattern, read 2 files, ran 2 commands, edited 1 file");
 });
 
-test("a call still going is counted as done: the words never say what happens now", () => {
+test("a live line lists only what is done; the word for now covers the calls still going", () => {
+	const live = (over: Partial<FoldFacts>) => { const at = facts({ live: true, ...over }); return `${nowWord(at)}${livePhrase(at).said}`; };
+	const going = (name: string) => ({ ...tool(name), going: true });
+	assert.equal(live({ phase: "run", tools: [going("bash")] }), "Running… ", "nothing is done yet");
+	assert.equal(live({ phase: "tool", tools: [going("codemode")] }), "Writing… ", "a script that is still written has not run");
+	assert.equal(live({ phase: "run", tools: [tool("read"), going("bash"), tool("bash")] }), "Running…   read 1 file, ran 1 command");
+	assert.equal(live({ phase: "think", tools: [tool("bash")] }), "Thinking…  ran 1 command");
+	assert.equal(live({ phase: "think", thoughtMs: 2_500 }), "Thinking… for 2.5s");
+	assert.equal(live({ phase: "wait", thoughtMs: 2_500 }), "Waiting… thought for 2.5s");
+	assert.equal(live({ phase: "think" }), "Thinking… ");
+	assert.equal(nowWord(facts({ phase: "think" })), undefined, "a settled line has none");
+});
+
+test("the settled words count each call by its kind", () => {
 	assert.equal(foldPhrase(facts({ live: true, phase: "run", tools: [tool("read"), tool("bash")] })), "Read 1 file, ran 1 command");
 	assert.equal(foldPhrase(facts({ live: true, phase: "tool", tools: [tool("subagent")] })), "Started 1 subagent", "a call the model still writes counts by its kind");
 	assert.equal(foldPhrase(facts({ live: true, phase: "tool", tools: [{ ...tool("edit"), file: "a.ts" }] })), "Edited a.ts");
 });
 
-test("the words say what was done, never what the model does now: the spinner shows that", () => {
+test("the settled words say what was done", () => {
 	assert.equal(foldPhrase(facts({ live: true, tools: [tool("read")], phase: "think" })), "Read 1 file");
 	assert.equal(foldPhrase(facts({ live: true, tools: [tool("read")], phase: "wait" })), "Read 1 file");
 	assert.equal(foldPhrase(facts({ live: true, phase: "think", thoughtMs: 2_500 })), "Thought for 2.5s", "with no calls yet, how long it has thought so far");

@@ -458,7 +458,7 @@
 			}
 		},
 		"ts-non-null-assertion": {
-			"count": 390,
+			"count": 389,
 			"files": {
 				"extensions/cache-compaction.ts": 5,
 				"extensions/phase-spinner.ts": 2,
@@ -506,7 +506,7 @@
 				"lib/copy-blocks/index.ts": 3,
 				"lib/copy-blocks/source.ts": 5,
 				"lib/fold/row.ts": 1,
-				"lib/fold/summary.ts": 4,
+				"lib/fold/summary.ts": 3,
 				"lib/fold/transcript.ts": 14,
 				"lib/gov-search/input.ts": 1,
 				"lib/kagi/client.ts": 2,

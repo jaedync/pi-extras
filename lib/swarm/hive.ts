@@ -24,8 +24,8 @@ export const CELL_ORDER: readonly CellState[] = ["live", "queued", "done", "refu
 
 /** The braille spinner of live cells; each cell starts at its own frame, so a grid of them does not pulse as one. */
 export const LIVE_FRAMES: readonly string[] = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
-/** One spinner step: slower than the redraw limit (8 a second), so no step is skipped. */
-export const LIVE_FRAME_MS = 160;
+/** One spinner step: slower than the swarm's redraw limit (8 a second) and on the frame grid, so no step is skipped. */
+export const LIVE_FRAME_MS = 180;
 /** Output tokens a second at which a live cell is at full brightness (a DeepSeek flash worker decodes about 110). */
 export const FULL_RATE = 100;
 

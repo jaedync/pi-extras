@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MODE_SPINNERS, SPINNER_SLOT_WIDTH, glyphAt, isBlockingPeer, slotGlyph, spinnerCadence, toolIndicator, toolKind, type GlyphAnimation } from "../lib/band/glyph.ts";
+import { FRAME_MS } from "../lib/band/clock.ts";
+import { JOB_ANIMATION, JOB_STOPPING_ANIMATION, MODE_SPINNERS, PEN_FRAME_MS, TOOL_ORBIT_ANIMATION, SPINNER_SLOT_WIDTH, glyphAt, isBlockingPeer, slotGlyph, spinnerCadence, toolIndicator, toolKind, type GlyphAnimation } from "../lib/band/glyph.ts";
 
 test("per-mode picks keep a fixed slot, distinct reduced frames, rate freezes, and informative drains",()=>{
  assert.equal(SPINNER_SLOT_WIDTH,3);
@@ -11,7 +12,7 @@ test("per-mode picks keep a fixed slot, distinct reduced frames, rate freezes, a
  assert.equal(glyphAt(wave,1000),glyphAt(wave,5000));
  assert.notEqual(glyphAt(wave,1000,{rateElapsedMs:140}),glyphAt(wave,1000,{rateElapsedMs:0}));
  assert.notEqual(glyphAt(drain,0,{reduced:true,fraction:0}),glyphAt(drain,0,{reduced:true,fraction:1}));
- assert.equal(spinnerCadence(wave,false,0),80);assert.equal(spinnerCadence(wave,false,34),80);
+ assert.equal(spinnerCadence(wave,false,0),FRAME_MS);assert.equal(spinnerCadence(wave,false,34),FRAME_MS);
  assert.equal(toolKind("bash",.5),"timeout");assert.equal(toolKind("subagent"),"orbit");assert.equal(toolKind("fetch_content"),"breath");assert.equal(toolKind("read"),"still");
  assert.equal(isBlockingPeer("subagent",{wait:false}),false);assert.equal(isBlockingPeer("subagent",{wait:true}),true);
  assert.equal(isBlockingPeer("agent_request",{}),true);
@@ -40,4 +41,12 @@ test("unequal frame durations, endpoint-safe ping-pong and wrapping use one cloc
  assert.deepEqual([0,519,520,629,630,759,760,869,870].map(ms=>glyphAt(heartbeat,ms)),["∙","∙","◦","◦","∙","∙","◦","◦","∙"]);
  assert.equal(glyphAt(pie,NaN),"◌");
  assert.throws(()=>glyphAt({frames:["x"],durationsMs:[0]},0),/duration/);
+});
+
+test("each step of every spinner lasts a whole number of redraws, so none is skipped or held longer than the others",()=>{
+ for(const [name,value] of Object.entries({...MODE_SPINNERS,job:JOB_ANIMATION,stopping:JOB_STOPPING_ANIMATION,orbit:TOOL_ORBIT_ANIMATION}))
+  for(const ms of value.durationsMs)assert.equal(ms%FRAME_MS,0,`${name}: ${ms} ms`);
+ assert.equal(PEN_FRAME_MS%FRAME_MS,0);
+ const helix=MODE_SPINNERS.think;
+ assert.deepEqual(helix.frames.map((_,at)=>glyphAt(helix,at*FRAME_MS)),helix.frames,"a redraw for each step");
 });

@@ -324,6 +324,8 @@ interface SummaryBucket {
 	readonly name: string;
 	ok: number;
 	failed: number;
+	/** One of its calls runs, or ended just now. */
+	going: boolean;
 }
 
 interface SummaryPart {
@@ -338,8 +340,9 @@ function classifyCall(name: string): { key: string; kind: SummaryKind | undefine
 	return { key: kind ? kind.id : `other:${clean}`, kind, clean };
 }
 
-function bucketParts(bucket: SummaryBucket, live: boolean, lumpedCount: number, hasKnown: boolean): SummaryPart[] {
+function bucketParts(bucket: SummaryBucket, lumpedCount: number, hasKnown: boolean): SummaryPart[] {
 	const parts: SummaryPart[] = [];
+	const live = bucket.going;
 	if (bucket.ok > 0) {
 		if (bucket.kind) {
 			const text = bucket.kind.say
@@ -369,24 +372,36 @@ function bucketParts(bucket: SummaryBucket, live: boolean, lumpedCount: number, 
 	return parts;
 }
 
+/** A script that makes one call after another has short gaps between them; only a longer one says the calls are done. */
+const BETWEEN_CALLS_MS = 500;
+const isGoing = (call: NestedCall, now: number): boolean =>
+	call.status === "running" || now - ((call.startedAt ?? 0) + (call.durationMs ?? 0)) < BETWEEN_CALLS_MS;
+
 /**
  * Codemode header words: counts tool calls (never shell &&/; sub-commands),
- * states failures explicitly ("edited 2 files, 1 edit failed"), uses present
- * tense while live ("Running 1 command") and past tense when done, and fits
- * `room` by collapsing trailing kinds into ", N more calls".
+ * states failures explicitly ("edited 2 files, 1 edit failed"), and fits
+ * `room` by collapsing trailing kinds into ", N more calls". While the script
+ * is live, a kind with a call that runs at `now` is in the present tense and
+ * the others in the past ("Read 3 files, running 1 command"); once none runs
+ * and the script goes on, it says so where that fits.
  */
-export function codemodeSummary(calls: readonly NestedCall[], live: boolean, room?: number): string {
+export function codemodeSummary(calls: readonly NestedCall[], live: boolean, room?: number, now = Number.POSITIVE_INFINITY): string {
 	if (calls.length === 0) return "codemode";
+	if (live && !calls.some((call) => isGoing(call, now))) {
+		const full = `${codemodeSummary(calls, false)}, script still running`;
+		return room === undefined || visibleWidth(full) <= room ? full : codemodeSummary(calls, false, room);
+	}
 	const buckets = new Map<string, SummaryBucket>();
 	for (const call of calls) {
 		const { key, kind, clean } = classifyCall(call.name);
 		let bucket = buckets.get(key);
 		if (!bucket) {
-			bucket = { key, kind, name: clean, ok: 0, failed: 0 };
+			bucket = { key, kind, name: clean, ok: 0, failed: 0, going: false };
 			buckets.set(key, bucket);
 		}
 		if (call.status === "error" || call.status === "cancelled" || call.status === "unfinished") bucket.failed++;
 		else bucket.ok++;
+		bucket.going ||= live && isGoing(call, now);
 	}
 	const list = [...buckets.values()];
 	const unknown = list.filter((bucket) => !bucket.kind);
@@ -405,10 +420,11 @@ export function codemodeSummary(calls: readonly NestedCall[], live: boolean, roo
 				name: "tool",
 				ok: unknown.reduce((sum, entry) => sum + entry.ok, 0),
 				failed: unknown.reduce((sum, entry) => sum + entry.failed, 0),
+				going: unknown.some((entry) => entry.going),
 			});
 		}
 	}
-	const parts = merged.flatMap((bucket) => bucketParts(bucket, live, shouldLump ? 2 : 1, hasKnown));
+	const parts = merged.flatMap((bucket) => bucketParts(bucket, shouldLump ? 2 : 1, hasKnown));
 	if (parts.length === 0) return "codemode";
 	const capitalize = (text: string) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : text);
 	const full = capitalize(parts.map((part) => part.text).join(", "));
