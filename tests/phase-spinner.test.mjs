@@ -20,7 +20,7 @@ const phaseSpinner = await jiti.import("../extensions/phase-spinner.ts", { defau
 const { TopBorderLink } = await jiti.import("../lib/top-border.ts");
 const { MODE_SPINNERS, REDUCED_FRAME, SPINNER_FRAMES, slotGlyph } = await jiti.import("../lib/band/glyph.ts");
 const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT } = await jiti.import("../lib/extras-config.ts");
-const { liveRow } = await jiti.import("../lib/live-row.ts");
+const { liveRow, offerLiveRow } = await jiti.import("../lib/live-row.ts");
 const { CHAIN_STEP_EVENT } = await jiti.import("../lib/chain/run.ts");
 const { foregroundAnsi } = await jiti.import("@earendil-works/pi-tui");
 const { renderPiWave } = await jiti.import("../lib/cc-phase.ts");
@@ -42,7 +42,7 @@ function piLayout() {
 }
 
 const {setVerbs}=await import("./fixtures/phase-config.mjs");
-function harness(t, events, { layout, nativeStatus = false, theme, verbs = "playful", sessionId, thinkingLevel } = {}) {
+function harness(t, events, { layout, nativeStatus = false, theme, verbs = "playful", sessionId, thinkingLevel, mode = "tui" } = {}) {
  setVerbs(verbs);
 	let now = 0;
 	let idle = false;
@@ -61,7 +61,7 @@ function harness(t, events, { layout, nativeStatus = false, theme, verbs = "play
 	};
 	let factory = () => base;
 	const ctx = {
-		mode: "tui",
+		mode,
 		...(sessionId !== undefined ? { sessionManager: { getSessionId: () => sessionId } } : {}),
 		isIdle: () => idle,
 		hasPendingMessages: () => pending,
@@ -209,6 +209,7 @@ test("a compaction shows a live purple band at the end of the transcript, then h
 	const { quiet } = quietTheme;
 	const { COMPACTION_PROGRESS_EVENT } = decision;
 	const plain = lines => lines.map(line => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).filter(Boolean);
+	t.mock.timers.enable({ apis: ["setInterval"] });
 	for (const end of ["done", "cancelled"]) {
 		const events = eventBus(), layout = piLayout(), h = harness(t, events, { layout, verbs: null, theme: quiet() });
 		h.render();
@@ -223,7 +224,13 @@ test("a compaction shows a live purple band at the end of the transcript, then h
 			h.emit("session_compact_failed", { reason: "threshold", aborted: true }, 8000);
 			assert.match(plain(h.queue(8100))[0], /compaction auto +cancelled   7\.0s$/);
 			assert.equal(plain(h.queue(8100)).length, 1);
-			assert.deepEqual(h.queue(10_100), [], "gone after a moment");
+			const before = h.renders;
+			h.advance(10_100, 2_000);
+			assert.ok(h.renders > before, "the frame without it is asked for");
+			assert.deepEqual(h.queue(), [], "gone after a moment");
+			const rests = h.renders;
+			h.advance(12_100, 2_000);
+			assert.equal(h.renders, rests, "and then nothing more");
 		}
 	}
 });
@@ -757,7 +764,8 @@ test("the spinner tail follows the published fold, ctrl+t and open-group state, 
  h.update("thinking_delta","thought ".repeat(200)+"newest",100);
  const tail=(settings)=>{events.emit(DISPLAY_SETTINGS_EVENT,{hidesLiveThinking:true,...settings});return h.queue(3000).length>2;};
  assert.equal(tail({folds:true,thinkingVisible:false}),false,"a closed fold group has one line of it, not the tail");
- assert.match(h.queue().join("\n"),/^\n  ┊ thought thought [^\n]*…$/);
+ assert.deepEqual(h.queue(),[],"which is under its line, not here");
+ assert.match(h.row()[0],/^  ┊ thought thought .*…$/);
  events.emit(DISPLAY_SETTINGS_EVENT,{thinkingVisible:undefined});
  assert.equal(tail({folds:true,thinkingToggled:true}),true,"ctrl+t asks for the thinking: the tail, as unfolded");
  assert.equal(tail({folds:true,thinkingToggled:true,liveOpen:true}),false,"the open group draws it");
@@ -817,11 +825,71 @@ test("an open live line has no row, so nothing takes its place and the status li
 	assert.deepEqual(h.queue(), []);
 });
 
-test("the row is offered only by a session on screen, and goes with it", t => {
+test("the row is offered only by a session on screen, while a run is on, and goes with it", t => {
 	const { h } = foldedRun(t);
 	assert.deepEqual(h.row(100), [""]);
+	const child = harness(t, eventBus(), { mode: "print" });
+	assert.deepEqual(h.row(150), [""], "a subagent's session in the same process leaves it alone");
+	child.emit("session_shutdown");
+	assert.deepEqual(h.row(160), [""]);
+	h.emit("agent_end", {}, 170);
+	h.settle();
+	assert.deepEqual(h.row(200), [], "no run, no row");
+	h.emit("agent_start", {}, 300);
+	assert.deepEqual(h.row(400), [""]);
 	h.emit("session_shutdown");
-	assert.deepEqual(h.row(200), []);
+	h.emit("agent_start", {}, 500);
+	assert.deepEqual(h.row(500), [], "nobody offers it now");
+});
+
+test("an older owner that leaves late does not take the newer owner's row", () => {
+	const old = offerLiveRow(() => ["old"]);
+	const current = offerLiveRow((width) => [`new ${width}`]);
+	old();
+	assert.deepEqual(liveRow(40), ["new 40"]);
+	current();
+	assert.deepEqual(liveRow(40), []);
+});
+
+test("when a line settles in the middle of a run, its words go with it: not left under a message, nor under the next line", t => {
+	const { h, events } = foldedRun(t);
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "read", args: { path: "a.ts" } }, 100);
+	assert.equal(settle(h, 100, 2000)[0], "  ┊ Read a.ts");
+	h.emit("tool_execution_end", { toolCallId: "a", toolName: "read" }, 2100);
+	h.emit("before_provider_request", {}, 2200);
+	events.emit(FOLD_LIVE_EVENT, { live: false, row: false });
+	assert.deepEqual(h.queue(2300), [], "a steering message or a provider's error is the last thing now");
+	events.emit(FOLD_LIVE_EVENT, { live: true, row: true });
+	assert.deepEqual(h.row(2400), [""], "and the next line starts with none of it");
+	h.update("thinking_delta", "The container keeps its children between frames.", 2500);
+	settle(h, 2500, 4000);
+	events.emit(FOLD_LIVE_EVENT, { live: false, row: false });
+	events.emit(DISPLAY_SETTINGS_EVENT, { folds: false });
+	assert.match(h.queue(4100).join("\n"), /keeps its children/, "folded mode off while it thinks: the thought goes on in the tail");
+});
+
+test("the status line names a call that the row has no words for, once it takes a while", t => {
+	const { h } = foldedRun(t, { verbs: null });
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "mcp__box__sort", args: {} }, 100);
+	assert.match(settle(h, 100, 900)[1], /^─ Running… /, "a quick one does not flicker");
+	const [row, status] = settle(h, 960, 2000);
+	assert.equal(row, "");
+	assert.match(status, /^─ Running .*sort… /);
+	h.emit("tool_execution_end", { toolCallId: "a", toolName: "mcp__box__sort" }, 2100);
+	h.emit("tool_execution_start", { toolCallId: "b", toolName: "read", args: { path: "a.ts" } }, 2200);
+	const [named, short] = settle(h, 2200, 5000);
+	assert.equal(named, "  ┊ Read a.ts");
+	assert.match(short, /^─ Running… /, "the row says it");
+	writes(h, "toolcall_start", "bash", {}, 5100);
+	assert.match(settle(h, 5100, 7000)[1], /^─ Writing a command… /, "held back by its provider");
+});
+
+test("a new session in the same screen starts without the last one's row", t => {
+	const { h } = foldedRun(t, { verbs: null });
+	h.emit("session_start", {}, 100);
+	h.emit("agent_start", {}, 200);
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "read", args: { path: "a.ts" } }, 300);
+	assert.match(h.render(400)[0], /Reading a\.ts… /);
 });
 
 /** A run in folded mode whose group line is live. */
@@ -992,12 +1060,12 @@ test("a run that ends or is stopped while it thinks leaves no thought behind", t
 	events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true, folds: true, thinking: "tail", thinkingVisible: false });
 	h.emit("agent_start");
 	h.update("thinking_delta", "The container keeps its children.", 1000);
-	assert.equal(h.queue(2000).length, 2);
+	assert.match(h.row(2000)[0], /keeps its children/);
 	h.emit("agent_end");
 	assert.deepEqual(h.queue(2100), []);
 	h.settle();
 	h.emit("agent_start", {}, 5000);
-	assert.deepEqual(h.queue(5100), [], "nor in the next run");
+	assert.deepEqual([h.row(5100), h.queue()], [[""], []], "nor in the next run");
 });
 
 test("an idle agent has no transcript status, and the divider shows the last run", t => {

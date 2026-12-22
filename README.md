@@ -1948,9 +1948,10 @@ Thinking in folded mode:
   chained command runs for a second, the line names it: `Run the tests (2 of
   3)`. The words stay until the next thought, so they are there while the call
   is written, while it runs and while the model is awaited. The status line
-  then says only `Writing…`, `Running…` or `Waiting…`. In an open run the
-  rows show what happens, so there is no such line, and the status line says
-  what runs.
+  then says only `Writing…`, `Running…` or `Waiting…`. A call that the line
+  has no words for is named there after a second (`Running a script…`). In an
+  open run the rows show what happens, so there is no such line, and the
+  status line says what runs.
 
   Of an address only the host and the path show. Text in the shape of a known
   kind of key shows as `***`.

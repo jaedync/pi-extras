@@ -453,6 +453,8 @@ export class FoldView {
 	private readonly built = new WeakMap<object, Built>();
 	/** What Pi's expand key (ctrl+o) said last, and how many times it changed. */
 	private expandKey: { expanded?: boolean; era: number } = { era: 0 };
+	/** The live line of a thought that has no group yet (see `thinksOn`). */
+	private readonly pending: FoldRow;
 	/** The row under the live line, as a child of Pi's container. */
 	private readonly below: Component = { render: (width) => [...this.liveRow(width)], invalidate() {} };
 	/** What liveOpen last said. */
@@ -472,6 +474,7 @@ export class FoldView {
 
 	constructor(host: FoldHost) {
 		this.host = host;
+		this.pending = new FoldRow(host);
 	}
 
 	invalidate(): void {
@@ -577,7 +580,13 @@ export class FoldView {
 		const tucked = new Set<number>();
 		let live = false;
 		let hasRow = false;
-		const newest = groups.findLastIndex((group) => group.facts.live && hasLine(group));
+		const thinksOn = !showThinking && this.thinksOn(children, plan);
+		const newest = thinksOn ? -1 : groups.findLastIndex((group) => group.facts.live && hasLine(group));
+		const putRow = () => {
+			const row = this.liveRow(width);
+			hasRow = row.length > 0;
+			if (hasRow) put(this.below, row);
+		};
 		for (const entry of plan.entries) {
 			if (entry.kind === "item") {
 				const child = children[entry.index]!;
@@ -596,11 +605,7 @@ export class FoldView {
 			row.update(facts, { hung, open: shown, slim });
 			put(row, this.renderFoldRow(row, facts, width, hung, shown, slim, theme, activeTheme));
 			// An open group's own rows say what happens.
-			const below = entry.group === newest && !shown ? this.liveRow(width) : EMPTY_LINES;
-			if (below.length > 0) {
-				hasRow = true;
-				put(this.below, below);
-			}
+			if (entry.group === newest && !shown) putRow();
 			let drewClosedThinking = false;
 			if (shown) {
 				this.drawRun(row, facts, [...group.members, ...group.dropped].sort((a, b) => a - b), children, rows, width, put);
@@ -618,9 +623,26 @@ export class FoldView {
 			const drewMembers = (shown && group.members.length > 0) || drewClosedThinking;
 			if (thoughtOnly(facts) && !drewMembers) for (const index of group.said) tucked.add(index);
 		}
+		if (thinksOn) {
+			live = true;
+			this.pending.update({ tools: [], live, tokens: 0, begun: true, phase: this.host.phase?.() ?? "think" });
+			put(this.pending, this.pending.render(width));
+			putRow();
+		}
 		chat.childLines = childLayout(width, placed, parts, lines);
 		this.host.animate(live, hasRow);
 		return lines;
+	}
+
+	/**
+	 * The newest reply spoke and thinks again: its calls will make the next
+	 * group. Until the first of them the thought has a live line of its own,
+	 * where that group's line will be. An open group's reply shows it itself.
+	 */
+	private thinksOn(children: readonly Component[], plan: FoldPlan): boolean {
+		if (!this.host.busy() || plan.groups.at(-1)?.last) return false;
+		const reply = children.findLast(isReply);
+		return reply?.isStreaming === true && !this.opened.has(reply) && speaks(reply.lastMessage) && reply.lastMessage?.content.at(-1)?.type === "thinking";
 	}
 
 	/** Each group's line, facts and look. ctrl+o expands tool groups without hijacking thought-only groups into full thinking. */

@@ -633,6 +633,40 @@ test("with two live lines the row is under the newer one", () => {
 	assert.deepEqual(older.slice(2), [ROW, "", " and this"], "an older line that still runs keeps it until there is a newer one");
 });
 
+test("a live group with nothing to show yet leaves the row under the older line", () => {
+	const { value } = rowHost();
+	const waiting = new Reply({ content: [], usage: { output: 0 }, timestamp: 9_000 }, true);
+	const lines = text(viewOf(value).render(chatOf([new ToolRow("read", "a", true), new Row(["", " and this"]), waiting]), 80));
+	assert.deepEqual(lines.slice(2), [ROW, "", " and this"]);
+});
+
+test("a thought after a reply's words has its line at once, and the call after it takes that line's place", () => {
+	let showThinking = false;
+	const { value, heard } = rowHost({ phase: () => "think", thinkingVisible: () => showThinking });
+	const words = { type: "text", text: "ok" }, more = { type: "thinking", thinking: "and then" };
+	const reply = new Reply(thinkingThenWords({ content: [{ type: "thinking", thinking: "plan" }, words, more] }), true);
+	const chat = chatOf([reply]);
+	const view = viewOf(value);
+	const lines = view.render(chat, 80);
+	assert.deepEqual(text(lines).slice(-3), ["", `${THINK} Thinking…`, ROW]);
+	assert.deepEqual(chat.childLines!.parts.flat(), [...lines]);
+	assert.deepEqual(heard.at(-1), [true, true]);
+	const height = lines.length;
+	chat.children.push(new ToolRow("read", "a", true));
+	const called = text(view.render(chat, 80));
+	assert.equal(called.length, height, "nothing moves");
+	assert.equal(called.filter((line) => line.includes("…")).length, 1);
+	assert.equal(called.at(-1), ROW);
+	chat.children.pop();
+	showThinking = true;
+	assert.ok(!text(view.render(chat, 80)).some((line) => line.includes("Thinking…")), "ctrl+t: the reply shows it itself");
+	showThinking = false;
+	for (const [content, streams] of [[[words], true], [[more, words], true], [[more, words, more], false]] as const) {
+		const other = new Reply(thinkingThenWords({ content }), streams);
+		assert.ok(!text(viewOf(rowHost().value).render(chatOf([other]), 80)).includes(ROW), JSON.stringify(content));
+	}
+});
+
 test("calls after a reply that draws nothing keep their own blank line, as nothing is there to hang under", () => {
 	const { value } = host();
 	const chat = chatOf([new Row(["", " prompt"]), new Reply(said({ timestamp: 1_000 }), false, []), new ToolRow("read", "a")]);

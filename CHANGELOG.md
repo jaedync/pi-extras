@@ -31,6 +31,12 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   unfolded view its three lines, and the band of a compaction that runs, are
   under the last row. Before, they stood at the bottom of the screen, apart
   from a short transcript.
+- Folded mode: the last words of a run no longer stay on screen after a
+  message or a provider error ended it, nor show under the next run's line.
+- Folded mode: a thought that comes after a reply's words has its `Thinking…`
+  line at once, not only when a tool call follows it.
+- The band of a cancelled compaction goes after two seconds. It stayed until
+  something else drew the screen.
 
 ## 0.51.2 - 2026-12-22
 

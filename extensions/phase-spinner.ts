@@ -77,6 +77,8 @@ const SEND_REFRESH_MS = 40;
 const DISPLAY_REFRESH_MS = 200;
 // An 80ms shared-grid poll sees every tenth without redrawing unchanged clocks.
 const STEP_CLOCK_REFRESH_MS = 80;
+/** A call that the row has no words for is named in the status line after this long; a quick one would only flicker there. */
+const UNNAMED_CALL_MS = 1_000;
 /** What Pi's working loader shows while held still; this row draws over it. */
 const STILL_LOADER_FRAME = REDUCED_FRAME;
 const DEBUG_HEARTBEAT_MS = 5_000;
@@ -204,7 +206,11 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	let compactionTheme: ExtensionContext["ui"]["theme"] | undefined;
 
 	function compactionShown(now: number): boolean {
-		if (compaction && !liveShown(compaction, now)) compaction = undefined;
+		if (compaction && !liveShown(compaction, now)) {
+			compaction = undefined;
+			// The clock may stop here, and the band is still on screen.
+			activeTui?.requestRender();
+		}
 		return compaction !== undefined;
 	}
 
@@ -560,10 +566,16 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	/** The row under the live fold line is there, so it says what a call does. */
 	const rowShows = (): boolean => foldRow && liveTailPlace(liveSettings) === "line";
 
-	/** Tells the row what the call that is written, or those that run, do. Between calls it keeps the last one's words. */
+	/** The row has words for the call that is written, or those that run. */
+	let rowTells = false;
+
+	/** Tells the row what that call does, or those. Between calls it keeps the last one's words. */
 	function noteCalls(now: number): void {
-		if (phase === "tool") thinking.call(calls.written(pendingToolName, pendingToolArgs, callWritten, callArgsChars), callWritten);
-		else if (phase === "run") thinking.call(calls.parts(now), true, calls.names(now));
+		if (phase === "tool") rowTells = thinking.call(calls.written(pendingToolName, pendingToolArgs, callWritten, callArgsChars), callWritten);
+		if (phase !== "run") return;
+		const names = calls.names(now);
+		// A script between two of its calls has no name: the row still says the last of them.
+		rowTells = thinking.call(calls.parts(now), true, names) || names.length === 0;
 	}
 
 	function runLine(now: number): RunLine {
@@ -573,7 +585,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		tokensAt += Math.floor(Math.max(0, now - tokensAt) / 50) * 50;
 		return { verb, phase, elapsedMs: now - lineStartedAt, phaseMs: now - phaseStartedAt,
 			tokens: shownTokens, clockMs: now - lineStartedAt, reduced, waitingOnPeers: calls.waits(),
-			...(phase === "run" ? { doing: calls.phrase(now) } : {}), told: rowShows(),
+			...(phase === "run" ? { doing: calls.phrase(now) } : {}), told: rowShows() && (rowTells || now - phaseStartedAt < UNNAMED_CALL_MS),
 			pendingTool: pendingToolName, pendingArgs: pendingToolArgs, thoughtMs, sinceThoughtMs: now - thoughtEndedAt,
 			idleTokenMs: now - lastTokenAt, waveMs: rate.waveMs, tokensPerSecond: rate.rate, heldCall: phase === "tool" && callArgsChars === 0,
 			...(foldLive ? { yields: true } : {}) };
@@ -632,20 +644,14 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	}
 
 	/**
-	 * Only live thinking belongs at the end of the transcript, and not while a folded line there shows what happens.
+	 * Only live thinking belongs at the end of the transcript. In folded mode it has its line there, and the row under it.
 	 * The editor divider owns every status and sign-off animation.
 	 */
 	function drawThinkingTail(width: number): string[] {
 		if (!linePaint || !active || runEnded || !currentContext) return [];
-		const place = liveTailPlace(liveSettings);
 		const now = performance.now();
-		if (!place || (place === "line" && foldLive) || statusView(now)) return [];
-		const { theme } = currentContext.ui;
-		if (place === "line") {
-			const line = thinking.line(width, theme, now, reduced);
-			return line.length ? ["", ...line] : [];
-		}
-		const lines = phase === "think" ? thinking.tail(width, theme, now, reduced) : [];
+		if (liveTailPlace(liveSettings) !== "tail" || statusView(now)) return [];
+		const lines = phase === "think" ? thinking.tail(width, currentContext.ui.theme, now, reduced) : [];
 		return lines.length ? ["", ...lines] : [];
 	}
 
@@ -738,7 +744,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (live === foldLive && row === foldRow) return;
 		foldLive = live;
 		foldRow = row;
-		if (!live && reachedAgentEnd) thinking.clear();
+		// Its words belong to that line: something else is the last thing now, or a new line starts with its own.
+		if (!live && (reachedAgentEnd || phase !== "think")) thinking.clear();
 		stopFrames?.();
 		stopFrames = undefined;
 		if (active || statusIndicator || wave) ensureTimer();
