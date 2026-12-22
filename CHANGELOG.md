@@ -24,6 +24,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   in one piece shows word by word, within 2.5 seconds, with its heading above
   it. Token streams show whole words, in lines that no longer re-wrap. In
   folded mode, a closed group shows one line of the current thought.
+- Codemode rows read as the work they did. A script with one call looks like
+  that call's own row. A script with several lists them in line with other tool
+  rows, with timing bars only where calls really overlapped. Scripts being
+  written or run say so in words, and output shows its last lines. Script
+  errors are found even after returned text.
 - Loop Stall names the cause of each stall: Pi's own work, garbage collection,
   a file operation, a wait for a free CPU, or memory read back from swap.
 
