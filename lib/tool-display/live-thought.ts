@@ -82,6 +82,11 @@ export class LiveThought {
 		return true;
 	}
 
+	/** The line has a call's words, this one's or the one before it. */
+	get saysCall(): boolean {
+		return this.called !== undefined;
+	}
+
 	/** Nothing is left to show: the reply speaks, or the run ended. */
 	clear(): void {
 		this.stop();

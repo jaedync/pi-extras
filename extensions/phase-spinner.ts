@@ -574,8 +574,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (phase === "tool") rowTells = thinking.call(calls.written(pendingToolName, pendingToolArgs, callWritten, callArgsChars), callWritten);
 		if (phase !== "run") return;
 		const names = calls.names(now);
-		// A script between two of its calls has no name: the row still says the last of them.
-		rowTells = thinking.call(calls.parts(now), true, names) || names.length === 0;
+		// A script between two of its calls has no name: the row still says the last of them, if that had words.
+		rowTells = thinking.call(calls.parts(now), true, names) || (names.length === 0 && thinking.saysCall);
 	}
 
 	function runLine(now: number): RunLine {

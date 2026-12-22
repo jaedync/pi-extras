@@ -62,8 +62,8 @@ export function runningParts(calls: readonly RunningCall[], now: number): readon
 /** The same, down to a plain `run a command`; none for a script whose own calls ended, as the last of them says more. */
 export const runningNames = (calls: readonly RunningCall[], now: number): readonly string[] => phrases(calls.flatMap((call) => deedsOf(call, now)));
 
-/** `running bash`; a script whose calls came and went is still a script. */
-const named = (call: RunningCall | undefined): string => (call?.nested ? "running a script" : `running ${ownName(call?.name ?? "") || "tool"}`);
+/** `running bash`; a script is one before its first call and between two of them too. */
+const named = (call: RunningCall | undefined): string => (call?.nested || call?.name === "codemode" ? "running a script" : `running ${ownName(call?.name ?? "") || "tool"}`);
 
 /** The same for the status line, which puts its own mark at the end. */
 export function runningPhrase(calls: readonly RunningCall[], now: number): string {

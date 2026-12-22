@@ -837,9 +837,9 @@ test("the row is offered only by a session on screen, while a run is on, and goe
 	assert.deepEqual(h.row(200), [], "no run, no row");
 	h.emit("agent_start", {}, 300);
 	assert.deepEqual(h.row(400), [""]);
+	assert.equal(typeof globalThis[Symbol.for("pi-extras.live-row.v1")], "function");
 	h.emit("session_shutdown");
-	h.emit("agent_start", {}, 500);
-	assert.deepEqual(h.row(500), [], "nobody offers it now");
+	assert.equal(globalThis[Symbol.for("pi-extras.live-row.v1")], undefined, "nobody offers it now");
 });
 
 test("an older owner that leaves late does not take the newer owner's row", () => {
@@ -882,6 +882,18 @@ test("the status line names a call that the row has no words for, once it takes 
 	assert.match(short, /^─ Running… /, "the row says it");
 	writes(h, "toolcall_start", "bash", {}, 5100);
 	assert.match(settle(h, 5100, 7000)[1], /^─ Writing a command… /, "held back by its provider");
+});
+
+test("a script whose calls have no words is named all the way through", t => {
+	const { h } = foldedRun(t, { verbs: null });
+	h.emit("tool_execution_start", { toolCallId: "s", toolName: "codemode", args: { code: "text(1)" } }, 100);
+	const seen = [settle(h, 1200, 2000)[1]];
+	h.emit("tool_execution_start", { toolCallId: "s:1", parentToolCallId: "s", toolName: "mcp__box__sort", args: {} }, 2100);
+	seen.push(settle(h, 3200, 4000)[1]);
+	h.emit("tool_execution_end", { toolCallId: "s:1", toolName: "mcp__box__sort" }, 4100);
+	const [row, status] = settle(h, 5200, 6000);
+	assert.equal(row, "");
+	assert.deepEqual([...seen, status].map((line) => /^─ ([^…]+)…/.exec(line)?.[1]), ["Running a script", "Running sort", "Running a script"]);
 });
 
 test("a new session in the same screen starts without the last one's row", t => {

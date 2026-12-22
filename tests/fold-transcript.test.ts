@@ -642,7 +642,8 @@ test("a live group with nothing to show yet leaves the row under the older line"
 
 test("a thought after a reply's words has its line at once, and the call after it takes that line's place", () => {
 	let showThinking = false;
-	const { value, heard } = rowHost({ phase: () => "think", thinkingVisible: () => showThinking });
+	let busy = true;
+	const { value, heard } = rowHost({ busy: () => busy, phase: () => "think", thinkingVisible: () => showThinking });
 	const words = { type: "text", text: "ok" }, more = { type: "thinking", thinking: "and then" };
 	const reply = new Reply(thinkingThenWords({ content: [{ type: "thinking", thinking: "plan" }, words, more] }), true);
 	const chat = chatOf([reply]);
@@ -661,6 +662,12 @@ test("a thought after a reply's words has its line at once, and the call after i
 	showThinking = true;
 	assert.ok(!text(view.render(chat, 80)).some((line) => line.includes("Thinking…")), "ctrl+t: the reply shows it itself");
 	showThinking = false;
+	busy = false;
+	assert.ok(!text(view.render(chat, 80)).some((line) => line.includes("Thinking…")), "the run is over");
+	busy = true;
+	const thoughts = chat.childLines!.children.find((child) => child instanceof FoldRow)! as FoldRow;
+	thoughts.toggle();
+	assert.ok(!text(view.render(chat, 80)).some((line) => line.includes("Thinking…")), "its open group shows it");
 	for (const [content, streams] of [[[words], true], [[more, words], true], [[more, words, more], false]] as const) {
 		const other = new Reply(thinkingThenWords({ content }), streams);
 		assert.ok(!text(viewOf(rowHost().value).render(chatOf([other]), 80)).includes(ROW), JSON.stringify(content));
