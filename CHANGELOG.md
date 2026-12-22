@@ -29,6 +29,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   rows, with timing bars only where calls really overlapped. Scripts being
   written or run say so in words, and output shows its last lines. Script
   errors are found even after returned text.
+- Long sessions: each turn costs far less CPU. Cache compaction copies and
+  hashes only the messages that changed since the last request, and the footer
+  reads only what the transcript gained. On a 112 MB session, main-thread work
+  per turn fell from about 3.7 s to 0.9 s, and pi-extras holds about 155 MB
+  less memory.
 - Loop Stall names the cause of each stall: Pi's own work, garbage collection,
   a file operation, a wait for a free CPU, or memory read back from swap.
 
@@ -39,11 +44,6 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   the code.
 - Tool Display: a path that starts with `@` is shown and linked as Pi 1.11
   reads it.
-
-## 0.50.3 - 2026-12-21
-
-### Fixed
-
 - Auto-update: the test of a new Pi now also draws a folded transcript and
   moves the mouse over it, so a Pi that breaks folded mode is not installed.
   The test drives Pi without a screen, and Pi 1.11.0 passed it.

@@ -49,7 +49,7 @@
 			"files": {}
 		},
 		"ts-any-annotation": {
-			"count": 114,
+			"count": 110,
 			"files": {
 				"formal/rate-limit-recovery/check-platform.mts": 10,
 				"formal/rate-limit-recovery/repro-f4.mts": 2,
@@ -68,7 +68,7 @@
 				"formal/subagents-mail/repro-f4-order.mts": 10,
 				"formal/subagents-mail/repro-f4-small.mts": 9,
 				"lib/chain/exec.ts": 5,
-				"lib/status-plus-children.ts": 8,
+				"lib/status-plus-children.ts": 4,
 				"lib/status-plus-slim.ts": 3,
 				"lib/status-plus-usage.ts": 4,
 				"lib/subagents/bash-guard.ts": 3,
@@ -154,7 +154,6 @@
 				"lib/copy-blocks/draw.ts": 2,
 				"lib/copy-blocks/index.ts": 1,
 				"lib/file-lock.ts": 1,
-				"lib/fold/index.ts": 1,
 				"lib/fold/row.ts": 1,
 				"lib/fold/transcript.ts": 4,
 				"lib/gov-search/response.ts": 2,
@@ -196,6 +195,7 @@
 				"lib/subagents/runlog.ts": 1,
 				"lib/subagents/serve.ts": 4,
 				"lib/subagents/work-trees.ts": 2,
+				"lib/subagents/worktree.ts": 1,
 				"lib/tool-display/web.ts": 1,
 				"lib/tool-row.ts": 1,
 				"lib/usage-dollars/collect.ts": 1,
@@ -233,7 +233,7 @@
 			}
 		},
 		"ts-double-cast": {
-			"count": 39,
+			"count": 38,
 			"files": {
 				"extensions/auto-update.ts": 1,
 				"extensions/phase-spinner.ts": 1,
@@ -247,7 +247,6 @@
 				"lib/band/color.ts": 1,
 				"lib/computer-use/render.ts": 1,
 				"lib/copy-blocks/index.ts": 1,
-				"lib/fold/index.ts": 1,
 				"lib/fold/transcript.ts": 1,
 				"lib/limit-store.ts": 1,
 				"lib/plan-billing.ts": 1,
@@ -459,7 +458,7 @@
 			}
 		},
 		"ts-non-null-assertion": {
-			"count": 393,
+			"count": 390,
 			"files": {
 				"extensions/cache-compaction.ts": 5,
 				"extensions/phase-spinner.ts": 2,
@@ -532,9 +531,8 @@
 				"lib/shell-jobs-widget.ts": 2,
 				"lib/sleep-progress.ts": 2,
 				"lib/sleep-watch.ts": 7,
-				"lib/status-plus-children.ts": 4,
+				"lib/status-plus-children.ts": 3,
 				"lib/status-plus-evidence.ts": 2,
-				"lib/status-plus-transcript.ts": 1,
 				"lib/status-plus-tween.ts": 4,
 				"lib/subagents/after.ts": 4,
 				"lib/subagents/bash-guard.ts": 2,
@@ -566,10 +564,11 @@
 				"lib/tool-display/foreign.ts": 4,
 				"lib/tool-display/format.ts": 4,
 				"lib/tool-display/kit.ts": 2,
+				"lib/tool-display/live-lines.ts": 1,
 				"lib/tool-display/nested.ts": 2,
 				"lib/tool-display/shell.ts": 5,
 				"lib/tool-display/steps.ts": 1,
-				"lib/tool-display/thinking.ts": 11,
+				"lib/tool-display/thinking.ts": 9,
 				"lib/tool-display/tool.ts": 5,
 				"lib/tool-display/usage-dollars.ts": 1,
 				"lib/tool-display/usage.ts": 1,
