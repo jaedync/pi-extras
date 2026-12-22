@@ -129,6 +129,11 @@ export function simpleCommands(text: string, open = false): readonly Simple[] {
 		piped = pipes;
 	};
 
+	/** `<` and `>` compare here: `[[ $a > b ]]`. */
+	const compares = (): boolean => words.includes("[[") && !words.includes("]]");
+	/** Only words that can stand before `((…))` came so far. */
+	const mayCount = (): boolean => word === undefined && words.every((one) => /^(?:if|elif|while|until|then|do|else|for|!)$/.test(one));
+
 	let i = 0;
 	while (i < text.length && read++ < READ_MAX && found.length < COMMANDS_MAX) {
 		const char = text.charAt(i), next = text[i + 1];
@@ -143,7 +148,7 @@ export function simpleCommands(text: string, open = false): readonly Simple[] {
 			if (char !== "'") inner.push(...innerOf(part));
 			word = (word ?? "") + (char === '"' ? part.replace(/\\(["\\$`])/g, "$1") : part);
 			i = to;
-		} else if (char === "<" || char === ">") {
+		} else if ((char === "<" || char === ">") && !compares()) {
 			// A number or `&` before it names a stream, and is no word.
 			const stream = word !== undefined && /^\d+$/.test(word) ? word : undefined;
 			if (stream !== undefined) word = undefined;
@@ -175,7 +180,7 @@ export function simpleCommands(text: string, open = false): readonly Simple[] {
 			const pipes = char === "|" && next !== "|";
 			endCommand(pipes);
 			i += next === char || (pipes && next === "&") ? 2 : 1;
-		} else if (isSum(text, i) && word === undefined && words.length === 0) {
+		} else if (isSum(text, i) && mayCount()) {
 			i = skipSum(text, i);
 		} else if (char === "(" && word === undefined) {
 			endCommand(false);

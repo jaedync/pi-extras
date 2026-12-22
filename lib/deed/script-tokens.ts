@@ -4,8 +4,16 @@
  * and regular expressions are stepped over, so a quote in one hides nothing.
  */
 
-/** A comment, a regular expression, a string (to the text's end when nothing closes it), the start of a tool call, or a bracket. */
-const TOKEN = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\/(?<=(?:^|[(,=:[!&|?{};+\n>]|\breturn)\s{0,20}\/)(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])*\/[a-z]*|(?<quote>['"`])(?<raw>(?:\\[\s\S]|(?!\k<quote>)[^\\])*)(?<close>\k<quote>|\\?$)|\btools(?:\.(?<dotted>\w+)|\[["'](?<keyed>\w+)["']\])\s*\(|(?<bracket>[()[\]{}])/g;
+const COMMENT = String.raw`\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)`;
+/** Lengths have an end, so that text full of openings that nothing closes costs no more than its length. */
+const REGEX_PART = String.raw`\\.|\[(?:\\.|[^\]\\\n]){0,80}\]|[^/\\\n[]`;
+/** A slash starts a regular expression where a value can start; elsewhere it divides. */
+const REGEX = String.raw`\/(?<=(?:^|[(,=:[!&|?{};+\n>]|\breturn)\s{0,20}\/)(?!\*)(?:${REGEX_PART})(?:${REGEX_PART}){0,300}\/[a-z]*`;
+/** To its own end, or the text's when nothing closes it. */
+const QUOTED = String.raw`(?<quote>['"])(?<raw>(?:\\[\s\S]|(?!\k<quote>)[^\\])*)(?<close>\k<quote>|\\?$)`;
+const TEMPLATE = String.raw`(?<tick>${"`"})(?<text>(?:\\[\s\S]|\$\{(?:[^{}${"`"}]|${"`"}[^${"`"}]{0,80}${"`"}|\{[^{}${"`"}]{0,80}\}){0,120}\}|[^\\${"`"}])*)(?<end>${"`"}|\\?$)`;
+const TOOL = String.raw`\btools(?:\.(?<dotted>\w+)|\[["'](?<keyed>\w+)["']\])\s*\(`;
+const TOKEN = new RegExp([COMMENT, REGEX, QUOTED, TEMPLATE, TOOL, String.raw`(?<bracket>[()[\]{}])`].join("|"), "g");
 /** What a string is put together with: `"rm -rf " + dir + "/x"`. */
 const JOINED = /\s*\+\s*(?:(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1|[\w$][\w$.]*(?:\([^()'"`]{0,60}\)|\[[^[\]'"`]{0,60}\])?)/y;
 /** The argument a string is the value of, or the end of: `path: dir + "/a.ts"`. */
@@ -64,7 +72,7 @@ export function* tokensOf(text: string): Generator<Token> {
 	let past = 0, last: { readonly end: number; readonly key?: string } | undefined;
 	for (const match of text.matchAll(TOKEN)) {
 		if (match.index < past) continue;
-		const { quote, raw = "", close, dotted, keyed, bracket } = match.groups ?? {};
+		const { dotted, keyed, bracket, tick, quote = tick, raw = match.groups?.text ?? "", close = match.groups?.end } = match.groups ?? {};
 		const name = dotted ?? keyed;
 		const before = text.slice(Math.max(0, match.index - NEAR), match.index);
 		if (name) {

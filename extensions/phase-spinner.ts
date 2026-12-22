@@ -550,7 +550,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	/** Tells the row what the call that is written, or those that run, do. Between calls it keeps the last one's words. */
 	function noteCalls(now: number): void {
 		if (phase === "tool") thinking.call(calls.written(pendingToolName, pendingToolArgs, callWritten, callArgsChars), callWritten);
-		else if (phase === "run") thinking.call(calls.parts(now), true);
+		else if (phase === "run") thinking.call(calls.parts(now), true, calls.names(now));
 	}
 
 	function runLine(now: number): RunLine {

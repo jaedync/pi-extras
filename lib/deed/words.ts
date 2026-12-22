@@ -40,6 +40,25 @@ function takesNext(arg: string, takes: ReadonlySet<string>): boolean {
 }
 const setOf = (valued: string): ReadonlySet<string> => new Set(valued.split(" ").filter(Boolean));
 
+/** The options one by one: `-sXPUT` as `-s -X PUT`, `-Tfile` as `-T file`. */
+export function apart(args: readonly string[], valued: string): readonly string[] {
+	const takes = setOf(valued);
+	const out: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i] ?? "";
+		if (!/^-[A-Za-z]./s.test(arg)) {
+			out.push(arg);
+			if (takes.has(arg)) out.push(...args.slice(++i, i + 1));
+			continue;
+		}
+		const letters = arg.slice(1);
+		const at = [...letters].findIndex((letter) => takes.has(`-${letter}`));
+		out.push(...[...(at < 0 ? letters : letters.slice(0, at + 1))].map((letter) => `-${letter}`));
+		if (at >= 0) out.push(...(letters.length > at + 1 ? [letters.slice(at + 1)] : args.slice(++i, i + 1)));
+	}
+	return out;
+}
+
 /** The words that are no option and no option's value; `valued`: the options that take one. */
 export function plain(args: readonly string[], valued = ""): readonly string[] {
 	const takes = setOf(valued);

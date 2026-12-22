@@ -53,11 +53,14 @@ function deedsOf(call: RunningCall, now: number): readonly Deed[] {
 	return step.length > 0 ? step : callDeeds(call.name, call.args);
 }
 
-/** What the calls do, a phrase for each step; none when there is nothing to say of them. */
+/** What the calls do, a phrase for each step; none when that is no more than their names say. */
 export function runningParts(calls: readonly RunningCall[], now: number): readonly string[] {
 	const deeds = calls.flatMap((call) => deedsOf(call, now));
 	return isBare(deeds) ? [] : phrases(deeds);
 }
+
+/** The same, down to a plain `run a command`; none for a script whose own calls ended, as the last of them says more. */
+export const runningNames = (calls: readonly RunningCall[], now: number): readonly string[] => phrases(calls.flatMap((call) => deedsOf(call, now)));
 
 /** `running bash`; a script whose calls came and went is still a script. */
 const named = (call: RunningCall | undefined): string => (call?.nested ? "running a script" : `running ${ownName(call?.name ?? "") || "tool"}`);

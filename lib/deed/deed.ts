@@ -41,6 +41,7 @@ export function brief(text: string, max = THING_MAX): string {
 }
 
 const SCHEME = /^[\w+.-]+:\/\//;
+export const isAddress = (text: string): boolean => SCHEME.test(text);
 const UNKNOWN_ADDRESS = "an address";
 /**
  * An address without what can hold a key: only its host and path. A password
@@ -59,12 +60,12 @@ export function addressOf(url: string): string {
 }
 
 /** A path's last part: `summary.ts`. */
-export const nameOf = (path: string): string => (SCHEME.test(path) ? addressOf(path) : brief(path.replace(/\/+$/, "").split("/").at(-1) || path));
+export const nameOf = (path: string): string => (isAddress(path) ? addressOf(path) : brief(path.replace(/\/+$/, "").split("/").at(-1) || path));
 
 const PLACE_MAX = 24;
 /** A folder by enough of its path to know it; a file by its name. */
 export function placeOf(path: string): string {
-	if (SCHEME.test(path)) return addressOf(path);
+	if (isAddress(path)) return addressOf(path);
 	const home = homedir();
 	const whole = (path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path).replace(/(?<=.)\/+$/, "");
 	const name = nameOf(whole);
@@ -110,34 +111,40 @@ export function tidy(deeds: readonly Deed[]): readonly Deed[] {
 	}, []);
 }
 
-/** Nothing in them is worth a line. */
+/** They say no more than the tools' names do. */
 export const isBare = (deeds: readonly Deed[]): boolean => deeds.every((deed) => deed.bare);
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
+/** A host the command works out itself has no name yet. */
+const OTHER_HOST = "another host";
+const hostWord = (host: string): string => (/^\S+$/.test(host) ? host : OTHER_HOST);
+const HERE = "here: ";
 /**
  * The deeds one by one, each as a phrase of its own. Which host each is done
  * on is never left open: `delete a, delete b on prod`, and for several there
- * `on prod: delete b, list c, here: delete a`.
+ * `on prod: delete b, list c, here: delete a`. Words that go before a phrase
+ * hold for those after it, up to the next such words.
  */
 export function phrases(deeds: readonly Deed[], form: "do" | "now" = "do"): readonly string[] {
-	const said = tidy(deeds);
-	return said.map((deed, at) => {
+	const all = tidy(deeds);
+	return all.reduce<{ readonly said: readonly string[]; readonly lead: string }>(({ said, lead }, deed, at) => {
 		const phrase = sayOne(deed, form);
-		const [before, after] = [said[at - 1], said[at + 1]];
-		const starts = at === 0 || before?.host !== deed.host;
-		if (!starts) return phrase;
-		if (deed.host === undefined) return at > 0 ? `here: ${phrase}` : phrase;
-		return after?.host === deed.host ? `on ${deed.host}: ${phrase}` : `${phrase} on ${deed.host}`;
-	});
+		const before = all[at - 1];
+		if (at > 0 && before?.host === deed.host) return { said: [...said, phrase], lead };
+		const host = deed.host === undefined ? undefined : hostWord(deed.host);
+		// One alone says its host itself, when no words before it hold for another.
+		if (host !== undefined && all[at + 1]?.host !== deed.host && (lead === "" || lead === HERE)) return { said: [...said, `${phrase} on ${host}`], lead };
+		const next = host === undefined ? (at > 0 ? HERE : "") : `on ${host}: `;
+		return { said: [...said, next + phrase], lead: next };
+	}, { said: [], lead: "" }).said;
 }
-/** What a phrase of `phrases` says about the host for those after it: `on prod: `. */
-const HOST_LEAD = /^(?:on \S+|here): /;
-/** The words that must stand before the phrase at `at` when a line starts with it. */
+const LEAD = new RegExp(`^(?:on (?:${OTHER_HOST}|\\S+)|here): `);
+/** The words about the host that hold for the phrase at `at`, for a line that starts with it. */
 export function leadOf(said: readonly string[], at: number): string {
-	if (HOST_LEAD.test(said[at] ?? "")) return "";
-	const lead = said.slice(0, at).map((phrase) => HOST_LEAD.exec(phrase)?.[0]).findLast((found) => found !== undefined);
-	return lead === undefined || lead === "here: " || / on \S+$/.test(said[at] ?? "") ? "" : lead;
+	if (LEAD.test(said[at] ?? "")) return "";
+	const lead = said.slice(0, at).map((phrase) => LEAD.exec(phrase)?.[0]).findLast((found) => found !== undefined);
+	return lead === undefined || lead === HERE ? "" : lead;
 }
 
 /** The deeds as one line; `now`: in the present. */

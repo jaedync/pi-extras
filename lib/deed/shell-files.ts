@@ -1,5 +1,5 @@
 /** Programs that find, read, change, copy and delete files. */
-import { brief, placeOf, type Deed } from "./deed.ts";
+import { brief, isAddress, placeOf, type Deed } from "./deed.ts";
 import { aside, always, deed, files, has, NONE, once, option, places, placesOf, plain, runs, small, THEM, thingsOf, type Call, type Reader, type Table } from "./words.ts";
 
 // ── Search ──
@@ -26,8 +26,8 @@ export const search = (valued: string): Reader => ({ args }) => {
 };
 
 /** What `find` found, and what it does with it. */
-const found = (name: string | undefined, paths: readonly string[], then: readonly Deed[]): readonly Deed[] =>
-	[...(name ? deed("find", [brief(name)], places(paths)) : deed("find files", [], places(paths))), ...then];
+const found = (sought: readonly string[], paths: readonly string[], then: readonly Deed[]): readonly Deed[] =>
+	[...(sought.length > 0 ? deed("find", sought.map((name) => brief(name)), places(paths)) : deed("find files", [], places(paths))), ...then];
 
 const ACTIONS = /^-(?:delete|exec|execdir|ok|okdir)$/;
 /** What the actions of `find` do: `-delete`, `-exec rm {} \;`. */
@@ -39,11 +39,25 @@ function actionsOf(call: Call, args: readonly string[]): readonly Deed[] {
 	const end = words.findIndex((word) => word === ";" || word === "+");
 	return [...call.run(end < 0 ? words : words.slice(0, end)), ...(end < 0 ? NONE : actionsOf(call, words.slice(end + 1)))];
 }
+/** The names `find` looks for: not those it leaves out (`! -name x`, `-path x -prune`), and paths only when there is no name. */
+function soughtBy(tests: readonly string[]): readonly string[] {
+	const args = tests.slice(tests.lastIndexOf("-prune") + 1);
+	const named: string[] = [], within: string[] = [];
+	/** For each open bracket, whether it is left out. */
+	const out: boolean[] = [];
+	for (const [at, arg] of args.entries()) {
+		const not = args[at - 1] === "!" || args[at - 1] === "-not";
+		if (arg === "(") out.push(not || (out.at(-1) ?? false));
+		else if (arg === ")") out.pop();
+		else if (/^-(?:i?name|i?path|i?wholename|i?regex)$/.test(arg) && !not && !out.at(-1)) (arg.endsWith("name") && !arg.endsWith("wholename") ? named : within).push(args[at + 1] ?? "");
+	}
+	return named.length > 0 ? named : within;
+}
 const find: Reader = (call) => {
 	const at = call.args.findIndex((arg) => arg.startsWith("-") && arg.length > 2 || arg === "(" || arg === "!");
 	const action = call.args.findIndex((arg) => ACTIONS.test(arg));
 	const tests = action < 0 ? call.args : call.args.slice(0, action);
-	return once(call, found(option(tests, "-name", "-iname", "-path", "-ipath", "-regex"), plain(at < 0 ? call.args : call.args.slice(0, at)), action < 0 ? NONE : actionsOf(call, call.args.slice(action))));
+	return once(call, found(soughtBy(tests), plain(at < 0 ? call.args : call.args.slice(0, at)), action < 0 ? NONE : actionsOf(call, call.args.slice(action))));
 };
 const FD_VALUED = "-e -t -d -E -c -S -o -j --extension --type --max-depth --min-depth --exclude --changed-within --changed-before --color --size --owner --threads";
 const fd: Reader = (call) => {
@@ -52,7 +66,7 @@ const fd: Reader = (call) => {
 	const [pattern, ...paths] = plain(args, FD_VALUED);
 	const extension = option(args, "-e", "--extension");
 	const name = pattern && pattern !== "." ? pattern : extension && `*.${extension}`;
-	return once(call, found(name, paths, action < 0 ? NONE : call.run(call.args.slice(action + 1))));
+	return once(call, found(name ? [name] : [], paths, action < 0 ? NONE : call.run(call.args.slice(action + 1))));
 };
 
 const list: Reader = (call) => {
@@ -67,7 +81,7 @@ const sed: Reader = (call) => {
 	const { args } = call;
 	const words = plain(args, "-e -f --expression --file");
 	const named = thingsOf(call, option(args, "-e", "--expression", "-f", "--file") === undefined ? words.slice(1) : words);
-	const edits = args.some((arg) => /^-[a-zA-Z]*i/.test(arg) || arg.startsWith("--in-place"));
+	const edits = args.some((arg) => /^-[nErsuz]*i/.test(arg) || arg.startsWith("--in-place"));
 	return named.length > 0 ? deed(edits ? "edit" : "read", named) : NONE;
 };
 const awk: Reader = (call) => {
@@ -79,7 +93,7 @@ const perl: Reader = (call) => {
 	const { args } = call;
 	const inline = args.findIndex((arg) => /^-[a-zA-Z0-9]*[eE]$/.test(arg));
 	const words = plain(args, "-e -E -I");
-	if (args.some((arg) => /^-[a-zA-Z0-9]*i/.test(arg))) return files("edit", "-e -E -I")(call);
+	if (args.some((arg) => /^-[pnlawsW0-9]*i/.test(arg))) return files("edit", "-e -E -I")(call);
 	return inline >= 0 || words.length === 0 ? once(call, deed("run a Perl script")) : deed("run", [placeOf(words[0] ?? "")]);
 };
 /** The options of `jq` that take a name and a value. */
@@ -103,8 +117,8 @@ const read = files("read", "-n -c -s -L --lines --bytes");
 
 // ── Copy, move and delete ──
 
-const hostOf = (path: string): string | undefined => /^(?:[^/@]+@)?([\w.-]{2,}):/.exec(path)?.[1];
-const pathOf = (path: string): string => path.replace(/^[^/:]+:/, "");
+const hostOf = (path: string): string | undefined => (isAddress(path) ? undefined : /^(?:[^/@]+@)?([\w.-]{2,}):/.exec(path)?.[1]);
+const pathOf = (path: string): string => (isAddress(path) ? path : path.replace(/^[^/:]+:/, ""));
 /** `cp a b`, `scp a host:b`: what goes, and to or from which host. */
 function copied(call: Call, verb: string, valued: string): readonly Deed[] {
 	const words = plain(call.args, valued);
@@ -135,6 +149,6 @@ export const FILES: Table = {
 	wc: (call) => files(has(call.args, "-c", "-m", "--bytes") ? "measure" : "count lines in")(call), diff: files("compare", "-U"), cmp: files("compare"),
 	cp: copy("copy"), scp: copy("copy", "-c -F -i -J -l -o -P -S -D -X"), rsync, mv: copy("move"), ln: copy("link"), dd,
 	rm: files("delete"), rmdir: files("delete"), unlink: files("delete"), shred: files("delete", "-n -s"), truncate: files("cut", "-s -r --size --reference"),
-	mkdir: files("make folder", "-m"), touch: files("touch", "-d -t -r"), tee: files("write"), chmod: files("set the mode of", "", 1), chown: files("set the owner of", "", 1),
+	mkdir: files("make folder", "-m"), touch: files("touch", "-d -t -r"), tee: files("write"), sponge: files("write"), chmod: files("set the mode of", "", 1), chown: files("set the owner of", "", 1),
 	du: always("check", "disk space"), mktemp: small(1, "make a temporary file"), which: (call) => aside(1, files("look for")(call)), cd: (call) => aside(2, files("go to")(call)),
 };

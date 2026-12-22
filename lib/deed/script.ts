@@ -30,10 +30,12 @@ export function scriptDeeds(code: string, deedsOf: (name: string, args: Call["ar
 	const more = open || code.length > READ_MAX;
 	const deeds: Deed[] = [];
 	let call: Call | undefined;
-	let depth = 0, commands = 0, untold = false;
+	let depth = 0;
+	/** Calls of a shell whose command is not in them, and commands found outside of a call. */
+	let untold = 0, loose = 0;
 	const endCall = () => {
 		if (call && !SHELLS.has(call.name)) deeds.push(...deedsOf(call.name, call.args));
-		else if (call && !call.told) untold = true;
+		else if (call && !call.told) untold++;
 		call = undefined;
 	};
 	for (const token of tokensOf(code.slice(0, READ_MAX))) {
@@ -49,8 +51,8 @@ export function scriptDeeds(code: string, deedsOf: (name: string, args: Call["ar
 			if (key === "command" ? !call || SHELLS.has(call.name) : !token.spoken && !PROSE.has(key ?? "") && isCommand(value)) {
 				const found = shellDeeds(value, { open: more && !ended }).filter((one) => one !== UNKNOWN);
 				deeds.push(...found);
-				commands += found.length;
 				if (call && key === "command") call = { ...call, told: true };
+				else loose++;
 				continue;
 			}
 			// A string that is still written, or the start of one put together, is no whole path or name.
@@ -61,6 +63,6 @@ export function scriptDeeds(code: string, deedsOf: (name: string, args: Call["ar
 		}
 	}
 	if (!more || (call && Object.keys(call.args).length > 0)) endCall();
-	// A command the script keeps as a string was found there; one that it puts together elsewhere can only be told of.
-	return untold && commands === 0 && deeds.length > 0 && !more ? [...deeds, UNKNOWN] : deeds;
+	// A command the script keeps as a string was found there; one that it puts together in another way can only be told of.
+	return untold > loose && deeds.length > 0 && !more ? [...deeds, UNKNOWN] : deeds;
 }

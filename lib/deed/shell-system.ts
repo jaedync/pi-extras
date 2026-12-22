@@ -1,6 +1,6 @@
 /** The network, other hosts, services and processes. */
 import { addressOf, brief, placeOf, tidy, type Deed } from "./deed.ts";
-import { always, deed, NONE, once, option, pastOptions, plain, small, THEM, type Call, type Reader, type Table } from "./words.ts";
+import { always, apart, deed, NONE, once, option, pastOptions, plain, small, THEM, type Call, type Reader, type Table } from "./words.ts";
 
 // ── Requests ──
 
@@ -34,12 +34,13 @@ function filesSent(args: readonly string[]): readonly string[] {
 	});
 }
 const request = (valued: string): Reader => (call) => {
-	const { args, program } = call;
+	const { program } = call;
+	const args = apart(call.args, valued);
 	const url = urlOf(args, valued);
 	const to = url && `to ${addressOf(url)}`;
 	const method = option(args, "-X", "--request", "--method")?.toUpperCase() ?? "";
 	const sent = program === "curl" ? filesSent(args) : [];
-	const data = !args.some((arg) => arg === "-G" || arg === "--get") && args.some((arg) => DATA.test(arg) || /^-d./.test(arg) || (program === "curl" && /^(?:-F|--form)/.test(arg)));
+	const data = !args.some((arg) => arg === "-G" || arg === "--get") && args.some((arg) => (DATA.test(arg) && (arg !== "-d" || program === "curl")) || (program === "curl" && /^(?:-F$|--form)/.test(arg)));
 	if (sent.length > 0) return once(call, deed("upload", sent.map(placeOf), to));
 	if (/^(?!GET$|HEAD$|OPTIONS$|POST$|PUT$|PATCH$)[A-Z]{1,10}$/.test(method)) return once(call, deed("send", [method], to));
 	if (data) return once(call, deed("send data", [], to));
@@ -61,8 +62,9 @@ const gh: Reader = (call) => {
 
 const SSH_VALUED = "-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w";
 const ssh: Reader = (call) => {
-	const [target, ...words] = pastOptions(call.args, SSH_VALUED);
+	const [target, ...after] = pastOptions(call.args, SSH_VALUED);
 	if (!target) return NONE;
+	const words = pastOptions(after, SSH_VALUED);
 	const host = brief(target.replace(/^.*@/s, ""));
 	const remote = words.join(" ");
 	const deeds = remote ? tidy(call.inside(remote)) : call.from.doc ? deed("run a shell script") : call.from.piped ? deed("run it as a shell script") : NONE;
@@ -110,4 +112,5 @@ export const SYSTEM: Table = {
 };
 /** The deeds that only show something: in a pipe after another command they are not worth a word. */
 const SHOWS = new Set(["read", "search for", "find", "find files", "list", "count lines in", "measure", "compare", "check", "look for", "read the log of", "check the time"]);
-export const onlyShows = (one: Deed): boolean => one.host === undefined && (one.small !== undefined || SHOWS.has(one.verb));
+export const shows = (one: Deed): boolean => one.small !== undefined || SHOWS.has(one.verb);
+export const onlyShows = (one: Deed): boolean => one.host === undefined && shows(one);

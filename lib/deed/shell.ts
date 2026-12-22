@@ -5,11 +5,11 @@
  * that is in none is named ("Run rex capture"). A pipe says what its first
  * command does, and what a later one changes or sends.
  */
-import { nameOf, placeOf, type Deed } from "./deed.ts";
+import { isAddress, nameOf, placeOf, type Deed } from "./deed.ts";
 import { BUILDS } from "./shell-build.ts";
 import { FILES } from "./shell-files.ts";
 import { git } from "./shell-git.ts";
-import { onlyShows, SYSTEM } from "./shell-system.ts";
+import { onlyShows, shows, SYSTEM } from "./shell-system.ts";
 import { simpleCommands, type Simple } from "./shell-words.ts";
 import { aside, deed, NONE, option, pastOptions, runs, type Call, type Table } from "./words.ts";
 
@@ -31,17 +31,23 @@ const FEEDS = new Set(["xargs", "parallel"]);
 /** Programs whose next word says what they do. */
 const WORDS_OF: Readonly<Record<string, number>> = { rex: 2, docker: 2, podman: 2, kubectl: 2 };
 /** Programs that pass text on: after a pipe they add nothing. */
-const FILTERS = new Set(["sort", "uniq", "cut", "tr", "column", "paste", "tac", "rev", "fold", "nl", "xxd", "od", "hexdump", "strings", "comm", "join", "shuf", "fmt", "more", "iconv", "sha256sum", "md5sum", "base64", "gzip", "gunzip", "zcat", "sponge", "cat", "head", "tail", "less", "awk", "sed", "jq", "rg", "grep", "wc"]);
+const FILTERS = new Set(["sort", "uniq", "cut", "tr", "column", "paste", "tac", "rev", "fold", "nl", "xxd", "od", "hexdump", "strings", "comm", "join", "shuf", "fmt", "more", "iconv", "sha256sum", "md5sum", "base64", "gzip", "gunzip", "zcat", "cat", "head", "tail", "less", "awk", "sed", "jq", "rg", "grep", "wc"]);
 /** Programs that answer a small question, mostly for another command. */
 const HELPERS = new Set(["basename", "dirname", "realpath", "readlink", "seq", "nproc", "id", "whoami", "hostname", "uname", "expr", "bc", "tty", "tput", "getconf", "stat", "file", "sync", "clear", "type", "printenv"]);
 const NAMELY = /^[\w@~][\w@~.:/+-]{0,39}$/;
 /** Files whose own words are the command's: nothing is read from them. */
 const WRITERS = /^(?:cat|echo|printf)$/;
 
+/** A plain word as it may show: of a path the name, of `user:password@host` the host. */
+const wordOf = (word: string): string => {
+	const [, host] = /^[^@]+[:/][^@]*@(.+)$/.exec(word) ?? [];
+	return host && !isAddress(word) ? host : word.includes("/") ? nameOf(word) : word;
+};
+
 /** `Run rex capture`: the program and its first plain words, up to the first option. */
 function named({ program, args }: Call): readonly Deed[] {
 	const stop = args.findIndex((arg) => !NAMELY.test(arg));
-	const words = args.slice(0, Math.min(WORDS_OF[program] ?? 1, stop < 0 ? args.length : stop)).map((word) => (word.includes("/") ? nameOf(word) : word));
+	const words = args.slice(0, Math.min(WORDS_OF[program] ?? 1, stop < 0 ? args.length : stop)).map(wordOf);
 	const said = runs(program, ...words);
 	return HELPERS.has(program) ? aside(1, said) : said;
 }
@@ -59,15 +65,20 @@ function readWords(words: readonly string[], from: Simple, depth: number, fed = 
 	while (LEADING.has(words[at] ?? "") || /^\w+\+?=/.test(words[at] ?? "")) at++;
 	const [path, ...args] = words.slice(at);
 	const deeper = (next: readonly string[], feeds = fed): readonly Deed[] => (depth >= DEPTH_MAX ? NONE : readWords(next, from, depth + 1, feeds));
-	const inside = (text: string): readonly Deed[] => (depth >= DEPTH_MAX ? NONE : deedsIn(text, false, depth + 1));
+	// `$(…)` in the text is run before it, by the command this one is in.
+	const inside = (text: string): readonly Deed[] => (depth >= DEPTH_MAX ? NONE : deedsIn(from.inner.reduce((left, inner) => left.split(`$(${inner})`).join("…"), text), false, depth + 1));
 	if (path === undefined || HEADS.has(path) || SILENT.has(path)) return NONE;
-	const program = path.split("/").at(-1) ?? "";
+	// `npx tool@latest` runs `tool`.
+	const program = (path.split("/").at(-1) ?? "").replace(/(?<=\w)@[\w.^~-]+$/, "");
 	if (program === "eval") return inside(args.join(" "));
 	if (program === "uv" && args[0] === "run") return readWords(rest(args.slice(1), "--with -p --python --project --directory --from", 0), from, depth, fed);
 	if (program === "command" && /^-[vV]$/.test(args[0] ?? "")) return aside(1, deed("look for", args.slice(1).map(nameOf)));
 	const wraps = Object.hasOwn(WRAPPERS, program) ? WRAPPERS[program] : undefined;
+	if (program === "flock" && wraps && rest(args, ...wraps)[0] === "-c") return inside(rest(args, ...wraps)[1] ?? "");
 	if (wraps) return FEEDS.has(program) ? deeper(fedWords(args, rest(args, ...wraps)), true) : deeper(rest(args, ...wraps));
 	const call: Call = { program, args, from, fed, inside, run: (next) => deeper(next, true) };
+	const target = from.out === undefined || from.out.startsWith("/dev/") ? undefined : placeOf(from.out);
+	if (target !== undefined && WRITERS.test(program)) return deed("write", [target]);
 	const known = Object.hasOwn(PROGRAMS, program) ? PROGRAMS[program] : undefined;
 	if (known) return known(call);
 	// A program run by its path is a file of the project's own; one still written has no whole name yet.
@@ -75,20 +86,21 @@ function readWords(words: readonly string[], from: Simple, depth: number, fed = 
 	return path.includes("/") && !/^\/(?:usr|bin|opt)\b|\.(?:cargo|local|bun|npm)\//.test(path) ? deed("run", [nameOf(path)]) : named(call);
 }
 
+const filters = (one: Deed): boolean => one.verb === "run" && FILTERS.has(one.things?.[0]?.split(" ")[0] ?? "");
+
 /** What one simple command does: its own words, the file its output goes to, and the commands inside its words. */
 function readCommand(command: Simple, depth: number): readonly Deed[] {
 	const { words, out } = command;
 	const target = out && !out.startsWith("/dev/") ? deed("write", [placeOf(out)]) : NONE;
-	const writes = target.length > 0 && words.some((word) => WRITERS.test(word)) && words.length > 0;
-	const own = writes ? target : readWords(words, command, depth);
+	const own = readWords(words, command, depth);
 	// Of a command that only shows something, the file it fills is the part that matters.
-	const all = !writes && own.every(onlyShows) ? [...own, ...target] : own;
+	const all = own.every((one) => shows(one) || filters(one)) ? [...own, ...target] : own;
 	const inner = depth >= DEPTH_MAX ? NONE : command.inner.flatMap((text) => deedsIn(text, false, depth + 1));
 	return [...inner.filter((one) => !onlyShows(one) || all.every((mine) => mine.small)), ...all];
 }
 
 /** A step of a pipe that is worth a word after the first. */
-const adds = (one: Deed): boolean => !onlyShows(one) && !(one.verb === "run" && FILTERS.has(one.things?.[0]?.split(" ")[0] ?? ""));
+const adds = (one: Deed): boolean => !onlyShows(one) && !filters(one);
 
 function deedsIn(text: string, open: boolean, depth: number): readonly Deed[] {
 	const deeds: Deed[] = [];

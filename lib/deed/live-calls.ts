@@ -7,7 +7,7 @@ import { isBlockingPeer } from "../band/glyph.ts";
 import type { ChainStepNote } from "../chain/run.ts";
 import { callDeeds } from "./call.ts";
 import { isBare, phrases } from "./deed.ts";
-import { runningParts, runningPhrase, stepShows, type RunningCall } from "./running.ts";
+import { runningNames, runningParts, runningPhrase, stepShows, type RunningCall } from "./running.ts";
 
 type OpenCall = RunningCall & { readonly parent?: string };
 
@@ -28,6 +28,7 @@ function isStep(value: unknown): value is ChainStepNote {
 export class LiveCalls {
 	private calls: ReadonlyMap<string, OpenCall> = new Map();
 	private readonly partsOf = remembered((_calls: unknown, _steps: number) => runningParts(this.working(), this.at));
+	private readonly namesOf = remembered((_calls: unknown, _steps: number) => runningNames(this.working(), this.at));
 	private readonly phraseOf = remembered((_calls: unknown, _steps: number) => runningPhrase(this.working(), this.at));
 	private readonly writtenOf = remembered((name: string | undefined, args: unknown, whole: boolean, _chars: number): readonly string[] => {
 		const deeds = callDeeds(name, args, { open: !whole });
@@ -82,6 +83,12 @@ export class LiveCalls {
 	parts(now: number): readonly string[] {
 		this.at = now;
 		return this.partsOf(this.calls, this.stepsShown(now));
+	}
+
+	/** The same for calls that say nothing of themselves too: `run a command`. */
+	names(now: number): readonly string[] {
+		this.at = now;
+		return this.namesOf(this.calls, this.stepsShown(now));
 	}
 
 	/** The same in the present and in a few words, for the status line. */

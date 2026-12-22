@@ -24,6 +24,7 @@ const commit: Reader = (call) => {
 const push: Reader = (call) => {
 	const [to, ...refs] = plain(call.args, "-o --push-option --receive-pack --exec");
 	const where = to && refOf(to);
+	if (has(call.args, "-n", "--dry-run")) return once(call, deed("check", ["what to push"]));
 	const gone = refs.filter((ref) => ref.startsWith(":"));
 	if (has(call.args, "-d", "--delete") || (gone.length > 0 && gone.length === refs.length)) return once(call, deed("delete", refs.map((ref) => brief(ref.replace(/^:/, ""))), where && `from ${where}`));
 	const forced = has(call.args, "-f", "--force", "--force-with-lease", "--mirror") || refs.some((ref) => ref.startsWith("+"));
@@ -31,20 +32,21 @@ const push: Reader = (call) => {
 };
 
 /** `git checkout x`: the word is a file to take back, not a branch. */
-const isPath = (word: string): boolean => word === "." || word.endsWith("/") || (/[^.]\.(?!x$)[a-z]\w{0,4}$/i.test(word) && !/^(?:v|release)?[-/]?\d/i.test(word));
+const isPath = (word: string): boolean => word === "." || word.endsWith("/") || /\.(?:[cm]?[jt]sx?|json|md|py|rs|go|java|rb|sh|toml|ya?ml|css|html?|txt|lock|sql|h|hpp|cc?|cpp|cu|hip|svelte|vue|swift|kt)$/i.test(word);
 const checkout: Reader = (call) => {
-	const { args } = call;
+	const { args, program } = call;
 	const created = option(args, "-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan");
 	if (created) return once(call, deed("create branch", [brief(created)]));
 	const split = args.indexOf("--");
 	const words = plain(split < 0 ? args : args.slice(0, split));
 	const [first, ...others] = words;
-	const paths = split >= 0 ? args.slice(split + 1) : first !== undefined && isPath(first) ? words : others;
+	const paths = split >= 0 ? args.slice(split + 1) : program === "switch" ? [] : first !== undefined && isPath(first) ? words : others;
 	const from = split >= 0 ? first : paths === words ? undefined : first;
 	if (paths.length > 0) return once(call, from ? deed("restore", here(paths), `from ${brief(from)}`) : deed("discard changes in", here(paths)));
-	if (!first) return NONE;
+	const throws = has(args, "-f", "--force", "--discard-changes");
+	if (!first) return throws ? once(call, deed("discard all changes")) : NONE;
 	const goes = deed("switch to", [first === "-" ? "the last branch" : brief(first)]);
-	return once(call, has(args, "-f", "--force", "--discard-changes") ? [...deed("discard all changes"), ...goes] : goes);
+	return once(call, throws ? [...deed("discard all changes"), ...goes] : goes);
 };
 const restore: Reader = (call) => {
 	const paths = here(plain(call.args, "-s --source"));
@@ -92,7 +94,7 @@ export const git: Reader = (call: Call) => {
 	const [name, ...args] = pastOptions(call.args, GIT_VALUED);
 	if (!name) return NONE;
 	const known = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
-	if (known) return known({ ...call, args });
+	if (known) return known({ ...call, program: name, args });
 	const [next = ""] = PAIRS.has(name) && /^[a-z][a-z-]*$/.test(args[0] ?? "") ? args : [];
 	return runs("git", name, next);
 };

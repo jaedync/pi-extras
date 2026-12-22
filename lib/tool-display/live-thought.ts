@@ -67,12 +67,17 @@ export class LiveThought {
 		this.stop();
 	}
 
-	/** What the newest call does, a phrase for each step, for the one line; `whole`: all of it is there. */
-	call(parts: readonly string[], whole: boolean): void {
+	/**
+	 * What the newest call does, a phrase for each step, for the one line;
+	 * `whole`: all of it is there. A call that says nothing leaves a thought
+	 * where it is, and shows its `names` in place of an earlier call's words.
+	 */
+	call(said: readonly string[], whole: boolean, names: readonly string[] = []): void {
+		const parts = said.length > 0 || this.called === undefined ? said : names;
 		if (parts.length === 0) return;
 		this.stream.call(parts, whole);
-		const said = parts.join(", ");
-		this.called = said.charAt(0).toUpperCase() + said.slice(1);
+		const line = parts.join(", ");
+		this.called = line.charAt(0).toUpperCase() + line.slice(1);
 	}
 
 	/** Nothing is left to show: the reply speaks, or the run ended. */

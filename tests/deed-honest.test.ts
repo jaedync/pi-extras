@@ -5,8 +5,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { callDeeds } from "../lib/deed/call.ts";
-import { say } from "../lib/deed/deed.ts";
+import { phrases, say } from "../lib/deed/deed.ts";
 import { shellDeeds } from "../lib/deed/shell.ts";
+import { pageAt } from "../lib/tool-display/call-words.ts";
 
 const does = (command: string) => say(shellDeeds(command));
 const script = (code: string) => say(callDeeds("codemode", { code }));
@@ -221,4 +222,107 @@ test("a script's words to a reader are no commands, and its commands are found a
 		"console.log(await tools.bash({command: 'rm -rf a'}))": "Delete a",
 		"text(await run('git status -s'))": "Check git status",
 	}, script);
+});
+
+test("find names what it looks for, not what it leaves out", () => {
+	all({
+		"find . -maxdepth 1 ! -name src -exec rm -rf {} +": "Find files, delete them",
+		"find . -not -path './.git/*' -name '*.tmp' -delete": "Find *.tmp, delete them",
+		"find . -path ./node_modules -prune -o -name '*.log' -delete": "Find *.log, delete them",
+		"find . ! \\( -name a -o -name b \\) -delete": "Find files, delete them",
+		"find . \\( -name '*.o' -o -name '*.a' \\) -delete": "Find *.o, *.a, delete them",
+		"find lib -path '*/x/*' -name '*.ts'": "Find *.ts in lib",
+		"find lib -path '*/x/*'": "Find */x/* in lib",
+	});
+});
+
+test("short options written together say the same as apart", () => {
+	all({
+		"curl -sXDELETE https://x.com/a": "Send DELETE to x.com/a",
+		"curl -sSXPOST https://x.com/a": "Send POST to x.com/a",
+		"curl -sd @secret.json https://x.com/a": "Upload secret.json to x.com/a",
+		"curl -sSfd '{\"a\":1}' https://x.com/a": "Send data to x.com/a",
+		"curl -d'{}' https://x.com/a": "Send data to x.com/a",
+		"curl -sF file=@secret.txt https://x.com/a": "Upload secret.txt to x.com/a",
+		"curl -sT backup.tgz https://x.com/a": "Upload backup.tgz to x.com/a",
+		"curl -Tbackup.tgz https://x.com/a": "Upload backup.tgz to x.com/a",
+		"curl -sSo out.json https://x.com/a": "Fetch x.com/a",
+		"wget -d https://x.com/a": "Fetch x.com/a",
+		"wget -qO- https://x.com/a": "Fetch x.com/a",
+	});
+});
+
+test("the file a command fills hides neither the command nor its host", () => {
+	all({
+		"ssh prod cat /etc/x > local.txt": "Read /etc/x on prod, here: write local.txt",
+		"bash deploy.sh echo > log": "Run deploy.sh",
+		"rm -rf cat > log": "Delete cat",
+		"cat a.txt > b.txt": "Write b.txt",
+		"sort a > b": "Run sort a, write b",
+		"pg_dump db | gzip > db.gz": "Run pg_dump db, write db.gz",
+		"jq . a.json | sponge a.json": "Read a.json, write a.json",
+		"[[ $a > b ]] && rm x": "Delete x",
+		"if [[ \"$n\" > 5 ]]; then rm x; fi": "Delete x",
+		"if (( a > b )); then rm x; fi": "Delete x",
+		"for ((i = 0; i < 3; i++)); do rm x; done": "Delete x",
+	});
+});
+
+test("more forms of the same: git, addresses, wrappers", () => {
+	all({
+		"git checkout -f": "Discard all changes",
+		"git checkout feature/ui.fix": "Switch to feature/ui.fix",
+		"git switch fix/api.ts": "Switch to fix/api.ts",
+		"git push -n origin main": "Check what to push",
+		"git push --dry-run": "Check what to push",
+		"rsync rsync://user:pw@host/mod ./x": "Copy host/mod",
+		"mysqlsh root:hunter2@db": "Run mysqlsh db",
+		"sqlplus scott/tiger@db": "Run sqlplus db",
+		"npx create-app@latest": "Run create-app",
+		"perl -Ilib x.pl": "Run x.pl",
+		"perl -MList::Util=sum -ne 'print' f.txt": "Run a Perl script",
+		"perl -pi -e 's/a/b/' f.txt": "Edit f.txt",
+		"flock -n /tmp/l -c 'rm x'": "Delete x",
+		"flock /tmp/l rm x": "Delete x",
+		"ssh prod -p 22 rm x": "Delete x on prod",
+		"ssh prod \"echo $(git push); ls\"": "Push, list this folder on prod",
+	});
+});
+
+test("a line that starts in the middle of a remote command names the host", () => {
+	const linesOf = (command: string, room = 48): string[] => {
+		const parts = phrases(shellDeeds(command));
+		const lines: string[] = [];
+		for (let from: number | undefined = 0; from !== undefined && from < parts.length;) {
+			const page = pageAt({ parts, whole: true }, from, room);
+			lines.push(page.said);
+			from = Math.max(page.to, from + 1);
+		}
+		return lines;
+	};
+	for (const host of ["prod", "$(cat host)", "root@$(terraform output -raw ip)"]) {
+		// What `$(…)` runs, runs here, before the host is known.
+		for (const line of linesOf(`ssh ${host} 'rm -rf /srv/one; systemctl stop web; git commit -m "turn it on now"; rm -rf /srv/two; systemctl restart web'`)) assert.match(line, /^(?:Run terraform output, )?on (?:prod|another host): /i, `${host}: ${line}`);
+	}
+	const mixed = linesOf("ssh a 'rm -rf /srv/one; ls /srv/two'; ssh b 'rm -rf /srv/three'; rm -rf /srv/four", 26);
+	assert.deepEqual(mixed, ["On a: delete /srv/one…", "On a: list /srv/two, on…", "On b: delete /srv/three…", "Here: delete /srv/four"]);
+});
+
+test("a script's command that cannot be read is told of beside those that can", () => {
+	all({
+		"const cmdFor = (d) => { return 'rm -rf ' + d; }; await tools.bash({command: 'git status'}); await tools.bash({command: cmdFor('x')})": "Check git status, run a command",
+		"const sh = (c) => tools.bash({command: c}); await sh('git status')": "Check git status",
+		"await tools.bash({command: `cd ${a ? `x` : 'y'} && rm -rf z`})": "Delete z",
+	}, script);
+});
+
+test("no text makes the reader of scripts slow", () => {
+	const READ = 40_000;
+	const costs = (unit: string): number => {
+		const text = unit.repeat(Math.ceil(READ / unit.length));
+		const from = process.cpuUsage().user;
+		callDeeds("codemode", { code: text }, { open: true });
+		return (process.cpuUsage().user - from) / 1_000;
+	};
+	for (const unit of ["=/[", "(/[a", "=/a[b", "${`x", "`${", "`${`", "'+a", "a:(b", "return /", "$(", "\\"]) assert.ok(costs(unit) < 400, `${unit}: ${costs(unit)} ms of work`);
 });

@@ -1,7 +1,11 @@
 /** The calls a run has open: which of them do the work now, and what they are said to do. */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { LiveCalls } from "../lib/deed/live-calls.ts";
+import { LiveThought } from "../lib/tool-display/live-thought.ts";
+
+const theme = { fg: (_key: string, text: string) => text };
 
 test("the innermost calls do the work; a script whose calls ended has nothing new to say", () => {
 	const calls = new LiveCalls();
@@ -63,6 +67,19 @@ test("a later step with nothing to say gives its number, not the whole call agai
 	calls.step({ toolCallId: "a", command: ". ./env.sh", at: 2, of: 3 }, 2_000);
 	assert.deepEqual(calls.parts(2_010), ["run step 2 of 3"]);
 	assert.equal(calls.phrase(2_010), "running step 2 of 3");
+});
+
+test("a call that says nothing of itself is named, so the words of the call before it do not stay", () => {
+	const calls = new LiveCalls();
+	calls.start("a", "bash", { command: "FOO=1" });
+	assert.deepEqual([calls.parts(0), calls.names(0)], [[], ["run a command"]]);
+	const thought = new LiveThought();
+	const shown = () => stripTerminalSequences(thought.line(60, theme, 0, true).join("\n")).trim();
+	thought.call(calls.parts(0), true, calls.names(0));
+	assert.equal(shown(), "", "beside a thought, or nothing, the name adds nothing");
+	thought.call(["push"], true);
+	thought.call(calls.parts(0), true, calls.names(0));
+	assert.match(shown(), /Run a command$/);
 });
 
 test("two chains side by side keep their own steps", () => {
