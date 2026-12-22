@@ -43,15 +43,16 @@ import {
 	createGoogleAiUltraTracker,
 	estimateGoogleAiUltraCost,
 	formatGoogleAiUltraFooterNote,
+	googleAiUltraListCost,
 	type GoogleAiUltraUsageSummary,
 } from "../lib/google-ai-ultra.ts";
 import {
 	BILLING_SOURCE_ENTRY,
-	collect,
 	type AssistantLike,
 	type BillingSourceEntry,
 	type BranchEntry,
 	type SessionStats,
+	TranscriptCollector,
 	type TranscriptSource,
 } from "../lib/status-plus-transcript.ts";
 
@@ -95,6 +96,11 @@ function assistantMessageCost(ctx: ExtensionContext, message: AssistantLike): nu
 	return recorded;
 }
 
+/** Every rate `assistantMessageCost` may estimate a model's messages with. */
+function estimateRates(ctx: ExtensionContext, provider: string, model: string): string {
+	return JSON.stringify([ctx.modelRegistry.find(provider, model)?.cost, provider === GOOGLE_AI_ULTRA_PROVIDER ? googleAiUltraListCost(model, ctx.modelRegistry) : undefined]);
+}
+
 function transcriptSource(ctx: ExtensionContext): TranscriptSource {
 	return {
 		getBranch: () => ctx.sessionManager.getBranch() as unknown as BranchEntry[],
@@ -104,6 +110,7 @@ function transcriptSource(ctx: ExtensionContext): TranscriptSource {
 		// Where the subagents extension keeps this session's team (lib/subagents/host-state.ts).
 		getChildIndex: () => join(AGENT_DIR, "sessions", "subagents", ctx.sessionManager.getSessionId(), "index.json"),
 		costOf: (message) => assistantMessageCost(ctx, message),
+		rateOf: (provider, model) => estimateRates(ctx, provider, model),
 	};
 }
 
@@ -176,6 +183,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	 * length. Limits and the in-flight request only need a repaint.
 	 */
 	let transcriptStats: SessionStats | undefined;
+	/** Remembers the last walk, so that the next one reads what is new. */
+	const transcripts = new TranscriptCollector();
 	/** The leaf the last walk saw; an event that left it unchanged has nothing new to count. */
 	let walkedLeaf: string | undefined;
 	let pendingRefresh: ReturnType<typeof setImmediate> | undefined;
@@ -200,7 +209,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	function refreshStats(ctx: ExtensionContext): SessionStats {
 		walkedLeaf = leafOf(ctx);
 		const loading = transcriptStats?.partial === true;
-		transcriptStats = collect(transcriptSource(ctx));
+		transcriptStats = transcripts.collect(transcriptSource(ctx));
 		// What the last walk could not read yet is loading, not spend: no animation for it.
 		if (loading) costTween = undefined;
 		catchUp(ctx, transcriptStats.partial === true);

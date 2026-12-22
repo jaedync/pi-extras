@@ -3,6 +3,7 @@
  * for the same run/index; native sessions take precedence over artifact copies. */
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { evidenceFiles, evidenceJson, evidenceLines, type EvidenceBudget } from "./status-plus-evidence.ts";
+import { resumedBy, ScanMemory, type Span } from "./status-plus-scan.ts";
 import { slimRecord, startsRun } from "./status-plus-slim.ts";
 import type { BranchEntry } from "./status-plus-transcript.ts";
 
@@ -11,13 +12,12 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const validRun = (value: unknown): value is string => typeof value === "string" && new RegExp(`^${UUID}$`, "i").test(value);
 const object = (value: unknown): RecordValue | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : undefined;
 const containers = ["results", "children", "childRuns", "childOutputs", "workflowChildren", "steps", "runs", "result", "workflow", "implementation", "reviews"];
-const UUID_ANYWHERE = new RegExp(UUID, "gi");
 
 interface TeamRecord { name: string; parent: string; createdAt: number; sessionFile: string; orphaned?: boolean; state?: string; endedAt?: number }
 const LIVE = new Set(["queued", "starting", "running", "asking", "waiting"]);
 type Cause = { name?: string; from: number; to: number; here: boolean };
 /** A child's runs, when each later run started and its run before ended, and the call that started each. */
-type Plan = { name: string; runs: BranchEntry[][]; starts: Array<{ k: number; started: number; after: number }>; by: Array<Cause | undefined> };
+type Plan = { name: string; entries: BranchEntry[]; runs: BranchEntry[][]; starts: Array<{ k: number; started: number; after: number }>; by: Array<Cause | undefined> };
 
 /** What a walk reads of a team index; the rest, tasks and reports, can be most of the file. */
 const teamRecords = (dir: string) => (value: unknown): TeamRecord[] => {
@@ -29,31 +29,6 @@ const teamRecords = (dir: string) => (value: unknown): TeamRecord[] => {
 			...(typeof r.state === "string" ? { state: r.state } : {}), ...(typeof r.endedAt === "number" ? { endedAt: r.endedAt } : {}) }]
 		: []) : [];
 };
-
-/** Tool results and notices the subagent extension writes; other tools' text may name runs this branch never started. */
-function subagentProtocol(entry: BranchEntry): unknown[] | undefined {
-	const message = entry.message as RecordValue | undefined;
-	if (entry.type === "message" && message?.role === "toolResult" && String(message.toolName ?? "").startsWith("subagent")) {
-		return [message.content, message.details];
-	}
-	if ((entry.type === "custom_message" || entry.type === "custom") && String(entry.customType ?? "").startsWith("subagent")) {
-		return [entry.content, entry.details, entry.data];
-	}
-	return undefined;
-}
-
-/**
- * Children a main `message` result resumed: a direct call that says so, or a script's call, whose
- * result is not kept. Undefined for a script's call whose arguments Pi left out as too long.
- */
-function resumedBy(message: RecordValue | undefined): Array<string | undefined> {
-	if (message?.role !== "toolResult") return [];
-	const details = object(message.details);
-	if (message.toolName === "message") return details?.delivered === "resumed" && typeof details.to === "string" ? [details.to] : [];
-	const calls = object(message.nestedCalls)?.calls;
-	return Array.isArray(calls) ? calls.flatMap((call: any) => call?.name !== "message" || call.status !== "ok" ? []
-		: typeof call.arguments?.to === "string" ? [call.arguments.to] : call.arguments === undefined ? [undefined] : []) : [];
-}
 
 export interface ChildEvidence {
 	key: string;
@@ -88,6 +63,9 @@ function transcriptEntries(lines: unknown[], hasNativePrompt = false): BranchEnt
 	});
 }
 
+/** Both lists in a list of their own, or the one that is not empty: a list may be the one the next walk gets again. */
+const joined = (first: BranchEntry[], second: BranchEntry[]): BranchEntry[] => first.length === 0 ? second : second.length === 0 ? first : [...first, ...second];
+
 export class ChildEvidenceCollector {
 	private readonly children = new Map<string, ChildEvidence>();
 	private readonly runs = new Set<string>();
@@ -105,12 +83,8 @@ export class ChildEvidenceCollector {
 	private readonly asyncDirs = new Set<string>();
 	private readonly visited = new Set<string>();
 	private readonly expanded = new Set<string>();
-	/**
-	 * Main's tool batches whose scripts called or may call `subagent`. A script's result keeps
-	 * no child session file, so the team index links the children main started between the
-	 * batch's reply and its results: a batch that `/undo` removed links nothing.
-	 */
-	private readonly scripts: Array<{ from: number; to: number }> = [];
+	/** Main's script batches that may have started children (`EntryScan`), which the team index links. */
+	private readonly scripts: Span[] = [];
 	private team?: TeamRecord[];
 	/**
 	 * Main's children by session file, which holds all of a child's runs: the branch is charged
@@ -124,12 +98,14 @@ export class ChildEvidenceCollector {
 	/** The entries each child of main charges this branch (`planRuns`), by session file. */
 	private charged?: Map<string, BranchEntry[]>;
 	/** Main's branch entries, by id. */
-	private here = new Set<unknown>();
+	private here: ReadonlySet<unknown> = new Set();
 	private mainBranch: BranchEntry[] = [];
 	private causes?: Cause[];
 	private budget = 512;
 	private readonly ioBudget: EvidenceBudget = { bytes: 64 * 1024 * 1024 };
 	private readonly main: string;
+	/** What earlier walks of the session keep; the evidence is the same without it. */
+	private readonly memory: ScanMemory;
 	private readonly childIndex?: () => string | undefined;
 	private readonly sessionEntries?: () => BranchEntry[] | undefined;
 	private appended?: BranchEntry[];
@@ -138,7 +114,8 @@ export class ChildEvidenceCollector {
 	 * `childIndex` gives the team index path, asked for only when a script called `subagent`;
 	 * `entries` gives every session entry in append order, asked for only when a script call has no result.
 	 */
-	constructor(sessionDir: string, sessionFile?: string, childIndex?: () => string | undefined, entries?: () => BranchEntry[] | undefined) {
+	constructor(sessionDir: string, sessionFile?: string, childIndex?: () => string | undefined, entries?: () => BranchEntry[] | undefined, memory = new ScanMemory()) {
+		this.memory = memory;
 		this.artifactDirs.add(join(sessionDir, "subagent-artifacts"));
 		if (sessionFile) this.roots.add(sessionFile.replace(/\.jsonl$/, ""));
 		this.main = sessionFile ?? "parent";
@@ -151,9 +128,9 @@ export class ChildEvidenceCollector {
 	 * on any branch. After `/tree` to the call, its result is off the branch, so the branch
 	 * cannot tell a running script from one that ended long ago.
 	 */
-	private batchEnd(call: BranchEntry, ids: Set<string>): number | undefined {
+	private batchEnd(call: BranchEntry, ids: ReadonlySet<unknown>): number | undefined {
 		this.appended ??= this.sessionEntries?.() ?? [];
-		const at = call.id === undefined ? -1 : this.appended.findIndex(entry => entry.id === call.id);
+		const at = call.id === undefined ? -1 : this.appended.findLastIndex(entry => entry.id === call.id);
 		if (at < 0) return undefined;
 		const end = this.appended.slice(at + 1).find(entry => {
 			const message = entry.message as RecordValue | undefined;
@@ -224,32 +201,17 @@ export class ChildEvidenceCollector {
 	}
 
 	scanBranch(entries: BranchEntry[], origin: string): void {
-		// Scripts are tracked on main's branch only. A child's scripts (`subagents.codemode`) can start children only
-		// with `maxDepth` above 1, and those are not tracked here.
 		const main = origin === this.main;
+		const batchEnd = (call: BranchEntry, ids: ReadonlySet<unknown>) => this.batchEnd(call, ids);
+		const scan = this.memory.scan(origin, entries, main, batchEnd);
 		if (main) {
 			this.mainBranch = entries;
-			this.here = new Set(entries.map(entry => entry.id ?? entry));
+			this.here = scan.ids;
+			this.scripts.push(...scan.batches(batchEnd));
 		}
-		let replied: BranchEntry | undefined;
-		// Codemode calls without a result: a script still running, or one a crash cut off.
-		let pending = new Set<string>();
-		const close = (to: number) => {
-			if (main && replied && pending.size > 0) this.scripts.push({ from: Date.parse(replied.timestamp), to: this.batchEnd(replied, pending) ?? to });
-			pending = new Set();
-		};
-		entries.forEach((entry, index) => {
-			const protocol = subagentProtocol(entry);
-			if (protocol) for (const match of JSON.stringify(protocol).matchAll(UUID_ANYWHERE)) this.mentioned.add(match[0].toLowerCase());
+		for (const { entry, index, mentions } of scan.notices) {
+			for (const run of mentions) this.mentioned.add(run);
 			const message = entry.message as RecordValue | undefined;
-			if (entry.type === "message" && (message?.role === "user" || message?.role === "assistant")) close(Date.parse(entry.timestamp));
-			if (entry.type === "message" && message?.role === "assistant") {
-				replied = entry;
-				// No tool runs for a reply that stopped early; for "length", Pi writes the error results itself.
-				const ran = !["aborted", "error", "length"].includes(message.stopReason);
-				if (ran && Array.isArray(message.content)) pending = new Set(message.content.filter((b: any) => b?.type === "toolCall" && b.name === "codemode").map((b: any) => b.id));
-			}
-			if (entry.type === "message" && message?.role === "toolResult") pending.delete(message.toolCallId);
 			if (entry.type === "message" && message?.role === "toolResult" && ["subagent", "subagent_wait", "subagent_status", "subagent_result"].includes(message.toolName)) {
 				this.scanDetails(message.details, `${origin}:${message.toolCallId ?? entry.id ?? index}`);
 			}
@@ -266,12 +228,6 @@ export class ChildEvidenceCollector {
 					if (name !== undefined) this.resumed.add(name);
 					else this.nameless = true;
 				}
-			}
-			// Pi stamps a batch's results when the whole batch ends, so the batch spans from its reply.
-			const nested = object(message?.nestedCalls);
-			if (main && entry.type === "message" && message?.role === "toolResult" && nested && replied
-				&& (nested.complete === false || (Array.isArray(nested.calls) && nested.calls.some((call: any) => call?.name === "subagent")))) {
-				this.scripts.push({ from: Date.parse(replied.timestamp), to: Date.parse(entry.timestamp) });
 			}
 			if (entry.type === "custom_message" && entry.customType === "subagent-notify") {
 				this.scanDetails(entry.details, `${origin}:notify:${index}`);
@@ -294,9 +250,7 @@ export class ChildEvidenceCollector {
 					if (line.startsWith("Session file: ") && line.endsWith(".jsonl")) this.scanDetails({ sessionFile: line.slice(14) }, `${origin}:session:${index}`);
 				}
 			}
-		});
-		// At the branch tip a script still runs: its children so far count.
-		close(Date.now());
+		}
 	}
 
 	/** Some evidence waited for a later walk's reads, so the children's totals are still loading. */
@@ -307,6 +261,12 @@ export class ChildEvidenceCollector {
 	private read(path: string, lines = false): any {
 		if (this.budget-- <= 0) return;
 		return lines ? evidenceLines(path, this.ioBudget, slimRecord) : evidenceJson(path, this.ioBudget);
+	}
+
+	/** A transcript's entries, in the same list for as long as its file stays the same. */
+	private transcript(path: string, hasNativePrompt = false): BranchEntry[] {
+		const lines = this.read(path, true) as unknown[] | undefined ?? [];
+		return this.memory.once(lines, hasNativePrompt ? "entries after a prompt" : "entries", () => transcriptEntries(lines, hasNativePrompt));
 	}
 
 	private files(path: string): string[] {
@@ -365,15 +325,8 @@ export class ChildEvidenceCollector {
 	private resumes(): Cause[] {
 		if (this.causes) return this.causes;
 		this.appended ??= this.sessionEntries?.() ?? [];
-		const replies = new Map<string, BranchEntry>();
-		this.causes = [];
-		for (const entry of this.appended.length > 0 ? this.appended : this.mainBranch) {
-			const message = entry.message as RecordValue | undefined;
-			if (entry.type !== "message") continue;
-			if (message?.role === "assistant" && Array.isArray(message.content)) for (const block of message.content) if (block?.type === "toolCall") replies.set(block.id, entry);
-			const reply = message?.role === "toolResult" ? replies.get(message.toolCallId) : undefined;
-			if (reply) for (const name of resumedBy(message)) this.causes.push({ name, from: Date.parse(reply.timestamp), to: Date.parse(entry.timestamp), here: this.here.has(reply.id ?? reply) });
-		}
+		const resumes = this.memory.resumes(this.appended.length > 0 ? this.appended : this.mainBranch);
+		this.causes = resumes.map(({ name, from, to, reply }) => ({ name, from, to, here: this.here.has(reply.id ?? reply) }));
 		this.causes.sort((a, b) => a.from - b.from);
 		return this.causes;
 	}
@@ -403,11 +356,14 @@ export class ChildEvidenceCollector {
 		// A relaunch writes its model and thinking level before the run's prompt, after main's call.
 		const ended = (run: BranchEntry[]) => run.reduce((last, entry) => entry.type === "message" ? Math.max(last, Date.parse(entry.timestamp) || -Infinity) : last, -Infinity);
 		const plan = (path: string, name: string) => {
-			const entries = transcriptEntries(this.read(path, true) ?? []);
-			const first = entries.findIndex(entry => entry.message?.role === "user");
-			const bounds = [0, ...entries.flatMap((entry, index) => first >= 0 && index > first && startsRun(entry.message) ? [index] : []), entries.length];
-			const runs = bounds.slice(0, -1).map((from, k) => entries.slice(from, bounds[k + 1]));
-			plans.set(path, { name, runs, starts: runs.slice(1).map((run, i) => ({ k: i + 1, started: Date.parse(run[0].timestamp), after: ended(runs[i]) })), by: [] });
+			const entries = this.transcript(path);
+			const { runs, starts } = this.memory.once(entries, "runs", () => {
+				const first = entries.findIndex(entry => entry.message?.role === "user");
+				const bounds = [0, ...entries.flatMap((entry, index) => first >= 0 && index > first && startsRun(entry.message) ? [index] : []), entries.length];
+				const runs = bounds.slice(0, -1).map((from, k) => entries.slice(from, bounds[k + 1]));
+				return { runs, starts: runs.slice(1).map((run, i) => ({ k: i + 1, started: Date.parse(run[0].timestamp), after: ended(runs[i]) })) };
+			});
+			plans.set(path, { name, entries, runs, starts, by: [] });
 		};
 		for (const [path, { name }] of this.owned) plan(path, name);
 		const causes = this.nameless || [...plans.values()].some(p => p.runs.length > 1) ? this.resumes() : [];
@@ -456,9 +412,10 @@ export class ChildEvidenceCollector {
 	}
 
 	private charge(plans: Map<string, Plan>): void {
-		for (const [path, { runs, by }] of plans) {
+		for (const [path, { entries, runs, by }] of plans) {
 			const spawned = this.owned.get(path)?.spawned === true;
-			const kept = runs.flatMap((run, k) => (k > 0 && by[k] ? by[k]!.here : spawned) ? run : []);
+			const counts = runs.map((_, k) => by[k]?.here ?? spawned);
+			const kept = counts.every(Boolean) ? entries : runs.flatMap((run, k) => counts[k] ? run : []);
 			if (!this.owned.has(path) && kept.length === 0) continue;
 			this.charged!.set(path, kept);
 			this.scanDetails({ sessionFile: path }, `run:${path}`);
@@ -497,7 +454,7 @@ export class ChildEvidenceCollector {
 			const target = this.child(`${runId}:${child.index}`, runId, child.index);
 			target.inline = child.inline ?? target.inline;
 			for (const field of ["metadataPaths", "sessionFiles", "transcriptPaths"] as const) for (const path of child[field]) target[field].add(path);
-			target.entries.push(...child.entries);
+			target.entries = joined(target.entries, child.entries);
 			this.children.delete(child.key);
 		}
 	}
@@ -531,8 +488,8 @@ export class ChildEvidenceCollector {
 				for (const path of child.sessionFiles) {
 					if (this.visited.has(path)) continue;
 					this.visited.add(path);
-					const entries = this.charged?.get(path) ?? transcriptEntries(this.read(path, true) ?? []);
-					child.entries.push(...entries);
+					const entries = this.charged?.get(path) ?? this.transcript(path);
+					child.entries = joined(child.entries, entries);
 					this.roots.add(path.replace(/\.jsonl$/, ""));
 					this.artifactDirs.add(join(dirname(path), "subagent-artifacts"));
 					this.scanBranch(entries, path);
@@ -540,14 +497,15 @@ export class ChildEvidenceCollector {
 				for (const path of child.transcriptPaths) {
 					if (this.visited.has(path)) continue;
 					this.visited.add(path);
-					const entries = transcriptEntries(this.read(path, true) ?? [], child.entries.some(e => e.message?.role === "user"));
-					child.entries.push(...entries);
+					const entries = this.transcript(path, child.entries.some(e => e.message?.role === "user"));
+					child.entries = joined(child.entries, entries);
 					this.scanBranch(entries, path);
 				}
 				const inlineKey = `${child.key}:inline`;
 				if (!this.visited.has(inlineKey) && !child.entries.some(e => e.message?.role === "assistant") && Array.isArray(child.inline?.messages)) {
 					this.visited.add(inlineKey);
-					child.entries = child.inline.messages.map((message: any) => ({ type: "message", timestamp: "", message }));
+					const { messages } = child.inline;
+					child.entries = this.memory.once(messages, "entries", () => messages.map((message: any) => ({ type: "message", timestamp: "", message })));
 					this.scanBranch(child.entries, inlineKey);
 				}
 			}

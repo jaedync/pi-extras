@@ -22,13 +22,13 @@ function reply(provider, cost, seconds = 2) {
 }
 
 /** Status Plus wired to a fake Pi whose transcript walks are counted. */
-function app(branch, models = []) {
+function app(branch, models = [], find = () => undefined) {
 	const handlers = new Map();
 	let component;
 	const counts = { walks: 0 };
 	const ctx = {
 		mode: "tui", model: { id: "m", provider: "anthropic" },
-		modelRegistry: { getAll: () => models, find: () => undefined },
+		modelRegistry: { getAll: () => models, find },
 		sessionManager: {
 			getBranch: () => { counts.walks++; return branch; },
 			getLeafId: () => branch.at(-1)?.id ?? null,
@@ -101,4 +101,20 @@ test("providers whose models cost nothing get a $0.00 row with their tokens and 
 	assert.equal(rows.length, 2, rows.join("\n"));
 	assert.match(rows[0], /^Ant /);
 	assert.match(rows[1], /^local-bonsai {2}\$0\.00 · +2m10s │ 1\.0k in · 100 out$/);
+});
+
+test("a model whose price loads late is charged for the replies it already gave", async (t) => {
+	// More replies than a walk counts again.
+	const branch = [reply("anthropic", 0.5), ...Array.from({ length: 99 }, () => reply("late", 0))];
+	let cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	const footer = app(branch, [], (provider) => provider === "late" ? { cost } : undefined);
+	await footer.emit("session_start");
+	t.after(() => footer.emit("session_shutdown"));
+	assert.match(footer.lines().join("\n"), /\$0\.50/);
+	// 1,000 tokens in and 100 out: two dollars for each of the hundred replies.
+	cost = { input: 1000, output: 10000, cacheRead: 0, cacheWrite: 0 };
+	branch.push(reply("late", 0, 4));
+	await footer.emit("message_end", { message: branch.at(-1).message });
+	await settle();
+	assert.match(footer.lines().join("\n"), /late\s+\$200 /);
 });
