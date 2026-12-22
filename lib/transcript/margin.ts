@@ -2,8 +2,9 @@
  * What the transcript draws in front of a row's text: the glyph column, the
  * rail beside a tool's output or a quote, and the rule of an open group. The
  * same characters can be the text's own: the lines of a tree, a table's
- * border. A bar is margin only in a rail's column, and only when the rows
- * around it are not a table and no source has the row's text with the bar.
+ * border. A bar is margin only in a rail's column. The sources say whose it
+ * is, by whether they have the row's line with the bar or without it; where
+ * they do not say, a table's bars are its own.
  */
 
 /** An open group's rule, in the first column; the group's rows start after it. */
@@ -16,6 +17,8 @@ const RAIL_AT = [1, 2];
 const INNER_RAIL = 4;
 /** A table's border from corner to corner; an open group's first and last line, `╰─ close`, have one corner. */
 const BORDER = /^[┌├└╭╰][─┄].*[┐┤┘╮╯]$/;
+/** A line of a tree, under a folder that has another one after it. */
+const BRANCH = /^│ {3}[├└]─/;
 /** Rows of a rail whose text is looked up in the sources. */
 const LOOKUPS = 3;
 
@@ -48,8 +51,26 @@ function isTable(run: readonly Draft[], at: number, beside: readonly (Draft | un
 	return run.every((row) => row.bare.length > at + 1 && row.bare.endsWith("│") && !/^│(?: | {3})[│┌├└]/.test(row.bare.slice(at)));
 }
 
+function firstOf(run: readonly Draft[], fits: (row: Draft) => boolean): readonly Draft[] {
+	const found: Draft[] = [];
+	for (const row of run) {
+		if (found.length === LOOKUPS) break;
+		if (fits(row)) found.push(row);
+	}
+	return found;
+}
+
+/** Whether the bars in the column `at` of a run are the text's own. */
+function ownBars(run: readonly Draft[], at: number, beside: readonly (Draft | undefined)[], hasLine: (line: string) => boolean): boolean {
+	const lettered = firstOf(run, (row) => /[\p{L}\p{N}]/u.test(row.bare));
+	const asked = lettered.length > 0 ? lettered : firstOf(run, () => true);
+	const drawn = isTable(run, at, beside) || run.every((row) => BRANCH.test(row.bare.slice(at)));
+	if (!drawn && !asked.some((row) => hasLine(row.bare.slice(at).trim()))) return false;
+	return !asked.some((row) => hasLine(row.bare.slice(at + 1).trim()));
+}
+
 /** Takes out the rails in the rows' next column, one run of rows at a time. */
-function withoutBars(rows: readonly Draft[], inSource: (text: string) => boolean): Draft[] {
+function withoutBars(rows: readonly Draft[], hasLine: (line: string) => boolean): Draft[] {
 	const bars = rows.map(barAt);
 	const done: Draft[] = [];
 	while (done.length < rows.length) {
@@ -58,14 +79,14 @@ function withoutBars(rows: readonly Draft[], inSource: (text: string) => boolean
 		let end = start + 1;
 		while (end < rows.length && bars[end] === at) end++;
 		const run = rows.slice(start, end);
-		const own = () => run.filter((row) => /[\p{L}\p{N}]/u.test(row.bare)).slice(0, LOOKUPS).some((row) => inSource(row.bare.slice(at)));
-		const rail = at >= 0 && !isTable(run, at, [rows[start - 1], rows[end]]) && !own();
-		done.push(...run.map((row) => (rail ? { bare: blanked(row.bare, at), bars: row.bars + 1, at: [at + INNER_RAIL] } : { ...row, at: [] })));
+		const rail = at >= 0 && !ownBars(run, at, [rows[start - 1], rows[end]], hasLine);
+		// One at a time: a selection can have more rows than a call can have arguments.
+		for (const row of run) done.push(rail ? { bare: blanked(row.bare, at), bars: row.bars + 1, at: [at + INNER_RAIL] } : { ...row, at: [] });
 	}
 	return done;
 }
 
-/** The rows without their glyphs, rules and rails; `inSource` says whether a text the transcript draws has these characters. */
-export function withoutMargin(rows: readonly string[], inSource: (text: string) => boolean): MarginRow[] {
-	return withoutBars(withoutBars(rows.map(draftOf), inSource), inSource).map(({ bare, bars }) => ({ bare, bars }));
+/** The rows without their glyphs, rules and rails; `hasLine` says whether a text the transcript draws has this line. */
+export function withoutMargin(rows: readonly string[], hasLine: (line: string) => boolean): MarginRow[] {
+	return withoutBars(withoutBars(rows.map(draftOf), hasLine), hasLine).map(({ bare, bars }) => ({ bare, bars }));
 }

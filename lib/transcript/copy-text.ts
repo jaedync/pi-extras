@@ -38,10 +38,12 @@ const CONTEXTS = [{ rows: 3, letters: 32 }, { rows: 1, letters: 32 }, { rows: 1,
 const SLACK = 8;
 /** Columns a bar in front of a row takes: itself and a space. */
 const BAR_WIDTH = 2;
-/** A row that is an item of a list. */
-const ITEM = /^ *(?:[-*+•]|\d+[.)]) /;
+/** A row that is an item of a list, as Pi draws one. */
+const ITEM = /^ *(?:[-•]|\d+[.)]) /;
 /** Time for searching the sources; a copy must feel instant, and rows past it keep their breaks. */
 const BUDGET_MS = 150;
+/** The part of it for telling rails from the text's own bars. */
+const LINES_MS = 40;
 
 /** A row that has text, with its margin blanked. */
 interface Line {
@@ -77,7 +79,7 @@ function linesOf(rows: readonly SelectedRow[], deps: CopyDeps, gaps: SourceGaps)
 		if (full.trim() !== "") card = undefined;
 		return [made];
 	});
-	const bare = withoutMargin(kept.map((row) => row.full), (text) => gaps.has(text));
+	const bare = withoutMargin(kept.map((row) => row.full), (line) => gaps.hasLine(line));
 	return kept.flatMap(({ text, from, room, card: opened }, index) => {
 		const row = bare[index];
 		if (!row || row.bare.trim() === "") return [];
@@ -160,6 +162,8 @@ interface Stretch {
 	readonly carried: boolean;
 	/** The indentation of `lines[first]`. */
 	readonly start: string | undefined;
+	/** Whether those two rows are in a code block. */
+	readonly code: { readonly above: boolean; readonly below: boolean };
 }
 
 const tailOf = (line: Line | undefined): string => /[^\p{L}\p{N}]*$/u.exec(line?.bare ?? "")?.[0] ?? "";
@@ -195,14 +199,12 @@ function stretchAt(lines: readonly Line[], at: number, gaps: SourceGaps): Stretc
 		fits: (gap: string) => (wrapped || gap.includes("\n")) && hasInOrder(marksOf(gap), marks),
 		matches: (gap: string) => wrapped || hasBreaksOf(gapOf(gap), above, between, below),
 	};
-	const lettersFrom = (from: number, to: number) => lines.slice(Math.max(0, from), Math.max(0, to)).map((line) => line.letters).join("");
-	for (const { rows, letters } of CONTEXTS) {
-		const found = gaps.find({ ...seam, before: lettersFrom(first + 1 - rows, first + 1).slice(-letters), after: lettersFrom(last, last + rows).slice(0, letters) });
-		if (found === undefined) continue;
-		const gap = gapOf(found);
-		return { first, last, gap, carried: between.length > 0 && isCarried(gap, above, lines[first + 1]), start: above && gaps.indentAbove(above.letters) };
-	}
-	return { first, last, gap: undefined, carried: false, start: undefined };
+	// The source has a card's language in front of its first row; in front of `lines[last]` it is `hidden`.
+	const lettersFrom = (from: number, to: number) => lines.slice(Math.max(0, from), Math.max(0, to)).map((line, index) => (from + index === last ? "" : line.card ?? "") + line.letters).join("");
+	const found = gaps.find(CONTEXTS.map(({ rows, letters }) => ({ ...seam, before: lettersFrom(Math.max(0, first + 1 - rows), first + 1).slice(-letters), after: lettersFrom(last, last + rows).slice(0, letters) })));
+	if (found === undefined) return { first, last, gap: undefined, carried: false, start: undefined, code: { above: false, below: false } };
+	const gap = gapOf(found);
+	return { first, last, gap, carried: between.length > 0 && isCarried(gap, above, lines[first + 1]), start: above && gaps.indentAbove(above.letters), code: gaps.codeAround() };
 }
 
 /** What the source says of the line that the row `at` of a stretch starts; undefined where it does not have the row. */
@@ -216,7 +218,7 @@ function sourceLine({ first, last, gap, carried, start }: Stretch, at: number, l
 }
 
 /** A row as it follows the one above it: on the same line after `space`, or `breaks` line breaks later. */
-interface Joint { readonly line: Line; readonly space: string | undefined; readonly breaks: number; readonly source: GapLine | undefined }
+interface Joint { readonly line: Line; readonly space: string | undefined; readonly breaks: number; readonly source: GapLine | undefined; readonly code: boolean }
 
 function jointAt(lines: readonly Line[], at: number, line: Line, stretch: Stretch | undefined, gaps: SourceGaps): Joint {
 	const above = at > 0 ? lines[at - 1] : undefined;
@@ -224,20 +226,21 @@ function jointAt(lines: readonly Line[], at: number, line: Line, stretch: Stretc
 	const known = stretch && sourceLine(stretch, at, line);
 	const whole = gap ? undefined : gaps.indentOf(line.bare.trim());
 	const source = known ?? (whole === undefined ? undefined : { text: "", indent: whole, breaks: 0, opens: false });
-	if (!above) return { line, space: undefined, breaks: 0, source };
+	const code = stretch !== undefined && ((at === stretch.first && stretch.code.above) || (at === stretch.last && stretch.code.below));
+	if (!above) return { line, space: undefined, breaks: 0, source, code };
 	const shown = line.index - above.index;
-	if (!gap || !stretch) return { line, space: undefined, breaks: shown, source };
-	if (stretch.carried && at === stretch.first + 1) return { line, space: /\s/.test(gap.head.trimEnd().slice(0, -line.bare.trim().length).slice(-1)) ? " " : "", breaks: 0, source: undefined };
+	if (!gap || !stretch) return { line, space: undefined, breaks: shown, source, code };
+	if (stretch.carried && at === stretch.first + 1) return { line, space: /\s/.test(gap.head.trimEnd().slice(0, -line.bare.trim().length).slice(-1)) ? " " : "", breaks: 0, source: undefined, code };
 	// Pi draws a link as its text and then its address in brackets, with a space the source does not have.
-	if (gap.tail.breaks === 0) return { line, space: /\s|\]\(/.test(gap.text) ? " " : "", breaks: 0, source: undefined };
+	if (gap.tail.breaks === 0) return { line, space: /\s|\]\(/.test(gap.text) ? " " : "", breaks: 0, source: undefined, code };
 	const before = sourceLine(stretch, at - 1, above)?.breaks ?? 0;
-	return { line, space: undefined, breaks: Math.max(1, Math.min(shown, (known?.breaks ?? gap.tail.breaks) - before)), source };
+	return { line, space: undefined, breaks: Math.max(1, Math.min(shown, (known?.breaks ?? gap.tail.breaks) - before)), source, code };
 }
 
 /** The text a selection of `rows` copies; blank rows at its ends are left out. */
 export function copyText(rows: readonly SelectedRow[], deps: CopyDeps): string {
-	const until = deps.now() + BUDGET_MS;
-	const gaps = new SourceGaps({ sources: deps.sources, late: () => deps.now() > until });
+	const started = deps.now();
+	const gaps = new SourceGaps({ sources: deps.sources, late: () => deps.now() > started + BUDGET_MS, lateForLines: () => deps.now() > started + LINES_MS });
 	const lines = linesOf(rows, deps, gaps);
 	let stretch = lines.length > 1 ? stretchAt(lines, 1, gaps) : undefined;
 	const joints = lines.map((line, at) => {
@@ -246,7 +249,7 @@ export function copyText(rows: readonly SelectedRow[], deps: CopyDeps): string {
 		return jointAt(lines, at, line, stretch, gaps);
 	});
 	const starts = joints.filter((joint) => joint.space === undefined);
-	const indents = indentsOf(starts.map(({ line, source }) => ({ column: line.column, source: source?.indent, opens: line.card !== undefined || source?.opens === true, item: ITEM.test(line.bare) })));
+	const indents = indentsOf(starts.map(({ line, source, code }) => ({ column: line.column, source: source?.indent, opens: line.card !== undefined || source?.opens === true, item: ITEM.test(line.bare), code })));
 	const indentOf = new Map(starts.map(({ line }, index) => [line, indents[index] ?? ""]));
 	return joints.map(({ line, space, breaks }) => {
 		if (space !== undefined) return space + line.text.trimStart();

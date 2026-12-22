@@ -219,6 +219,54 @@ test("an open group's rows lose their rails also when its first and last line ar
 	assert.equal(copyText(rows("  ╭─ ↓40 2.0s", "  │   │ ✓ passed", "  │   │ foo │", "  ╰─ close"), deps()), "╭─ ↓40 2.0s\n  ✓ passed\n  foo │\n╰─ close");
 });
 
+test("a code block with a language is found where it is, without a look at every other text", () => {
+	const header = "  sh                      copy";
+	const copiedAs = (shown: string) => (shown === header ? null : undefined);
+	const reply = "Run this one first:\n\n```sh\nmake all\n\tmake test\n```\n\nThen tell me what the last command of the two said to you.";
+	let read = 0;
+	const sources = function* () { yield reply; for (let index = 0; index < 1_000; index++) { read++; yield `other text ${index} with make and command`; } };
+	const shown = ["  Run this one first:", "", header, "    make all", "       make test", "", "", "  Then tell me what the last command", "  of the two said to you."];
+	assert.equal(copyText(rowsOn(40, shown), { sources, copiedAs, now: () => 0 }), "Run this one first:\n\nmake all\n\tmake test\n\nThen tell me what the last command of the two said to you.");
+	assert.equal(read, 0);
+});
+
+test("a tree's only line in a folder and a compiler's empty gutter keep their bars", () => {
+	const tree = ["pkg", "├── one", "│   └── init.py", "└── two"];
+	assert.equal(copyText(rows(...tree.map((line) => `  ${line}`)), deps(["pkg\n├── one\n│   └── __init__.py\n└── two"])), tree.join("\n"), "Markdown took marks out of the name");
+	assert.equal(copyText(rows("  │   └── init.py"), deps(["one\n  └── init.py"])), "└── init.py", "output that is indented itself");
+	const error = "error: bad\n  │\n3 │ let x = 1;\n  │     ^\n  │";
+	assert.equal(copyText(rows(...error.split("\n").map((line) => `  │ ${line}`)), deps([error])), error);
+});
+
+test("a rail stays margin when another text has a table that starts like the output", () => {
+	const table = "┌────┬──────┐\n│ id │ name │\n│ 7  │ x    │\n└────┴──────┘";
+	const output = "id\n7\n9";
+	assert.equal(copyText(rows("  │ id", "  │ 7", "  │ 9"), deps([table, output])), output);
+	assert.equal(copyText(rows("  │ id", "  │ 7", "  │ 9"), deps(["  │ id\n  │ 7\n  │ 9", output])), output, "an older screen pasted into a message");
+	assert.equal(copyText(rows("  │ left │", "  │ right │"), deps(["left │\nright │"])), "left │\nright │", "output that ends in bars");
+});
+
+test("of two like blocks each keeps its own kind of indentation", () => {
+	const block = (step: string) => `function run() {\n${step}if (ready) {\n${step}${step}start();\n${step}}\n}`;
+	const yaml = (step: string) => `jobs:\n${step}- name: build\n${step}${step}run: make all\n${step}- name: check`;
+	const comment = (step: string) => `/**\n * Runs it.\n */\nfunction run() {\n${step}start();\n}`;
+	for (const make of [block, yaml, comment]) {
+		const steps = make === yaml ? ["  ", "    "] : ["\t", "    ", "  "];
+		const source = steps.map((step) => `\`\`\`\n${make(step)}\n\`\`\``).join("\n\n");
+		for (const step of steps) {
+			const code = make(step);
+			assert.equal(copyText(rows(...code.split("\n").map((line) => `    ${line.replaceAll("\t", "   ")}`)), deps([source])), code, JSON.stringify(step));
+		}
+	}
+});
+
+test("a selection of any size is copied, not handed back with its rails", () => {
+	const count = 160_000;
+	const copied = copyText(rowsOn(200, Array.from({ length: count }, (_, index) => `  │ line ${index}`)), deps());
+	assert.equal(copied.length, Array.from({ length: count }, (_, index) => `line ${index}`).join("\n").length);
+	assert.ok(copied.startsWith("line 0\nline 1\n"));
+});
+
 test("a quote's bar is margin, also on a reply's first row", () => {
 	const source = "> quoted text here\n> and more of it\n\nThe answer to that.";
 	assert.equal(copyText(rows("● │ quoted text here", "  │ and more of it", "", "  The answer to that."), deps([source])), "quoted text here\nand more of it\n\nThe answer to that.");

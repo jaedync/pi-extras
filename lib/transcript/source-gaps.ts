@@ -5,6 +5,8 @@
  */
 
 const RUNS = /[\p{L}\p{N}]+/gu;
+const FENCES = /^[ \t>]*(?:`{3,}|~{3,})/gm;
+const BAR = "│";
 /** Fewer letters than this around a row's end may be somewhere else in a source by chance. */
 const ENOUGH = 12;
 const TRIES_PER_SOURCE = 24;
@@ -32,8 +34,10 @@ export interface Seam {
 export interface SourceDeps {
 	/** The texts the transcript draws, most likely first. */
 	sources(): Iterable<string>;
-	/** The time for searching is over. */
+	/** The time for finding joints is over. */
 	late(): boolean;
+	/** The time for looking up single lines is over; shorter, so that joints keep most of it. */
+	lateForLines(): boolean;
 }
 
 /** A source's letters in one string, and where each run of them is in it. */
@@ -42,6 +46,8 @@ interface Letters {
 	readonly text: string;
 	readonly starts: readonly number[];
 	readonly places: readonly number[];
+	/** Where the lines start that open or close a Markdown code block. */
+	readonly fences: readonly number[];
 }
 
 function lettersIn(source: string): Letters {
@@ -52,7 +58,7 @@ function lettersIn(source: string): Letters {
 		length += run[0].length;
 		return start;
 	});
-	return { source, text: runs.map((run) => run[0]).join(""), starts, places: runs.map((run) => run.index) };
+	return { source, text: runs.map((run) => run[0]).join(""), starts, places: runs.map((run) => run.index), fences: [...source.matchAll(FENCES)].map((fence) => fence.index) };
 }
 
 /** Where the letter `at` is in the source. */
@@ -94,22 +100,39 @@ export class SourceGaps {
 	/** The letters of the last joint found, in `last`: where they start, and where the row above it ends. */
 	private at = 0;
 	private end = 0;
+	/** Where the row under it starts. */
+	private next = 0;
+	private barred: readonly string[] | undefined;
 
 	constructor(deps: SourceDeps) {
 		this.deps = deps;
 	}
 
-	/** The source's text between the letters of two rows; undefined when no source has them together. */
-	find(seam: Seam): string | undefined {
-		if (seam.probe === "" || seam.before.length + seam.after.length < ENOUGH || this.deps.late()) return undefined;
-		const next = this.last && (this.within(this.last, seam, this.at) ?? this.within(this.last, seam, 0));
+	/**
+	 * The source's text between the letters of two rows; undefined when no source has them together. `seams` are one
+	 * place with more and then less around it: a source is searched for all of them before the next one is read.
+	 */
+	find(seams: readonly Seam[]): string | undefined {
+		const usable = seams.filter((seam) => seam.probe !== "" && seam.before.length + seam.after.length >= ENOUGH);
+		const [first] = usable;
+		if (!first || this.deps.late()) return undefined;
+		const { last } = this;
+		const next = last && (this.firstOf(last, usable, this.at) ?? this.firstOf(last, usable, 0));
 		if (next !== undefined) return next;
 		for (const source of this.deps.sources()) {
 			if (this.deps.late()) return undefined;
-			if (source === this.last?.source || source.length > MAX_SOURCE || !source.includes(seam.probe)) continue;
+			if (source === last?.source || source.length > MAX_SOURCE || !source.includes(first.probe)) continue;
 			const letters = this.read.get(source) ?? lettersIn(source);
 			this.read.set(source, letters);
-			const found = this.within(letters, seam, 0);
+			const found = this.firstOf(letters, usable, 0);
+			if (found !== undefined) return found;
+		}
+		return undefined;
+	}
+
+	private firstOf(letters: Letters, seams: readonly Seam[], from: number): string | undefined {
+		for (const seam of seams) {
+			const found = this.within(letters, seam, from);
 			if (found !== undefined) return found;
 		}
 		return undefined;
@@ -134,16 +157,38 @@ export class SourceGaps {
 		this.last = letters;
 		this.at = best.at;
 		this.end = best.at + before.length;
+		this.next = this.end + hidden.length;
 		return best.gap;
 	}
 
-	/** Whether a source has exactly these characters. */
-	has(text: string): boolean {
-		for (const source of this.deps.sources()) {
-			if (this.deps.late()) return false;
-			if (source.includes(text)) return true;
+	/** Whether the rows above and under the last joint found are in a Markdown code block. */
+	codeAround(): { readonly above: boolean; readonly below: boolean } {
+		const { last } = this;
+		if (!last) return { above: false, below: false };
+		const within = (at: number) => last.fences.filter((fence) => fence < placeOf(last, at)).length % 2 === 1;
+		return { above: within(Math.max(0, this.end - 1)), below: within(this.next) };
+	}
+
+	/** Whether a source has this line, whatever its indentation. */
+	hasLine(line: string): boolean {
+		if (line === "") return false;
+		for (const source of line.startsWith(BAR) ? this.withBars() : this.deps.sources()) {
+			if (this.deps.lateForLines()) return false;
+			if (lineIndent(source, line) !== undefined) return true;
 		}
 		return false;
+	}
+
+	/** The sources that have a bar at all: few do, and every rail is looked up in them. */
+	private withBars(): readonly string[] {
+		if (this.barred) return this.barred;
+		const barred: string[] = [];
+		for (const source of this.deps.sources()) {
+			if (this.deps.lateForLines()) break;
+			if (source.includes(BAR)) barred.push(source);
+		}
+		this.barred = barred;
+		return barred;
 	}
 
 	/** The indentation in front of the row with `letters` above the last joint found; empty when the row starts inside a line. */

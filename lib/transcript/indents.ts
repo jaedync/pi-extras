@@ -20,6 +20,8 @@ export interface LineStart {
 	readonly opens: boolean;
 	/** Its text starts with a bullet or a number. */
 	readonly item: boolean;
+	/** It is known to be in a code block. */
+	readonly code: boolean;
 }
 
 const widthOf = (blanks: string): number => [...blanks].reduce((sum, char) => sum + (char === "\t" ? TAB : 1), 0);
@@ -27,7 +29,7 @@ const blanksFor = (columns: number, tabs: boolean): string => (tabs ? "\t".repea
 
 /** The columns in front of a block that its source does not have: what most of its rows say, or its first column. */
 function offsetOf(block: readonly LineStart[]): number {
-	const first = Math.min(...block.map((row) => row.column));
+	const first = block.reduce((least, row) => Math.min(least, row.column), Number.POSITIVE_INFINITY);
 	const counts = new Map<number, number>();
 	for (const { column, source } of block) {
 		const offset = source === undefined ? -1 : column - widthOf(source);
@@ -39,7 +41,7 @@ function offsetOf(block: readonly LineStart[]): number {
 
 /** The source's depth for each column of a list, when deeper rows are deeper there too; undefined otherwise, as for code. */
 function listDepths(block: readonly LineStart[]): ReadonlyMap<number, number> | undefined {
-	if (!block.some((row) => row.item)) return undefined;
+	if (block.some((row) => row.code) || !block.some((row) => row.item)) return undefined;
 	const depths = new Map<number, number>();
 	for (const { column, source } of block) {
 		if (source === undefined) continue;
@@ -72,7 +74,8 @@ export function indentsOf(rows: readonly LineStart[]): string[] {
 	const placed = blocksOf(rows).flatMap((block) => {
 		const offset = offsetOf(block);
 		const list = listDepths(block);
-		const tabs = block.some((row) => row.source?.includes("\t"));
+		// A row found in another block like this one can have that one's tabs, but not at this one's columns.
+		const tabs = block.some((row) => row.source?.includes("\t") && widthOf(row.source) === (list?.get(row.column) ?? row.column - offset));
 		return block.map((row) => {
 			const depth = list?.get(row.column) ?? row.column - offset;
 			return { depth, tabs, exact: row.source !== undefined && widthOf(row.source) === depth ? row.source : undefined };
