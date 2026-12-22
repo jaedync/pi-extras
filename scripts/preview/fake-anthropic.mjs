@@ -32,6 +32,27 @@ const EDIT = {
 	}],
 };
 
+// The third turn thinks until the dictation is over, and its lines are on screen.
+const LONG_THOUGHT = [
+	"Wait for the suite before claiming anything, and use the time to go over the change once more.",
+	"The model cell was 26 columns wide, and the longest id with its thinking level needs a little more than that.",
+	"At 30 columns the level fits with a space on each side, so nothing is cut at full width.",
+	"The tail cell holds the place and the cache reading, and at 8 columns the branch name was cut first.",
+	"Ten columns keep the branch readable, and the row still ends before the scrollbar.",
+	"Next is the narrow layout, where the footer drops whole cells and never squeezes them.",
+	"The tail goes first, then the cost, and the model stays until the end.",
+	"Both limits only move the point where that starts, so the order stays the same.",
+	"A terminal of 80 columns drops the tail with either value, and one of 112 columns keeps all four cells.",
+	"The width tests draw the footer at every size from 40 to 200 columns, so they cover both edges.",
+	"They also check that no row is wider than the terminal, which is what broke the last time this changed.",
+	"Custom providers have ids of any length, and those are cut before they reach this cell.",
+	"The type watcher is clean after the edit, so the constants are still plain numbers everywhere.",
+	"If a test fails, it is most likely the one that counts columns for the old width.",
+	"In that case the expected row has to change with it, and the reason belongs in the commit.",
+	"Then there is the changelog, which needs one line about the wider cell.",
+	"Say what changed and why, name the job that is still running, and leave the result for when it is in.",
+].join(" ");
+
 // One entry per assistant turn, chosen by how many assistant turns the request already holds.
 const SCRIPT = [
 	{
@@ -48,7 +69,7 @@ const SCRIPT = [
 		tools: [{ name: "edit", input: EDIT }],
 	},
 	{
-		thinking: "Wait for the suite before claiming anything. Meanwhile explain the change and what the tests will confirm. ".repeat(18),
+		thinking: LONG_THOUGHT,
 		text: "The cell now fits `claude-opus-5-5 high` at full width, and narrow terminals still drop the tail column before they clip the model. I'll confirm once **Run unit tests** finishes.",
 		tools: [],
 	},

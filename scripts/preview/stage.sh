@@ -29,6 +29,8 @@ T=$(cd "$(mktemp -d /tmp/pi-extras-demo.XXXXXX)" && pwd -P)
 cleanup() {
 	tmux -L $SESSION kill-server 2>/dev/null || true
 	{ kill "${FAKE:-}" "${DAEMON:-}"; wait; } 2>/dev/null || true
+	# The staged test run can be stopped while its read-only package stores are there.
+	chmod -R u+w "$T" 2>/dev/null || true
 	rm -rf "$T"
 }
 trap cleanup EXIT
