@@ -14,6 +14,8 @@ const GLYPH = /^((?: {2})?)[●○❯∴π✓✗■\u2800-\u28ff](?= )/;
 /** Columns from the start of a row to its rail, and from the rule of a group under a reply to the rail inside it. */
 const RAIL_AT = [1, 2];
 const INNER_RAIL = 4;
+/** A table's border from corner to corner; an open group's first and last line, `╰─ close`, have one corner. */
+const BORDER = /^[┌├└╭╰][─┄].*[┐┤┘╮╯]$/;
 /** Rows of a rail whose text is looked up in the sources. */
 const LOOKUPS = 3;
 
@@ -41,7 +43,7 @@ function draftOf(full: string): Draft {
 
 /** Whether rows next to each other with a bar in the column `at` are a table's: a border beside them, or a border at the end of each. */
 function isTable(run: readonly Draft[], at: number, beside: readonly (Draft | undefined)[]): boolean {
-	if (beside.some((row) => row !== undefined && /^[┌├└╭╰][─┄]/.test(row.bare.slice(at)))) return true;
+	if (beside.some((row) => row !== undefined && BORDER.test(row.bare.slice(at)))) return true;
 	// A table in a rail has the rail's bar and then its own.
 	return run.every((row) => row.bare.length > at + 1 && row.bare.endsWith("│") && !/^│(?: | {3})[│┌├└]/.test(row.bare.slice(at)));
 }

@@ -215,6 +215,10 @@ test("a nested list keeps its source's depths, and a list in code the screen's",
 	for (const code of [yaml, other]) assert.equal(copyText(rows(...code.split("\n").map((line) => `    ${line}`)), deps([source])), code);
 });
 
+test("an open group's rows lose their rails also when its first and last line are selected", () => {
+	assert.equal(copyText(rows("  ╭─ ↓40 2.0s", "  │   │ ✓ passed", "  │   │ foo │", "  ╰─ close"), deps()), "╭─ ↓40 2.0s\n  ✓ passed\n  foo │\n╰─ close");
+});
+
 test("a quote's bar is margin, also on a reply's first row", () => {
 	const source = "> quoted text here\n> and more of it\n\nThe answer to that.";
 	assert.equal(copyText(rows("● │ quoted text here", "  │ and more of it", "", "  The answer to that."), deps([source])), "quoted text here\nand more of it\n\nThe answer to that.");
