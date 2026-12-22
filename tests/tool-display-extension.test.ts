@@ -8,7 +8,7 @@ import test from "node:test";
 import { AssistantMessageComponent, initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import { Container, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { DISPLAY_SETTINGS_EVENT, UnreadableJsonError } from "../lib/extras-config.ts";
-import { CHAIN_ENTRY, CHAIN_EVENT } from "../lib/chain/run.ts";
+import { CHAIN_ENTRY, CHAIN_EVENT, CHAIN_STEP_EVENT } from "../lib/chain/run.ts";
 import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount } from "../lib/tool-count.ts";
 import { forgetLate, lateRows, offerRows } from "../lib/late-rows.ts";
 import { markRow, rowKind, TOOL_ROW } from "../lib/tool-row.ts";
@@ -128,12 +128,20 @@ test("session start replaces built-in tools only, and only in the terminal UI", 
 	assert.equal(h.registered.length, 6);
 });
 
+test("a step is announced without the folder change before it", async () => {
+	const h = harness();
+	h.start();
+	await h.latest("bash").execute("call-1", { command: "cd / && true && echo two" });
+	assert.deepEqual(h.emitted.filter(([event]) => event === CHAIN_STEP_EVENT).map(([, data]) => data), [{ toolCallId: "call-1", command: "true", at: 1, of: 2 }, { toolCallId: "call-1", command: "echo two", at: 2, of: 2 }]);
+});
+
 test("a chained command runs as written for the model, and its steps are saved between turns", async () => {
 	const h = harness();
 	h.start();
 	const result = await h.latest("bash").execute("call-1", { command: "echo one && echo two" });
 	assert.equal(result.content[0].text, "one\ntwo\n");
 	assert.deepEqual(h.emitted.filter(([event]) => event === CHAIN_EVENT), [[CHAIN_EVENT, { toolCallId: "call-1", ran: 2 }]]);
+	assert.deepEqual(h.emitted.filter(([event]) => event === CHAIN_STEP_EVENT).map(([, data]) => data), [{ toolCallId: "call-1", command: "echo one", at: 1, of: 2 }, { toolCallId: "call-1", command: "echo two", at: 2, of: 2 }]);
 	assert.equal(h.appended.length, 0, "nothing is written in the middle of a turn");
 	h.fire("turn_end");
 	assert.equal(h.appended.length, 1);

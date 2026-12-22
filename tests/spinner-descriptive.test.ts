@@ -20,7 +20,7 @@ test("divider captions cover every descriptive and playful phase, with and witho
 		["think", { phaseMs: 21000 }, "Thinking more", "thinking more", "↓ 212 tokens"],
 		["think", { phaseMs: 31000 }, "Thinking more", "thinking some more", "↓ 212 tokens"],
 		["think", { phaseMs: 46000 }, "Deep in thought", "deep in thought", "↓ 212 tokens"],
-		["tool", { pendingTool: "bash", tokens: 486 }, "Writing bash call", "writing bash call", "↓ 486 tokens"],
+		["tool", { pendingTool: "bash", tokens: 486 }, "Writing a command", "writing a command", "↓ 486 tokens"],
 		// A write being written is writing the file, never "Writing write call".
 		["tool", { pendingTool: "write", pendingArgs: { path: "docs/main.md" }, tokens: 486 }, "Writing main.md", "writing main.md", "↓ 486 tokens"],
 		["tool", { pendingTool: "edit", tokens: 486 }, "Editing", "editing", "↓ 486 tokens"],
@@ -56,8 +56,8 @@ test("tool names strip bidi and invisible formatting in descriptive and playful 
 	const invisible = "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069";
 	for (const phase of ["tool", "run"] as const) {
 		for (const verb of [undefined, DEFAULT_VERBS[0]]) {
-			const row = renderRunStatus({ ...base, phase, verb, pendingTool: `ba${invisible}sh`, tools: [`ba${invisible}sh`] }, theme);
-			assert.match(row, /bash/);
+			const row = renderRunStatus({ ...base, phase, verb, pendingTool: `my${invisible}tool`, tools: [`my${invisible}tool`] }, theme);
+			assert.match(row, /mytool/);
 			assert.doesNotMatch(row, /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/);
 		}
 	}

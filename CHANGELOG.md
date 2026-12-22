@@ -2,6 +2,28 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.51.3 - 2026-12-22
+
+### Changed
+
+- Folded mode: the row under the live line says what a tool call does, step by
+  step, while the call is written and while it runs: `Search for kv_pool in
+  engine, check git status, run the tests`. A script reads as the calls in it.
+  A step of a chained command that takes a while is named: `Run the tests (2
+  of 3)`.
+- Phase Spinner: the status line says what runs (`Reading a.ts, b.ts`,
+  `Waiting for reviewer`) in place of the tool's name, and `Writing a command`
+  in place of `Writing bash call`. While the folded row says it, the status
+  line has only the state: `Writing…`, `Running…` or `Waiting…`.
+- Folded mode counts Antigravity's own tools by kind: `ran 4 commands, read 2
+  files` in place of `used 6 tools`.
+
+### Fixed
+
+- Folded mode: the thinking line shows only the start of each sentence. A
+  sentence longer than the line no longer goes on with its second and third
+  part.
+
 ## 0.51.2 - 2026-12-22
 
 ### Added

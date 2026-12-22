@@ -20,6 +20,7 @@ const phaseSpinner = await jiti.import("../extensions/phase-spinner.ts", { defau
 const { TopBorderLink } = await jiti.import("../lib/top-border.ts");
 const { MODE_SPINNERS, REDUCED_FRAME, SPINNER_FRAMES, slotGlyph } = await jiti.import("../lib/band/glyph.ts");
 const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT } = await jiti.import("../lib/extras-config.ts");
+const { CHAIN_STEP_EVENT } = await jiti.import("../lib/chain/run.ts");
 const { foregroundAnsi } = await jiti.import("@earendil-works/pi-tui");
 const { renderPiWave } = await jiti.import("../lib/cc-phase.ts");
 const quietTheme = await jiti.import("./support/quiet-theme.ts");
@@ -240,18 +241,21 @@ test("the step stopwatch resets at phase/call/tool-title boundaries, not thinkin
 		assistantMessageEvent: { type, delta: "{}" }, message: { role: "assistant", content: [{ type: "toolCall", name }] },
 	}, at);
 	call("toolcall_start", "bash", 52000); call("toolcall_delta", "bash", 52300);
-	assert.match(h.render(52600)[0], /Writing bash call… 00:00\.6/);
+	assert.match(h.render(52600)[0], /Writing a command… 00:00\.6/);
 	call("toolcall_start", "bash", 53000);
-	assert.match(h.render(53200)[0], /Writing bash call… 00:00\.2/);
+	assert.match(h.render(53200)[0], /Writing a command… 00:00\.2/);
 	h.emit("message_update", { assistantMessageEvent: { type: "toolcall_delta", delta: "{}" }, message: { role: "assistant", content: [{ type: "toolCall", name: "write", arguments: { path: "docs/main.md" } }] } }, 53300);
 	assert.match(h.render(53400)[0], /Writing main\.md… /);
 	h.emit("tool_execution_start", { toolCallId: "a", toolName: "bash" }, 54000);
 	assert.match(h.render(56000)[0], /Running bash… 00:02\.0/);
-	h.emit("tool_execution_start", { toolCallId: "b", toolName: "read" }, 57000);
+	h.emit("tool_execution_start", { toolCallId: "b", toolName: "read", args: { path: "lib/a.ts" } }, 57000);
 	assert.match(h.render(57100)[0], /Running 2 tools… 00:00\.1/);
 	h.emit("tool_execution_end", { toolCallId: "a", toolName: "bash" }, 58000);
 	h.emit("tool_execution_update", {}, 58500);
-	assert.match(h.render(59000)[0], /Running read… 00:01\.0/);
+	assert.match(h.render(59000)[0], /Reading a\.ts… 00:01\.0/);
+	h.emit("tool_execution_end", { toolCallId: "b", toolName: "read" }, 59500);
+	h.emit("tool_execution_start", { toolCallId: "c", toolName: "bash", args: { command: "npm test" } }, 59500);
+	assert.match(h.render(59600)[0], /Running the tests… 00:00\.1/);
 	h.emit("before_provider_request", {}, 60000);
 	h.emit("before_provider_request", {}, 62000);
 	assert.match(h.render(62300)[0], /Sending request… 00:00\.3/);
@@ -524,7 +528,7 @@ test("the divider names the step, times it separately from the run, and preserve
 		assistantMessageEvent: { type: "toolcall_delta", delta: "{}" },
 		message: { role: "assistant", content: [{ type: "toolCall", name: "bash" }] },
 	}, 126_400);
-	assert.match(h.render()[0], /writing bash call/);
+	assert.match(h.render()[0], /writing a command/);
 	h.emit("tool_execution_start", { toolCallId: "a", toolName: "bash" }, 127_000);
 	h.emit("tool_execution_start", { toolCallId: "b", toolName: "bash" }, 127_000);
 	assert.match(h.render(129_900)[0], /… running 2 tools/);
@@ -787,7 +791,7 @@ test("a closed fold group has one line of the thought right under its own, which
 	h.update("toolcall_start", undefined, 3100);
 	assert.deepEqual(h.queue(), line, "the call is written");
 	h.emit("tool_execution_start", { toolCallId: "a", toolName: "bash" }, 3200);
-	assert.deepEqual(h.queue(9000), line, "and runs");
+	assert.deepEqual(h.queue(9000), line, "and runs, and says nothing of what it does");
 	h.update("text_start", undefined, 9100);
 	h.update("text_delta", "Done.", 9200);
 	assert.deepEqual(h.queue(), [""], "the thought goes, its row stays as long as the group's line is live");
@@ -840,11 +844,77 @@ test("the row under a live group's line never comes or goes: not before the firs
 	assert.deepEqual(h.queue(4300), [""], "and the next line starts with none of it");
 });
 
-test("a model that does not think gets no empty row", t => {
-	const { h } = foldedRun(t, { thinkingLevel: "off" });
-	assert.deepEqual(h.queue(100), []);
-	h.update("thinking_delta", "It does after all, and that is worth a line.", 1000);
-	assert.equal(h.queue(3000).length, 1);
+/** A call as it streams, with the arguments it has so far. */
+const writes = (h, type, name, args, at) => h.emit("message_update", { assistantMessageEvent: { type, delta: "{}" }, message: { role: "assistant", content: [{ type: "toolCall", name, arguments: args }] } }, at);
+/** The row and the status line at `at`, drawn every frame since `from`, as the screen does. */
+const settle = (h, from, at) => { for (let now = from; now < at; now += 60) h.queue(now); return [h.queue(at)[0], h.render(at)[0]]; };
+
+test("the row says what a call does, from its writing to its end, and the next thought takes its place", t => {
+	const { h } = foldedRun(t, { verbs: null });
+	h.update("thinking_delta", "The container keeps its children between frames.", 1000);
+	settle(h, 1000, 3000);
+	writes(h, "toolcall_start", "bash", {}, 3100);
+	assert.match(settle(h, 3100, 3300)[0], /The container keeps/, "nothing of it is known yet");
+	writes(h, "toolcall_delta", "bash", { command: "cd /x && rg -n kv_pool engine && git sta" }, 3400);
+	let [row, status] = settle(h, 3400, 6000);
+	assert.equal(row, "  ┊ Search for kv_pool in engine");
+	assert.match(status, /^─ Writing… 00:02\.9/, "the status line leaves it to the row");
+	writes(h, "toolcall_end", "bash", { command: "cd /x && rg -n kv_pool engine && git status" }, 6100);
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "bash", args: { command: "cd /x && rg -n kv_pool engine && git status" } }, 6200);
+	[row, status] = settle(h, 6200, 8000);
+	assert.equal(row, "  ┊ Search for kv_pool in engine, check git status");
+	assert.match(status, /^─ Running… 00:01\.8/);
+	h.emit("tool_execution_end", { toolCallId: "a", toolName: "bash" }, 8100);
+	h.emit("before_provider_request", {}, 8200);
+	assert.equal(settle(h, 8200, 12_000)[0], row, "it stays while the model is waited for");
+	h.update("thinking_delta", "Only the pool itself counts them.", 12_100);
+	assert.equal(settle(h, 12_100, 15_000)[0], "  ┊ Only the pool itself counts them.");
+});
+
+test("a script's calls show as they run, and its own list does not come back between them", t => {
+	const { h } = foldedRun(t, { verbs: null });
+	const code = "await tools.read({path:'a.ts'}); await tools.bash({command:'git status'})";
+	writes(h, "toolcall_end", "codemode", { code }, 100);
+	h.emit("tool_execution_start", { toolCallId: "s", toolName: "codemode", args: { code } }, 200);
+	assert.equal(settle(h, 200, 2000)[0], "  ┊ Read a.ts, check git status");
+	h.emit("tool_execution_start", { toolCallId: "s:1", parentToolCallId: "s", toolName: "read", args: { path: "a.ts" } }, 2100);
+	assert.equal(settle(h, 2100, 5000)[0], "  ┊ Read a.ts");
+	h.emit("tool_execution_end", { toolCallId: "s:1", toolName: "read" }, 5100);
+	const [row, status] = settle(h, 5100, 8000);
+	assert.equal(row, "  ┊ Read a.ts");
+	assert.match(status, /^─ Running… /);
+});
+
+test("the row says which step of a chain runs, once that takes a while", t => {
+	const { h, events } = foldedRun(t, { verbs: null });
+	const command = "cargo fmt --check && cargo clippy && cargo test";
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "bash", args: { command } }, 100);
+	events.emit(CHAIN_STEP_EVENT, { toolCallId: "a", command: "cargo clippy", at: 2, of: 3 });
+	assert.doesNotMatch(settle(h, 100, 900)[0], /2 of 3/);
+	assert.equal(settle(h, 960, 5000)[0], "  ┊ Check the code with clippy (2 of 3)");
+	for (const odd of [undefined, {}, { toolCallId: "zz", command: "x", at: 1, of: 2 }, { toolCallId: "a", command: 5, at: 1, of: 2 }]) events.emit(CHAIN_STEP_EVENT, odd);
+	assert.equal(settle(h, 5060, 6000)[0], "  ┊ Check the code with clippy (2 of 3)");
+});
+
+test("the row and the status line name who is waited for; a hidden row leaves it all to the status line", t => {
+	const { h, events } = foldedRun(t, { verbs: null });
+	const args = { to: "reviewer", text: "Look", expectReply: true };
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "message", args }, 100);
+	const [row, status] = settle(h, 100, 3000);
+	assert.equal(row, "  ┊ Wait for reviewer");
+	assert.match(status, /^─ Waiting… /, "as the group's own line says");
+	events.emit(DISPLAY_SETTINGS_EVENT, { thinking: "collapsed" });
+	assert.match(h.render(3100)[0], /Waiting for reviewer… /);
+	events.emit(DISPLAY_SETTINGS_EVENT, { thinking: "tail" });
+	events.emit(FOLD_LIVE_EVENT, { live: false });
+	assert.match(h.render(3200)[0], /Waiting for reviewer… /);
+});
+
+test("a model that does not think has the row for its calls", t => {
+	const { h } = foldedRun(t, { thinkingLevel: "off", verbs: null });
+	assert.deepEqual(h.queue(100), [""], "it is there before the first of them, so nothing moves");
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "read", args: { path: "a.ts" } }, 200);
+	assert.equal(settle(h, 200, 2000)[0], "  ┊ Read a.ts");
 });
 
 test("a run that starts right after another one does not show its last thought", async t => {

@@ -137,3 +137,25 @@ test("no drawing of the live thought is wider than the screen, also with marks t
 		}
 	}
 });
+
+test("a call's words take the thought's place, in one step where nothing may move, and end with a mark where they don't fit", () => {
+	const { theme } = makeTheme();
+	for (const still of [false, true]) {
+		const live = new LiveThought();
+		const at = (from: number, to: number, width = 100) => { const seen: string[] = []; for (let now = from; now <= to; now += 60) seen.push(plain(live.line(width, theme, now, still))[0] ?? ""); return seen; };
+		live.arrive(FIRST, 0, still);
+		at(0, 3_000);
+		live.end(3_000);
+		live.call(["search for kv in lib", "check git status"], true);
+		const seen = at(3_060, 6_000);
+		assert.equal(seen.at(-1), "  ┊ Search for kv in lib, check git status", `still: ${still}`);
+		if (still) assert.equal(seen[0], seen.at(-1), "at once");
+		live.call([], true);
+		assert.equal(at(6_060, 6_060)[0], seen.at(-1), "a call that says nothing changes nothing");
+		assert.equal(at(6_120, 6_120, 34)[0], "  ┊ Search for kv in lib, check…");
+		live.arrive(SECOND, 7_000, still);
+		assert.equal(at(7_000, 12_000).at(-1), `  ┊ ${SECOND}`);
+		live.clear();
+		assert.equal(at(12_060, 12_060)[0], "");
+	}
+});

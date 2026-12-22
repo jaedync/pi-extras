@@ -13,7 +13,7 @@ const { stripAnsi } = await import("../lib/ansi.ts");
 const { STATUS_CLICK_EVENT } = await import("../lib/status-plus-footer.ts");
 const { tuiReference } = await import("./support/tui-reference.ts");
 
-const REMOTE_KEYS = ["SSH_CONNECTION", "SSH_CLIENT", "MOSH_CONNECTION", "PI_CLIPBOARD_OSC52"];
+const REMOTE_KEYS = ["SSH_CONNECTION", "SSH_CLIENT", "MOSH_CONNECTION", "PI_CLIPBOARD_OSC52", "REX_BLOCK"];
 const ARTIFACT = "⇡ 3 published │ ⇠ 1 form waits · Title";
 
 /** A session started over SSH or not: the tests must not depend on how the runner was reached. */

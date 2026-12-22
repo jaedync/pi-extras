@@ -120,7 +120,27 @@ test("on a narrow line the heading goes first, alone, and then its words have al
 	const texts = new Set(frames.map((frame) => frame.text));
 	assert.ok(texts.has("Checking the layout"));
 	assert.ok(texts.has("The old shape held the width and…"));
-	assert.equal(frames.at(-1)!.text, "…the height of every row.");
+	assert.equal(frames.at(-1)!.text, "The old shape held the width and…");
+});
+
+test("every line is the start of a sentence, at every speed and width", () => {
+	const long = Array.from({ length: 30 }, (_, at) => `${"ABCDEFGHIJKLMNOPQRSTUVW"[at % 23]}${at} holds the width and the height of its row, ${"and the list of entries beside them ".repeat(1 + (at % 4))}too.`);
+	for (const rate of [40, 200, 2_000]) for (const room of [40, 100, 160]) {
+		const { frames } = stream(long.join(" "), rate, { room });
+		const rested = new Set(frames.filter((frame, index) => frame.text !== "" && frames.slice(index, index + 6).every((next) => next.text === frame.text)).map((frame) => frame.text));
+		assert.ok(rested.size >= 1, `${rate}/s in ${room}`);
+		for (const text of rested) assert.ok(long.some((sentence) => sentence.startsWith(text.replace(/…$/, ""))), `${rate}/s in ${room}: ${text}`);
+	}
+});
+
+test("a slow model's long sentence fills the line once, and then the line stands still until the next one", () => {
+	const long = `The container keeps its children between frames, ${"and it goes on for a while, ".repeat(10)}until it ends.`;
+	const { frames } = stream(`${long} ${SENTENCES[0]}`, 40, { room: 60 });
+	const full = frames.findIndex((frame) => frame.text.endsWith("…"));
+	const next = frames.findIndex((frame) => frame.arrived.length > long.length + 1);
+	assert.ok(full > 0 && next - full > 50);
+	assert.equal(new Set(frames.slice(full, next).map((frame) => frame.text)).size, 1);
+	assert.equal(frames.at(-1)!.text, SENTENCES[0]);
 });
 
 test("the next reply's thought is written over the one before", () => {
@@ -150,8 +170,8 @@ test("nothing shows before the first word or after it is cleared", () => {
 	assert.equal(line.moving(120), false);
 });
 
-/** The end of SENTENCES[3]; a rest of a few words that does not fit stays off the line. */
-const AT_END = /(?:painted\.|what(?: was)?…)$/;
+/** SENTENCES[3], or its start where the line has no room for more. */
+const AT_END = /(?:^| · )I will write .*(?:painted\.|…)$/;
 /** The line at the end of `text` rests and says its last sentence, whatever `text` does on the way. */
 function comesToRest(text: string, says: RegExp, why: string, options: { rate: number; room: number }) {
 	const { frames, line, now } = stream(text, options.rate, { room: options.room, after: 12_000 });
@@ -207,4 +227,88 @@ test("a long fast thought costs little: a frame is well under a millisecond", ()
 	}
 	assert.ok(spent / frames < 3, `${(spent / frames).toFixed(3)} ms a frame`);
 	assert.ok(FADED_MS < 1_000);
+});
+
+/** Draws `line` a frame at a time from `from` for `ms`, and gives what showed. */
+function watch(line: ThoughtLine, from: number, ms: number, room = 100): string[] {
+	const seen: string[] = [];
+	for (let now = from; now <= from + ms; now += FRAME) seen.push(plain(line.draw(room, now, colors)));
+	return seen;
+}
+const rested = (seen: readonly string[]) => seen.filter((text, at) => text !== "" && text !== seen[at - 1] && seen.slice(at, at + 6).every((next) => next === text));
+
+test("a call's words go over the thought, stay while it runs, and the next thought goes over them", () => {
+	const { line, now } = stream(SENTENCES[0]!, 500, { after: 2_000 });
+	line.call(["search for kv in lib", "check git status"], true);
+	const seen = watch(line, now, 6_000);
+	assert.ok(seen.some((text) => /^Search for.*every row\.$/.test(text)), "written over it");
+	assert.equal(seen.at(-1), "Search for kv in lib, check git status");
+	const after = stream(SENTENCES[3]!, 500, { after: 2_000, line, from: now + 6_060 });
+	assert.equal(after.frames.at(-1)!.text, SENTENCES[3]);
+});
+
+test("a call that is still written grows on the line, and goes on once it is all there", () => {
+	const line = new ThoughtLine();
+	line.call(["search for kv"], false);
+	assert.equal(watch(line, 0, 1_500).at(-1), "Search for kv");
+	line.call(["search for kv in lib"], false);
+	const grown = watch(line, 1_560, 400);
+	assert.ok(grown.every((text) => text.startsWith("Search for kv")), "what is there stays");
+	assert.equal(grown.at(-1), "Search for kv in lib");
+	line.call(["search for kv in lib", "check git status"], true);
+	assert.equal(watch(line, 2_020, 1_000).at(-1), "Search for kv in lib, check git status");
+});
+
+test("a burst of calls shows some of them for a second each, and ends on the last", () => {
+	const line = new ThoughtLine();
+	const seen: string[] = [];
+	for (let at = 0; at < 40; at++) {
+		line.call([`read file-${at}.ts`], true);
+		seen.push(...watch(line, at * 120, 60));
+	}
+	seen.push(...watch(line, 4_800, 4_000));
+	const stood = rested(seen);
+	assert.ok(stood.length >= 3 && stood.length <= 8, `${stood.length}: ${stood}`);
+	assert.equal(seen.at(-1), "Read file-39.ts");
+	assert.ok(seen.slice(20).every((text) => text.startsWith("Read file-")), "what both lines say stays where it is");
+});
+
+test("a list too long for the line is cut; while the call is written, the line goes on with the rest", () => {
+	const parts = Array.from({ length: 6 }, (_, at) => `search for thing-${at} in folder-${at}`);
+	const running = new ThoughtLine();
+	running.call(parts, true);
+	assert.deepEqual([...new Set(rested(watch(running, 0, 8_000, 60)))], ["Search for thing-0 in folder-0, search for thing-1 in…"], "a call that runs keeps the start");
+	const written = new ThoughtLine();
+	const seen: string[] = [];
+	for (let at = 1; at <= 6; at++) {
+		written.call(parts.slice(0, at), false);
+		seen.push(...watch(written, at * 2_000, 1_940, 60));
+	}
+	const stood = [...new Set(rested(seen))];
+	assert.equal(stood[0], "Search for thing-0 in folder-0");
+	assert.ok(stood.includes("Search for thing-1 in folder-1, search for thing-2 in…"), JSON.stringify(stood));
+	assert.match(stood.at(-1)!, /thing-5/);
+});
+
+test("the same words again change nothing, and a call without words leaves the line as it is", () => {
+	const line = new ThoughtLine();
+	line.call(["read a.ts"], true);
+	const now = 5_000;
+	watch(line, 0, now);
+	line.call(["read a.ts"], true);
+	line.call([], false);
+	assert.equal(line.draw(100, now + 60, colors), line.draw(100, now + 120, colors));
+	assert.equal(line.moving(now + 120), false);
+	assert.equal(plain(line.draw(100, now + 180, colors)), "Read a.ts");
+	line.clear();
+	assert.equal(line.draw(100, now + 240, colors), "");
+});
+
+test("a call's line keeps to any room, and to a line that changes its room", () => {
+	const line = new ThoughtLine();
+	line.call(["search for 缓存的世代编号 in lib/fold", "check git status", "run the tests"], false);
+	for (let step = 0; step < 300; step++) {
+		const room = 1 + ((step * 7) % 90);
+		assert.ok(visibleWidth(plain(line.draw(room, step * FRAME, colors))) <= room, `step ${step}`);
+	}
 });

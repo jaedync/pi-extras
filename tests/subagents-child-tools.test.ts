@@ -42,7 +42,7 @@ test("what a streaming reply says an agent is doing reads as main's phase line d
 	assert.deepEqual(streamingActivity({ type: "text_delta", contentIndex: 0 }, message), { activity: "writing", work: "writing" });
 	assert.equal(streamingActivity({ type: "text_start", contentIndex: 0 }, message), undefined);
 	assert.deepEqual(streamingActivity({ type: "toolcall_delta", contentIndex: 1 }, message), { activity: "writing main.md", work: "call" });
-	assert.deepEqual(streamingActivity({ type: "toolcall_delta", contentIndex: 2 }, message), { activity: "writing bash call", work: "call" });
+	assert.deepEqual(streamingActivity({ type: "toolcall_delta", contentIndex: 2 }, message), { activity: "writing a command", work: "call" });
 	assert.equal(streamingActivity({ type: "toolcall_start" }, message)?.activity, "writing a tool call");
 	assert.equal(streamingActivity({ type: "toolcall_start", contentIndex: 0 }, message)?.activity, "writing a tool call");
 	assert.equal(streamingActivity({ type: "start" }, message), undefined);

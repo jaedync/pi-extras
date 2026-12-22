@@ -66,6 +66,13 @@ test("the artifact tools have kinds of their own, the old names too", () => {
 	assert.equal(text, "Asked 1 form, published 2 pages, checked 1 page, searched artifacts 1 time, read the inbox 3 times");
 });
 
+test("Antigravity's calls count by their kind", () => {
+	const text = foldPhrase(facts({ tools: [tool("agy_bash"), tool("agy_read"), tool("agy_read"), { ...tool("agy_edit"), file: "a.ts" }, tool("agy_search"), tool("agy_subagent"), tool("bash")] }));
+	assert.equal(text, "Ran 2 commands, read 2 files, edited a.ts, searched the web 1 time, started 1 subagent");
+	assert.equal(foldPhrase(facts({ tools: [{ ...tool("agy_write"), file: "a.md" }] })), "Wrote a.md");
+	assert.equal(foldPhrase(facts({ tools: [tool("agy_bash"), tool("agy_tool"), tool("agy_tool")] })), "Ran 1 command, called agy_tool 2 times");
+});
+
 test("stats give tokens sent and received, and time; an unknown time is left out", () => {
 	assert.deepEqual(foldStats(facts({ tools: [tool("read"), tool("bash", true)], sent: 288_214, tokens: 1_620, elapsedMs: 8_400 })), ["↑288k ↓1.6k", "8.4s"], "the words count the calls already");
 	assert.deepEqual(foldStats(facts({ tools: [tool("read")], tokens: 12 })), ["↓12"]);

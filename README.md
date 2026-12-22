@@ -1633,8 +1633,10 @@ The editor's top divider says what the agent is doing:
 - **The word** names the phase: `Sending request`, `Waiting for the model`,
   `Thinking` (then `Still thinking`, `Thinking more` and `Deep in thought`),
   `Writing main.md` (a write; an edit reads `Editing cc-phase.ts`),
-  `Writing bash call`, `Running bash` or `Running 3 tools`, and
-  `Writing reply`. A token count follows it while the model writes. Pi's own
+  `Writing a command` or `Writing a script`, and `Writing reply`. For a call
+  that runs it says what the call does: `Searching for kv_pool in engine`,
+  `Reading a.ts, b.ts`, `Running the tests (2 of 3)`, `Waiting for reviewer`,
+  or `Running 3 tools` when they differ. A token count follows it while the model writes. Pi's own
   statuses (compacting, retrying, summarizing a branch) take its place while
   they run.
 - **The spinner** is three cells wide, so the word never moves. Each kind of
@@ -1868,7 +1870,8 @@ the script's own header. When all the
 edits (or all the writes) in a run are to one file, the line names that file
 (`edited footer.ts`). The artifact tools have kinds too: `published 2 pages`,
 `asked 1 form`, `checked 1 page`, `searched artifacts 1 time` and `read the
-inbox 1 time`; their old names count with the new ones. Tools without
+inbox 1 time`; their old names count with the new ones. Antigravity's own
+tools (`agy_bash`, `agy_read` and so on) count as what they do. Tools without
 a kind of their own, such as MCP tools, are counted together: `used 44 tools`,
 or `used 2 other tools` after the known kinds. Only one such tool with a short
 name is named (`called usage 2 times`). One failed call is named in red
@@ -1917,14 +1920,34 @@ Thinking in folded mode:
 - In an open run with calls, the thinking of each reply shows as a label. A
   click on the label or ctrl+t flips it to the full text and back.
 - While the model thinks and the run is closed, one line of the thinking shows
-  under the transcript: the heading of the block, if it has one, and its words
-  as they arrive. New text writes over the old line from the left, and the old
-  words fade ahead of it. The writing has a top speed (120 columns a second).
-  When the model is faster, the line shows a sentence for at least a second and
-  then goes to the newest one. The row stays until the reply starts to write,
-  also while calls run or a background task is awaited, so nothing below it
-  moves. With reduced motion, or in a narrow terminal, whole sentences take
-  turns instead. The `collapsed` style does not show the line.
+  under the transcript: the heading of the block, if it has one, and the
+  start of each sentence as it arrives. A sentence that is longer than the
+  line ends with `…`, and the line stays as it is until the next sentence
+  begins. New text writes over the old line from the left, and the old words
+  fade ahead of it. The writing has a top speed (120 columns a second). When
+  the model is faster, the line shows a sentence for at least a second and
+  then goes to the newest one. With reduced motion, or in a narrow terminal,
+  whole sentences take turns instead. The `collapsed` style does not show the
+  line.
+- When the model writes a tool call, the same line says what the call does,
+  step by step, as far as it is written:
+
+  ```
+  ⠿⠿⠶ Running…  ran 5 commands, read 2 files, ↑1.8k ↓378 9.7s
+    ┊ Search for kv_pool in engine, check git status, run the tests of server
+  ```
+
+  The words come from the call itself, so they cost no tokens. A shell command
+  reads as what its common programs do; another program is
+  named (`Run rex capture`). A codemode script reads as the calls in it, and
+  then as each call that runs. Once a step of a chained command runs for a
+  second, the line names it: `Run the tests (2 of 3)`. The words stay until
+  the next thought, so they are there while the call is written, while it runs
+  and while the model is awaited. Of an address only the host and the path
+  show; the values of options and variables do not. The status line then says
+  only `Writing…`, `Running…` or `Waiting…`.
+- The row stays until the run's line ends, also while a background task is
+  awaited, so nothing below it moves.
 - While the model thinks and the run is open, the newest lines show inside
   the rule (all of them in the `full` style). A click or ctrl+t flips them.
   They then do not show above the editor, so live thinking shows in one place

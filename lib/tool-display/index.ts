@@ -38,7 +38,7 @@ import { chainOperations, withChains, type ActiveRuns } from "../chain/exec.ts";
 import { sharedSleepWatch, type SleepWatch } from "../sleep-watch.ts";
 import { liveSleepRuns, runOperations } from "./live-sleeps.ts";
 import { treeBashOperations, withTreeGuideline } from "../tree-bash.ts";
-import { CHAIN_ENTRY, CHAIN_EVENT, ChainRun, type SavedChain } from "../chain/run.ts";
+import { CHAIN_ENTRY, CHAIN_EVENT, CHAIN_STEP_EVENT, ChainRun, type SavedChain } from "../chain/run.ts";
 import { splitChain } from "../chain/split.ts";
 import { TOOL_COUNT_EVENT, writeToolCount, type ToolCount } from "../tool-count.ts";
 import { forgetLate, lateRows, offeredRows, redrawLateMessages } from "../late-rows.ts";
@@ -316,6 +316,10 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 		now: () => deps.host.now(),
 		nonce,
 		started: (toolCallId: string, run: ChainRun) => { live.set(toolCallId, run); },
+		stepped: (toolCallId: string, run: ChainRun) => {
+			const step = run.note(toolCallId);
+			if (step) pi.events.emit(CHAIN_STEP_EVENT, step);
+		},
 		ended: (toolCallId: string, run: ChainRun) => {
 			unsaved.push(run.save(toolCallId));
 			pi.events.emit(CHAIN_EVENT, { toolCallId, ran: run.ran() });

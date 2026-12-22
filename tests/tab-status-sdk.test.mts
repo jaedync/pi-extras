@@ -86,7 +86,7 @@ test("real SDK: prompt, real bash tool, settlement, failure and next prompt emit
 	assert.match(f.writes.join(""), /status=idle/); assert.deepEqual(f.render(), []);
 	await f.prompt("Run one bash command.");
 	const bytes = f.writes.join("");
-	assert.match(bytes, /status=working.*detail=thinking/); assert.match(bytes, /detail=writing bash call/);
+	assert.match(bytes, /status=working.*detail=thinking/); assert.match(bytes, /detail=writing a command/);
 	assert.match(bytes, /detail=running bash/); assert.match(bytes, /status=idle.*detail=Done/);
 	assert.match(bytes, /\x1b\]9;4;3\x07/);
 	assert.ok(bytes.lastIndexOf("status=idle") > bytes.indexOf("detail=running bash"));

@@ -78,20 +78,24 @@ test("a short sentence shares the line with what is beside it", () => {
 	assert.equal(stretchAt("one\ntwo\n", 0, 100, true).said, "one\u00a0· two", "lines without a full stop keep a mark between them");
 });
 
-test("a sentence longer than the line goes on in the next stretch, with a mark on both sides of the cut", () => {
+test("of a sentence longer than the line only the start shows, and the next stretch is the next sentence", () => {
 	const sentence = "The container keeps its children between frames, so a row that did not change is drawn once and only copied after that.";
-	const seen: string[] = [];
-	for (let from = 0; from < sentence.length;) {
-		const stretch = stretchAt(sentence, from, 50, true);
-		assert.ok(stretch.to > from && visibleWidth(stretch.said) <= 50);
-		seen.push(stretch.said);
-		from = stretch.to;
+	const text = `${sentence} ${SECOND}`;
+	const first = stretchAt(text, 0, 50, false);
+	assert.deepEqual(first, { said: "The container keeps its children between frames…", to: sentence.length, whole: true });
+	assert.equal(nextFrom(text, first.to, false), sentence.length + 1);
+	assert.equal(stretchAt(text, sentence.length + 1, 50, false).said, SECOND);
+});
+
+test("while a sentence goes on past the end of the line, nothing takes its place", () => {
+	const sentence = `The container keeps its children between frames, ${"and then it goes on for a while, ".repeat(20)}until it ends.`;
+	for (let end = 60; end < sentence.length; end += 7) {
+		const text = sentence.slice(0, end);
+		const stretch = stretchAt(text, 0, 50, false);
+		assert.deepEqual(stretch, { said: "The container keeps its children between frames…", to: text.length, whole: true });
+		assert.equal(nextFrom(text, stretch.to, false), undefined, "its later parts are no start");
 	}
-	assert.deepEqual(seen, [
-		"The container keeps its children between frames…",
-		"…so a row that did not change is drawn once and…",
-		"…only copied after that.",
-	]);
+	assert.equal(nextFrom(`${sentence} ${SECOND}`, sentence.length, false), sentence.length + 1);
 });
 
 test("every stretch fits and moves on, whatever the text and the room", () => {
@@ -116,12 +120,10 @@ test("the next stretch goes on where the last one ended, and jumps to the newest
 	assert.equal(far.slice(nextFrom(far, FIRST.length, false)), "Now the newest");
 });
 
-test("a sentence without an end does not hold the line back for ever", () => {
-	const words = "one two three four five ".repeat(200);
-	const from = nextFrom(words, 100, false)!;
-	assert.ok(words.length - from <= LAG_CHARS + 8);
-	assert.match(words.slice(from), /^(?:one|two|three|four|five) /, "it starts with a whole word");
-	assert.match(stretchAt(words, from, 80, false).said, /^…/);
+test("far behind with one sentence to go, it starts where that sentence does", () => {
+	const words = `${FIRST} ${"one two three four five ".repeat(200)}`;
+	assert.equal(nextFrom(words, FIRST.length, false), FIRST.length + 1);
+	assert.match(stretchAt(words, FIRST.length + 1, 80, false).said, /^one two three .*…$/);
 });
 
 test("a thought that ended rests on its last whole sentence", () => {

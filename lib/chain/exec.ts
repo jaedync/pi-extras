@@ -28,11 +28,18 @@ export interface ChainHooks {
 	now(): number;
 	nonce(): string;
 	started(toolCallId: string, run: ChainRun): void;
+	/** A step of it has started. */
+	stepped?(toolCallId: string, run: ChainRun): void;
 	ended(toolCallId: string, run: ChainRun): void;
 }
 
+/** A run being executed, and what to tell when one of its steps starts. */
+interface ActiveRun {
+	readonly run: ChainRun;
+	readonly stepped: () => void;
+}
 /** Runs being executed right now, by nonce. */
-export type ActiveRuns = Map<string, ChainRun>;
+export type ActiveRuns = Map<string, ActiveRun>;
 
 const NONCE = /\\036PI:([0-9a-f]{8,32}):/;
 
@@ -40,8 +47,9 @@ export function chainOperations(base: ShellOperations, active: ActiveRuns, now: 
 	return {
 		async exec(command, cwd, options) {
 			const nonce = NONCE.exec(command)?.[1];
-			const run = nonce ? active.get(nonce) : undefined;
-			if (!nonce || !run) return base.exec(command, cwd, options);
+			const known = nonce ? active.get(nonce) : undefined;
+			if (!nonce || !known) return base.exec(command, cwd, options);
+			const { run, stepped } = known;
 			const stripper = new MarkStripper(nonce);
 			const decoder = new StringDecoder("utf8");
 			const deliver = (pieces: ReturnType<MarkStripper["push"]>) => {
@@ -49,7 +57,10 @@ export function chainOperations(base: ShellOperations, active: ActiveRuns, now: 
 					if (Buffer.isBuffer(piece)) {
 						run.write(decoder.write(piece));
 						options.onData(piece);
-					} else run.mark(piece, now());
+					} else {
+						run.mark(piece, now());
+						if (piece.kind === "start") stepped();
+					}
 				}
 			};
 			try {
@@ -84,7 +95,7 @@ export function withChains<T extends { execute: (...args: any[]) => Promise<unkn
 		if (!chain || chain.steps.filter((step) => !step.cd).length < 2) return definition.execute(toolCallId, params, signal, onUpdate, ctx);
 		const nonce = hooks.nonce();
 		const run = new ChainRun(chain, hooks.now());
-		active.set(nonce, run);
+		active.set(nonce, { run, stepped: () => hooks.stepped?.(toolCallId, run) });
 		hooks.started(toolCallId, run);
 		try {
 			const result = await definition.execute(toolCallId, { ...(params as object), command: instrument(chain, nonce) }, signal, onUpdate, ctx);

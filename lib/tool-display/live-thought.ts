@@ -1,6 +1,7 @@
 /**
  * The thinking a reply streams now, for the phase spinner: what arrived, how
- * much of it shows (reveal.ts), and its lines under the transcript. The
+ * much of it shows (reveal.ts), and its lines under the transcript; and in
+ * the one line of a closed fold group what a call after it does. The
  * caller's frame timer moves it, so nothing here runs while the agent rests.
  */
 import { glowing, noteText, type GlowTheme, type Trail } from "../band/glow.ts";
@@ -30,6 +31,8 @@ export class LiveThought {
 	private trail: Trail | undefined;
 	/** The line as a whole sentence at a time, where nothing may move. */
 	private thought: Thought | undefined;
+	/** What the call after it does, in the place of `thought`. */
+	private called: string | undefined;
 	/** The line as it streams. */
 	private readonly stream = new ThoughtLine();
 	private colors: { readonly theme: LiveTheme; readonly of: OverwriteColors | undefined } | undefined;
@@ -57,17 +60,26 @@ export class LiveThought {
 	/** The thinking is over: the line says its last sentence, and nothing more of it shows. */
 	end(now: number): void {
 		if (this.reveal) {
-			this.thought = noteThought(this.thought, this.reveal.text, now, true);
+			this.think(noteThought(this.thought, this.reveal.text, now, true));
 			this.stream.note(this.reveal.text, true);
 			this.said = this.reveal.text;
 		}
 		this.stop();
 	}
 
+	/** What the newest call does, a phrase for each step, for the one line; `whole`: all of it is there. */
+	call(parts: readonly string[], whole: boolean): void {
+		if (parts.length === 0) return;
+		this.stream.call(parts, whole);
+		const said = parts.join(", ");
+		this.called = said.charAt(0).toUpperCase() + said.slice(1);
+	}
+
 	/** Nothing is left to show: the reply speaks, or the run ended. */
 	clear(): void {
 		this.stop();
 		this.thought = undefined;
+		this.called = undefined;
 		this.said = "";
 		this.stream.clear();
 		this.drawn = undefined;
@@ -100,9 +112,16 @@ export class LiveThought {
 			const line = this.stream.draw(width - LIVE_PAD, now, colors);
 			return line ? [railed(line, width, theme)] : [];
 		}
-		if (this.reveal) this.thought = noteThought(this.thought, this.show(now), now);
-		const { thought } = this;
+		if (this.reveal) this.think(noteThought(this.thought, this.show(now), now));
+		const { thought, called } = this;
+		if (called) return this.keep(called, width, theme, () => renderThought({ heading: undefined, said: called, growing: false, at: now }, width, theme));
 		return thought ? this.keep(thought, width, theme, () => renderThought(thought, width, theme)) : [];
+	}
+
+	/** New words of the thought take the line back from a call. */
+	private think(next: Thought | undefined): void {
+		if (next !== this.thought) this.called = undefined;
+		this.thought = next;
 	}
 
 	/** The line still moves, so it needs every frame. */

@@ -31,6 +31,16 @@ export interface SavedChain {
 export const CHAIN_ENTRY = "tool-display-chain";
 /** Announced on Pi's event bus when a chain finishes, with `{ toolCallId, ran }`. */
 export const CHAIN_EVENT = "pi-extras:chain-ran";
+/** Announced when a step of a running chain starts, with a `ChainStepNote`. */
+export const CHAIN_STEP_EVENT = "pi-extras:chain-step";
+export interface ChainStepNote {
+	readonly toolCallId: string;
+	/** The step as it was written. */
+	readonly command: string;
+	/** The first step is 1; a leading cd is none. */
+	readonly at: number;
+	readonly of: number;
+}
 
 /** Steps a saved chain ran, not counting a leading cd; the chain's steps are needed to spot the cd. */
 export function savedRan(saved: unknown): number | undefined {
@@ -65,6 +75,14 @@ export class ChainRun {
 		this.startedAt = startedAt;
 		this.live = live;
 		this.steps = chain.steps.map(() => ({ output: "" }));
+	}
+
+	/** The step that runs now, for others to say; undefined for a leading cd. */
+	note(toolCallId: string): ChainStepNote | undefined {
+		const step = this.chain.steps[this.current];
+		if (!step || step.cd) return undefined;
+		const counted = this.chain.steps.filter((other) => !other.cd);
+		return { toolCallId, command: step.text, at: counted.indexOf(step) + 1, of: counted.length };
 	}
 
 	mark(mark: Mark, now: number): void {

@@ -2,8 +2,9 @@
  * Which words of a live thought the one line under a closed fold group holds.
  * `wordsOf` keeps the thought as plain words, block by block; they only grow
  * at the end, so a place in them holds. `stretchAt` gives the words that go on
- * the line from a place, one sentence as a rule, and `nextFrom` the place
- * after it: right behind while the line keeps up, else the newest sentence.
+ * the line from a place, the start of one sentence as a rule, and `nextFrom`
+ * the place after it: the next sentence while the line keeps up, else the
+ * newest one.
  */
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { clean, FENCE, JOIN, LINE_MARKER, plainWords, SENTENCE_END, SENTENCES, SHORT_SENTENCE, WHOLE } from "./live-lines.ts";
@@ -87,28 +88,26 @@ export interface Stretch {
 	readonly whole: boolean;
 }
 
-/** Marks a side where the sentence was cut. */
+/** Marks the end of a sentence that goes on. */
 const CUT = "…";
 const spaced = (text: string | undefined): boolean => text !== undefined && /\s/.test(text);
 const enough = (said: string): boolean => said.length >= SHORT_SENTENCE;
 
-/** `line` in `room` columns with a mark at its end: how much of it, up to a word's end unless that is early in the line. */
-function cutLine(line: string, room: number): { said: string; length: number } {
+/** `line` in `room` columns with a mark at its end, cut after a word unless that is early in the line. */
+export function cutLine(line: string, room: number): string {
 	const fits = stripTerminalSequences(truncateToWidth(line, Math.max(0, room - 1), ""));
 	const word = spaced(line[fits.length]) ? fits.length : fits.lastIndexOf(" ");
-	const length = word > fits.length / 2 ? word : fits.length;
-	return { said: `${line.slice(0, length).replace(/[\s,;:·]+$/, "")}${CUT}`, length };
+	return `${line.slice(0, word > fits.length / 2 ? word : fits.length).replace(/[\s,;:·]+$/, "")}${CUT}`;
 }
 
 /**
- * The words from `from` in at most `room` columns: a sentence, and with it a
- * short one beside it ("Good."), which says little alone. A sentence too long
- * for the line is cut, and the next stretch goes on with it. One column stays
- * free for the mark, so the words already there never move for it.
+ * The words from `from`, where a sentence starts, in at most `room` columns:
+ * that sentence, and with it a short one beside it ("Good."), which says
+ * little alone. Of one too long for the line only the start shows. One column
+ * stays free for the mark, so the words already there never move for it.
  */
 export function stretchAt(text: string, from: number, room: number, ended: boolean): Stretch {
-	const lead = from > 0 && !WHOLE.test(text.slice(Math.max(0, from - SHORT_SENTENCE), from).trimEnd()) && text[from - 1] !== "\n" ? CUT : "";
-	let said = lead;
+	let said = "";
 	let to = from;
 	for (const match of text.slice(from).matchAll(SENTENCES)) {
 		const [sentence] = match;
@@ -116,23 +115,16 @@ export function stretchAt(text: string, from: number, room: number, ended: boole
 		const words = sentence.trimEnd();
 		const whole = WHOLE.test(sentence);
 		const broke = text[to - 1] === "\n";
-		const gap = said === lead ? "" : broke ? (SENTENCE_END.test(said) ? " " : JOIN) : start > to ? " " : "";
+		const gap = said === "" ? "" : broke ? (SENTENCE_END.test(said) ? " " : JOIN) : start > to ? " " : "";
 		const joined = `${said}${gap}${words}`;
 		const fits = visibleWidth(joined) < room;
 		if (enough(said) && !(whole && fits && !enough(words))) return { said, to, whole: true };
-		if (!fits) {
-			const cut = cutLine(joined, room);
-			const taken = cut.length - (joined.length - words.length);
-			if (taken > 0) return { said: cut.said, to: start + taken, whole: true };
-			if (said !== lead) return { said, to, whole: true };
-			// Not even one character fits: it goes by.
-			return { said: CUT, to: start + Math.max(1, [...words][0]?.length ?? 1), whole: true };
-		}
-		said = joined;
 		to = start + sentence.length;
+		if (!fits) return { said: cutLine(joined, room), to, whole: true };
+		said = joined;
 		if (!whole) return { said, to, whole: ended };
 	}
-	return { said: said === lead ? "" : said, to, whole: ended || enough(said) };
+	return { said, to, whole: ended || enough(said) };
 }
 
 /** Characters the line may be behind before it leaves some out: about two seconds of writing. */
@@ -150,11 +142,13 @@ function sentencesNear(text: string, from: number): Array<{ readonly start: numb
 }
 
 /**
- * Where the stretch after one that ended at `to` starts; undefined while
- * there is too little to start one. A thought that ended leaves out a last
- * sentence that was cut off.
+ * Where the stretch after one that ended at `to` starts: at the start of a
+ * sentence. Undefined while the sentence before still goes on, or there is
+ * too little of the next one. A thought that ended leaves out a last sentence
+ * that was cut off.
  */
 export function nextFrom(text: string, to: number, ended: boolean): number | undefined {
+	if (to > 0 && !WHOLE.test(text.slice(Math.max(0, to - SHORT_SENTENCE), to))) return undefined;
 	const start = to + (/^\s*/.exec(text.slice(to))?.[0].length ?? 0);
 	const sentences = sentencesNear(text, start);
 	const near = ended && sentences.some((sentence) => sentence.whole) ? sentences.filter((sentence) => sentence.whole) : ended && to > 0 ? [] : sentences;
@@ -162,9 +156,5 @@ export function nextFrom(text: string, to: number, ended: boolean): number | und
 	if (end - start < (ended ? SHORT_SENTENCE : STARTS_CHARS)) return undefined;
 	if (end - start <= LAG_CHARS) return start;
 	// The newest sentence; once nothing more comes, one that says enough alone.
-	const newest = near.findLast((sentence) => sentence.start > start && (!ended || end - sentence.start >= SHORT_SENTENCE));
-	if (newest) return newest.start;
-	if (end - start <= 3 * LAG_CHARS) return start;
-	const word = text.slice(end - LAG_CHARS).search(/\s\S/);
-	return end - LAG_CHARS + (word < 0 ? 0 : word + 1);
+	return near.findLast((sentence) => sentence.start > start && (!ended || end - sentence.start >= SHORT_SENTENCE))?.start ?? start;
 }

@@ -40,6 +40,10 @@ export interface RunLine {
  readonly waveMs?: number; readonly tokensPerSecond?: number; readonly waitingOnPeers?: boolean;
  /** A tool call has started, but none of its arguments came yet. */
  readonly heldCall?: boolean;
+ /** What the running calls do, in the present: `reading a.ts`. */
+ readonly doing?: string;
+ /** The row under a folded line says what the call does, so this line has only the state's word, the same as that line's. */
+ readonly told?: boolean;
  /** A folded line in the transcript shows what happens now, moving: no spinner or slot here, and the word holds still. */
  readonly yields?: boolean;
 }
@@ -48,15 +52,19 @@ export function thinkingLabel(ms: number): string {
  return ms >= 45000 ? "deep in thought" : ms >= 30000 ? "thinking some more" : ms >= 20000 ? "thinking more" : ms >= 10000 ? "still thinking" : "thinking";
 }
 const graphemes = new Intl.Segmenter(undefined,{granularity:"grapheme"});
+/** `writing`, `running` or `waiting`: all there is to say of a call that another line describes. */
+const callState = (model: RunLine): string => model.phase==="tool" ? "writing" : model.waitingOnPeers ? "waiting" : "running";
+const callWords = (model: RunLine): string => model.told ? callState(model)
+ : model.phase==="tool" ? callPhrase(model.pendingTool,model.pendingArgs)
+ : model.doing ?? (model.tools && model.tools.length>1 ? `running ${model.tools.length} tools` : `running ${toolLabel(model.tools?.[0])}`);
 export function phaseTitle(model: RunLine): string {
  if(model.verb)return model.verb.present;
- const titles={prep:"Preparing",api:"Sending request",first_token:"Waiting for the model",think:thinkingLabel(model.phaseMs).replace("thinking some more","thinking more"),text:"Writing reply",tool:callPhrase(model.pendingTool,model.pendingArgs),run:model.tools && model.tools.length>1?`Running ${model.tools.length} tools`:`Running ${toolLabel(model.tools?.[0])}`};
+ const titles={prep:"Preparing",api:"Sending request",first_token:"Waiting for the model",think:thinkingLabel(model.phaseMs).replace("thinking some more","thinking more"),text:"Writing reply",tool:callWords(model),run:callWords(model)};
  const title=titles[model.phase];return title[0]!.toUpperCase()+title.slice(1);
 }
 function phaseParts(model: RunLine): string[] {
  const detail = model.phase === "api" ? "sending request" : model.phase === "first_token" ? "waiting for first token"
-  : model.phase === "tool" ? callPhrase(model.pendingTool, model.pendingArgs)
-  : model.phase === "run" ? (model.tools && model.tools.length > 1 ? `running ${model.tools.length} tools` : `running ${toolLabel(model.tools?.[0])}`) : undefined;
+  : model.phase === "tool" || model.phase === "run" ? callWords(model) : undefined;
  const thought = model.phase === "think" ? thinkingLabel(model.phaseMs) : undefined;
  return [detail, thought].filter((part): part is string => !!part);
 }
@@ -119,7 +127,7 @@ export function runAnimation(model: RunLine): GlyphAnimation {
  return MODE_SPINNERS[model.phase==="run" && model.waitingOnPeers ? "peer" : model.phase];
 }
 function runHead(model: RunLine, theme: LineTheme, compact=false): string {
- const label=compact && !model.verb && ["tool","run"].includes(model.phase)?model.phase==="tool"?"Writing":"Running":phaseTitle(model);
+ const label=phaseTitle(compact && ["tool","run"].includes(model.phase) ? {...model,told:true} : model);
  const paint=runPainter(model,theme), word=[...graphemes.segment(label)].map(part=>part.segment);
  const sweep=sweepAt(word.length,model.clockMs,model.phase==="api");
  const pulse=(Math.sin(model.clockMs/1000*Math.PI)+1)/2;

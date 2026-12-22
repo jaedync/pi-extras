@@ -23,10 +23,12 @@ import { TailRow } from "../lib/tail-row.ts";
 import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
 import { renderStatusDivider } from "../lib/status-divider.ts";
 import { CHARS_PER_TOKEN, END_ENTRY, parseEndLine, parseVerbs, pickVerb, renderEndLine, renderPiWave, renderRunStatus, smoothTokens, streamRate, type RunLine } from "../lib/cc-phase.ts";
-import { MODE_SPINNERS, PI_WAVE, PI_WAVE_MS, REDUCED_FRAME, isBlockingPeer, slotGlyph, spinnerCadence, type GlyphAnimation } from "../lib/band/glyph.ts";
+import { MODE_SPINNERS, PI_WAVE, PI_WAVE_MS, REDUCED_FRAME, slotGlyph, spinnerCadence, type GlyphAnimation } from "../lib/band/glyph.ts";
 import { liveTailPlace, type LiveSettings } from "../lib/tool-display/live-thinking.ts";
 import { LiveThought } from "../lib/tool-display/live-thought.ts";
 import { thinkingRuns } from "../lib/tool-display/thinking.ts";
+import { CHAIN_STEP_EVENT } from "../lib/chain/run.ts";
+import { LiveCalls } from "../lib/deed/live-calls.ts";
 import { cancelLive, liveCompactionLines, liveShown, noteProgress, startLive, type LiveCompaction } from "../lib/compaction-live.ts";
 import { COMPACTION_PROGRESS_EVENT, readProgress } from "../lib/cache-compaction/decision.ts";
 import type { ThemeLike } from "../lib/tool-display/kit.ts";
@@ -148,13 +150,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	let activeTui: TUI | undefined;
 	let currentContext: ExtensionContext | undefined;
 	let lastDebugAt = performance.now();
-	type RunningTool = { name: string; blocking: boolean; parent?: string };
-	let runningTools = new Map<string, RunningTool>();
-	const leafTools = () => {
-		const tools = [...runningTools.entries()];
-		const parents = new Set(tools.map(([,tool]) => tool.parent).filter(Boolean));
-		return tools.filter(([id]) => !parents.has(id)).map(([,tool]) => tool);
-	};
+	const calls = new LiveCalls();
 	/** What the folded line was last told. */
 	let toldPhase: FoldPhase | undefined;
 	/** What the status line shows, in a folded line's terms; undefined when no run is on. */
@@ -166,8 +162,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		// A reply with no visible words yet still has the folded line live: both say it writes.
 		if (phase === "tool" || phase === "text") return "tool";
 		if (phase !== "run") return "wait";
-		const tools = leafTools();
-		return tools.length > 0 && tools.every((tool) => tool.blocking) ? "peer" : "run";
+		return calls.waits() ? "peer" : "run";
 	};
 	function tellPhase(): void {
 		const next = foldPhase();
@@ -177,6 +172,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	}
 	let pendingToolName: string | undefined;
 	let pendingToolArgs: unknown;
+	/** The newest tool call has all of its arguments. */
+	let callWritten = false;
 	// Argument characters of the newest tool call; 0 while its provider holds them back.
 	let callArgsChars = 0;
 	let lastTotalElapsedMs: number | undefined;
@@ -229,8 +226,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		const now = performance.now();
 		const status = statusView(now);
 		if (!active && !status && !wave && !compactionShown(now)) { releaseTimer(); return; }
-		const tools = leafTools();
-		const peer = phase === "run" && tools.length > 0 && tools.every(tool => tool.blocking);
+		const peer = phase === "run" && calls.waits();
 		const animation = status?.style.animation ?? MODE_SPINNERS[peer ? "peer" : phase];
 		const cadence = spinnerCadence(animation, reduced, rate.rate, !!status && animation.kind === "fraction" && retryDelayMs !== undefined);
 		const shimmer = reduced ? 1000 : !status && phase === "api" ? SEND_REFRESH_MS : DISPLAY_REFRESH_MS;
@@ -353,7 +349,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 			display: `${formatElapsed(state.elapsedMs)} ${state.phase}`,
 			phaseElapsedMs: Math.floor(now - phaseStartedAt),
 			totalElapsedMs: Math.floor(now - agentStartedAt),
-			runningTools: runningTools.size,
+			runningTools: calls.size,
 			provider: ctx.model?.provider,
 			model: ctx.model?.id,
 			...details,
@@ -400,8 +396,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	function stepIdentity(next: ActivePhase): string {
 		if (next === "tool") return `tool:${pendingToolName ?? "tool"}`;
 		if (next !== "run") return next;
-		const tools = leafTools();
-		return tools.length > 1 ? `run:count:${tools.length}` : `run:name:${tools[0]?.name ?? "tool"}`;
+		const leaves = calls.leaves();
+		return leaves.length > 1 ? `run:count:${leaves.length}` : `run:call:${leaves[0]?.[0] ?? ""}`;
 	}
 
 	function setPhase(next: ActivePhase, ctx: ExtensionContext, cause: string, forceLog = false, details?: Record<string, unknown>): void {
@@ -480,7 +476,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		stepKey = "prep";
 		phaseStartedAt = now;
 		renderedPhase = undefined;
-		runningTools = new Map();
+		calls.clear();
 		pendingToolName = undefined;
 		pendingToolArgs = undefined;
 		if (!active) {
@@ -535,7 +531,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		active = false;
 		currentContext = undefined;
 		workingStatus = undefined;
-		runningTools = new Map();
+		calls.clear();
 		pendingToolName = undefined;
 		pendingToolArgs = undefined;
 		renderedPhase = undefined;
@@ -548,14 +544,23 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 
 	type Paint = (tone: ThemeTone) => PhaseBorderPaint;
 
+	/** The row under the live fold line is there, so it says what a call does. */
+	const rowShows = (): boolean => foldLive && liveTailPlace(liveSettings) === "line";
+
+	/** Tells the row what the call that is written, or those that run, do. Between calls it keeps the last one's words. */
+	function noteCalls(now: number): void {
+		if (phase === "tool") thinking.call(calls.written(pendingToolName, pendingToolArgs, callWritten, callArgsChars), callWritten);
+		else if (phase === "run") thinking.call(calls.parts(now), true);
+	}
+
 	function runLine(now: number): RunLine {
 		rate = streamRate(rate, now, streamedChars);
 		const target = Math.round(streamedChars / CHARS_PER_TOKEN);
 		shownTokens = reduced ? target : smoothTokens(shownTokens, target, now - tokensAt);
 		tokensAt += Math.floor(Math.max(0, now - tokensAt) / 50) * 50;
 		return { verb, phase, elapsedMs: now - lineStartedAt, phaseMs: now - phaseStartedAt,
-			tokens: shownTokens, clockMs: now - lineStartedAt, reduced, tools: leafTools().map(tool => tool.name),
-			waitingOnPeers: leafTools().length > 0 && leafTools().every(tool => tool.blocking),
+			tokens: shownTokens, clockMs: now - lineStartedAt, reduced, waitingOnPeers: calls.waits(),
+			...(phase === "run" ? { doing: calls.phrase(now) } : {}), told: rowShows(),
 			pendingTool: pendingToolName, pendingArgs: pendingToolArgs, thoughtMs, sinceThoughtMs: now - thoughtEndedAt,
 			idleTokenMs: now - lastTokenAt, waveMs: rate.waveMs, tokensPerSecond: rate.rate, heldCall: phase === "tool" && callArgsChars === 0,
 			...(foldLive ? { yields: true } : {}) };
@@ -600,11 +605,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		}, width, colors);
 	}
 
-	/** A host that can't tell counts as yes. */
-	const mayThink = (): boolean => pi.getThinkingLevel?.() !== "off";
-
 	/**
-	 * Only live thinking belongs between the transcript and queued messages.
+	 * Only live thinking, and what a call after it does, belongs between the transcript and queued messages.
 	 * The editor divider owns every status and sign-off animation.
 	 */
 	function drawThinkingTail(width: number): string[] {
@@ -614,10 +616,11 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (!place) return [];
 		const { theme } = currentContext.ui;
 		// The line belongs to the live fold line above it and has a row as long as that one does, whatever the
-		// status line says and before the first thought too: a row that comes and goes moves all below it.
-		if (place === "line" && foldLive) {
+		// status line says and before the first words too: a row that comes and goes moves all below it.
+		if (rowShows()) {
+			noteCalls(now);
 			const line = thinking.line(width, theme, now, reduced);
-			return line.length || !mayThink() ? line : [""];
+			return line.length ? line : [""];
 		}
 		if (statusView(now)) return [];
 		if (place === "line") {
@@ -717,6 +720,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (active || statusIndicator || wave) ensureTimer();
 		tick();
 	});
+	pi.events?.on(CHAIN_STEP_EVENT, (note) => calls.step(note, performance.now()));
 	pi.events?.on(WORKING_STATUS_EVENT, (value) => {
 		const payload = value as { sessionId?: unknown; message?: unknown } | undefined;
 		if (!payload || typeof payload !== "object") return;
@@ -804,6 +808,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 			setPhase("text", ctx, eventType);
 		}
 		else if (eventType.startsWith("toolcall_")) {
+			callWritten = eventType === "toolcall_end";
 			if (eventType === "toolcall_start") callArgsChars = 0;
 			else if (eventType === "toolcall_delta" && "delta" in streamEvent && typeof streamEvent.delta === "string") callArgsChars += streamEvent.delta.length;
 			// A provider may send the arguments only in the call's end; after it, silence is a stall again.
@@ -830,24 +835,22 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	});
 	pi.on("tool_execution_start", (event, ctx) => {
 		workingStatus = undefined;
-		runningTools = new Map(runningTools).set(event.toolCallId, { name: event.toolName, blocking: isBlockingPeer(event.toolName, event.args), parent: (event as {parentToolCallId?:string}).parentToolCallId });
+		calls.start(event.toolCallId, event.toolName, event.args, (event as { parentToolCallId?: string }).parentToolCallId);
 		setPhase("run", ctx, "tool_execution_start", true, { tool: event.toolName });
 	});
 	// A call's last output can arrive after its end; by then the model may think already.
 	pi.on("tool_execution_update", (event, ctx) => {
-		if (runningTools.has(event.toolCallId)) setPhase("run", ctx, "tool_execution_update");
+		if (calls.has(event.toolCallId)) setPhase("run", ctx, "tool_execution_update");
 	});
 	pi.on("tool_execution_end", (event, ctx) => {
-		const nextTools = new Map(runningTools);
-		nextTools.delete(event.toolCallId);
-		runningTools = nextTools;
-		setPhase(runningTools.size > 0 ? "run" : "prep", ctx, "tool_execution_end", true, {
+		calls.end(event.toolCallId);
+		setPhase(calls.size > 0 ? "run" : "prep", ctx, "tool_execution_end", true, {
 			tool: event.toolName,
 			isError: event.isError,
 		});
 	});
 	pi.on("turn_end", (_event, ctx) => {
-		if (runningTools.size === 0) setPhase("prep", ctx, "turn_end", true);
+		if (calls.size === 0) setPhase("prep", ctx, "turn_end", true);
 	});
 	pi.on("agent_end", (_event, ctx) => {
 		debugState("agent_end", ctx);
