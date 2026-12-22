@@ -62,7 +62,7 @@ export function cut(segments: readonly Segment[], room: number): Segment[] {
 
 /** Where a group's line sits and how it reads. */
 export interface FoldLook {
-	/** Under the reply that made the calls: set in by the reply's margin, with no blank line above. */
+	/** Under the reply that made the calls: set in by the reply's margin. */
 	readonly hung: boolean;
 	/** Its rows show. */
 	readonly open: boolean;
@@ -84,7 +84,7 @@ export const paintWith = (theme: FoldTheme | undefined) => (key: string, text: s
 	try { return theme ? theme.fg(key, text) : text; } catch { return text; }
 };
 
-/** One group's line: a blank line above, as Pi's rows have, then the summary; a hung line has no blank line. */
+/** One group's line: a blank line above, as Pi's rows have, then the summary. */
 export class FoldRow implements Component {
 	/** A click's flip from what Pi's expand key says. */
 	open = false;
@@ -170,12 +170,9 @@ export class FoldRow implements Component {
 	private draw(width: number, glyph: string, theme: FoldTheme | undefined): string[] {
 		const paint = paintWith(theme);
 		const { live } = this.facts;
-		const { hung, open } = this.look;
+		const { open } = this.look;
 		const indent = this.indent();
-		const placed = (line: string) => {
-			const fitted = truncateToWidth(line, width, "");
-			return hung ? [fitted] : ["", fitted];
-		};
+		const placed = (line: string) => ["", truncateToWidth(line, width, "")];
 		if (thoughtOnly(this.facts)) {
 			// Drawn as Tool Display draws a finished thinking block, so the two views agree.
 			const label = paint(open ? "muted" : "dim", truncateToWidth(`${THOUGHT_GLYPH} ${foldPhrase(this.facts).said}`, Math.max(1, width - indent.length), "…"));
@@ -232,7 +229,7 @@ export class FoldRow implements Component {
 
 	/** A click on the summary line, not the blank line above it, opens or closes the group. */
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		if (event.type !== "click" || event.button !== "left" || event.y !== (this.look.hung ? 0 : 1)) return undefined;
+		if (event.type !== "click" || event.button !== "left" || event.y !== 1) return undefined;
 		this.toggle();
 		return { handled: true };
 	}

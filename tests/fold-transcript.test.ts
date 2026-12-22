@@ -111,7 +111,7 @@ test("a run of work between replies draws as one line, with every row still rend
 	const chat = chatOf([new Spacer(1), user, first, read, thinking, bash, answer]);
 	const { value } = host();
 	const lines = viewOf(value).render(chat, 100);
-	assert.deepEqual(text(lines), ["", "", " prompt", "", "● said", "  ● Read 1 file, ran 1 command, ↓150 4.5s", "", "● said"], "the line hangs under the reply that made the calls");
+	assert.deepEqual(text(lines), ["", "", " prompt", "", "● said", "", "  ● Read 1 file, ran 1 command, ↓150 4.5s", "", "● said"], "the line hangs under the reply that made the calls, a blank line between them");
 	assert.ok([read, bash].every((row) => row.renders === 1), "folded rows keep their own render running");
 	assert.deepEqual([read.widths, bash.widths], [[96], [96]], "at the width they have when the run opens");
 	assert.deepEqual([thinking.invalidations, thinking.renders], [1, 1], "a reply Pi built before it was in the transcript is built again, without its thinking, before it draws");
@@ -240,8 +240,8 @@ test("a notice Pi adds mid-run, such as ctrl+o's status line, neither splits the
 	const later = new ToolRow("read", "b", true);
 	const chat = chatOf([new Reply(said({ timestamp: 1 })), new ToolRow("bash", "a"), new Spacer(1), note, later]);
 	const lines = text(viewOf(value).render(chat, 100));
-	assert.ok(lines[2]!.startsWith(`${RUN} Running…  ran 1 command`), lines[2]);
-	assert.deepEqual(lines.slice(3), ["", " Tool output: expanded"]);
+	assert.ok(lines[3]!.startsWith(`${RUN} Running…  ran 1 command`), lines[3]);
+	assert.deepEqual(lines.slice(4), ["", " Tool output: expanded"]);
 });
 
 test("a group with a call still running stays live when a reply follows it", () => {
@@ -326,7 +326,7 @@ test("on a narrow line the word for now does not squeeze the count: the figures 
 	const { value } = host({ busy: () => true, phase: () => "think" });
 	const chat = chatOf([new Reply(said({ timestamp: 1, usage: { input: 681_000, output: 6_900 } })), ...Array.from({ length: 14 }, (_, at) => new ToolRow(at % 2 ? "read" : "bash", `t${at}`))]);
 	for (let width = 30; width <= 80; width++) {
-		const line = text(viewOf(value).render(chat, width))[2]!;
+		const line = text(viewOf(value).render(chat, width))[3]!;
 		assert.match(line, /Thinking…  (used 14 tools|ran 7 commands, read 7 files)/, `${width}: ${line}`);
 	}
 });
@@ -335,7 +335,7 @@ test("an image from a call that still runs reads cleanly", () => {
 	const { value } = host({ busy: () => true, phase: () => "run" });
 	const row = new ToolRow("bash", "a", true);
 	row.result = { content: [{ type: "image" }] } as never;
-	assert.match(text(viewOf(value).render(chatOf([new Reply(said({ timestamp: 1 })), row]), 100))[2]!, /Running… [^·,]*1 image, ↓50/);
+	assert.match(text(viewOf(value).render(chatOf([new Reply(said({ timestamp: 1 })), row]), 100))[3]!, /Running… [^·,]*1 image, ↓50/);
 });
 
 test("a lone script's open group keeps one shape while the script runs, whatever its header says", () => {
@@ -409,7 +409,7 @@ test("its thinking counts once: in the Thought line, not again in the line of th
 	const chat = chatOf([narrating, new ToolRow("read", "a"), new Reply(said())]);
 	const lines = text(viewOf(value).render(chat, 80));
 	assert.equal(lines[1], "∴ Thought for 0.5s");
-	assert.equal(lines[3], "  ● Read 1 file, 1.5s", "no reply of its own to count; its time starts when the reply stopped thinking (1.0s + 0.5s) and runs to the result (3.0s)");
+	assert.equal(lines[4], "  ● Read 1 file, 1.5s", "no reply of its own to count; its time starts when the reply stopped thinking (1.0s + 0.5s) and runs to the result (3.0s)");
 });
 
 test("a reply streaming its words below a finished Thought line does not keep the line live", () => {
@@ -452,7 +452,7 @@ test("a settled line uses the theme's darker grays", () => {
 test("on a narrow line the words become the total count, then the figures go, then the words are cut", () => {
 	const { value } = host();
 	const chat = chatOf([new Reply(said({ timestamp: 1 })), new ToolRow("read", "a"), new ToolRow("bash", "b"), new ToolRow("edit", "c")]);
-	const at = (width: number) => text(viewOf(value).render(chat, width))[2]!;
+	const at = (width: number) => text(viewOf(value).render(chat, width))[3]!;
 	assert.equal(at(100), "  ● Read 1 file, ran 1 command, edited 1 file, ↓50 5.4s");
 	assert.equal(at(50), "  ● Used 3 tools, ↓50 5.4s", "every kind doesn't fit: the total count");
 	assert.equal(at(20), "  ● Used 3 tools", "too narrow for both: the words win");
@@ -510,15 +510,16 @@ test("an open run hangs its rows in a rule under its line, and the rule's end cl
 	const view = viewOf(value);
 	view.render(chat, 80);
 	const row = chat.childLines!.children[1]! as FoldRow;
-	assert.equal(row.handleMouse({ type: "click", button: "left", y: 0 } as never)?.handled, true, "a hung line has no blank line above it");
+	assert.equal(row.handleMouse({ type: "click", button: "left", y: 0 } as never), undefined, "the blank line above is not the target");
+	assert.equal(row.handleMouse({ type: "click", button: "left", y: 1 } as never)?.handled, true);
 	const lines = view.render(chat, 80);
-	assert.deepEqual(text(lines), ["", "● said", "  ● Read 1 file, ↓50 2.0s", "  │ ● read", "  ╰─ close", "", "● said"]);
+	assert.deepEqual(text(lines), ["", "● said", "", "  ● Read 1 file, ↓50 2.0s", "  │ ● read", "  ╰─ close", "", "● said"]);
 	assert.ok(lines.every((line) => visibleWidth(line) <= 80));
 	assert.deepEqual(read.widths.at(-1), 76);
-	click(chat, 3, 6);
+	click(chat, 4, 6);
 	assert.deepEqual(read.events, [{ x: 2, y: 1, width: 76 }], "a click on a row reaches it where the row drew it");
-	click(chat, 4);
-	assert.deepEqual(text(view.render(chat, 80)), ["", "● said", "  ● Read 1 file, ↓50 2.0s", "", "● said"], "closed");
+	click(chat, 5);
+	assert.deepEqual(text(view.render(chat, 80)), ["", "● said", "", "  ● Read 1 file, ↓50 2.0s", "", "● said"], "closed");
 	for (const width of [1, 3, 5, 20]) {
 		row.open = true;
 		assert.ok(view.render(chat, width).every((line) => visibleWidth(line) <= width), `${width}`);
@@ -560,6 +561,76 @@ test("a call names its file and, when it fails, what it ran", () => {
 	assert.equal(factsOfCall("bash", {}, true, undefined)[0]!.label, undefined, "a shell call without its command");
 	const nested = [{ name: "write", status: "error", args: '{"path":"x/y.md"}' }];
 	assert.deepEqual(factsOfCall("codemode", {}, false, nested), [{ name: "write", failed: true, count: 1, file: "y.md", label: "write y.md" }]);
+});
+
+test("a line under its reply has the same blank line above it while live and after it settles, so nothing moves", () => {
+	let busy = true;
+	const { value } = host({ busy: () => busy });
+	const call = new ToolRow("read", "a", true);
+	const chat = chatOf([new Reply(said({ content: [{ type: "text", text: "looking" }, { type: "toolCall" }], timestamp: 1_000 })), call]);
+	const view = viewOf(value);
+	const live = text(view.render(chat, 80));
+	assert.deepEqual(live.slice(0, 3), ["", "● said", ""]);
+	assert.match(live[3]!, /Running…/);
+	busy = false;
+	call.isPartial = false;
+	call.result = { isError: false };
+	assert.deepEqual(text(view.render(chat, 80)), ["", "● said", "", "  ● Read 1 file, ↓50 2.0s"]);
+});
+
+/** A host whose phase spinner has a row to put under the live line. */
+function rowHost(over: Partial<FoldHost> = {}) {
+	const heard: Array<[boolean, boolean]> = [];
+	const { value } = host({ busy: () => true, liveRow: () => ["  ┊ Read a.ts"], animate: (live, row) => { heard.push([live, row]); }, ...over });
+	return { value, heard };
+}
+const ROW = "  ┊ Read a.ts";
+
+test("the row that says what happens now is right under the live line, in the transcript", () => {
+	const widths: number[] = [];
+	const { value, heard } = rowHost({ liveRow: (width) => { widths.push(width); return [ROW]; } });
+	const chat = chatOf([new Row(["", " prompt"]), new ToolRow("read", "a", true), new Text("Model changed", 0, 0)]);
+	const lines = viewOf(value).render(chat, 80);
+	assert.match(text(lines)[3]!, /Running…/);
+	assert.deepEqual(text(lines).slice(4), [ROW, "Model changed"], "above a notice that came later");
+	assert.deepEqual(widths, [80]);
+	assert.deepEqual(heard, [[true, true]]);
+	const layout = chat.childLines!;
+	assert.deepEqual(layout.parts.flat(), [...lines], "the child layout matches the lines, so clicks still land");
+	assert.equal(click(chat, 4), undefined, "a click on the row itself does nothing");
+});
+
+test("a settled line, an open one and a view without a phase spinner have no row", () => {
+	let busy = true;
+	const { value, heard } = rowHost({ busy: () => busy });
+	const call = new ToolRow("read", "a", true);
+	const chat = chatOf([call]);
+	const view = viewOf(value);
+	view.render(chat, 80);
+	const line = chat.childLines!.children[0]! as FoldRow;
+	line.toggle();
+	assert.ok(!text(view.render(chat, 80)).includes(ROW), "its own rows show what happens");
+	assert.deepEqual(heard.at(-1), [true, false]);
+	line.toggle();
+	assert.ok(text(view.render(chat, 80)).includes(ROW));
+	busy = false;
+	call.isPartial = false;
+	assert.ok(!text(view.render(chat, 80)).includes(ROW));
+	assert.deepEqual(heard.at(-1), [false, false]);
+	for (const liveRow of [undefined, () => [], () => { throw new Error("boom"); }] as const) {
+		const { value: bare, heard: told } = rowHost({ liveRow });
+		assert.equal(viewOf(bare).render(chatOf([new ToolRow("read", "a", true)]), 80).length, 2);
+		assert.deepEqual(told, [[true, false]]);
+	}
+});
+
+test("with two live lines the row is under the newer one", () => {
+	const { value } = rowHost();
+	const lines = text(viewOf(value).render(chatOf([new ToolRow("read", "a", true), new Row(["", " and this"]), new ToolRow("bash", "b", true)]), 80));
+	assert.equal(lines.filter((line) => line === ROW).length, 1);
+	assert.equal(lines.at(-1), ROW);
+	const older = text(viewOf(rowHost().value).render(chatOf([new ToolRow("read", "a", true), new Row(["", " and this"])]), 80));
+	assert.deepEqual(older.slice(2), [ROW, "", " and this"], "an older line that still runs keeps it until there is a newer one");
 });
 
 test("calls after a reply that draws nothing keep their own blank line, as nothing is there to hang under", () => {

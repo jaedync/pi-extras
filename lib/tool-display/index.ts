@@ -21,6 +21,7 @@
  * extensions' tools with their own words in it (see foreign.ts).
  */
 import { randomBytes } from "node:crypto";
+import { liveRow } from "../live-row.ts";
 import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, UnreadableJsonError } from "../extras-config.ts";
 import { pathToFileURL } from "node:url";
 import {
@@ -255,7 +256,8 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 		phase: () => runPhase,
 		written: run.written,
 		thinkingVisible: () => !hideThinking,
-		live: (live) => pi.events.emit(FOLD_LIVE_EVENT, { live }),
+		live: (live, row) => pi.events.emit(FOLD_LIVE_EVENT, { live, row }),
+		liveRow,
 		liveOpen: (open) => {
 			if (open === liveOpen) return;
 			liveOpen = open;

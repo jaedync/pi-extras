@@ -3,7 +3,8 @@
  * line (see plan.ts and summary.ts). A run of calls hangs under the reply
  * that made them; a reply's thinking alone sits right above its words. A
  * click on the line, or Pi's expand key (ctrl+o), opens the group: its rows
- * show in a rule under the line, and the rule's end closes it again.
+ * show in a rule under the line, and the rule's end closes it again. While a
+ * closed line is live, a row under it says what happens now (live-row.ts).
  *
  * Pi has no hook for the transcript as a whole, so this wraps the render of
  * Pi's chat container, the third child of the document Pi mounts first. Live
@@ -26,6 +27,7 @@ import { isWebSearch } from "../deed/call.ts";
 import { commandsIn, isShell } from "../tool-count.ts";
 import { cleanLabel, fileOf } from "../tool-phrase.ts";
 import { swarmSource } from "../tool-row.ts";
+import { isTail } from "../tail-row.ts";
 
 export { commandsIn };
 export { cut, FoldRow, type FoldLook, type FoldTheme } from "./row.ts";
@@ -60,8 +62,10 @@ export interface FoldHost extends FoldRowHost {
 	nestedOf(toolCallId: string): readonly NestedFact[] | undefined;
 	/** The model has written this call, though Pi completes its arguments only when the reply ends. */
 	written?(toolCallId: string): boolean;
-	/** Frames are wanted while a line is live, and not after. */
-	animate(live: boolean): void;
+	/** Frames are wanted while a line is live, and not after; `row`: the row under it is drawn too. */
+	animate(live: boolean, row: boolean): void;
+	/** The row under a live line, if there is one to show. */
+	liveRow?(width: number): readonly string[];
 	/** Pi's expand key (ctrl+o) state; Pi tells only tool rows of it, so without this a group follows its rows. */
 	toolsExpanded?(): boolean;
 	/** Pi's thinking visibility (ctrl+t): true when hideThinkingBlock is false so thinking shows in full even in closed groups. */
@@ -129,8 +133,10 @@ export function findTranscript(tui: unknown): Box | undefined {
 	const children = (tui as { children?: unknown } | undefined)?.children;
 	if (!Array.isArray(children) || children.length !== LAYOUT_SIZE) return undefined;
 	const document = children[0];
-	if (!isBox(document) || document.children.length !== DOCUMENT_SIZE || !document.children.every(isBox)) return undefined;
-	return document.children[CHAT_AT] as unknown as Box;
+	if (!isBox(document)) return undefined;
+	const own = document.children.filter((child) => !isTail(child));
+	if (own.length !== DOCUMENT_SIZE || !own.every(isBox)) return undefined;
+	return own[CHAT_AT] as unknown as Box;
 }
 
 /** Whether a reply thought (and so has thinking to fold). */
@@ -392,6 +398,11 @@ interface Drawn {
 	readonly hung: boolean;
 }
 
+/** Whether a group has a line: not when nothing in it ran, or it only waits for its first thought, which the phase spinner shows. */
+const hasLine = ({ open, facts }: Drawn): boolean => (facts.live
+	? facts.tools.length > 0 || facts.thoughtMs !== undefined || facts.begun === true
+	: open || facts.tools.length > 0 || facts.tokens > 0);
+
 /** The group's first row, folded or not: its line is kept by it. */
 const firstOf = (group: FoldGroup): number => Math.min(group.members[0] ?? Infinity, group.said[0] ?? Infinity);
 
@@ -442,6 +453,8 @@ export class FoldView {
 	private readonly built = new WeakMap<object, Built>();
 	/** What Pi's expand key (ctrl+o) said last, and how many times it changed. */
 	private expandKey: { expanded?: boolean; era: number } = { era: 0 };
+	/** The row under the live line, as a child of Pi's container. */
+	private readonly below: Component = { render: (width) => [...this.liveRow(width)], invalidate() {} };
 	/** What liveOpen last said. */
 	private liveShown: boolean | undefined;
 	/** A settled group's facts, kept until one of its rows changes. */
@@ -563,6 +576,8 @@ export class FoldView {
 		/** Replies right under a line of their thinking alone, which lose their blank line. */
 		const tucked = new Set<number>();
 		let live = false;
+		let hasRow = false;
+		const newest = groups.findLastIndex((group) => group.facts.live && hasLine(group));
 		for (const entry of plan.entries) {
 			if (entry.kind === "item") {
 				const child = children[entry.index]!;
@@ -572,15 +587,20 @@ export class FoldView {
 				continue;
 			}
 			const group = plan.groups[entry.group]!;
-			const { row, facts, open: shown, hung } = groups[entry.group]!;
-			if (!shown && !facts.live && facts.tools.length === 0 && facts.tokens === 0) continue;
-			// Live with nothing done yet: no call and no thinking begun. The phase spinner shows the wait.
-			if (facts.live && facts.tools.length === 0 && facts.thoughtMs === undefined && !facts.begun) continue;
+			const line = groups[entry.group]!;
+			if (!hasLine(line)) continue;
+			const { row, facts, open: shown, hung } = line;
 			// Only a line drawn is live: the phase spinner yields its motion to it.
 			live ||= facts.live;
 			const slim = shown && this.isRedundantHeader(group, facts, children, rows);
 			row.update(facts, { hung, open: shown, slim });
 			put(row, this.renderFoldRow(row, facts, width, hung, shown, slim, theme, activeTheme));
+			// An open group's own rows say what happens.
+			const below = entry.group === newest && !shown ? this.liveRow(width) : EMPTY_LINES;
+			if (below.length > 0) {
+				hasRow = true;
+				put(this.below, below);
+			}
 			let drewClosedThinking = false;
 			if (shown) {
 				this.drawRun(row, facts, [...group.members, ...group.dropped].sort((a, b) => a - b), children, rows, width, put);
@@ -599,7 +619,7 @@ export class FoldView {
 			if (thoughtOnly(facts) && !drewMembers) for (const index of group.said) tucked.add(index);
 		}
 		chat.childLines = childLayout(width, placed, parts, lines);
-		this.host.animate(live);
+		this.host.animate(live, hasRow);
 		return lines;
 	}
 
@@ -1075,6 +1095,10 @@ export class FoldView {
 			});
 		}
 		return { generation: this.generation, firstMemberIndex: group.members[0], members, said, facts };
+	}
+
+	private liveRow(width: number): readonly string[] {
+		try { return this.host.liveRow?.(width) ?? EMPTY_LINES; } catch { return EMPTY_LINES; }
 	}
 
 	private toolsExpanded(): boolean | undefined {

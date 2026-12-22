@@ -740,7 +740,7 @@
 			}
 		},
 		"ts-swallowed-catch": {
-			"count": 100,
+			"count": 99,
 			"files": {
 				"extensions/auto-update.ts": 1,
 				"extensions/cache-compaction.ts": 5,
@@ -791,7 +791,6 @@
 				"lib/subagents/restore.ts": 1,
 				"lib/subagents/serve.ts": 3,
 				"lib/subagents/widget.ts": 1,
-				"lib/tail-row.ts": 1,
 				"lib/tool-display/artifact-message.ts": 1,
 				"lib/tool-display/compaction.ts": 2,
 				"lib/tool-display/foreign.ts": 1,

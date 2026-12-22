@@ -70,6 +70,8 @@ function stage(options: { mode?: string; layout?: boolean } = {}) {
 	let enabled = true;
 	let busy = false;
 	const lives: boolean[] = [];
+	const liveRows: boolean[] = [];
+	let liveRow: readonly string[] = [];
 	const ticks: Array<() => void> = [];
 	let stopped = 0;
 	const fold = watchFold(pi as never, {
@@ -79,7 +81,8 @@ function stage(options: { mode?: string; layout?: boolean } = {}) {
 		now: () => 9_000,
 		thoughtMs: () => undefined,
 		nestedOf: () => undefined,
-		live: (value) => { lives.push(value); },
+		live: (value, row) => { if (value !== lives.at(-1)) lives.push(value); liveRows.push(row); },
+		liveRow: () => liveRow,
 		frames: (tick) => {
 			ticks.push(tick);
 			return () => { stopped++; };
@@ -88,7 +91,8 @@ function stage(options: { mode?: string; layout?: boolean } = {}) {
 	const rows = { reply: new Reply(reply), row: new Row("read", "a") };
 	chat.children = [rows.reply, rows.row];
 	return {
-		fold, fire, chat, widgets, rows, ticks, notes, lives,
+		fold, fire, chat, widgets, rows, ticks, notes, lives, liveRows,
+		setLiveRow: (lines: readonly string[]) => { liveRow = lines; },
 		breakTheme: () => { broken = true; },
 		renders: () => renders, stopped: () => stopped,
 		set: (next: { enabled?: boolean; busy?: boolean; expanded?: boolean }) => { enabled = next.enabled ?? enabled; busy = next.busy ?? busy; expanded = next.expanded ?? expanded; },
@@ -129,6 +133,20 @@ test("frames run while a line is live, and switching off stops them and builds t
 	assert.ok(s.rows.reply.invalidated > built);
 	assert.deepEqual(plain(s.chat.render(100)), ["", "● read"], "Pi's own rows again");
 	assert.equal(s.fold.foldsThinking(s.rows.reply), false);
+});
+
+test("the status line hears whether the row under the live line is there, each time that changes", () => {
+	const s = stage();
+	s.fire("session_start");
+	s.fold.refresh();
+	s.set({ busy: true });
+	s.chat.render(100);
+	s.setLiveRow(["  ┊ Read a.ts"]);
+	s.chat.render(100);
+	assert.equal(plain(s.chat.render(100)).at(-1), "  ┊ Read a.ts");
+	s.set({ busy: false });
+	s.chat.render(100);
+	assert.deepEqual([s.lives, s.liveRows], [[true, false], [false, true, false]]);
 });
 
 test("print mode and an unknown layout leave the transcript alone; shutdown takes the view down", () => {

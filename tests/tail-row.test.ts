@@ -2,106 +2,122 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { queueContainer, TailRow } from "../lib/tail-row.ts";
+import { Container, Text } from "@earendil-works/pi-tui";
+import { findTranscript } from "../lib/fold/transcript.ts";
+import { TailRow, transcriptDocument } from "../lib/tail-row.ts";
 import { agentRoot } from "./support/pi-runtime.mjs";
-
-interface Box { children: unknown[]; render(width: number): string[] }
-
-/** A container that draws its own lines, like Pi's. */
-function box(lines: string[] = []): Box {
-	return { children: [], render: () => [...lines] };
-}
 
 const editor = () => ({ render: () => ["─"], invalidate() {} });
 
-/** Pi's interactive layout: transcript, queued messages, status, widgets, editor, widgets, footer. */
-function layout(mounted: object, queued: string[] = []) {
-	const queue = box(queued);
-	const editorBox = box();
-	editorBox.children.push(mounted);
-	return { tui: { children: [box(), queue, box(), box(), editorBox, box(), box()] }, queue };
+/** Pi's interactive layout: the document (header, resources, transcript), queued messages, status, widgets, editor, widgets, footer. */
+function layout(mounted: object) {
+	const boxes = Array.from({ length: 7 }, () => new Container());
+	const [document, , , , editorBox] = boxes as [Container, Container, Container, Container, Container];
+	const chat = new Container();
+	chat.addChild(new Text("the last reply", 0, 0));
+	document.children = [new Container(), new Container(), chat];
+	editorBox.children = [mounted as never];
+	const drawn = () => document.render(80).map((line) => line.trimEnd());
+	return { tui: { children: boxes }, document, chat, drawn };
 }
 
-const QUEUED = ["", " Steering: check the logs", " ↳ Alt+Up to edit all queued messages"];
-
-test("draws its lines right above the messages queued for the agent", () => {
+test("draws its lines at the end of the transcript, so they scroll with it", () => {
 	const ed = editor();
-	const { tui, queue } = layout(ed, QUEUED);
+	const { tui, drawn } = layout(ed);
 	const row = new TailRow();
-	assert.equal(row.attach(tui, ed, () => ["", " ⠦ Running bash"]), true);
-	assert.deepEqual(queue.render(80), ["", " ⠦ Running bash", ...QUEUED]);
+	assert.equal(row.attach(tui, ed, (width) => ["", `  ┊ thinking ${width}`]), true);
+	assert.equal(row.attached, true);
+	assert.deepEqual(drawn(), ["the last reply", "", "  ┊ thinking 80"]);
+	assert.deepEqual(tui.children[1]!.render(80), [], "nothing in the part that Pi keeps at the bottom of the screen");
 	row.detach();
 });
 
-test("passes the queue's own lines through while there is nothing to draw", () => {
+test("Pi's transcript is still found with the lines in place", () => {
 	const ed = editor();
-	const { tui, queue } = layout(ed, QUEUED);
+	const { tui, chat, document } = layout(ed);
+	const row = new TailRow();
+	row.attach(tui, ed, () => ["x"]);
+	assert.equal(findTranscript(tui), chat);
+	document.addChild(new Container());
+	assert.equal(findTranscript(tui), undefined, "a child that is not ours is a layout this does not know");
+	row.detach();
+});
+
+test("adds nothing while there is nothing to draw, and costs Pi no new lines", () => {
+	const ed = editor();
+	const { tui, document, drawn } = layout(ed);
 	const row = new TailRow();
 	row.attach(tui, ed, () => []);
-	assert.deepEqual(queue.render(80), QUEUED);
+	assert.deepEqual(drawn(), ["the last reply"]);
+	assert.equal(document.render(80), document.render(80), "Pi keeps its joined lines from frame to frame");
 	row.detach();
 });
 
 test("finds the editor inside other extensions' wrappers", () => {
 	const ed = editor();
-	const { tui, queue } = layout({ base: { base: ed } });
+	const { tui, drawn } = layout({ base: { base: ed } });
 	const row = new TailRow();
 	assert.equal(row.attach(tui, ed, () => ["x"]), true);
-	assert.deepEqual(queue.render(80), ["x"]);
+	assert.equal(drawn().at(-1), "x");
 	row.detach();
 });
 
 test("leaves any other layout alone", () => {
 	const ed = editor();
-	const { tui } = layout(ed);
+	const { tui, document } = layout(ed);
 	const cases: unknown[] = [
 		undefined,
 		{},
 		{ children: tui.children.slice(0, 6) },
-		{ children: [...tui.children, box()] },
+		{ children: [...tui.children, new Container()] },
 		{ children: [tui.children[4], ...tui.children.slice(1, 4), tui.children[0], ...tui.children.slice(5)] },
-		{ children: [tui.children[0], { render: () => [] }, ...tui.children.slice(2)] },
+		{ children: [{ render: () => [] }, ...tui.children.slice(1)] },
 		layout(editor()).tui,
 	];
 	for (const candidate of cases) {
-		assert.equal(queueContainer(candidate, ed), undefined);
-		assert.equal(new TailRow().attach(candidate, ed, () => ["x"]), false);
+		assert.equal(transcriptDocument(candidate, ed), undefined);
+		const row = new TailRow();
+		assert.equal(row.attach(candidate, ed, () => ["x"]), false);
+		assert.equal(row.attached, false);
 	}
-	assert.equal(tui.children[1]!.render(80).length, 0, "the real queue was never hooked");
+	assert.equal(document.children.length, 3, "the real document got nothing");
 });
 
-test("detaching hands the queue back, and a later attach draws its lines once", () => {
+test("detaching leaves Pi's document as it was, and a later attach draws its lines once", () => {
 	const ed = editor();
-	const { tui, queue } = layout(ed, QUEUED);
+	const { tui, document, drawn } = layout(ed);
 	const first = new TailRow();
 	first.attach(tui, ed, () => ["first"]);
+	first.attach(tui, ed, () => ["again"]);
+	assert.deepEqual(drawn(), ["the last reply", "first"], "attached once");
 	first.detach();
-	assert.deepEqual(queue.render(80), QUEUED);
+	assert.equal(document.children.length, 3);
 	const second = new TailRow();
 	second.attach(tui, ed, () => ["second"]);
-	assert.deepEqual(queue.render(80), ["second", ...QUEUED]);
+	assert.deepEqual(drawn(), ["the last reply", "second"]);
 	second.detach();
 });
 
 test("an older owner detaching late leaves the newer owner's lines", () => {
 	const ed = editor();
-	const { tui, queue } = layout(ed);
+	const { tui, document, drawn } = layout(ed);
 	const old = new TailRow();
 	old.attach(tui, ed, () => ["old"]);
 	const current = new TailRow();
 	current.attach(tui, ed, () => ["new"]);
+	assert.deepEqual(drawn(), ["the last reply", "new"], "one set of lines, the newer owner's");
 	old.detach();
-	assert.deepEqual(queue.render(80), ["new"]);
+	assert.deepEqual(drawn(), ["the last reply", "new"]);
 	current.detach();
-	assert.deepEqual(queue.render(80), []);
+	assert.equal(document.children.length, 3);
 });
 
-test("a draw that throws leaves the queue as Pi drew it", () => {
+test("a draw that throws leaves the transcript as Pi drew it", () => {
 	const ed = editor();
-	const { tui, queue } = layout(ed, QUEUED);
+	const { tui, drawn } = layout(ed);
 	const row = new TailRow();
 	row.attach(tui, ed, () => { throw new Error("boom"); });
-	assert.deepEqual(queue.render(80), QUEUED);
+	assert.deepEqual(drawn(), ["the last reply"]);
 	row.detach();
 });
 
@@ -110,13 +126,14 @@ function piSource(file: string): string {
 	return readFileSync(join(agentRoot, "dist/modes/interactive", file), "utf8").replace(/\s+/g, " ");
 }
 
-test("Pi still mounts its queued messages right after the transcript, with the editor fifth", () => {
-	// When this fails, the phase line quietly falls back to the editor border: check lib/tail-row.ts.
+test("Pi still mounts its document first and the editor fifth, with the transcript last in the document", () => {
+	// When this fails, live thinking quietly has no place under the transcript: check lib/tail-row.ts.
 	const mode = piSource("interactive-mode.js");
 	const order = ["document", "pendingMessages", "status", "widgetContainerAbove", "editor", "widgetContainerBelow", "footer"]
 		.map((name) => `this.${name.startsWith("widget") ? name : `${name}Container`}`).join(", ");
 	assert.ok(mode.includes(`this.mountInteractiveTui(this.renderer, [ ${order}, ]);`), "layout order changed");
 	assert.ok(mode.includes("const newEditor = factory(this.ui, "), "editors no longer get the live TUI");
 	assert.ok(mode.includes("this.ui = createInteractiveTuiReference(() => this.renderer);"), "the TUI reference changed");
-	assert.match(piSource("chat-viewport.js"), /const dock = new VStack\(\[ \{ component: options\.pendingMessages,/);
+	assert.ok(mode.includes(["header", "loadedResources", "chat"].map((name) => `this.documentContainer.addChild(this.${name}Container);`).join(" ")), "the document's children changed");
+	assert.match(piSource("chat-viewport.js"), /new ScrollView\(options\.document,/, "fullscreen scrolls something other than the document");
 });

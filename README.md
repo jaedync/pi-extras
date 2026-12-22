@@ -30,7 +30,7 @@ can still conflict.
 | Usage Guard | `usage` tool, `/usage` command, one-shot warnings at a session budget (a warning point, not a stop) or, when enabled, near a limit |
 | Cache Compaction | Prefix-sharing summaries that reuse the session's warm prompt cache, with safe fallback to Pi's default compaction |
 | Rate-limit Recovery | `/rate-limit-recovery`, bounded backoff for short rate limits and connection failures, main-session hibernation for provider cooldowns (on by default); subagents fail fast on quotas with reset guidance, and their parent can wait for a ChatGPT plan reset |
-| Phase Spinner | Descriptive status with a per-mode spinner in the editor's top divider, with a per-step stopwatch, alongside tokens/sec, time to first token and total elapsed time; live thinking above queued messages and a π end line when a prompt finishes |
+| Phase Spinner | Descriptive status with a per-mode spinner in the editor's top divider, with a per-step stopwatch, alongside tokens/sec, time to first token and total elapsed time; live thinking at the end of the conversation and a π end line when a prompt finishes |
 | Tab Status | Pi's state in the terminal tab: an iTerm2 status dot and detail, and tab progress in iTerm2, Ghostty, WezTerm and Windows Terminal |
 | Shell Jobs | `shell_job_start`, `shell_job`, `/jobs`, bounded logs and completion notifications; jobs are named after their titles |
 | Subagents | `subagent`, `message` and `stop_subagent` tools, `/subagents`: background child agents on your scoped models that report back, talk to main and to each other, each with a live row above the editor; `swarm` tool and `/swarm`: a script fans one job out to many small workers in the background, held by caps and a sandbox |
@@ -1674,12 +1674,12 @@ The editor's top divider says what the agent is doing:
   `Time`. Then a long tool name shortens to `Writing…` or `Running…`. The word,
   the spinner and the stopwatch go last, and the status never wraps.
 
-While the model thinks, its newest three lines show dimly at the bottom of the
-conversation, above queued messages. New characters show brighter for a moment,
+While the model thinks, its newest three lines show dimly at the end of the
+conversation, right under its last row, and scroll with it. New characters show brighter for a moment,
 then fade, unless motion is reduced. A tool call the model is still writing
 shows as Pi's own row in the conversation.
 
-While a compaction runs, a purple band at the bottom of the conversation shows
+While a compaction runs, a purple band at the end of the conversation shows
 why it runs, the size of the context before it, and the time, with a sweep.
 With Cache Compaction, the band also counts the tokens of the summary so far
 and shows its newest 2 lines as they stream. When the compaction is done, the
@@ -1830,8 +1830,8 @@ Drawing other tools' rows relies on how Pi builds a tool row, which is not part
 of Pi's extension API. If a Pi update changes it, those rows are drawn by
 their own tools again; Pi's built-in tools keep the band either way.
 
-**Thinking.** While the model thinks, its newest three lines show above queued
-messages and the editor divider. Paragraphs and list items are joined with `·`
+**Thinking.** While the model thinks, its newest three lines show at the end of
+the transcript. Paragraphs and list items are joined with `·`
 rather than taking lines of their own, so the three lines hold as much as fits.
 A full line keeps its words and only moves up. A heading, such as the
 bold title of a Claude or Codex summary, has a line of its own and stays above
@@ -1857,10 +1857,12 @@ the three lines in place of all of it).
 **Folded mode.** Folded mode is off by default. `/tool-display folded on`
 turns it on. Then the transcript shows no tool rows and no thinking. Each run
 of work between two replies becomes one line. The line hangs under the reply
-that made the calls, set in two columns with no blank line between them:
+that made the calls, set in two columns, with a blank line above it as every
+line has:
 
 ```
 ● I'll find where the footer sets the model cell width.
+
   ● Ran 4 commands, read 1 file, edited footer.ts, ↑875k ↓1.4k 8.8s
 ```
 
@@ -1920,7 +1922,7 @@ Thinking in folded mode:
 - In an open run with calls, the thinking of each reply shows as a label. A
   click on the label or ctrl+t flips it to the full text and back.
 - While the model thinks and the run is closed, one line of the thinking shows
-  under the transcript: the heading of the block, if it has one, and the
+  right under the run's own line, in the transcript: the heading of the block, if it has one, and the
   start of each sentence as it arrives. A sentence that is longer than the
   line ends with `…`, and the line stays as it is until the next sentence
   begins. New text writes over the old line from the left, and the old words
@@ -1946,7 +1948,9 @@ Thinking in folded mode:
   chained command runs for a second, the line names it: `Run the tests (2 of
   3)`. The words stay until the next thought, so they are there while the call
   is written, while it runs and while the model is awaited. The status line
-  then says only `Writing…`, `Running…` or `Waiting…`.
+  then says only `Writing…`, `Running…` or `Waiting…`. In an open run the
+  rows show what happens, so there is no such line, and the status line says
+  what runs.
 
   Of an address only the host and the path show. Text in the shape of a known
   kind of key shows as `***`.

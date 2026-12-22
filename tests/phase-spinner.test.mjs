@@ -20,6 +20,7 @@ const phaseSpinner = await jiti.import("../extensions/phase-spinner.ts", { defau
 const { TopBorderLink } = await jiti.import("../lib/top-border.ts");
 const { MODE_SPINNERS, REDUCED_FRAME, SPINNER_FRAMES, slotGlyph } = await jiti.import("../lib/band/glyph.ts");
 const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT } = await jiti.import("../lib/extras-config.ts");
+const { liveRow } = await jiti.import("../lib/live-row.ts");
 const { CHAIN_STEP_EVENT } = await jiti.import("../lib/chain/run.ts");
 const { foregroundAnsi } = await jiti.import("@earendil-works/pi-tui");
 const { renderPiWave } = await jiti.import("../lib/cc-phase.ts");
@@ -36,7 +37,8 @@ function assertNoWave(h, at, expected) {
 function piLayout() {
 	const box = () => ({ children: [], lines: [], render() { return [...this.lines]; } });
 	const children = Array.from({ length: 7 }, box);
-	return { children, queue: children[1], editorBox: children[4] };
+	children[0].children.push(box(), box(), box());
+	return { children, document: children[0], queue: children[1], editorBox: children[4] };
 }
 
 const {setVerbs}=await import("./fixtures/phase-config.mjs");
@@ -98,17 +100,21 @@ function harness(t, events, { layout, nativeStatus = false, theme, verbs = "play
 		advance: (at, ms) => { now = at; t.mock.timers.tick(ms); },
 		render: (at = now) => { now = at; return editor.render(120); },
   renderAtWidth: (width,at=now)=>{now=at;return editor.render(width);},
-		queue: (at = now) => { now = at; return layout.queue.render(120); },
+		/** What shows between the transcript's last row and the status line: the document's end, then Pi's queue. */
+		queue: (at = now, width = 120) => { now = at; return [...layout.document.children.slice(3).flatMap((child) => child.render(width)), ...layout.queue.render(width)]; },
+		/** The row the transcript puts under a live folded line. */
+		row: (at = now, width = 120) => { now = at; return [...liveRow(width)]; },
 		settle: () => { idle = true; emit("agent_settled"); },
 	};
 }
 
-test("live status stays in the divider while only thinking tail precedes the queue",t=>{
+test("live status stays in the divider, and the thinking tail is the transcript's end, not the queue's start",t=>{
  const events=eventBus(),layout=piLayout(),h=harness(t,events,{layout,verbs:null});h.render();h.emit("agent_start");
  h.emit("before_provider_request",{},1000);layout.queue.lines=QUEUED;
  assert.deepEqual(h.queue(),QUEUED);assert.match(h.render()[0],/Sending request… 00:00\.0 ↑/);
  events.emit(DISPLAY_SETTINGS_EVENT,{hidesLiveThinking:true});h.update("thinking_delta","thought ".repeat(200)+"newest",2000);
  const queue=h.queue(5000);assert.deepEqual(queue.slice(-QUEUED.length),QUEUED);assert.ok(queue.some(line=>line.includes("newest")));
+ assert.deepEqual(layout.queue.render(120),QUEUED,"Pi keeps the queue at the bottom of the screen, so nothing of the thinking is in it");
  assert.ok(!queue.some(line=>line.includes("… (")),"no phase caption in the transcript area");
  for(const width of [80,130]){const row=h.renderAtWidth(width,15000)[0];assert.match(row,/Still thinking…/);assert.equal((row.match(/Time /g)??[]).length,1);assert.ok(!/\(\d+s/.test(row));}
 });
@@ -199,7 +205,7 @@ test("new characters of the live thinking tail show brighter, then fade; reduced
 	}
 });
 
-test("a compaction shows a live purple band above the queue, then hands off, or turns gray for a moment when cancelled", t => {
+test("a compaction shows a live purple band at the end of the transcript, then hands off, or turns gray for a moment when cancelled", t => {
 	const { quiet } = quietTheme;
 	const { COMPACTION_PROGRESS_EVENT } = decision;
 	const plain = lines => lines.map(line => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).filter(Boolean);
@@ -780,27 +786,42 @@ test("a summary block that drops in whole is revealed at a readable pace, and wa
 });
 
 test("a closed fold group has one line of the thought right under its own, which stays while its calls run and goes when the reply speaks", t => {
-	const events = eventBus();
-	const { h } = laidOut(t, events);
-	events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true, folds: true, thinking: "tail", thinkingVisible: false });
-	events.emit(FOLD_LIVE_EVENT, { live: true });
-	h.emit("agent_start");
+	const { h, events } = foldedRun(t);
 	h.update("thinking_delta", "**Checking the layout**\n\nThe container keeps its children between frames.", 1000);
 	const line = ["  ┊ Checking the layout · The container keeps its children between frames."];
-	assert.deepEqual(h.queue(3000), line, "no blank row between the group's line and it");
+	assert.deepEqual(h.row(3000), line, "no blank row between the group's line and it");
+	assert.deepEqual(h.queue(), [], "and nowhere else: not at the transcript's end, nor above the queue");
 	h.update("toolcall_start", undefined, 3100);
-	assert.deepEqual(h.queue(), line, "the call is written");
+	assert.deepEqual(h.row(), line, "the call is written");
 	h.emit("tool_execution_start", { toolCallId: "a", toolName: "bash" }, 3200);
-	assert.deepEqual(h.queue(9000), line, "and runs, and says nothing of what it does");
+	assert.deepEqual(h.row(9000), line, "and runs, and says nothing of what it does");
 	h.update("text_start", undefined, 9100);
 	h.update("text_delta", "Done.", 9200);
-	assert.deepEqual(h.queue(), [""], "the thought goes, its row stays as long as the group's line is live");
-	events.emit(FOLD_LIVE_EVENT, { live: false });
+	assert.deepEqual(h.row(), [""], "the thought goes, its row stays as long as the group's line is live");
+	events.emit(FOLD_LIVE_EVENT, { live: false, row: false });
 	assert.deepEqual(h.queue(), [], "the reply's own words take over");
-	events.emit(FOLD_LIVE_EVENT, { live: true });
+	events.emit(FOLD_LIVE_EVENT, { live: true, row: true });
 	events.emit(DISPLAY_SETTINGS_EVENT, { thinking: "collapsed" });
 	h.update("thinking_delta", "More to think about here.", 9300);
-	assert.deepEqual(h.queue(12_000), [], "the collapsed style shows none");
+	assert.deepEqual([h.row(12_000), h.queue()], [[], []], "the collapsed style shows none");
+});
+
+test("an open live line has no row, so nothing takes its place and the status line says what runs", t => {
+	const { h, events } = foldedRun(t, { verbs: null });
+	h.update("thinking_delta", "The container keeps its children between frames.", 1000);
+	h.row(3000);
+	h.emit("tool_execution_start", { toolCallId: "a", toolName: "read", args: { path: "a.ts" } }, 3100);
+	assert.match(h.render(3200)[0], /^─ Running… /, "closed: the row says it");
+	events.emit(FOLD_LIVE_EVENT, { live: true, row: false });
+	assert.match(h.render(3300)[0], /^─ Reading a\.ts… /);
+	assert.deepEqual(h.queue(), []);
+});
+
+test("the row is offered only by a session on screen, and goes with it", t => {
+	const { h } = foldedRun(t);
+	assert.deepEqual(h.row(100), [""]);
+	h.emit("session_shutdown");
+	assert.deepEqual(h.row(200), []);
 });
 
 /** A run in folded mode whose group line is live. */
@@ -809,14 +830,14 @@ function foldedRun(t, options) {
 	const { h } = laidOut(t, events, options);
 	events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true, folds: true, thinking: "tail", thinkingVisible: false });
 	h.emit("agent_start");
-	events.emit(FOLD_LIVE_EVENT, { live: true });
+	events.emit(FOLD_LIVE_EVENT, { live: true, row: true });
 	return { h, events };
 }
 
 test("the row under a live group's line never comes or goes: not before the first thought, for a status, or between turns", async t => {
 	const { h, events } = foldedRun(t);
 	const rows = [];
-	const row = (at, says, why) => { const lines = h.queue(at); rows.push(lines.length); assert.deepEqual(lines, [says], why ?? `at ${at}`); };
+	const row = (at, says, why) => { const lines = h.row(at); rows.push(lines.length); assert.deepEqual(lines, [says], why ?? `at ${at}`); };
 	row(100, "", "the model has not thought yet");
 	h.emit("message_update", { assistantMessageEvent: { type: "thinking_start" }, message: { role: "assistant", content: [] } }, 200);
 	row(250, "", "nor sent any text of it");
@@ -838,16 +859,16 @@ test("the row under a live group's line never comes or goes: not before the firs
 	h.emit("agent_end", {}, 4000);
 	row(4100, thought, "a turn that ended while the group's line is still live");
 	assert.deepEqual([...new Set(rows)], [1]);
-	events.emit(FOLD_LIVE_EVENT, { live: false });
+	events.emit(FOLD_LIVE_EVENT, { live: false, row: false });
 	assert.deepEqual(h.queue(4200), [], "it goes with the line above it");
-	events.emit(FOLD_LIVE_EVENT, { live: true });
-	assert.deepEqual(h.queue(4300), [""], "and the next line starts with none of it");
+	events.emit(FOLD_LIVE_EVENT, { live: true, row: true });
+	assert.deepEqual(h.row(4300), [""], "and the next line starts with none of it");
 });
 
 /** A call as it streams, with the arguments it has so far. */
 const writes = (h, type, name, args, at) => h.emit("message_update", { assistantMessageEvent: { type, delta: "{}" }, message: { role: "assistant", content: [{ type: "toolCall", name, arguments: args }] } }, at);
 /** The row and the status line at `at`, drawn every frame since `from`, as the screen does. */
-const settle = (h, from, at) => { for (let now = from; now < at; now += 60) h.queue(now); return [h.queue(at)[0], h.render(at)[0]]; };
+const settle = (h, from, at) => { for (let now = from; now < at; now += 60) h.row(now); return [h.row(at)[0], h.render(at)[0]]; };
 
 test("the row says what a call does, from its writing to its end, and the next thought takes its place", t => {
 	const { h } = foldedRun(t, { verbs: null });
@@ -906,13 +927,13 @@ test("the row and the status line name who is waited for; a hidden row leaves it
 	events.emit(DISPLAY_SETTINGS_EVENT, { thinking: "collapsed" });
 	assert.match(h.render(3100)[0], /Waiting for reviewer… /);
 	events.emit(DISPLAY_SETTINGS_EVENT, { thinking: "tail" });
-	events.emit(FOLD_LIVE_EVENT, { live: false });
+	events.emit(FOLD_LIVE_EVENT, { live: false, row: false });
 	assert.match(h.render(3200)[0], /Waiting for reviewer… /);
 });
 
 test("a model that does not think has the row for its calls", t => {
 	const { h } = foldedRun(t, { thinkingLevel: "off", verbs: null });
-	assert.deepEqual(h.queue(100), [""], "it is there before the first of them, so nothing moves");
+	assert.deepEqual(h.row(100), [""], "it is there before the first of them, so nothing moves");
 	h.emit("tool_execution_start", { toolCallId: "a", toolName: "read", args: { path: "a.ts" } }, 200);
 	assert.equal(settle(h, 200, 2000)[0], "  ┊ Read a.ts");
 });
@@ -920,11 +941,11 @@ test("a model that does not think has the row for its calls", t => {
 test("a run that starts right after another one does not show its last thought", async t => {
 	const { h, events } = foldedRun(t);
 	h.update("thinking_delta", "The container keeps its children between frames.", 1000);
-	assert.match(h.queue(3000)[0], /keeps its children/);
+	assert.match(h.row(3000)[0], /keeps its children/);
 	h.emit("agent_end", {}, 3100);
 	h.emit("agent_start", {}, 3110);
-	assert.deepEqual(h.queue(3120), [""], "the row stays, empty");
-	events.emit(FOLD_LIVE_EVENT, { live: false });
+	assert.deepEqual(h.row(3120), [""], "the row stays, empty");
+	events.emit(FOLD_LIVE_EVENT, { live: false, row: false });
 	assert.deepEqual(h.queue(3130), []);
 });
 
@@ -934,11 +955,35 @@ test("a thought is written at every frame under a live group's line, and only it
 	const { h } = foldedRun(t, { theme });
 	h.update("thinking_delta", "The container keeps its children between frames, and draws them again only when one of them changed.", 1000);
 	const drawn = new Set();
-	for (let at = 1060; at <= 1600; at += 60) { h.advance(at, 60); drawn.add(h.queue(at)[0]); }
+	for (let at = 1060; at <= 1600; at += 60) { h.advance(at, 60); drawn.add(h.row(at)[0]); }
 	const before = h.renders;
-	for (let at = 1660; at <= 2200; at += 60) { h.advance(at, 60); drawn.add(h.queue(at)[0]); }
+	for (let at = 1660; at <= 2200; at += 60) { h.advance(at, 60); drawn.add(h.row(at)[0]); }
 	assert.ok(h.renders - before >= 9, `${h.renders - before} redraws in 10 frames`);
 	assert.ok(drawn.size >= 18, `${drawn.size} different frames in 20`);
+});
+
+test("the clock between two frames measures at the width the transcript drew, not the terminal's", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const theme = { fg: (_tone, text) => text, getFgAnsi: (key) => (key === "text" ? "\x1b[38;2;240;240;240m" : "\x1b[38;2;150;150;150m"), getBgAnsi: () => "\x1b[48;2;20;20;20m" };
+	const { h } = foldedRun(t, { theme });
+	h.row(900, 45);
+	h.update("thinking_delta", "**Checking the layout**\n\nThe container keeps its children between frames.", 1000);
+	const said = new Set();
+	for (let at = 1060; at <= 1900; at += 60) { h.advance(at, 60); said.add(h.row(at, 45)[0].replace(/\x1b\[[0-9;]*m/g, "").trimEnd()); }
+	assert.ok(said.has("  ┊ Checking the layout"), `too narrow for both, so the heading has the row first: ${JSON.stringify([...said])}`);
+});
+
+test("the tail is laid out once for a width, also between two frames", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	let paints = 0;
+	const { h, events } = (() => { const events = eventBus(); return { ...laidOut(t, events, { theme: { fg: (_key, text) => text, italic: (text) => { paints++; return text; } } }), events }; })();
+	events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true });
+	h.emit("agent_start");
+	h.update("thinking_delta", "thought ".repeat(200), 100);
+	h.queue(4000, 100);
+	const before = paints;
+	for (let at = 4060; at <= 4600; at += 60) { h.advance(at, 60); h.queue(at, 100); }
+	assert.equal(paints, before);
 });
 
 test("a run that ends or is stopped while it thinks leaves no thought behind", t => {

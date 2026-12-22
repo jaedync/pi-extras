@@ -25,8 +25,10 @@ export interface FoldDeps {
 	written?(toolCallId: string): boolean;
 	/** Pi's thinking visibility (ctrl+t): true when hideThinkingBlock is false. */
 	thinkingVisible?(): boolean;
-	/** A drawn folded line became live, or the last live one settled. */
-	live?(live: boolean): void;
+	/** A drawn folded line became live, or the last live one settled; `row`: the row under it is drawn. */
+	live?(live: boolean, row: boolean): void;
+	/** The row under a live line, if there is one to show. */
+	liveRow?(width: number): readonly string[];
 	/** The reply that streams now went into an open group or out of one. */
 	liveOpen?(open: boolean): void;
 }
@@ -79,7 +81,8 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 		}
 	};
 	let shownLive = false;
-	const animate = (live: boolean) => {
+	let shownRow = false;
+	const animate = (live: boolean, row: boolean) => {
 		if (live && !stopFrames && tui) {
 			const screen = tui;
 			stopFrames = deps.frames(() => screen.requestRender());
@@ -87,19 +90,20 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 			stopFrames();
 			stopFrames = undefined;
 		}
-		if (live === shownLive) return;
+		if (live === shownLive && row === shownRow) return;
 		shownLive = live;
-		try { deps.live?.(live); } catch { /* The status line keeps its own motion. */ }
+		shownRow = row;
+		try { deps.live?.(live, row); } catch { /* The status line keeps its own motion. */ }
 	};
 	const failed = (error: unknown, where: FoldFault) => {
 		// The rows still move after a mouse fault; only a frame that failed stops them.
-		if (where === "draw") animate(false);
+		if (where === "draw") animate(false, false);
 		if (warned.has(where)) return;
 		warned = new Set([...warned, where]);
 		try { ctx?.ui.notify(faultNote(error, where), "warning"); } catch { /* The rows still show; only the note is lost. */ }
 	};
 	const stop = () => {
-		animate(false);
+		animate(false, false);
 		undo?.();
 		undo = undefined;
 		view = undefined;
@@ -128,6 +132,7 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 			...(deps.written ? { written: deps.written } : {}),
 			...(deps.thinkingVisible ? { thinkingVisible: deps.thinkingVisible } : {}),
 			...(deps.liveOpen ? { liveOpen: deps.liveOpen } : {}),
+			...(deps.liveRow ? { liveRow: deps.liveRow } : {}),
 			animate,
 			redraw: () => found.requestRender(),
 			...(typeof ui.getToolsExpanded === "function" ? { toolsExpanded: () => ui.getToolsExpanded() } : {}),
@@ -160,7 +165,7 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 			install();
 			// Turning on needs no rebuild here: the view builds each reply again on its first frame.
 			if (!deps.enabled()) {
-				animate(false);
+				animate(false, false);
 				try { chat?.invalidate?.(); } catch { /* The next rebuild of each reply catches up. */ }
 			}
 			tui?.requestRender();

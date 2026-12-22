@@ -18,12 +18,19 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   line has only the state: `Writing…`, `Running…` or `Waiting…`.
 - Folded mode counts Antigravity's own tools by kind: `ran 4 commands, read 2
   files` in place of `used 6 tools`.
+- Folded mode: the line of a run has a blank line above it also when it hangs
+  under the reply that made the calls.
 
 ### Fixed
 
 - Folded mode: the thinking line shows only the start of each sentence. A
   sentence longer than the line no longer goes on with its second and third
   part.
+- Fullscreen: live thinking is part of the transcript and scrolls with it. In
+  folded mode its line is right under the live line it belongs to; in the
+  unfolded view its three lines, and the band of a compaction that runs, are
+  under the last row. Before, they stood at the bottom of the screen, apart
+  from a short transcript.
 
 ## 0.51.2 - 2026-12-22
 

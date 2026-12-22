@@ -19,6 +19,7 @@ import { TopBorderLink } from "../lib/top-border.ts";
 import { EditorSlot, type StatusIndicator, type WrappedEditor } from "../lib/editor-wrapper.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
 import { everyFrame, FRAME_MS } from "../lib/band/clock.ts";
+import { offerLiveRow } from "../lib/live-row.ts";
 import { TailRow } from "../lib/tail-row.ts";
 import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
 import { renderStatusDivider } from "../lib/status-divider.ts";
@@ -113,6 +114,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	});
 	/** A folded line moves for what happens now, so the run line's spinner and word hold back. */
 	let foldLive = false;
+	/** The transcript draws the row under that line. */
+	let foldRow = false;
 	let verb: RunLine["verb"];
 	let verbs = parseVerbs(undefined);
 	let reduced = false;
@@ -189,10 +192,13 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	let paintedOver = false;
 	/** Where Pi's loader was held still, to let it move again when the run ends. */
 	let stillLoader: ExtensionContext | undefined;
-	/** Live thinking sits above queued messages; status always stays in the divider. */
+	/** Live thinking sits at the end of the transcript; status always stays in the divider. */
 	const tailRow = new TailRow();
+	let withdrawRow: (() => void) | undefined;
+	/** The width the transcript drew at last: a scrollbar can take a column of the terminal's. */
+	let transcriptWidth: number | undefined;
 	let linePaint: Paint | undefined;
-	/** A compaction while it runs, drawn as a live band above the queue; its session and theme. */
+	/** A compaction while it runs, drawn as a live band at the end of the transcript; its session and theme. */
 	let compaction: LiveCompaction | undefined;
 	let compactionSession: string | undefined;
 	let compactionTheme: ExtensionContext["ui"]["theme"] | undefined;
@@ -208,8 +214,14 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		return ["", ...liveCompactionLines(compaction!, width, compactionTheme as unknown as ThemeLike, now, reduced ? "reduced" : "full")];
 	}
 
-	/** The lines above Pi's queued messages: a running compaction, then the live thinking. */
+	/** The lines at the end of the transcript: a running compaction, then the live thinking. */
 	const drawTail = (width: number): string[] => [...compactionTail(width), ...drawThinkingTail(width)];
+
+	/** `draw` as the transcript calls it, which says how wide that is. */
+	const inTranscript = (draw: (width: number) => string[]) => (width: number): string[] => {
+		transcriptWidth = width;
+		return draw(width);
+	};
 
 	function endCompaction(cancelled: boolean): void {
 		compaction = cancelled && compaction ? cancelLive(compaction, performance.now()) : undefined;
@@ -385,8 +397,9 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		}
 		if (!activeTui) return;
 		const width = activeTui.terminal?.columns ?? 120;
-		// In an open fold group the transcript draws the live thinking, by the same clock.
-		const drawing = drawTail(width).join("\n") + thinking.shownLength(now) + borderFingerprint(now, width);
+		const inner = transcriptWidth ?? width;
+		// The transcript draws the row under a live folded line, and in an open group the live thinking, by the same clock.
+		const drawing = [...drawTail(inner), ...(rowShows() ? drawLiveRow(inner) : [])].join("\n") + thinking.shownLength(now) + borderFingerprint(now, width);
 		ensureTimer();
 		if (drawing === lastDrawing) return;
 		lastDrawing = drawing;
@@ -545,7 +558,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	type Paint = (tone: ThemeTone) => PhaseBorderPaint;
 
 	/** The row under the live fold line is there, so it says what a call does. */
-	const rowShows = (): boolean => foldLive && liveTailPlace(liveSettings) === "line";
+	const rowShows = (): boolean => foldRow && liveTailPlace(liveSettings) === "line";
 
 	/** Tells the row what the call that is written, or those that run, do. Between calls it keeps the last one's words. */
 	function noteCalls(now: number): void {
@@ -606,23 +619,28 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	}
 
 	/**
-	 * Only live thinking, and what a call after it does, belongs between the transcript and queued messages.
+	 * The live thinking, or what a call after it does, for the row under a live folded line. It is there as long as
+	 * that line is, whatever the status line says and before the first words too: a row that comes and goes moves
+	 * all below it.
+	 */
+	function drawLiveRow(width: number): string[] {
+		if (!linePaint || !active || runEnded || !currentContext || liveTailPlace(liveSettings) !== "line") return [];
+		const now = performance.now();
+		noteCalls(now);
+		const line = thinking.line(width, currentContext.ui.theme, now, reduced);
+		return line.length ? line : [""];
+	}
+
+	/**
+	 * Only live thinking belongs at the end of the transcript, and not while a folded line there shows what happens.
 	 * The editor divider owns every status and sign-off animation.
 	 */
 	function drawThinkingTail(width: number): string[] {
 		if (!linePaint || !active || runEnded || !currentContext) return [];
 		const place = liveTailPlace(liveSettings);
 		const now = performance.now();
-		if (!place) return [];
+		if (!place || (place === "line" && foldLive) || statusView(now)) return [];
 		const { theme } = currentContext.ui;
-		// The line belongs to the live fold line above it and has a row as long as that one does, whatever the
-		// status line says and before the first words too: a row that comes and goes moves all below it.
-		if (rowShows()) {
-			noteCalls(now);
-			const line = thinking.line(width, theme, now, reduced);
-			return line.length ? line : [""];
-		}
-		if (statusView(now)) return [];
 		if (place === "line") {
 			const line = thinking.line(width, theme, now, reduced);
 			return line.length ? ["", ...line] : [];
@@ -649,7 +667,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	 */
 	function drawTopRow(lines: readonly string[], width: number, paint: Paint, editor: WrappedEditor): readonly string[] {
 		// Pi draws the editor once it is mounted, so its place in Pi's layout is known by now.
-		if (!tailRow.attached && activeTui) tailRow.attach(activeTui, editor, drawTail);
+		if (!tailRow.attached && activeTui) tailRow.attach(activeTui, editor, inTranscript(drawTail));
 		const match = stripTerminalSequences(lines[0] ?? "").match(/↑\s*(\d+)/);
 		const hiddenLineCount = match ? Number.parseInt(match[1] ?? "0", 10) : 0;
 		const now = performance.now();
@@ -669,6 +687,10 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		resetStatus();
 		stop();
 		foldLive = false;
+		foldRow = false;
+		transcriptWidth = undefined;
+		withdrawRow?.();
+		withdrawRow = ctx.mode === "tui" ? offerLiveRow(inTranscript(drawLiveRow)) : undefined;
 		verbs = parseVerbs(readSection("phaseSpinner").verbs);
 		const display = readSection("toolDisplay");
 		reduced = display.motion === "reduced";
@@ -711,9 +733,11 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		tick();
 	});
 	pi.events?.on(FOLD_LIVE_EVENT, (value) => {
-		const live = (value as { live?: unknown } | undefined)?.live === true;
-		if (live === foldLive) return;
+		const told = value as { live?: unknown; row?: unknown } | undefined;
+		const live = told?.live === true, row = live && told?.row === true;
+		if (live === foldLive && row === foldRow) return;
 		foldLive = live;
+		foldRow = row;
 		if (!live && reachedAgentEnd) thinking.clear();
 		stopFrames?.();
 		stopFrames = undefined;
@@ -871,6 +895,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		resetStatus();
 		stop();
 		tailRow.detach();
+		withdrawRow?.();
+		withdrawRow = undefined;
 		linePaint = undefined;
 		topBorder?.dispose();
 		topBorder = undefined;
