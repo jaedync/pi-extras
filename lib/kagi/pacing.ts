@@ -112,6 +112,8 @@ export class TurnLine {
     const tries = last?.code === code ? Math.max(1, last.tries + (same ? 0 : 1)) : 1;
     const own = same ? last.until : now + HOLD_MS[code] * 2 ** (tries - 1);
     const until = Math.min(now + MAX_HOLD_MS, Math.max(own, now + retryAfterMs));
+    // The answer to a request from before the hold changes nothing about a longer one.
+    if (last && last.until > until) return last.until;
     this.turns.setHold({ code, id, until, tries });
     return until;
   }

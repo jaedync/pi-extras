@@ -120,8 +120,8 @@ describe('one line for every agent of the machine', () => {
     const clock = new SimClock(); const { seen, fetcher } = kagi(clock);
     const file = join(tmpdir(), `kagi-not-a-folder-${process.pid}`);
     writeFileSync(file, ''); onTestFinished(() => rmSync(file, { force: true }));
-    const client = agent(join(file, 'kagi'), clock, fetcher);
-    await clock.run(Promise.all(Array.from({ length: 40 }, (_, n) => client.search({ query: `q${n}` }))));
+    const agents = Array.from({ length: 4 }, () => agent(join(file, 'kagi'), clock, fetcher));
+    await clock.run(Promise.all(Array.from({ length: 40 }, (_, n) => agents[n % 4].search({ query: `q${n}` }))));
     expect(busiestMinute(seen.map(request => request.at))).toBeLessThanOrEqual(MOST_A_MINUTE);
   });
 
@@ -184,6 +184,23 @@ describe('when Kagi asks for fewer requests', () => {
     await expect(clock.run(agent(dir, clock, fetcher).search({ query: 'b' }))).rejects.toMatchObject({ code: 'rate', until: asked + 3_600_000 });
     expect(clock.now()).toBe(asked);
     expect(seen).toHaveLength(1);
+  });
+
+  it('fails no search while the refusals last less than five minutes, however often one is refused', async () => {
+    const clock = new SimClock(); const dir = folder(); const began = clock.now();
+    const { seen, fetcher } = kagi(clock, () => (clock.now() - began < 200_000 ? refused(429) : page()));
+    const agents = Array.from({ length: 5 }, () => agent(dir, clock, fetcher));
+    const results = await clock.run(Promise.all(agents.map((client, n) => client.search({ query: `q${n}` }))));
+    expect(results.every(result => result.resultCount === 1)).toBe(true);
+    expect(seen.length).toBeLessThan(20);
+  });
+
+  it('keeps the longer of two holds, whichever came last', () => {
+    const clock = new SimClock(); const turns = new FileTurns(folder()); const line = new TurnLine(turns, clock);
+    const sent = clock.now();
+    const until = line.refused('id', 'challenge', sent);
+    expect(line.refused('id', 'rate', sent)).toBe(until);
+    expect(turns.hold()).toMatchObject({ code: 'challenge', until });
   });
 
   it('counts refusals that came together as one', async () => {

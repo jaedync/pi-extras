@@ -39,7 +39,7 @@ export function turnsFolder(env: NodeJS.ProcessEnv = process.env, home = homedir
   return join(env.XDG_STATE_HOME || join(home, '.local', 'state'), 'pi-extras', 'kagi');
 }
 
-/** The turns of one process, for when it cannot use the folder. */
+/** The turns of one process, for when it cannot use the folder: all its agents share them, though each loads its own copy of this file. */
 class OwnTurns implements Turns {
   private taken = new Set<number>();
   private held?: Hold;
@@ -59,15 +59,25 @@ class OwnTurns implements Turns {
  */
 const useful = (turn: number, now: number): boolean => Math.abs(turn - now) < TURNS_FILED;
 
+const OWN = Symbol.for('pi-extras.kagi.own-turns.v1');
+
+function ownTurns(dir: string): OwnTurns {
+  const shared = globalThis as { [OWN]?: Map<string, OwnTurns> };
+  const lines = shared[OWN] ??= new Map();
+  const own = lines.get(dir) ?? new OwnTurns();
+  lines.set(dir, own);
+  return own;
+}
+
 const TURN_FILE = /^turn-(\d+)$/;
 const codeOf = (error: unknown): unknown => (error as { code?: unknown } | undefined)?.code;
 
 export class FileTurns implements Turns {
   private readonly dir: string;
   private readonly file: string;
-  private readonly own = new OwnTurns();
+  private readonly own: OwnTurns;
 
-  constructor(dir: string = turnsFolder()) { this.dir = dir; this.file = join(dir, 'hold.json'); }
+  constructor(dir: string = turnsFolder()) { this.dir = dir; this.own = ownTurns(dir); this.file = join(dir, 'hold.json'); }
 
   take(turn: number): boolean {
     try {

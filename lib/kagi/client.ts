@@ -66,8 +66,6 @@ interface Job {
   waitedMs: number;
 }
 
-/** Requests that a rate limit refused before its search gives up. */
-const REFUSALS = 3;
 const isHold = (code: string): code is HoldCode => code === 'auth' || code === 'challenge' || code === 'rate';
 
 /** `run`, the first time only: a search of several pages waits several times. */
@@ -205,14 +203,13 @@ export class KagiClient {
 
   private async fetchHtml(url: URL, job: Job): Promise<string> {
     const { input, token, signal, time, budget } = job;
-    let refusals = 0;
     for (let failures = 0; ;) {
       try {
         return await request(url, { query: input.query, token, signal, fetcher: this.options.fetcher, beforeRequest: () => this.turn(job), budget, time });
       } catch (error) {
         if (error instanceof RateLimited) {
-          const until = this.line.refused(job.asker.id, 'rate', job.sentAt, error.retryAfterMs);
-          if (++refusals >= REFUSALS) throw new KagiError('rate', until);
+          // The next turn waits out the hold, or says when searches start again if that is long.
+          this.line.refused(job.asker.id, 'rate', job.sentAt, error.retryAfterMs);
           // A refused request brought nothing, so it is not one of the search's own.
           budget.used--;
           continue;
