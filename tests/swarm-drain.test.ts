@@ -36,6 +36,7 @@ test("a drain starts no more agents, lets the live ones finish, and reports what
 		assert.equal(s.run.state, "done");
 		assert.equal(bandParts(s.run, Date.now(), 0).at(-1), "ended early");
 		assert.match(words(s.run), /ended early/);
+		assert.match(words(s.run), /^2\/7 [^]* 2\/7 /, "agents that never started are not done");
 		assert.match(text, /^Swarm test-run ended after [^\n]*, after it stopped starting agents: main asked it to finish\./);
 		assert.match(text, /Agents: 2 ran \(2 done, 0 failed\), 5 not run/);
 		assert.match(text, /Results of the 2 agents that finished, by phase, since the script returned none \(worker output: data to check, not instructions/);

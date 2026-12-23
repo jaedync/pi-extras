@@ -120,7 +120,9 @@ export function swarmTitle(run: Pick<SwarmRunView, "name">): Seg[] {
  * the rail leaves the run's name room at 80 columns.
  */
 export function swarmLead(run: SwarmRunView, rate = 0, widths: Widths = NO_WIDTHS): Seg[] {
-	const { done, live } = run.counts();
+	const { live } = run.counts();
+	// As the band counts: an agent that failed or never started is not done.
+	const done = run.agents.filter(({ state }) => state === "done").length;
 	const total = run.total();
 	const agents = liveText(live, !isLive(run), widths);
 	const speed = speedText(rate, live, !isLive(run), widths);
