@@ -10,6 +10,8 @@ import { oneLine } from "./text.ts";
 
 /** Characters of the provider's words that the report and the view show. */
 const WHY_CHARS = 200;
+/** What a child's guard (rate-limit-recovery) advises a person at the end of its report: a swarm waits itself. */
+const ADVICE = /\s*(?:Subagents never automatically wait|The subagent's own session never waits|Send the request again later)\b.*$/s;
 
 export interface Refusal {
 	/** The provider's own words. */
@@ -27,5 +29,5 @@ export function refusalOf(record: Pick<AgentRecord, "error" | "fallbacks" | "run
 	if (!failure || !turnsAway(failure.kind)) return undefined;
 	if (first) return { why: first.reason, kind: first.kind };
 	const resetAt = resetTimeIn(error, now);
-	return { why: oneLine(error).slice(0, WHY_CHARS), kind: failure.kind, ...(resetAt === undefined ? {} : { resetAt }) };
+	return { why: oneLine(error.replace(ADVICE, "")).slice(0, WHY_CHARS), kind: failure.kind, ...(resetAt === undefined ? {} : { resetAt }) };
 }

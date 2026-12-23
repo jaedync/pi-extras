@@ -427,3 +427,13 @@ test("a local agent gives back its claim on a machine slot while its model is he
 	assert.equal(caps.admit(slot("lan/y"), 10, 50).verdict, "wait");
 	assert.equal(claims.has(50), false);
 });
+
+test("a refusal keeps the provider's side of a guard's report and not its advice to a person: the swarm does wait", () => {
+	const words = (error: string) => refusalOf({ error, runs: 1 } as never, Date.UTC(2026, 11, 23, 12))?.why;
+	const limit = "Request quota exceeded for anthropic: the provider rate limit was reached. Expected reset at 2026-12-23T16:17:16.518Z (in 6m40s; 400 seconds).";
+	assert.equal(words(`${limit} Subagents never automatically wait or resume. Choose another provider or retry after the reset.`), limit);
+	assert.equal(words(`${limit} The subagent's own session never waits. Choose another provider or retry after the reset.`), limit);
+	const down = "Provider connection failure on workp/worker: the connection dropped. It persisted after 6 automatic retries over 3 min.";
+	assert.equal(words(`${down} Send the request again later, switch models, or raise transientMaxWaitSeconds.`), down);
+	assert.equal(words("503 Service Unavailable. Try later."), "503 Service Unavailable. Try later.");
+});
