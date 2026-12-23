@@ -21,7 +21,7 @@ import type { CellState } from "./hive.ts";
 import { cellState, LIVE_FRAME_MS, noColor, STATE_WORD } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
 import type { RedrawGate } from "./redraw.ts";
-import { feedItems, feedLines } from "./feed.ts";
+import { Feed, feedItems } from "./feed.ts";
 import type { AgentEntry } from "./report.ts";
 import { goShareText } from "./spend.ts";
 import { agentLines, countsText, detailFacts, detailLines, FILTERS, type Lines, phaseList, phaseOf, phaseLines, runHeader, runLines, splitPhaseLines, type ViewPaint, type ViewRun } from "./view-lines.ts";
@@ -58,6 +58,7 @@ export class SwarmView implements SheetSource {
 	private readonly stack: Level[] = [{ kind: "runs" }];
 	/** The selected item of each level, by a key that survives new items: run id, phase title, agent seq. */
 	private readonly picked = new Map<string, string | number>();
+	private readonly feed = new Feed();
 	private filter: CellState | undefined;
 	private notified: { text: string; color: string; at: number; banner?: "danger" | "info" } | undefined;
 	private armed: { run: string; at: number; what: "stop" | "save" } | undefined;
@@ -198,7 +199,7 @@ export class SwarmView implements SheetSource {
 				: phaseLines(run, at, this.paint, width, now, rates);
 		}
 		if (level.kind === "agents") return agentLines(this.agentsOf(run, level.phase), at, this.paint, width, now, rates, this.filter);
-		if (level.kind === "messages") return feedLines(feedItems(run), run.startedAt, at, this.paint, width);
+		if (level.kind === "messages") return this.feed.lines(feedItems(run), run, at, this.paint, width);
 		const entry = run.agents[level.seq - 1];
 		return entry ? detailLines(entry, entry.name ? this.source.messages(entry.name) : [], this.paint, width, now) : { lines: [], items: [] };
 	}
@@ -237,7 +238,7 @@ export class SwarmView implements SheetSource {
 		if (level.kind === "runs") return [{ key: "↑↓", label: "select" }, { key: "enter", label: "open" }, ...pause, ...stopRun, ...save, { key: "esc", label: "close" }];
 		if (level.kind === "phases") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "agents" }, { key: "m", label: "messages" }, ...BACK, ...pause, ...stopRun, ...save, { key: "j/k", label: "scroll" }];
 		if (level.kind === "agents") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "open" }, { key: "m", label: "messages" }, ...BACK, { key: "f", label: "filter" }, ...stopAgent, ...restart, ...pause];
-		if (level.kind === "messages") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "open agent" }, ...BACK, { key: "j/k", label: "scroll" }];
+		if (level.kind === "messages") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "open agent" }, ...BACK, ...stopAgent, { key: "j/k", label: "scroll" }];
 		return [{ key: "j/k ↑↓", label: "scroll" }, ...BACK, ...stopAgent, ...restart, ...pause];
 	}
 
@@ -313,7 +314,7 @@ export class SwarmView implements SheetSource {
 		if (level.kind === "runs") this.stack.push({ kind: "phases", run: String(chosen) });
 		else if (level.kind === "phases") this.stack.push({ kind: "agents", run: level.run, phase: String(chosen) });
 		else if (level.kind === "agents") this.openAgent(level.run, Number(chosen));
-		else if (level.kind === "messages") this.openAgent(level.run, Number.parseInt(String(chosen), 10));
+		else if (level.kind === "messages") this.openAgent(level.run, this.agent()?.seq ?? 0);
 	}
 
 	/** The agent's chat, or its task and state here while it has none. */
@@ -349,9 +350,9 @@ export class SwarmView implements SheetSource {
 		const run = level.kind === "runs" ? undefined : this.run(level.run);
 		if (!run) return undefined;
 		if (level.kind === "agent") return { run, seq: level.seq };
-		if (level.kind !== "agents") return undefined;
+		if (level.kind !== "agents" && level.kind !== "messages") return undefined;
 		const { keys, at } = this.items();
-		return keys[at] === undefined ? undefined : { run, seq: Number(keys[at]) };
+		return keys[at] === undefined ? undefined : { run, seq: Number.parseInt(String(keys[at]), 10) };
 	}
 
 	private stopWholeRun(): boolean {

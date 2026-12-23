@@ -42,6 +42,10 @@ const blocksOf = (content: unknown): Block[] =>
 const textOf = (content: unknown): string =>
 	blocksOf(content).filter((block) => block.type === "text").map((block) => block.text ?? "").join("\n").trim();
 
+/** Characters of one message to an agent that its chat draws: Markdown of millions would hold Pi for seconds. */
+const MESSAGE_CHARS = 200_000;
+const shownText = (text: string): string => (text.length > MESSAGE_CHARS ? `${text.slice(0, MESSAGE_CHARS)}\n\n(The first ${MESSAGE_CHARS} of ${text.length} characters. The agent got all of them.)` : text);
+
 const failed = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });
 
 /** Lines made at render time, so a delivery's rows follow the width as Pi's components do. */
@@ -130,7 +134,7 @@ export class ChatLog {
 	}
 
 	private addUser(message: Message): void {
-		for (const part of readEnvelopes(textOf(message.content))) {
+		for (const part of readEnvelopes(shownText(textOf(message.content)))) {
 			this.push(...this.gap(), part.kind === "prompt" ? new UserMessageComponent(part.text, getMarkdownTheme(), this.pad) : this.envelope(part));
 		}
 	}

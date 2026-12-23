@@ -12,6 +12,7 @@
  * since the run started, or the percent it reached. A local model is free,
  * runs up to its own limit on the machine, and only in its hours.
  */
+import { ProviderHolds } from "./provider-holds.ts";
 import { localModelOf, type SwarmConfig } from "./config.ts";
 import { localOpen, type ProviderKind } from "./models.ts";
 import { unitDecimals } from "./allowance.ts";
@@ -125,8 +126,12 @@ export class RunCaps {
 	private stopReason: string | undefined;
 	private stopAt: number | undefined;
 
+	/** Providers that turn agents away: only their own agents wait. */
+	readonly holds: ProviderHolds;
+
 	constructor(limits: CapLimits) {
 		this.limits = limits;
+		this.holds = new ProviderHolds(limits.deadline);
 	}
 
 	/** Why the run stopped, once it has. */
@@ -164,6 +169,8 @@ export class RunCaps {
 		const closed = slot.kind === "local" ? localRefusal(this.limits.local(slot.model), slot.model, now) : undefined;
 		if (closed) return { verdict: "refuse", reason: closed };
 		if (this.live.size >= this.limits.maxConcurrent) return { verdict: "wait" };
+		const held = this.holds.keeps(slot.provider, now);
+		if (held) return "refuse" in held ? { verdict: "refuse", reason: held.refuse } : { verdict: "wait", retry: true };
 		if (slot.kind === "go") return this.admitGo(now);
 		return slot.kind === "local" ? this.admitLocal(job, slot.model) : { verdict: "start" };
 	}
@@ -203,12 +210,15 @@ export class RunCaps {
 		if (this.live.has(id)) throw new Error(`Agent ${id} has already started.`);
 		this.started++;
 		this.live.set(id, slot);
+		this.holds.started(slot.provider, id);
 		this.claiming.delete(id);
 		if (slot.kind === "go") this.limits.goGate?.live(this.liveOf("go"));
 	}
 
 	end(id: number): void {
-		const kind = this.live.get(id)?.kind;
+		const slot = this.live.get(id);
+		const kind = slot?.kind;
+		if (slot) this.holds.ended(slot.provider, id);
 		if (kind === "local") this.limits.machine?.release(id);
 		this.live.delete(id);
 		if (kind === "go") this.limits.goGate?.live(this.liveOf("go"));
@@ -254,11 +264,9 @@ export class RunCaps {
 		return this.stopReason ?? this.crossed(now, false);
 	}
 
-	/** `provider` turned an agent away because its plan is used up: every later agent on it would fail too, so the run stops as at a cap. */
-	exhausted(provider: string, now: number): void {
-		if (this.stopReason) return;
-		this.stopReason = `${provider} reached its usage limit`;
-		this.stopAt = now;
+	/** A started agent goes back in line, since its provider turned it away: its next start is no new agent. */
+	putBack(): void {
+		this.started--;
 	}
 
 	/** Stops the run for `reason` (a stop the user asked for, a failed script); the first reason stays. */

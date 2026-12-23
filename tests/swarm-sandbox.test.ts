@@ -167,6 +167,27 @@ test("calls that wait on Pi hold a bounded amount of text: the rest wait in the 
 	assert.match(forged.ok ? "" : forged.error, /broke the bridge's limits: more than 64000000 characters in waiting calls/, "code that escaped the prelude");
 });
 
+test("a vote counts once for each voter it can have, since each of them holds the prompt", async () => {
+	let live = 0, most = 0, calls = 0;
+	let release: Array<() => void> = [];
+	const voters = { ...host().value, vote: async () => {
+		calls++;
+		most = Math.max(most, ++live);
+		await new Promise<void>((resolve) => {
+			release.push(resolve);
+			if (release.length === 2) { for (const go of release) setImmediate(go); release = []; }
+		});
+		live--;
+		return null;
+	} };
+	const outcome = await runScript('const text = "x".repeat(3e6)\nreturn (await parallel(Array.from({ length: 8 }, (_, i) => () => vote(9, text + i)))).length', undefined, voters).done;
+	assert.deepEqual(outcome, { ok: true, value: 8 });
+	assert.equal(calls, 8);
+	assert.equal(most, 2, "two prompts of 3 million characters for 9 voters each");
+	const forged = await runScript("", undefined, { ...voters, vote: () => new Promise(() => undefined) }, { source: `const line = "vote 1 " + JSON.stringify({ n: 9, prompt: "x".repeat(3e6), options: {} }); for (let i = 0; i < 3; i++) console.log(line); setInterval(() => {}, 1000)` }).done;
+	assert.match(forged.ok ? "" : forged.error, /more than 64000000 characters in waiting calls/, "code that escaped the prelude");
+});
+
 test("failed tasks' log lines are cut and counted too, and big arguments stay in the worker (review round 2, M-a)", async () => {
 	const h = host();
 	const outcome = await runScript('const big = "x".repeat(100000)\nfor (let i = 0; i < 1500; i++) await parallel([() => { throw big }])\nreturn 1', undefined, h.value).done;

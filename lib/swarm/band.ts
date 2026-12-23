@@ -14,6 +14,7 @@ import { painter } from "../computer-use/paint.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
 import { noColor, sparkline } from "./hive.ts";
 import { RateBook, type RunRates } from "./rates.ts";
+import type { Refusing } from "./provider-holds.ts";
 import { RedrawGate } from "./redraw.ts";
 import type { SwarmRegistry } from "./registry.ts";
 import type { SwarmRun } from "./run.ts";
@@ -27,7 +28,7 @@ const WIDGET_ID = "swarm-runs";
 
 interface BandAgent { readonly usage?: SwarmRun["agents"][number]["usage"]; readonly state: string; readonly model?: string; readonly provider?: string; readonly shares?: readonly { readonly model: string; readonly provider: string }[] }
 type BandRun = Pick<SwarmRun, "id" | "name" | "state" | "phase" | "phases" | "startedAt" | "endedAt" | "stopReason" | "counts" | "total" | "goUse" | "outputTokens">
-	& { readonly agents?: readonly BandAgent[]; readonly controls?: { readonly paused: boolean } };
+	& { readonly agents?: readonly BandAgent[]; readonly controls?: { readonly paused: boolean }; refusing?(): readonly Refusing[] };
 
 export interface AgentBreakdown {
 	readonly ok: number;
@@ -174,6 +175,14 @@ function endText(run: BandRun): string | undefined {
 	return run.state === "stopping" ? "stopping: at a cap" : undefined;
 }
 
+/** `opencode-go turns agents away, next try in 1m20s`, for each provider that does. */
+function refusingParts(run: BandRun, now: number): string[] {
+	return (run.refusing?.() ?? []).map(({ provider, state, nextTry }) => {
+		if (state === "out" || run.endedAt !== undefined) return `${provider} turned agents away`;
+		return `${provider} turns agents away, ${state === "trying" ? "trying again" : `next try in ${formatElapsed(Math.max(0, (nextTry ?? now) - now))}`}`;
+	});
+}
+
 /** The band line's parts, in order, as plain text. Reports real succeeded count (never inflating stopped/not-run into 100%). */
 export function bandParts(run: BandRun, now: number, rate: number, names: ModelNames = "full"): string[] {
 	const b = breakdownOf(run);
@@ -186,6 +195,7 @@ export function bandParts(run: BandRun, now: number, rate: number, names: ModelN
 		...(b.failed > 0 ? [`${b.failed} failed`] : []),
 		...(b.stopped > 0 ? [`${b.stopped} stopped`] : []),
 		...(run.controls?.paused && run.state === "running" ? ["paused"] : []),
+		...refusingParts(run, now),
 		...(b.live > 0 && rate > 0 ? [`${rateText(rate)} tok/s`] : []),
 		...[spendText(run.agents ?? []), run.state === "running" ? nearCapText(run.goUse()) : undefined].filter((part): part is string => !!part),
 		formatElapsed((run.endedAt ?? now) - run.startedAt),
@@ -214,7 +224,7 @@ function lineWith(run: BandRun, now: number, rate: number, paint: Paint, width: 
 	const ended = run.state !== "running";
 	const b = breakdownOf(run);
 	const total = run.total();
-	const color = (part: string) => (part.startsWith("▕") ? "text" : part === "paused" || part.endsWith("Go cap") ? "warning" : part.endsWith(" failed") ? "error" : "muted");
+	const color = (part: string) => (part.startsWith("▕") ? "text" : part === "paused" || part.endsWith("Go cap") || / turn(?:s agents away,|ed agents away$)/.test(part) ? "warning" : part.endsWith(" failed") ? "error" : "muted");
 	const spark = extras.spark && width >= SPARK_WIDTH && !ended && history.length > 1 ? [paint.fg("accent", sparkline(history, SPARK_CELLS))] : [];
 	const parts = rest.map((part) => part.startsWith("▕")
 		? `${segmentedBar(b, total, paint, BAR_CELLS)} ${paint.fg("text", `${b.ok}/${total}`)}`

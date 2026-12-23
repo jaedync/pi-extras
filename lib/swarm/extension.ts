@@ -25,13 +25,14 @@ import { type SavedPlaces, saveScript } from "./saved.ts";
 import { FLASH, loadSwarmConfig, type SwarmConfig } from "./config.ts";
 import { providerKind } from "./models.ts";
 import { STOP_GRACE_MS, SwarmRegistry } from "./registry.ts";
-import { resultRoom } from "./report.ts";
+import { ReportRoom } from "./report.ts";
 import { SwarmRun } from "./run.ts";
 import { LocalSlots, localSlotsDir, type SlotsFor } from "./local-slots.ts";
 import { scriptIsolation } from "./sandbox.ts";
 import { type SandboxLevel, sandboxLevel } from "./sandbox-level.ts";
 import { swarmTool } from "./tool.ts";
 import type { ShownOverlay } from "../band/modal.ts";
+import type { WorkerPlace } from "../subagents/inspect-team.ts";
 import { openSwarmView, type ViewHost } from "./view.ts";
 import { clearSwarmSource, markRow, shareSwarmSource } from "../tool-row.ts";
 
@@ -40,7 +41,7 @@ export interface SwarmAccess {
 	readonly host: () => HostState | null;
 	readonly agentDir: () => string;
 	/** Opens an agent's chat over the /swarm view; false when it can't. */
-	readonly inspect?: (name: string, options: InspectOptions) => boolean;
+	readonly inspect?: (name: string, options: WorkerPlace) => boolean;
 	readonly warn?: (message: string) => void;
 	/** Tests replace what the runs read from this machine: the config, the Go window and the usage windows. */
 	readonly config?: () => SwarmConfig;
@@ -54,12 +55,6 @@ export interface SwarmAccess {
 	readonly goReading?: () => GoReading | undefined;
 	/** A run id's random part; tests give their own. */
 	readonly runSuffix?: () => string;
-}
-
-export interface InspectOptions {
-	/** Where the agent belongs: its swarm, phase and label. */
-	readonly place: string;
-	readonly stop: () => Promise<void>;
 }
 
 export { journalPath } from "./journals.ts";
@@ -104,6 +99,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		}
 		throw new Error(`No swarm started: no free run id for ${name} after 64 tries.`);
 	};
+	const room = new ReportRoom();
 	const launch = (input: Launch): string => {
 		const id = freshId(input.script.name, input.sessionFile);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
@@ -117,10 +113,11 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 			deliver: ({ record, text }) => {
 				const host = access.host();
 				// The run wrote its journal, report included, before this (review M4). A closed session's mail drops it without a word (review M4 round 3, L5).
+				room.took(text.length);
 				if (host && !closed) host.mail.deliver({ kind: "swarm", record, text });
 				else warn(`swarm ${id}: the session's subagents closed before its report reached main; it is in ${journalFile}.`);
 			},
-			changed: () => band.update(), journalFile, resultRoom: () => resultRoom(contextUsage()),
+			changed: () => band.update(), journalFile, resultRoom: () => room.left(contextUsage()),
 		}));
 		return id;
 	};
@@ -264,7 +261,7 @@ function viewOpener(registry: SwarmRegistry, band: Pick<Band, "rates" | "gate">,
 				const swarm = registry.get(id);
 				const entry = swarm?.agents[seq - 1];
 				if (!swarm || !entry?.name || !team()?.get(entry.name)) return false;
-				return inspect?.(entry.name, { place: ["swarm " + swarm.name, entry.phase, entry.label].filter(Boolean).join(" › "), stop: async () => { await swarm.controls.stopAgent(seq); } }) ?? false;
+				return inspect?.(entry.name, { place: ["swarm " + swarm.name, entry.phase, entry.label].filter(Boolean).join(" › "), stop: () => swarm.controls.stopAgent(seq) }) ?? false;
 			},
 		});
 		shown.closed.then(() => { shown = undefined; }, (error: unknown) => { shown = undefined; warn(`swarm: the /swarm view failed: ${error instanceof Error ? error.message : String(error)}`); });

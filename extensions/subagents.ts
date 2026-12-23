@@ -21,6 +21,7 @@ import { callId, type HostState, MESSAGE_TYPE, REPORT_TYPE } from "../lib/subage
 import { nextGeneration, takeParked } from "../lib/subagents/host.ts";
 import { watchMain } from "../lib/subagents/main-watch.ts";
 import { commandCompletions, MAIN, USER } from "../lib/subagents/names.ts";
+import { teamSource, type WorkerPlace } from "../lib/subagents/inspect-team.ts";
 import { type InspectorHost, openAgentInspector } from "../lib/subagents/inspector.ts";
 import { openTeamView } from "../lib/subagents/team-view.ts";
 import { watchRun } from "../lib/run-watch.ts";
@@ -38,13 +39,13 @@ import { checkoutOf } from "../lib/subagents/checkout.ts";
 import { savedReport } from "../lib/subagents/reports.ts";
 import { LeaseHeld, type OwnerState, takeOverParent } from "../lib/subagents/ownership.ts";
 import { chatSettings, mainTrust, type ServeOptions, type Served, serveSession } from "../lib/subagents/serve.ts";
-import { blockedTools, mainMessageTool, stopTool, subagentTool, userSendWords } from "../lib/subagents/tools.ts";
+import { blockedTools, mainMessageTool, stopTool, subagentTool } from "../lib/subagents/tools.ts";
 import { LIVE_STATES, type AgentRecord } from "../lib/subagents/types.ts";
 import { createAgentsWidget } from "../lib/subagents/widget.ts";
 import { listLabel } from "../lib/subagents/rows.ts";
 import { awaitChildren, isHeadless } from "../lib/subagents/headless.ts";
 import { watchMotion } from "../lib/extras-config.ts";
-import { type InspectOptions, installSwarm } from "../lib/swarm/extension.ts";
+import { installSwarm } from "../lib/swarm/extension.ts";
 import { shareDrillHandler } from "../lib/tool-display/codemode-output.ts";
 
 const markdown = () => sdk.getMarkdownTheme();
@@ -116,28 +117,16 @@ export default function subagents(pi: ExtensionAPI) {
 	 * closing it no longer counts. `back` runs once the inspector closes, to
 	 * return to the agents view it was opened from.
 	 */
-	const inspect = (name: string, back?: () => void, worker?: InspectOptions): void => {
+	const inspect = (name: string, back?: () => void, worker?: WorkerPlace): void => {
 		const current = served;
 		if (!inspectorUi || !current || inspected?.isOpen()) return;
-		// Read at each call: once an adopted team is quiet after a /reload, a new one takes its place.
 		const team = () => current.host().team;
 		const shown = openAgentInspector(inspectorUi, {
-			record: () => team().get(name),
-			messages: () => team().messages(name),
-			streaming: () => team().streaming(name),
-			tool: (toolName) => team().tool(name, toolName),
+			...teamSource(team, name, worker),
 			cwd: team().get(name)?.cwd ?? team().get(name)?.worktree?.path ?? inspectorCwd,
 			...chatSettings(sdk, inspectorCwd, sdk.getAgentDir(), inspectorTrusted),
 			motion,
 			hue: (other) => agentHue(team().get(other)?.model),
-			stop: worker?.stop ?? (async () => { await team().stop(name); }),
-			// A swarm worker hears only from its run.
-			...(team().get(name)?.swarm !== undefined ? {} : { send: async (text: string) => {
-				const result = await team().send(USER, name, text);
-				if (!result.ok) throw new Error(result.error);
-				return userSendWords(result);
-			} }),
-			...(worker ? { place: worker.place } : {}),
 		});
 		inspected = shown;
 		shown.closed.catch(() => undefined).finally(() => {

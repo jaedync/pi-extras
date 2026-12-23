@@ -627,3 +627,31 @@ test("a child main waited on, and then resumed with a message, reports its new r
 	await h.team.whenDone(name);
 	assert.equal(h.main.at(-1)?.kind, "report", "no one waits for the second run, so its report arrives as a message");
 });
+
+test("a swarm worker gets its whole task, and its record keeps only the start of a long one", async () => {
+	const h = harness();
+	const task = `Audit this file. ${"x".repeat(100_000)} THE END`;
+	const worker = h.spawn(task, { swarm: "audit-0001" });
+	const helper = h.spawn(task);
+	await tick();
+	assert.ok(h.lastCall(worker).text.includes(task), "the worker reads all of it");
+	const record = h.team.get(worker)!;
+	assert.ok(record.task.startsWith("Audit this file. xxx") && record.task.length < 2_100, String(record.task.length));
+	assert.match(record.task, new RegExp(`\\(the start of ${task.length} characters\\)$`));
+	assert.equal(h.team.get(helper)!.task, task, "a subagent of main keeps its task");
+});
+
+test("a swarm worker whose launch failed still gets its whole task when it goes on", async () => {
+	const options: { launchError?: Error } = { launchError: new Error("no session") };
+	const h = harness(options);
+	const task = `Audit this file. ${"x".repeat(5_000)} THE END`;
+	const worker = h.spawn(task, { swarm: "audit-0001" });
+	await tick();
+	assert.equal(h.team.get(worker)!.state, "failed");
+	delete options.launchError;
+	const sent = h.team.send("main", worker, "Go on.", { swarmRuntime: true });
+	assert.ok((await sent).ok);
+	await tick();
+	assert.ok(h.lastCall(worker).text.includes(task));
+	assert.match(h.lastCall(worker).text, /Go on\./);
+});

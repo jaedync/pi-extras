@@ -33,6 +33,36 @@ export function jsonText(value: unknown, indent?: number): string {
 	}
 }
 
+/** The length of `json`, which has no spaces, once it is indented by two; it can be hundreds of times as long when lists are nested deep. */
+function indentedLength(json: string): number {
+	let depth = 0, added = 0, quoted = false;
+	for (let at = 0; at < json.length; at++) {
+		const char = json.charCodeAt(at);
+		if (quoted) {
+			if (char === BACKSLASH) at++;
+			else if (char === QUOTE) quoted = false;
+		} else if (char === QUOTE) quoted = true;
+		else if (char === COLON) added++;
+		else if (char === COMMA) added += 1 + 2 * depth;
+		else if (char === OPEN_LIST || char === OPEN_OBJECT) {
+			const next = json.charCodeAt(at + 1);
+			if (next === CLOSE_LIST || next === CLOSE_OBJECT) at++;
+			else added += 1 + 2 * ++depth;
+		} else if (char === CLOSE_LIST || char === CLOSE_OBJECT) added += 1 + 2 * --depth;
+	}
+	return json.length + added;
+}
+const [QUOTE, BACKSLASH, COLON, COMMA, OPEN_LIST, CLOSE_LIST, OPEN_OBJECT, CLOSE_OBJECT] = [..."\"\\:,[]{}"].map((char) => char.charCodeAt(0));
+
+/** Largest JSON a file gets with indents: a person reads those, and only a program reads more. */
+const MAX_INDENTED = 4_000_000;
+
+/** `value` as JSON for a file: indented while that stays small. */
+export function fileText(value: unknown): string {
+	const plain = jsonText(value);
+	return plain.length <= MAX_INDENTED && indentedLength(plain) <= MAX_INDENTED ? jsonText(value, 2) : plain;
+}
+
 /** The first `limit` characters, less a half of a pair. */
 const firstPart = (text: string, limit: number): string => text.slice(0, /[\uD800-\uDBFF]/.test(text[limit - 1] ?? "") ? limit - 1 : limit);
 
@@ -181,10 +211,8 @@ const cutText = (text: string, max: number): Fitted => (text.length <= max ? { t
 export function fitResult(result: unknown, max: number): Fitted {
 	if (result === undefined) return { text: "(The script returned nothing.)" };
 	if (typeof result === "string") return cutText(result, max);
-	const pretty = jsonText(result, 2);
-	if (pretty.length <= max) return { text: pretty };
 	const plain = jsonText(result);
-	if (plain.length <= max) return { text: plain };
+	if (plain.length <= max) return { text: indentedLength(plain) <= max ? jsonText(result, 2) : plain };
 	const keysOf = keysOnce();
 	const attempt = (limits: Limits): Writer | undefined => write(result, limits, max, keysOf);
 	const least = { reason: NO_REASON, text: MIN_STRING };

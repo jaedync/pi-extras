@@ -21,6 +21,9 @@ export const REAL_TIMERS: Timers = {
 /** The journal is written at most this often while the run works, and once at its end. */
 export const JOURNAL_MS = 2_000;
 
+/** Characters the journal's writes average at most for each millisecond of the run's work: a run with long results writes it less often. */
+const CHARS_PER_MS = 1_000;
+
 /** What live workers spend is written at most this late, so a crash loses no more than that of it. */
 export const SPEND_MS = 60_000;
 
@@ -47,6 +50,8 @@ export class JournalWriter {
 	/** The writes that wait, by their delay: the first to come serves them all. */
 	private readonly waits = new Map<number, unknown>();
 	private closed = false;
+	/** The length of the last write. */
+	private size = 0;
 	private readonly file: string | undefined;
 	private readonly timers: Timers;
 	private readonly build: () => unknown;
@@ -62,7 +67,7 @@ export class JournalWriter {
 	/** Writes once `ms` pass, unless a write comes before that. */
 	later(ms = JOURNAL_MS): void {
 		if (!this.file || this.closed || this.waits.has(ms)) return;
-		this.waits.set(ms, this.timers.set(() => this.write(), ms));
+		this.waits.set(ms, this.timers.set(() => this.write(), Math.max(ms, this.size / CHARS_PER_MS)));
 	}
 
 	/** Writes at once, in place of a write that waits (M3: a run that Pi interrupts as it ends). */
@@ -80,6 +85,6 @@ export class JournalWriter {
 	private write(): void {
 		for (const handle of this.waits.values()) this.timers.clear(handle);
 		this.waits.clear();
-		if (this.file) saveJournal(this.file, this.build(), this.warn);
+		if (this.file) this.size = saveJournal(this.file, this.build(), this.warn) ?? this.size;
 	}
 }

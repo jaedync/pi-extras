@@ -132,8 +132,8 @@ export interface ResumeJournal {
 	readonly resumedFrom?: string;
 }
 
-/** The largest journal a resume reads: results are capped, so a real one is far smaller. */
-export const MAX_JOURNAL_CHARS = 64 * 1024 * 1024;
+/** The largest journal a resume reads: 128 agents with two million characters of results each, and still one string for Node. */
+export const MAX_JOURNAL_CHARS = 256 * 1024 * 1024;
 const STATES: ReadonlySet<string> = new Set(["queued", "live", "done", "failed", "stopped", "not-run"]);
 const RUN_STATES: ReadonlySet<string> = new Set(["running", "stopping", "done", "failed", "stopped"]);
 const SAVED_SEQ = /^(?:\d+\.\d+\/)*\d+(?::\d+)?$/;

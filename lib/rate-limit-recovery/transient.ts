@@ -38,6 +38,8 @@ const RATE_LIMITED = /rate.?limit|too many requests|\b429\b/i;
 // Long-lived limits and billing must still stop the run, as Pi's own classifier intends. `usage.?limit` also
 // matches error codes such as ChatGPT's subscription_sharing_usage_limit_exceeded, which can arrive without prose.
 const NOT_TRANSIENT = /quota|billing|insufficient|usage.?limit|available balance|out of budget/i;
+// Words of a quota that no plan has: a malformed request, missing rights, a busy server, a full disk.
+const NO_PLAN = /insufficient (?:tool messages|permissions?|scopes?|system resources?)|\bEDQUOT\b|disk quota/i;
 // Only this result of the proxy, not any api_error: other Claude Code results (a low balance,
 // a refusal) would fail again.
 const PROXY_TURN_LIMIT = /Claude Code returned an error result: Reached maximum number of turns\b/;
@@ -76,7 +78,7 @@ export function connectionFailure(message: Failure): ConnectionCause | undefined
 
 /** Long-lived limits and billing, which no short wait clears. */
 export function isQuotaError(text: string): boolean {
-	return text.length <= MAX_ERROR_CHARS && NOT_TRANSIENT.test(text) && !isTemporaryLimitReport(text);
+	return text.length <= MAX_ERROR_CHARS && NOT_TRANSIENT.test(text) && !NO_PLAN.test(text) && !isTemporaryLimitReport(text);
 }
 
 /** This backoff's own report of a temporary limit it waited on or gave up on; it reads as a quota error on purpose (see PREFIX). */

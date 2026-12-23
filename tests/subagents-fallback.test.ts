@@ -30,6 +30,10 @@ test("a failure is a reason to fall back only when the model can't serve the run
 	assert.equal(classifyFailure("429 Too Many Requests")?.kind, "rate-limit");
 	assert.equal(classifyFailure('529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}')?.kind, "overloaded");
 	assert.equal(classifyFailure("503 Service Unavailable")?.kind, "overloaded");
+	assert.equal(classifyFailure("503 Insufficient system resource to process your request")?.kind, "overloaded", "a busy server, not a plan that is used up");
+	assert.equal(classifyFailure("402 Insufficient Balance")?.kind, "quota");
+	for (const own of ["400 (insufficient tool messages following tool_calls message)", "403 insufficient permissions for model glm-5.2", "EDQUOT: disk quota exceeded, write"])
+		assert.notEqual(classifyFailure(own)?.kind, "quota", own);
 	assert.equal(classifyFailure("No API key for provider: anthropic")?.kind, "credentials");
 	assert.equal(classifyFailure("401 Unauthorized: your OAuth token has expired")?.kind, "credentials");
 	assert.equal(classifyFailure('Model "gpt-9" not found for provider "openai"')?.kind, "not-found");

@@ -99,3 +99,8 @@ test("a word that only looks like a sign is none", () => {
 	assert.equal(worth("So right now the lock is held by the second reader."), worth("So by now the lock is held by the second reader."));
 	assert.ok(worth("No bug here, and the list is as it was before.") <= worth(PLAIN));
 });
+
+test("English that has the words do and os is not taken for another language", () => {
+	const lines = ["The bug is in the cache key, which leaves out the width.", "Checks do run; os paths do work; retries do end; os calls do fail; os files do load; locks do hold."];
+	assert.equal(mostTelling(lines), 0);
+});

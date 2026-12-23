@@ -160,7 +160,8 @@ Limits of the bridge between the script and Pi:
   `null` at once, and the report counts them;
 - 128 calls that wait on Pi at once;
 - 4,000,000 characters in one call as JSON (its prompt and options), and
-  64,000,000 in all calls that wait on Pi at once;
+  64,000,000 in all calls that wait on Pi at once (a vote counts 9 times,
+  since each voter holds its prompt);
 - 4,000,000 characters of result as JSON, and 256 levels of nesting;
 - 4,000,000 characters in a worker reply for its schema check.
 
@@ -299,21 +300,39 @@ At the first cap that a run crosses:
 
 The journal keeps the time a cap stopped the run (`cappedAt`).
 
-### At a usage limit
-
-A run does not wait for a usage limit to reset. The window guards below stop
-most runs before the limit. When a provider still refuses a worker because its
-plan is used up, that worker fails, and the run stops as at a cap: no agent
-starts, live workers wrap up, and the script ends with what it has. The report
-has the provider's own words, with the reset time when they give one. After the
-reset, `/swarm resume <id>` runs the failed agents and those that did not start,
-and reuses the results that are done. With `subagents.fallbackModels` set, a
-refused worker first goes on with the next model of that list.
-
 A live test on 2026-12-17 set `meta.caps.goUnits` to 0.005. The run stopped
 starting agents 15.6 s after its start, at 0.0056 units. One agent did not run.
 The 3 live workers each had one tool call blocked and gave one final reply.
 All of them ended within 5.1 s of the cap. The run used 0.0071 units in all.
+
+### When a provider turns agents away
+
+A provider can refuse an agent for a while: a rate limit, a busy server, or a
+plan whose usage limit is reached. Such an agent does not fail, and the run
+does not stop:
+
+1. The agent goes back in line. Later it goes on in its own chat, so it keeps
+   the work it did. It counts once against the agent cap.
+2. After 3 refusals in a row with no reply between them, the run holds that
+   provider: its other agents wait in line. Agents of other providers go on.
+3. While a provider is held, one agent at a time tries it again: after 1, 2, 3
+   and 4 more minutes. The first reply ends the hold for all of them. When the
+   provider names a reset time that comes before the run's time cap, the next
+   try waits for that time.
+4. When the last of these tries is refused too, 10 minutes after the hold
+   began, or when the reset comes after the run's time cap, the run gives up
+   on that provider. Its agents resolve `null` as not run. The script goes on
+   with the agents of other providers, and with what it has.
+5. An agent that is refused 3 times while its provider answers other agents
+   fails alone, with the provider's own words.
+
+The line above the editor says which provider turns agents away and when the
+next try comes. The report has the provider's words and names
+`/swarm resume <id>`, which runs only the agents that did not finish.
+
+An agent's own errors, such as a model that does not exist or a bad login, fail
+that agent at once, as before. With `subagents.fallbackModels` set, a refused
+worker first goes on with the next model of that list.
 
 ### Go allowance units
 
@@ -487,8 +506,9 @@ schema shows as "its reply did not match its schema", not as the checker's
 message, which quotes the reply.
 
 The report has the whole result, unless the result would take more than a third
-of main's free context (3 characters count as one token). Then the result gets
-shorter in this order, only as far as it must:
+of main's free context (3 characters count as one token). Reports that come
+close together share that room, so they do not fill main's context between them.
+A longer result gets shorter in this order, only as far as it must:
 
 1. The JSON loses its indents.
 2. The reasons of voters get shorter, down to nothing. Their verdicts stay.
@@ -507,7 +527,10 @@ The journal sits beside the session as `<session>.swarm-<id>.json` (mode 0600).
 It keeps the script, the args, the plan, each agent's prompt (cut), state,
 reason, units, usage, turns, `atTurnLimit`, model time, result and call key,
 the log lines, the report, and `cappedAt`. `startedOn` is the session entry
-that the run started after: the footer counts the run on that entry's branch. A
+that the run started after: the footer counts the run on that entry's branch.
+While the run works, the journal is written at most every 2 s, and with long
+results at most a million characters a second on average. A resume reads a
+journal of up to 256 MiB. A
 `/reload` or the end of the session interrupts running swarms: each writes its
 journal at once, still reports to main, and names `/swarm resume <id>`. No run
 resumes by itself. A worker that does not end within 30 s after its run ends is
@@ -600,6 +623,7 @@ dropped.
 | Path | What |
 |---|---|
 | `<session>.swarm-<id>.json` | Each run's journal (0600) |
+| `<session>.swarm-<id>.result.md`, `.result.json` | The whole result of a run whose report had to shorten it (0600) |
 | `~/.pi/agent/swarms/<name>.js` | Your saved scripts |
 | `<project>/.pi/swarms/<name>.js` | A project's scripts (trusted projects only) |
 | `~/.local/state/pi-extras/swarm/local-slots/<model>/` | The machine's slots of each local model |

@@ -10,6 +10,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { Sheet, type SheetTheme } from "../lib/band/sheet.ts";
 import { RunRates } from "../lib/swarm/rates.ts";
 import { RedrawGate } from "../lib/swarm/redraw.ts";
+import { Feed, feedItems } from "../lib/swarm/feed.ts";
 import type { AgentEntry } from "../lib/swarm/report.ts";
 import { noColor } from "../lib/swarm/hive.ts";
 import { colorless, openSwarmView, SwarmView, type SwarmViewSource } from "../lib/swarm/view.ts";
@@ -371,4 +372,52 @@ test("m shows what went between the script and its agents, the newest last, and 
 	assert.deepEqual(opened, [3, 1]);
 	press(KEY.left);
 	assert.doesNotMatch(lines()[0]!, /messages/);
+});
+
+test("the messages name an agent that never started, and one that did not end in time", () => {
+	const run = fakeRun({ phases: ["Audit"], phase: "Audit", agents: [
+		agent(1, "Audit", "failed", { startedAt: undefined, name: undefined, endedAt: NOW - 40_000, reason: "no such model" }),
+		agent(2, "Audit", "failed", { startedAt: NOW - 80_000, endedAt: NOW - 10_000, reason: "did not end within 30 s after its run ended" }),
+	] });
+	const { press, lines } = open([run]);
+	press("m");
+	const text = lines().join("\n");
+	assert.match(text, /file 1 → script[\s\S]*no such model/);
+	assert.doesNotMatch(text, /script → file 1/, "it got nothing");
+	assert.match(text, /file 2 → script[\s\S]*did not end within 30 s/);
+});
+
+test("in the messages, x stops the agent whose message is selected, not the run", async () => {
+	const run = fakeRun({ phases: ["Audit"], phase: "Audit", agents: [agent(1, "Audit", "live", { startedAt: NOW - 20_000 }), agent(2, "Audit", "live", { startedAt: NOW - 10_000 })] });
+	const { press, lines } = open([run]);
+	press("m", KEY.up);
+	assert.match(lines().at(-1)!, /x stop/);
+	press("x", "x");
+	assert.deepEqual(run.stopped, ["stop 1", "stop 1"]);
+	assert.equal(run.stoppedRun, undefined);
+	press("X", "X");
+	assert.notEqual(run.stoppedRun, undefined, "X is still the whole run");
+});
+
+test("a message is written out once for each width, and only its start is read", () => {
+	let reads = 0;
+	const reply = { toJSON: () => { reads++; return "found it"; } };
+	const long = "x\u001b[31m ".repeat(500_000);
+	const items = feedItems(fakeRun({ agents: [
+		agent(1, "Audit", "done", { startedAt: 1_000, endedAt: 2_000, result: reply }),
+		agent(2, "Audit", "done", { startedAt: 1_500, endedAt: 2_500, result: long }),
+	] }));
+	const feed = new Feed();
+	const paint = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as never;
+	const draw = (selected: number, width: number) => feed.lines(items, { id: "r", startedAt: 0 }, selected, paint, width);
+	const first = draw(3, 80);
+	for (let frame = 0; frame < 50; frame++) draw(frame % 4, 80);
+	assert.equal(reads, 1);
+	draw(3, 60);
+	assert.equal(reads, 2, "another width wraps it again");
+	assert.deepEqual(draw(3, 80).lines.length, first.lines.length);
+	assert.ok(first.lines.every((line) => visibleWidth(line) <= 80 && !line.includes("\u001b[31m")));
+	const text = first.lines.join("\n");
+	assert.match(text, /found it/);
+	assert.equal(first.items.filter((item) => item === 3).length, first.focus?.rows);
 });

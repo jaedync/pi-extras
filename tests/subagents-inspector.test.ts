@@ -261,6 +261,26 @@ test("Esc clears a draft first, then closes", () => {
 	assert.equal(log.closed, 1);
 });
 
+test("ctrl+x says why it could not stop the agent", async () => {
+	const { view, screen } = open("running", [], { stop: async () => "agent 3 is not live" });
+	view.handleInput("\x18");
+	view.handleInput("\x18");
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.match(screen(), /Not stopped: agent 3 is not live\./);
+	assert.doesNotMatch(screen(), /Stopped\./);
+	view.dispose();
+});
+
+test("a task of a million characters opens at its start, and says so", () => {
+	const { view, source, screen } = open("running", [{ role: "user", content: `# Audit\n\n${"a line of the task\n".repeat(60_000)}` }]);
+	view.render(100);
+	const all = source.body(100).map(strip).join("\n");
+	assert.match(all, /Audit/);
+	assert.match(all, /The first 200000 of 1140\d\d\d characters\. The agent got all of them\./);
+	assert.ok(screen());
+	view.dispose();
+});
+
 test("ctrl+x twice stops the agent", async () => {
 	const { view, log, screen } = open();
 	view.handleInput("\x18");

@@ -33,8 +33,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   than a third of main's free context. Before, it was cut at 12,000 characters.
 - Swarm: a run shows its spend as list dollars and tokens, as the footer does, in
   place of Go allowance units. The Go use shows as a share of a 5-hour window.
-- Swarm: a run stops when a provider refuses a worker because its plan is used
-  up. Before, it started its other agents too, and each one failed. The report
+- Swarm: an agent that its provider turns away for a while (a rate limit, a busy
+  server, a usage limit) goes back in line and later goes on in its own chat.
+  Before, it failed. After 3 refusals in a row only that provider's agents wait,
+  and one of them tries again every few minutes; agents of other providers go
+  on. A provider that still refuses after 10 minutes is given up, and the report
   names `/swarm resume` for the rest.
 - Swarm: a result that is still too long keeps its structure. The indents
   go first, then the reasons of voters, then the ends of other long strings,

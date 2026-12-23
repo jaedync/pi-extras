@@ -54,28 +54,45 @@ const turnLimitReason = (maxTurns: number | undefined): string | undefined => (m
 const usedAllTurns = (record: AgentRecord, before: number): boolean =>
 	record.maxTurns !== undefined && record.budgetEnd === turnLimitReason(record.maxTurns) && record.toolCalls > before;
 
-/** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. */
-export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
+/** What a worker reads when it goes on after its provider had turned it away. */
+const GO_ON = "Your model's provider had turned you away for a while. Go on with your task from where you were, and reply with its result.";
+
+/** A worker that its provider turned away goes on in its own chat, with all it read so far; false when it can't. */
+async function goesOn(team: HostTeam, entry: AgentEntry): Promise<boolean> {
+	if (!entry.name || team.get(entry.name)?.state !== "failed") return false;
+	return (await team.send(MAIN, entry.name, GO_ON, { swarmRuntime: true })).ok;
+}
+
+function spawnWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): string {
 	const spawned = team.spawn({
 		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
 		...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: run.runId, maxTurns: plan.maxTurns,
 		maxMinutes: run.maxMinutes, name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}),
 	});
 	if (!spawned.ok) throw new Error(`the team refused the worker: ${spawned.error}`);
-	entry.name = spawned.record.name;
+	return spawned.record.name;
+}
+
+/** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. */
+export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
+	const calls = entry.name ? team.get(entry.name)?.toolCalls ?? 0 : 0;
+	const again = await goesOn(team, entry);
+	const name = again && entry.name ? entry.name : spawnWorker(team, entry, prompt, plan, run);
+	entry.name = name;
 	entry.state = "live";
+	delete entry.reason;
 	entry.startedAt = run.now();
 	run.live();
-	let record = await team.whenDone(entry.name);
+	let record = await team.whenDone(name);
 	let checked = resultOf(record.report, plan);
 	let first: { firstEnd?: string } = {};
-	let atTurnLimit = usedAllTurns(record, 0);
+	let atTurnLimit = usedAllTurns(record, again ? calls : 0);
 	if (!checked.ok && plan.schema && record.state === "idle" && !run.stopped()) {
-		const sent = await team.send(MAIN, entry.name, correction(checked.error), { swarmRuntime: true });
+		const sent = await team.send(MAIN, name, correction(checked.error), { swarmRuntime: true });
 		if (sent.ok) {
 			first = record.budgetEnd ? { firstEnd: record.budgetEnd } : {};
 			const before = record.toolCalls;
-			record = await team.whenDone(entry.name);
+			record = await team.whenDone(name);
 			atTurnLimit ||= usedAllTurns(record, before);
 			checked = resultOf(record.report, plan);
 		}
@@ -115,13 +132,13 @@ export async function runWithRestarts(team: () => HostTeam, entry: AgentEntry, p
 }
 
 /** Waits for the agents in flight, at most `ms`: a worker that never ends must not hold back the report (review round 3). Those still live then fail. */
-export async function drainAgents(inFlight: ReadonlySet<Promise<unknown>>, timers: Timers, ms: number, agents: readonly AgentEntry[]): Promise<void> {
+export async function drainAgents(inFlight: ReadonlySet<Promise<unknown>>, timers: Timers, ms: number, agents: readonly AgentEntry[], now: () => number): Promise<void> {
 	let timer: unknown;
 	const late = new Promise<void>((resolve) => { timer = timers.set(resolve, ms); });
 	const settled = (async () => { while (inFlight.size > 0) await Promise.allSettled([...inFlight]); })();
 	await Promise.race([settled, late]);
 	timers.clear(timer);
-	markUnended(agents, `it did not end within ${ms / 1000} s after its run ended`);
+	markUnended(agents, `it did not end within ${ms / 1000} s after its run ended`, now());
 }
 
 /** An ended worker's record into its entry. */
@@ -165,10 +182,11 @@ export function wrapUpWorkers(agents: readonly AgentEntry[], team: HostTeam | nu
 }
 
 /** Entries still live or queued when the run gives up waiting for them: failed, with why. */
-export function markUnended(entries: readonly AgentEntry[], reason: string): void {
+export function markUnended(entries: readonly AgentEntry[], reason: string, now: number): void {
 	for (const entry of entries) {
 		if (entry.state !== "live" && entry.state !== "queued") continue;
 		entry.state = "failed";
 		entry.reason = reason;
+		entry.endedAt = now;
 	}
 }

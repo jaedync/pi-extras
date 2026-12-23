@@ -92,6 +92,11 @@ export interface TeamOptions {
 
 type Listener = (record: AgentRecord | null) => void;
 
+/** Characters of a swarm worker's task that its record keeps, for the rows that show it. */
+const TASK_KEEP = 2_000;
+const shownTask = (task: string): string => (task.length > TASK_KEEP ? `${task.slice(0, TASK_KEEP)}… (the start of ${task.length} characters)` : task);
+const isUserMessage = (message: unknown): boolean => (message as { role?: string }).role === "user";
+
 /** Resolves after `ms`, or at once when `signal` aborts. */
 const pause = (ms: number, signal?: AbortSignal): Promise<void> => delay(ms, undefined, signal ? { signal } : {}).catch(() => undefined);
 
@@ -127,6 +132,8 @@ export class Team implements HostTeam {
 	private readonly resting = new Set<string>();
 	/** Replies of each run so far, for its `maxTurns`; a run that goes on (a fallback, a swap) keeps its count. */
 	private readonly turns = new Map<string, number>();
+	/** Long tasks of swarm workers, whole, until the worker has read them: its record keeps only the start, since each change writes every record. */
+	private readonly longTasks = new Map<string, string>();
 	private readonly swaps = new TurnSwaps();
 	private readonly checks = new RunChecks({
 		get: (name) => this.records.get(name), patch: (name, patch) => this.patch(name, patch), under: (name, ancestor) => this.under(name, ancestor),
@@ -262,7 +269,7 @@ export class Team implements HostTeam {
 		const sessionFile = this.options.sessionFileFor?.(name);
 		// A read-only agent can't get write tools through a subagent of its own: its subagents are read-only too.
 		const record: AgentRecord = {
-			name, parent: request.parent, depth, task: request.task, model: request.model, readOnly: request.readOnly || request.readOnlyShell === true || parent?.readOnly === true,
+			name, parent: request.parent, depth, task: request.swarm === undefined ? request.task : shownTask(request.task), model: request.model, readOnly: request.readOnly || request.readOnlyShell === true || parent?.readOnly === true,
 			...(request.readOnlyShell ? { readOnlyShell: true } : {}),
 			...(request.fullInstructions ? { fullInstructions: true } : {}),
 			fork: request.fork, blocking: request.blocking, state: "queued", createdAt: this.now(), activity: "queued",
@@ -286,6 +293,7 @@ export class Team implements HostTeam {
 			...(request.maxTurns !== undefined ? { maxTurns: request.maxTurns } : {}),
 		};
 		this.put(record);
+		if (record.task !== request.task) this.longTasks.set(name, request.task);
 		// A subagent its parent blocks on runs in the parent's slot (slots.ts), so it goes ahead of the line.
 		this.slots.enqueue(name, request.blocking && parent !== null);
 		this.pump();
@@ -458,6 +466,7 @@ export class Team implements HostTeam {
 		this.ending.set(name, launch);
 		this.wrapUps.end(name);
 		this.planWaits.end(name);
+		this.longTasks.delete(name);
 		this.slots.remove(name);
 		this.parkResume(name);
 		for (const question of this.questions.of(name)) question.reject(new Error("stopped"));
@@ -673,9 +682,10 @@ export class Team implements HostTeam {
 		const inbox = this.takeInbox(name);
 		const saved = this.records.get(name)!;
 		const resumed = this.resumePrompts.take(name);
-		const unstarted = saved.runs === 0 || !handle.messages().some((message) => (message as { role?: string }).role === "user");
+		const unstarted = saved.runs === 0 || !handle.messages().some(isUserMessage);
 		const after = saved.runs === 0 && saved.after?.length ? `\n\n${afterBlock(saved, this.lookup)}` : "";
-		await this.run(name, launchPrompt({ ...(!resumed || unstarted ? { task: saved.task } : {}), after, ...(resumed ? { resumed } : {}), inbox }));
+		await this.run(name, launchPrompt({ ...(!resumed || unstarted ? { task: this.longTasks.get(name) ?? saved.task } : {}), after, ...(resumed ? { resumed } : {}), inbox }));
+		if (this.longTasks.has(name) && this.messages(name).some(isUserMessage)) this.longTasks.delete(name);
 	}
 
 	/** Launch failures are not completed child runs and must not publish over a prior report. */

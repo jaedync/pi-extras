@@ -206,6 +206,8 @@ const ASYNC_IO: IndexIO = {
 };
 
 const THROTTLE_MS = 5_000;
+/** Characters of a swarm worker's report in the index: its run's journal has the whole of it. */
+const REPORT_KEEP = 2_000;
 
 /**
  * Write order for each index file, shared by every ChildIndex in the process:
@@ -362,12 +364,12 @@ export class ChildIndex {
 		const { shutdown: _previousShutdown, shutdownOwner: _previousOwner, ...previous } = this.data;
 		return { ...previous, records: records.map((record) => {
 			const { reportFile: _reportFile, ...durable } = record as AgentRecord & { reportFile?: string };
-			return trustedCheckout(durable);
+			return trustedCheckout(durable.swarm !== undefined && durable.report ? { ...durable, report: durable.report.slice(0, REPORT_KEEP) } : durable);
 		}), ...(shutdown ? { shutdown, shutdownOwner } : {}) };
 	}
 
 	private stateSignature(records: readonly AgentRecord[]): string {
-		return JSON.stringify(records.map(({ activity: _activity, work: _work, lastActivityAt: _at, toolCalls: _calls, usage: _usage, turns: _turns, airtimeMs: _airtime, shares: _shares, allowance: _allowance, contextTokens: _tokens, contextWindow: _window, compactAt: _point, ...state }) => state));
+		return JSON.stringify(records.map(({ activity: _activity, work: _work, lastActivityAt: _at, toolCalls: _calls, usage: _usage, turns: _turns, airtimeMs: _airtime, shares: _shares, allowance: _allowance, contextTokens: _tokens, contextWindow: _window, compactAt: _point, task: _task, report, ...state }) => ({ ...state, report: report?.length })));
 	}
 
 	/**

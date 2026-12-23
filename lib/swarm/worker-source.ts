@@ -19,10 +19,12 @@ export const MAX_IN_FLIGHT = 128;
  * The largest call and result as JSON: about a million tokens, more than a
  * worker's model reads, so no script meets it with a prompt that could run.
  * What protects Pi's memory is the bound on all the calls that wait on it.
+ * A vote counts once for each voter it can have, since each holds the prompt.
  */
 export const MAX_CALL_JSON = 4_000_000;
 export const MAX_RESULT_JSON = 4_000_000;
 export const MAX_LIVE_JSON = 64_000_000;
+export const MAX_VOTERS = 9;
 /** Log lines (and the one that says the limit was met) and phases the script may send. */
 export const MAX_LOGS = 1000;
 export const MAX_PHASES = 200;
@@ -37,7 +39,7 @@ const PRELUDE = String.raw`"use strict";
 	const mapProto = mapCtor.prototype, mapGetFn = mapProto.get, mapSetFn = mapProto.set, mapDeleteFn = mapProto.delete;
 	const mapGet = (map, key) => apply(mapGetFn, map, [key]), mapSet = (map, key, value) => apply(mapSetFn, map, [key, value]), mapDelete = (map, key) => apply(mapDeleteFn, map, [key]);
 	const then = (promise, onValue, onError) => apply(promiseThen, promise, [onValue, onError]);
-	const MAX_CALLS = ${MAX_CALLS}, MAX_IN_FLIGHT = ${MAX_IN_FLIGHT}, MAX_CALL_JSON = ${MAX_CALL_JSON}, MAX_LIVE_JSON = ${MAX_LIVE_JSON}, MAX_JSON = ${MAX_RESULT_JSON};
+	const MAX_CALLS = ${MAX_CALLS}, MAX_IN_FLIGHT = ${MAX_IN_FLIGHT}, MAX_CALL_JSON = ${MAX_CALL_JSON}, MAX_LIVE_JSON = ${MAX_LIVE_JSON}, MAX_VOTERS = ${MAX_VOTERS}, MAX_JSON = ${MAX_RESULT_JSON};
 	let seq = 0, calls = 0, live = 0, liveJson = 0, head = 0, tail = 0;
 	const text = (value) => (typeof value === "string" ? value : stringify(value) ?? RealString(value));
 	// send is the worker realm's function, so what it throws (a stack overflow inside it) is that realm's object: it never reaches the script (review round 3, C1).
@@ -68,7 +70,7 @@ const PRELUDE = String.raw`"use strict";
 		// The call past the limit goes to Pi, which stops the run; later calls stay here.
 		if (++calls > MAX_CALLS + 1) { reject(new RangeError(kind + "(): the script made more than " + MAX_CALLS + " agent and vote calls.")); return; }
 		const id = ++seq;
-		mapSet(pending, id, { kind, json, size: json.length, resolve, reject });
+		mapSet(pending, id, { kind, json, size: json.length * (kind === "vote" ? MAX_VOTERS : 1), resolve, reject });
 		mapSet(waiting, tail++, id);
 		pump();
 	});
@@ -116,7 +118,7 @@ const PRELUDE = String.raw`"use strict";
 			return call("agent", { __proto__: null, prompt, options: options === undefined ? { __proto__: null } : options, site: site() });
 		},
 		vote: (n, prompt, options) => {
-			if (typeof n !== "number" || !(n >= 1 && n <= 9) || n !== Math.floor(n)) return PromiseCtor.reject(new TypeError("vote(n, prompt, options): n must be a whole number from 1 to 9."));
+			if (typeof n !== "number" || !(n >= 1 && n <= MAX_VOTERS) || n !== Math.floor(n)) return PromiseCtor.reject(new TypeError("vote(n, prompt, options): n must be a whole number from 1 to 9."));
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("vote(n, prompt, options): prompt must be a non-empty string."));
 			return call("vote", { __proto__: null, n, prompt, options: options === undefined ? { __proto__: null } : options, site: site() });
 		},

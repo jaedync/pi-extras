@@ -4,9 +4,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NO_USAGE } from "../lib/subagents/types.ts";
-import { type AgentEntry, reportRecord, reportText, resultRoom, type RunSummary, saveJournal } from "../lib/swarm/report.ts";
+import { type AgentEntry, ReportRoom, reportRecord, reportText, resultRoom, type RunSummary, saveJournal } from "../lib/swarm/report.ts";
 import { journalIds, journalPath } from "../lib/swarm/journals.ts";
-import { resultSaver } from "../lib/swarm/journal.ts";
+import { JOURNAL_MS, JournalWriter, resultSaver } from "../lib/swarm/journal.ts";
 
 function agent(seq: number, extra: Partial<AgentEntry> = {}): AgentEntry {
 	return { seq, label: `agent ${seq}`, phase: "Audit", model: "opencode-go/deepseek-v4.1-flash", kind: "go", provider: "opencode-go", vote: false,
@@ -64,10 +64,10 @@ test("a journal that cannot be saved is told, not thrown", () => {
 	const dir = mkdtempSync(join(tmpdir(), "swarm-report-"));
 	try {
 		const warnings: string[] = [];
-		assert.equal(saveJournal(join(dir, "runs", "a.json"), { a: 1 }, (message) => warnings.push(message)), true);
+		assert.equal(saveJournal(join(dir, "runs", "a.json"), { a: 1 }, (message) => warnings.push(message)), 12);
 		assert.deepEqual(JSON.parse(readFileSync(join(dir, "runs", "a.json"), "utf8")), { a: 1 });
 		writeFileSync(join(dir, "file.tmp"), "x");
-		assert.equal(saveJournal(join(dir, "file.tmp", "b.json"), {}, (message) => warnings.push(message)), false);
+		assert.equal(saveJournal(join(dir, "file.tmp", "b.json"), {}, (message) => warnings.push(message)), undefined);
 		assert.match(warnings[0] ?? "", /could not save the journal/);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -161,5 +161,37 @@ test("a saved result is no journal: only the run's own id can be resumed", () =>
 		const warnings: string[] = [];
 		assert.equal(resultSaver(join(journal, "x.json"), (message) => warnings.push(message))?.("a", "md"), undefined);
 		assert.match(warnings[0] ?? "", /could not save the result/);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("reports that come close together share main's free room, until main's own count includes them", () => {
+	const room = new ReportRoom();
+	const usage = { tokens: 40_000, contextWindow: 200_000 };
+	const first = room.left(usage);
+	assert.equal(first, resultRoom(usage));
+	room.took(first);
+	const second = room.left(usage);
+	assert.ok(second < first * 0.7, `${second} after ${first}`);
+	for (let more = 0; more < 20; more++) room.took(room.left(usage));
+	assert.equal(room.left(usage), 12_000, "a full context still gets the start of each");
+	const read = { tokens: 100_000, contextWindow: 200_000 };
+	assert.equal(room.left(read), resultRoom(read), "main read them: they are in its count now");
+	assert.equal(new ReportRoom().left(undefined), 200_000);
+});
+
+test("a journal with long results is written less often: at most a million characters a second", () => {
+	const dir = mkdtempSync(join(tmpdir(), "swarm-journal-"));
+	try {
+		const waits: number[] = [];
+		const timers = { set: (_fn: () => void, ms: number) => { waits.push(ms); return ms; }, clear: () => undefined };
+		let results = "short";
+		const writer = new JournalWriter(join(dir, "a.json"), timers, () => ({ results }));
+		writer.now();
+		writer.later();
+		results = "r".repeat(12_000_000);
+		writer.now();
+		writer.later();
+		assert.equal(waits[0], JOURNAL_MS);
+		assert.ok(waits[1]! >= 12_000 && waits[1]! < 12_100, String(waits[1]));
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });

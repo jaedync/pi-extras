@@ -10,7 +10,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_LIVE_JSON, MAX_LOGS, MAX_PHASES, MAX_RESULT_JSON, SCRIPT_PROCESS_SOURCE } from "./worker-source.ts";
+import { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_LIVE_JSON, MAX_LOGS, MAX_PHASES, MAX_RESULT_JSON, MAX_VOTERS, SCRIPT_PROCESS_SOURCE } from "./worker-source.ts";
 
 export { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_RESULT_JSON };
 
@@ -249,8 +249,10 @@ function killer(child: ChildProcess): { terminate(): Promise<void>; killed(): bo
 
 /** Answers call `id` with what `call` resolves to; a bad message fails its call, not the run. */
 function replier(counts: Counts, write: (line: string) => void): Reply {
-	return ({ id, json }, call) => {
-		const ended = () => { counts.live--; counts.liveJson -= json?.length ?? 0; };
+	return (message, call) => {
+		const { id } = message;
+		const size = heldBy(message);
+		const ended = () => { counts.live--; counts.liveJson -= size; };
 		let promise: Promise<unknown>;
 		try { promise = call(); } catch (error) { promise = Promise.reject(error); }
 		promise.then(
@@ -287,6 +289,9 @@ export function lineReader(max: number, onLine: (line: string) => void, onTooLon
 interface Counts { calls: number; live: number; liveJson: number; logs: number; phases: number }
 const newCounts = (): Counts => ({ calls: 0, live: 0, liveJson: 0, logs: 0, phases: 0 });
 
+/** Characters that Pi holds while the call waits: each voter of a vote has its prompt. */
+const heldBy = ({ kind, json }: FromScript): number => (json?.length ?? 0) * (kind === "vote" ? MAX_VOTERS : 1);
+
 /** The kinds of line the prelude writes; any other line came from escaped code. */
 const KINDS: ReadonlySet<string> = new Set(["agent", "vote", "phase", "log", "done", "error"]);
 
@@ -296,13 +301,14 @@ const KINDS: ReadonlySet<string> = new Set(["agent", "vote", "phase", "log", "do
  * can't keep Pi's main thread busy with lines that no limit counts (review
  * M2 round 1, M2).
  */
-function overLimit(counts: Counts, { kind, json }: FromScript): string | undefined {
+function overLimit(counts: Counts, message: FromScript): string | undefined {
+	const { kind } = message;
 	if (kind === "bad") return "a line that is not a message";
 	if (!KINDS.has(kind)) return `a line of unknown kind ${JSON.stringify(kind.slice(0, 20))}`;
 	if (kind === "agent" || kind === "vote") {
 		counts.calls++;
 		counts.live++;
-		counts.liveJson += json?.length ?? 0;
+		counts.liveJson += heldBy(message);
 		if (counts.liveJson > MAX_LIVE_JSON) return `more than ${MAX_LIVE_JSON} characters in waiting calls`;
 		if (counts.live > MAX_IN_FLIGHT) return `more than ${MAX_IN_FLIGHT} calls at once`;
 		if (counts.calls > MAX_CALLS + 1) return `more than ${MAX_CALLS + 1} calls`;

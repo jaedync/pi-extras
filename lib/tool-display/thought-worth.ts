@@ -44,7 +44,7 @@ const isProse = (sentence: string): boolean => sentence.replace(NOT_WORDS, "").l
 
 /** Short words that say which language a text is in. Those of two languages, such as "is" and "in", are left out. */
 const ENGLISH = /\b(?:the|and|that|this|with|are|it|from|not|was|have|has|out|by|I|my|now|let|but|which|when|there)\b/gi;
-const OTHER = /(?<!\p{L})(?:het|een|de|en|dat|niet|van|der|das|und|ist|nicht|ein|eine|den|dem|el|la|los|las|que|es|una?|por|para|le|les|et|est|pas|du|og|er|det|ikke|och|att|som|på|il|che|di|è|non|não|os|do|da|się|nie|jest|że)(?!\p{L})/giu;
+const OTHER = /(?<!\p{L})(?:het|een|de|en|dat|niet|van|der|das|und|ist|nicht|ein|eine|den|dem|el|la|los|las|que|es|una?|por|para|le|les|et|est|pas|du|og|er|det|ikke|och|att|som|på|il|che|di|è|non|não|da|się|nie|jest|że)(?!\p{L})/giu;
 const LATIN = /\p{Script=Latin}/gu;
 const LETTER = /\p{L}/gu;
 const count = (text: string, what: RegExp): number => text.match(what)?.length ?? 0;

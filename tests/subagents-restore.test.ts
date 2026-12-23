@@ -27,6 +27,17 @@ test("the child index atomically preserves records and refuses another parent", 
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("the index keeps only the start of a swarm worker's long report, and a subagent's whole", () => {
+	const dir = mkdtempSync(join(tmpdir(), "child-index-"));
+	try {
+		const report = "r".repeat(300_000);
+		new ChildIndex(dir, "parent-1", dir).save([record({ name: "worker", swarm: "audit-0001", report }), record({ report })]);
+		const [worker, helper] = new ChildIndex(dir, "parent-1", dir).load(warn);
+		assert.equal(worker?.report?.length, 2_000);
+		assert.equal(helper?.report, report);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("the index keeps each child's context size and drops one it can't use", () => {
 	const dir = mkdtempSync(join(tmpdir(), "child-index-"));
 	try {

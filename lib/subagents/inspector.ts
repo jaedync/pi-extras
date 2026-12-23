@@ -47,7 +47,8 @@ export interface InspectorSource {
 	send?(text: string): Promise<string>;
 	/** Where it belongs, such as its swarm and phase. */
 	readonly place?: string;
-	stop(): Promise<void>;
+	/** Resolves to why it could not stop it, if so. */
+	stop(): Promise<string | undefined | void>;
 	/** Tool Display's motion setting; reduced holds what the agent is doing still. */
 	motion?(): Motion;
 	/** Another agent's color by name, for messages it sent this one; absent, others keep the purple. */
@@ -211,7 +212,8 @@ export class AgentView implements SheetSource {
 			return this.flash("Press ctrl+x again to stop it.", "warning");
 		}
 		this.armedStop = false;
-		await this.source.stop();
+		const refused = await this.source.stop();
+		if (refused) return this.flash(`Not stopped: ${refused}.`, "warning");
 		this.flash("Stopped.", "muted");
 	}
 

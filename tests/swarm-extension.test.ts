@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { journalPath, runId, swarmCommand } from "../lib/swarm/extension.ts";
-import { setup, until } from "./support/swarm-ext-harness.ts";
+import { ENTER, setup, theme, until } from "./support/swarm-ext-harness.ts";
 import { GoLedger } from "../lib/swarm/go-ledger.ts";
 import { swarmSource } from "../lib/tool-row.ts";
 
@@ -55,6 +55,27 @@ test("main gets the whole of a long result, by the room its context has now", as
 		assert.match(await report(1), /\nw{67000}\n/);
 		tokens = 195_000;
 		assert.match(await report(2), /Result shortened to fit 12000 characters/);
+	} finally { await s.cleanup(); }
+});
+
+test("enter on an agent in /swarm opens that agent's chat, and a stop there goes to its run", async () => {
+	const opened: Array<{ name: string; place: string; stop: () => Promise<string | undefined> }> = [];
+	const s = setup({ inspect: (name, worker) => { opened.push({ name, ...worker }); return true; } });
+	try {
+		s.swarm.attach(s.ctx as never);
+		await s.tools[0]?.execute("c1", { script: 'phase("Audit"); return await parallel([1, 2, 3].map((n) => () => agent("Look at file " + n, { label: "file " + n })))' }, undefined, undefined, s.ctx);
+		await until(() => s.workers().length === 3, "three workers");
+		let view: { render(width: number): string[]; handleInput(data: string): void } | undefined;
+		const custom = (factory: (...args: unknown[]) => typeof view) => new Promise((resolve) => { view = factory({ terminal: { rows: 40 }, requestRender: () => undefined }, theme, {}, resolve); view?.render(100); });
+		void s.commands.get("swarm")?.handler("", { ...s.ctx, ui: { ...s.ctx.ui, custom } });
+		await until(() => view !== undefined, "the view");
+		for (const key of [ENTER, "\x1b[B", ENTER]) { view?.handleInput(key); view?.render(100); }
+		const second = s.swarm.registry.list()[0]?.agents[1];
+		assert.deepEqual(opened.map(({ name, place }) => [name, place]), [[second?.name, `swarm ${s.swarm.registry.list()[0]?.name} › Audit › file 2`]]);
+		assert.equal(await opened[0]?.stop(), undefined);
+		await until(() => second?.state === "stopped", "the stop");
+		assert.match(await opened[0]?.stop() ?? "", /not/, "a second stop says why it did nothing");
+		assert.equal(s.workers().length, 2);
 	} finally { await s.cleanup(); }
 });
 

@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitResult } from "../lib/swarm/shorten.ts";
+import { fileText, fitResult } from "../lib/swarm/shorten.ts";
 
 const MAX = 12_000;
 /** The shortest a string is ever cut to. */
@@ -105,10 +105,10 @@ test("a try that can't fit stops at the limit: a large result is read whole only
 	for (const value of [counted(range(size)), counted(wide)]) {
 		reads = 0;
 		assert.ok(fitResult(value, MAX).text.length <= MAX);
-		// Once indented and once plain, and then a few thousand for each try.
-		assert.ok(reads < 2.7 * size, `${reads / size} times`);
+		// Once as JSON, and then a few thousand for each try.
+		assert.ok(reads < 1.7 * size, `${reads / size} times`);
 	}
-	assert.equal(listed, 3, "its keys too: twice as JSON, and once for all the tries");
+	assert.equal(listed, 2, "its keys too: once as JSON, and once for all the tries");
 });
 
 test("a shape that nothing can shorten enough is cut at the limit", () => {
@@ -134,4 +134,22 @@ test("a cut never splits a character, and a string within the limit stays whole"
 	assert.doesNotMatch(text, /\\ud83d/i);
 	const near = fitResult([...range(60).map(() => "y".repeat(400)), "z".repeat(MIN)], MAX);
 	assert.ok(near.text.includes(`"${"z".repeat(MIN)}"`));
+});
+
+test("a file is indented for a person to read, unless its lists are nested so deep that the indents would fill it", () => {
+	const value = { a: [1, { b: "x\"},[\\" }], empty: [[], {}], text: "a: b, c" };
+	assert.equal(fileText(value), JSON.stringify(value, null, 2));
+	const deep = Array.from({ length: 60 }, () => { let nest: unknown = []; for (let depth = 0; depth < 1_000; depth++) nest = [nest]; return nest; });
+	assert.ok(JSON.stringify(deep, null, 2).length > 100_000_000);
+	assert.equal(fileText(deep), JSON.stringify(deep));
+	assert.equal(fitResult(deep, 200_000).text, JSON.stringify(deep), "nor does a report build the indented text to find that it is too long");
+});
+
+test("the length with indents is known without building the text", () => {
+	const values = [{}, [], [[]], { a: {} }, { a: [1, 2, { b: null, "c,{": "]:\\\"" }] }, [["a", ["b"]], { c: { d: [true] } }], "plain, text"];
+	for (const value of values) {
+		const whole = JSON.stringify(value, null, 2);
+		assert.equal(fitResult({ value }, JSON.stringify({ value }, null, 2).length).text, JSON.stringify({ value }, null, 2), whole);
+		assert.equal(fitResult({ value }, JSON.stringify({ value }, null, 2).length - 1).text === JSON.stringify({ value }, null, 2), false, whole);
+	}
 });
