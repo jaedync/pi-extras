@@ -17,7 +17,7 @@ import { join } from 'node:path';
 export const TURN_MS = 2_000;
 /** Turns that nobody took stay free this long, so a batch after a quiet spell starts at once. */
 export const TURNS_KEPT = 6;
-/** Turns older than this are of no use to anybody: their files go. */
+/** A turn this far from the one just taken is of no use to anybody: its file goes. */
 const TURNS_FILED = 60;
 /** No hold lasts longer; a file that says so is of a clock that was wrong. */
 export const MAX_HOLD_MS = 3_600_000;
@@ -53,8 +53,11 @@ class OwnTurns implements Turns {
   setHold(hold?: Hold): void { this.held = hold; }
 }
 
-/** A turn later than the next one was taken before the clock was set back. */
-const useful = (turn: number, now: number): boolean => turn > now - TURNS_FILED && turn <= now + 1;
+/**
+ * Whether the file of `turn` still counts when `now` is taken. Others may already have the turns
+ * after an older one, so only a turn far ahead is from before the clock was set back.
+ */
+const useful = (turn: number, now: number): boolean => Math.abs(turn - now) < TURNS_FILED;
 
 const TURN_FILE = /^turn-(\d+)$/;
 const codeOf = (error: unknown): unknown => (error as { code?: unknown } | undefined)?.code;

@@ -82,6 +82,14 @@ describe('one line for every agent of the machine', () => {
     expect(seen).toHaveLength(61);
   });
 
+  it('leaves the turns that others have taken when it takes an older one', () => {
+    const dir = folder();
+    const [ahead, behind] = [new FileTurns(dir), new FileTurns(dir)];
+    expect([1002, 1005, 1006].map(turn => ahead.take(turn))).toEqual([true, true, true]);
+    expect(behind.take(1000)).toBe(true);
+    expect([1002, 1005, 1006].map(turn => behind.take(turn))).toEqual([false, false, false]);
+  });
+
   it('gives each turn to one of several processes', async () => {
     const dir = folder();
     const script = `import { FileTurns } from ${JSON.stringify(resolve('lib/kagi/turns.ts'))};
