@@ -6,7 +6,7 @@
  * and the same facts as text for the swarm tool's status and /swarm. A run
  * that ended stays on the band for a short time, then leaves it.
  */
-import { liveText, NO_WIDTHS, speedText, type Widths } from "./speed.ts";
+import { doneText, liveText, NO_WIDTHS, speedText, type Widths } from "./speed.ts";
 import { goShareText, nearCapText, spendText } from "./spend.ts";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -193,7 +193,7 @@ export function bandParts(run: BandRun, now: number, rate: number, names: ModelN
 	return [
 		`swarm ${run.name}`,
 		...[modelsText(run, names), phaseText(run)].filter((part): part is string => !!part),
-		`${bar(b.ok, total)} ${b.ok}/${total}`,
+		`${bar(b.ok, total)} ${doneText(b.ok, total)}`,
 		...[liveText(b.live, ended, widths)].filter((part): part is string => !!part),
 		...(b.failed > 0 ? [`${b.failed} failed`] : []),
 		...(b.stopped > 0 ? [`${b.stopped} stopped`] : []),
@@ -229,7 +229,7 @@ function lineWith(run: BandRun, now: number, rate: number, paint: Paint, width: 
 	const color = (part: string) => (part.startsWith("▕") ? "text" : part === "paused" || part.endsWith("Go cap") || / turn(?:s agents away,|ed agents away$)/.test(part) ? "warning" : part.endsWith(" failed") ? "error" : "muted");
 	const spark = extras.spark && width >= SPARK_WIDTH && !ended && history.length > 1 ? [paint.fg("accent", sparkline(history, SPARK_CELLS))] : [];
 	const parts = rest.map((part) => part.startsWith("▕")
-		? `${segmentedBar(b, total, paint, BAR_CELLS)} ${paint.fg("text", `${b.ok}/${total}`)}`
+		? `${segmentedBar(b, total, paint, BAR_CELLS)} ${paint.fg("text", doneText(b.ok, total))}`
 		: paint.fg(color(part), part));
 	// The sparkline sits after the rate it draws, or after the progress when no agent is live.
 	const rated = rest.findIndex((part) => part.endsWith("tok/s"));

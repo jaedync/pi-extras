@@ -25,3 +25,6 @@ export function liveText(live: number, ended: boolean, widths: Widths): string |
 export function speedText(rate: number, live: number, ended: boolean, widths: Widths): string | undefined {
 	return (live > 0 && rate > 0) || (!ended && widths.rate > 0) ? `${rateText(rate).padStart(widths.rate)} tok/s` : undefined;
 }
+
+/** ` 9/12`: the finished agents in the room that the total takes. */
+export const doneText = (done: number, total: number): string => `${String(done).padStart(String(total).length)}/${total}`;

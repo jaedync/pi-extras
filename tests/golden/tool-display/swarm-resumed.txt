@@ -25,7 +25,7 @@
     ● flash  verify users/:id/roles finding                                   restarted ×1  ───━━━──────────────    4.3s
 
 ## running at 120 columns, theme slots
-‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                 ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›   ‹text›22.0s‹›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                ‹text› 7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›   ‹text›22.0s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash · opus‹›
 ‹dim›    resume   ‹›‹toolOutput›from run s3 (done at a cap): 31 done results reused, 9 run again‹›
@@ -94,7 +94,7 @@
     ● flash  verify users/:id/roles finding                                   restarted ×1  ───━━━──────────────    4.3s
 
 ## expanded at 120 columns, theme slots
-‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                 ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›   ‹text›22.0s‹›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                ‹text› 7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›   ‹text›22.0s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used‹›
 ‹dim›             ‹›‹toolOutput›opus (anthropic/claude-opus-5-5): 5-hour window 12% used‹›

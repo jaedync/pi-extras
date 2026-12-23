@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { bandLine, bandParts, bar, createSwarmBand, statusText, Throughput } from "../lib/swarm/band.ts";
 import type { SwarmRun } from "../lib/swarm/run.ts";
+import { doneText } from "../lib/swarm/speed.ts";
 
 const plain = { fg: (_key: string, text: string) => text, bold: (text: string) => text };
 
@@ -123,4 +124,8 @@ test("the widget shows while a run is visible and leaves after it ended", () => 
 	band.detach();
 	band.update();
 	assert.equal(widgets.length, 2);
+});
+
+test("the count of finished agents takes the room of the total from the start", () => {
+	assert.deepEqual([[0, 5], [9, 12], [10, 12], [7, 214], [100, 214]].map(([done, total]) => doneText(done!, total!)), ["0/5", " 9/12", "10/12", "  7/214", "100/214"]);
 });

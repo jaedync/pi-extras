@@ -12,6 +12,7 @@ import { formatMoney } from "../status-plus-logic.ts";
 import { bandParts, breakdownOf, segmentedBar } from "./band.ts";
 import { type CellPaint, type CellState, CELL_GLYPH, cellState, hiveRows, legend, liveFrame, paintCell, sparkline, STATE_WORD, stateCounts } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
+import { doneText } from "./speed.ts";
 import { oneLine, plainText } from "./text.ts";
 import type { AgentEntry } from "./report.ts";
 import type { SwarmRun } from "./run.ts";
@@ -75,7 +76,7 @@ export function runHeader(run: ViewRun, paint: ViewPaint, width: number, now: nu
 	const room = width - 1 - visibleWidth(parts.join("  ")) - 2;
 	const cells = Math.min(width >= 200 ? 60 : 30, room);
 	const painted = parts.map((part) => part.startsWith("▕")
-		? `${segmentedBar(b, total, paint)} ${paint.fg("text", `${b.ok}/${total}`)}`
+		? `${segmentedBar(b, total, paint)} ${paint.fg("text", doneText(b.ok, total))}`
 		: paint.fg(part === "paused" || part.endsWith("Go cap") ? "warning" : part.endsWith(" failed") ? "error" : "muted", part));
 	if (cells >= MIN_SPARK && run.state === "running") {
 		const at = parts.findIndex((part) => part.endsWith("tok/s"));

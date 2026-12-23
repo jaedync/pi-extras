@@ -16,7 +16,7 @@ import type { BandTheme } from "../band/palette.ts";
 import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { listLines, type ItemState, type ListItem } from "./calls-view.ts";
 import { sanitize } from "./format.ts";
-import { liveText, NO_WIDTHS, speedText, type Widths } from "../swarm/speed.ts";
+import { doneText, liveText, NO_WIDTHS, speedText, type Widths } from "../swarm/speed.ts";
 import { nearCapText, spendText } from "../swarm/spend.ts";
 
 export type SwarmRunState = "running" | "stopping" | "done" | "failed" | "stopped";
@@ -124,7 +124,7 @@ export function swarmLead(run: SwarmRunView, rate = 0, widths: Widths = NO_WIDTH
 	const spent = spendText(run.agents);
 	const near = nearCapText(run.goUse());
 	const parts: Seg[] = [
-		{ text: `${done}/${total}`, color: "text" },
+		{ text: doneText(done, total), color: "text" },
 		...(agents ? [{ text: agents, color: "accent" }] : []),
 		...(run.controls?.paused && run.state === "running" ? [{ text: "paused", color: "warning" }] : []),
 		...(speed ? [{ text: speed, color: "muted" }] : []),

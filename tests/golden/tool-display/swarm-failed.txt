@@ -28,7 +28,7 @@
     failed   script error: TypeError: findings.map is not a function (script line 41) after 12.3s
 
 ## failed at 120 columns, theme slots
-‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                              ‹text›9/52‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
+‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                             ‹text› 9/52‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash · opus‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
@@ -101,7 +101,7 @@
     failed   script error: TypeError: findings.map is not a function (script line 41) after 12.3s
 
 ## expanded at 120 columns, theme slots
-‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                              ‹text›9/52‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
+‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                             ‹text› 9/52‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used‹›
 ‹dim›             ‹›‹toolOutput›opus (anthropic/claude-opus-5-5): 5-hour window 12% used‹›

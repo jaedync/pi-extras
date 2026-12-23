@@ -23,7 +23,7 @@
     ⠋ flash  scout billing/webhook                                                          ─────━━━━━━━━━━━━━──    1.3s
 
 ## running at 120 columns, theme slots
-‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.20 · 738k tok‹dim›   ‹text›1.8s‹›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                 ‹text› 0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.20 · 738k tok‹dim›   ‹text›1.8s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash · opus‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
@@ -85,7 +85,7 @@
     ○ flash  scout admin/audit
 
 ## expanded at 120 columns, theme slots
-‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.20 · 738k tok‹dim›   ‹text›1.8s‹›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                 ‹text› 0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.20 · 738k tok‹dim›   ‹text›1.8s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used‹›
 ‹dim›             ‹›‹toolOutput›opus (anthropic/claude-opus-5-5): 5-hour window 12% used‹›
