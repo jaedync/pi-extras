@@ -26,7 +26,7 @@ import { callId, type HostActivity } from "./contract.ts";
 import { type ChildSide, outsideList, skillPlaces } from "./child-view.ts";
 import type { Place } from "./reach.ts";
 import { withOutsideNotes } from "./reach-note.ts";
-import { onlyPublicRepos } from "./public-repos.ts";
+import { onlyPublicRepos, type RepoCheck } from "./public-repos.ts";
 import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
 import { confine, type HidingSource, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
 import { withoutSecrets } from "./secrets.ts";
@@ -365,12 +365,12 @@ export function editGuard(check: EditCheck, track?: EditTracker): InlineExtensio
  * a link that an earlier call of the same reply makes could take the path
  * into a hidden folder in between, and then the result is replaced.
  */
-export function readGuard(hidden: HiddenPaths, cwd: string): InlineExtension {
+export function readGuard(hidden: HiddenPaths, cwd: string, repository: RepoCheck = onlyPublicRepos): InlineExtension {
 	return {
 		name: READ_GUARD_NAME,
 		factory(pi) {
 			pi.on("tool_call", async (event) => {
-				const reason = hiddenReason(hidden, event.toolName, event.input, cwd) ?? (hidden.only ? await onlyPublicRepos(event.toolName, event.input) : undefined);
+				const reason = hiddenReason(hidden, event.toolName, event.input, cwd) ?? (hidden.only ? await repository(event.toolName, event.input) : undefined);
 				return reason ? { block: true, reason } : undefined;
 			});
 			pi.on("tool_result", (event) => {

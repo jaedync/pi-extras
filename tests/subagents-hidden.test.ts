@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { childEditCheck, readGuard } from "../lib/subagents/child.ts";
-import { hiddenEdit, hiddenFrom, hiddenReason, type HiddenPaths } from "../lib/subagents/hidden.ts";
+import { hiddenEdit, hiddenFrom, hiddenReason, type HiddenPaths, withReach } from "../lib/subagents/hidden.ts";
+import { reachOf } from "../lib/subagents/reach.ts";
 import { bwrapHiding, hidingFor, seatbeltHiding, seatbeltProfile, NO_GIT_WRITES } from "../lib/subagents/sandbox.ts";
 import { NO_USAGE, type AgentRecord } from "../lib/subagents/types.ts";
 
@@ -76,16 +77,30 @@ test("the read guard blocks a call before it runs, and replaces a result whose p
 	try {
 		const handlers = new Map<string, (event: unknown) => unknown>();
 		(readGuard(p.hidden, p.project) as { factory(pi: never): void }).factory({ on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler) } as never);
-		const blocked = handlers.get("tool_call")!({ toolName: "read", input: { path: p.other } }) as { block: boolean; reason: string };
+		const blocked = await handlers.get("tool_call")!({ toolName: "read", input: { path: p.other } }) as { block: boolean; reason: string };
 		assert.equal(blocked.block, true);
 		assert.match(blocked.reason, HIDDEN);
-		assert.equal(handlers.get("tool_call")!({ toolName: "read", input: { path: "README.md" } }), undefined);
+		assert.equal(await handlers.get("tool_call")!({ toolName: "read", input: { path: "README.md" } }), undefined);
 		// A link the same reply made after the check: the result is replaced.
 		symlinkSync(join(p.dir, "s1"), join(p.project, "late"));
 		const replaced = handlers.get("tool_result")!({ toolName: "read", input: { path: "late/t_impl_2.jsonl" }, content: [{ type: "text", text: "secret" }] }) as { content: Array<{ text: string }>; isError: boolean };
 		assert.equal(replaced.isError, true);
 		assert.match(replaced.content[0]!.text, HIDDEN);
 		assert.equal(handlers.get("tool_result")!({ toolName: "bash", input: { command: "cat late/x" }, content: [] }), undefined, "bash is the sandbox's job");
+	} finally { p.done(); }
+});
+
+test("the read guard asks about a repository only for an agent with narrow reads", async () => {
+	const p = place();
+	try {
+		const refused = async (hidden: HiddenPaths) => {
+			const handlers = new Map<string, (event: unknown) => unknown>();
+			const guard = readGuard(hidden, p.project, async (tool) => `${tool}: a private repository`) as { factory(pi: never): void };
+			guard.factory({ on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler) } as never);
+			return handlers.get("tool_call")!({ toolName: "fetch_content", input: { url: "https://github.com/me/secret" } });
+		};
+		assert.deepEqual(await refused(withReach(p.hidden, reachOf({ cwd: p.project }))), { block: true, reason: "fetch_content: a private repository" });
+		assert.equal(await refused(p.hidden), undefined);
 	} finally { p.done(); }
 });
 
