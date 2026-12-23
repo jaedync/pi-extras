@@ -4,6 +4,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+## 0.53.0 - 2026-12-23
+
 ### Added
 
 - Kagi Search: all agents on the machine now share one line, over every Pi
