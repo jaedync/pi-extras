@@ -2489,7 +2489,9 @@ the host as `a[.]b[.]com`, so the refusal itself does not name it. The model
 then uses a URL from the task or searches first. Official documentation sites,
 such as `developer.mozilla.org`, `sqlite.org` and `rfc-editor.org`, always pass
 (`lib/link-context/documentation-sites.ts`): only their owners can put a page
-there. When something names `github.com`, `raw.githubusercontent.com` passes too.
+there. When something names `github.com`, `raw.githubusercontent.com` and
+`gist.githubusercontent.com` pass too (and `gist.github.com` covers
+`gist.githubusercontent.com`).
 
 The guard checks models from all providers except those in
 `hostGuardExempt` (default: Anthropic). A model that names real hosts from

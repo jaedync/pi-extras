@@ -54,9 +54,12 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   keep their access, since their work can need `ssh` or `gh`.
 - Swarm: the plan says what workers can read, and that its sandbox line is
   about the script.
-- Host guard: official documentation sites, such as `developer.mozilla.org`,
-  `sqlite.org` and `rfc-editor.org`, always pass. For any other site that nothing
-  has named, the refusal says to search for it first.
+- Host guard: exact built-in official documentation hosts, such as
+  `developer.mozilla.org`, `sqlite.org` and `rfc-editor.org`, always pass.
+  Naming `github.com` also covers `raw.githubusercontent.com` and
+  `gist.githubusercontent.com` (and `gist.github.com` covers
+  `gist.githubusercontent.com`). For any other site that nothing has named, the
+  refusal says to search for it first.
 - Kagi Search: when Kagi limits the rate, every agent pauses for a minute (or
   for the time that Kagi names if that is longer, and longer when it refuses
   again), and then goes on. After a check or a dead login, searches stop on the machine for

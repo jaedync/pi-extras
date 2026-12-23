@@ -8,6 +8,7 @@
 import type { SwarmConfig } from "./config.ts";
 import { resolveWorkerModel, type WorkerModel } from "./models.ts";
 import { checkSchema, schemaProblem } from "./schema.ts";
+import { oneLine } from "./text.ts";
 
 type Schema = Record<string, unknown>;
 
@@ -62,7 +63,7 @@ type Shape = { ok: true; plan: Omit<AgentPlan, "model" | "schema"> } | { ok: fal
 function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
 	const { label, phase, readOnly, shell, isolation, maxTurns, details } = options;
 	if (label !== undefined && (typeof label !== "string" || label.length > MAX_LABEL_CHARS)) return { ok: false, error: `agent(): label must be a string of at most ${MAX_LABEL_CHARS} characters.` };
-	if (phase !== undefined && (typeof phase !== "string" || !phase.trim())) return { ok: false, error: "agent(): phase must be a string: the title of the agent's group." };
+	if (phase !== undefined && (typeof phase !== "string" || !oneLine(phase))) return { ok: false, error: "agent(): phase must be a non-empty string: the title of the agent's group." };
 	if (readOnly !== undefined && typeof readOnly !== "boolean") return { ok: false, error: "agent(): readOnly must be true or false." };
 	if (shell !== undefined && typeof shell !== "boolean") return { ok: false, error: "agent(): shell must be true or false." };
 	if (details !== undefined && typeof details !== "boolean") return { ok: false, error: "agent(): details must be true or false." };
@@ -161,6 +162,7 @@ interface Ballot { readonly task: string; readonly options: Record<string, unkno
 function ballotsOf(n: number, prompt: string, options: Record<string, unknown>, deps: VoteDeps): Ballot[] {
 	// The script's process checks n too, but Pi trusts no line from it (review M3 round 1, H1).
 	if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 9) throw new Error("vote(): n must be a whole number from 1 to 9.");
+	if (!isRecord(options)) throw new Error("vote(n, prompt, options): options must be an object.");
 	const { label, voters = [{}], ...rest } = options;
 	if ("details" in rest) throw new Error("vote(): details is an option of agent() only.");
 	const unknown = Object.keys(rest).find((key) => !KEYS.has(key));

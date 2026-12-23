@@ -354,6 +354,10 @@ mail and reports, and a tool result that only repeats its own call's
 arguments (a validation error, `echo`, a fetched page's header). Search
 results count. On shared hosting domains (`aliyuncs.com`, `amazonaws.com`,
 `github.io` and others) only the exact host counts, not a named parent.
+Exact built-in official documentation hosts (`lib/link-context/documentation-sites.ts`,
+ignoring `www.`, with no wildcard subdomain expansion) always pass. Naming
+`github.com` also covers `raw.githubusercontent.com` and `gist.githubusercontent.com`,
+and naming `gist.github.com` covers `gist.githubusercontent.com`.
 Models from the providers in `linkContext.hostGuardExempt` (default
 `["anthropic"]`) are not checked. The guard does not examine `bash` (for
 example `curl`) or browser tools. A model can still launder a host: it can
@@ -813,7 +817,10 @@ root is the caps and the sandbox:
   keys and shell histories (`lib/subagents/secrets.ts`). And a worker with the
   web reads only this session's repository, or what the script's `read` names,
   with the system, toolchains, its skills and the pages it saved
-  (`lib/subagents/reach.ts`). A project can't widen this with its own files: git
+  (`lib/subagents/reach.ts`). Inside a skill folder, login-named files (such as
+  `.env` and keys) and, when the skill is a git project root, `.git` and
+  gitignored files outside dependency folders stay hidden
+  (`lib/subagents/skill-files.ts`). A project can't widen this with its own files: git
   data elsewhere counts only when it names the project back
   (`lib/subagents/reach-git.ts`), and a link out of the project is not followed,
   except to a dependency folder of the same name, such as `node_modules`. A

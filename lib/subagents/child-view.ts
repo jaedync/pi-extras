@@ -3,7 +3,8 @@
  * (hidden.ts), whether the user's logins are among them (secrets.ts), and for
  * a swarm worker with the web tools the only places that it reads (reach.ts).
  */
-import { basename, dirname } from "node:path";
+import { readdirSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { ReadResources } from "./stamp.ts";
 import type { AgentRecord } from "./types.ts";
 import { type HiddenPaths, withReach, withSecrets } from "./hidden.ts";
@@ -11,7 +12,7 @@ import { type Place, placeOf, type Reach, reachOf, shownPath } from "./reach.ts"
 import { hidesSecrets, type Logins, workOf } from "./secrets.ts";
 import { privateInSkill } from "./skill-files.ts";
 import type { Hiding } from "./sandbox.ts";
-import { realTarget, within } from "./worktree.ts";
+import { errorCode, realTarget, within } from "./worktree.ts";
 
 /** What a child's launch adds: the skills that its instructions list, and who hears what else it asked for. */
 export interface ChildSide {
@@ -61,15 +62,44 @@ export function childView({ cwd, logins, sessions, get }: ViewInputs): ChildView
 			const places = reach(record);
 			if (side) {
 				const work = places.work.map(realTarget);
-				const inSkills = (): Hiding[] => side.skills().filter(({ real }) => !work.some((folder) => within(folder, real))).map(({ real }) => privateInSkill(real))
-					// The session can work in a folder that a skill's project ignores.
-					.map(({ dirs, files }) => ({ dirs: dirs.filter((dir) => !work.some((folder) => within(dir, folder))), files }));
+				const inSkills = (): Hiding[] => side.skills().filter(({ real }) => !work.some((folder) => within(folder, real))).map(({ real }) => carveWork(privateInSkill(real), work));
 				return withReach(withSecrets(hidden, () => together([logins(works), ...inSkills()])), { ...places, now: () => [...places.now(), ...side.skills()] }, side.outside);
 			}
 			return withReach(safe, places);
 		},
 		reads: (record) => (isNarrow(record) ? reach(record).work.map((path) => shownPath(path)) : undefined),
 	};
+}
+
+/** Keeps the session's own work folders readable while hiding sibling entries inside an ignored ancestor folder. */
+function carveWork(hiding: Hiding, work: readonly string[]): Hiding {
+	const dirs: string[] = [];
+	const files: string[] = hiding.files.filter((file) => !work.some((folder) => within(folder, file) || within(folder, realTarget(file))));
+	const expand = (dir: string): void => {
+		let entries;
+		try { entries = readdirSync(dir, { withFileTypes: true }); } catch (error) {
+			if (["ENOENT", "EACCES", "ENOTDIR", "ELOOP"].includes(errorCode(error) ?? "")) return;
+			throw error;
+		}
+		for (const entry of entries) {
+			const child = join(dir, entry.name);
+			const real = realTarget(child);
+			if (work.some((folder) => within(folder, real))) continue;
+			const isDirectory = entry.isDirectory() || (entry.isSymbolicLink() && statSync(child, { throwIfNoEntry: false })?.isDirectory() === true);
+			if (isDirectory && work.some((folder) => within(real, folder))) {
+				expand(real);
+				continue;
+			}
+			(isDirectory ? dirs : files).push(real);
+		}
+	};
+	for (const dir of hiding.dirs) {
+		const real = realTarget(dir);
+		if (work.some((folder) => within(folder, real))) continue;
+		if (work.some((folder) => within(real, folder))) expand(real);
+		else dirs.push(dir);
+	}
+	return { dirs: [...new Set(dirs)], files: [...new Set(files)] };
 }
 
 const together = (all: readonly Hiding[]): Hiding => ({ dirs: all.flatMap(({ dirs }) => dirs), files: all.flatMap(({ files }) => files) });

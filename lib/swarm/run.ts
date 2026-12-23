@@ -362,8 +362,15 @@ export class SwarmRun {
 
 	private async vote(n: number, prompt: string, options: Record<string, unknown>, seq: string | undefined): Promise<unknown> {
 		const { config, mainModel } = this.deps;
-		const phase = typeof options.phase === "string" ? addPhase(this.phases, options.phase) : this.phase;
-		const voter = (task: string, ballot: Record<string, unknown>, index: number) => this.agent(task, ballot, { vote: true, seq: seq === undefined ? undefined : voterSeq(seq, index) });
+		let phase = this.phase;
+		let recorded = false;
+		const voter = (task: string, ballot: Record<string, unknown>, index: number) => {
+			if (!recorded && typeof ballot.phase === "string") {
+				recorded = true;
+				phase = addPhase(this.phases, ballot.phase) ?? this.phase;
+			}
+			return this.agent(task, ballot, { vote: true, seq: seq === undefined ? undefined : voterSeq(seq, index) });
+		};
 		const result = await runVote(n, prompt, options, { config, mainModel, agent: voter, log: (text) => this.log(text) }).catch((error: unknown) => { this.idleCall(); this.refused(error instanceof Error ? error.message : String(error)); throw error; });
 		this.controls.voted(phase, result.verdict);
 		return result;
@@ -564,14 +571,14 @@ export class SwarmRun {
 
 	private summary(): RunSummary {
 		const { config, script } = this.deps;
-		const windows = this.meter.windows(this.agents), delays = this.delays.list();
+		const windows = this.meter.windows(this.agents), delays = this.delays.list(), refused = this.refusedCalls.summary();
 		return {
 			id: this.id, name: this.name, ...(script.description ? { description: script.description } : {}), state: this.state, startedAt: this.startedAt, endedAt: this.endedAt ?? this.deps.now(),
 			...(this.stopReason ? { stopReason: this.stopReason } : {}),
 			...(this.error ? { error: this.error } : {}), ...(this.result !== undefined ? { result: this.result } : {}),
 			agents: this.agents, phases: this.phases, ...(config.maxAgents === undefined ? {} : { maxAgents: config.maxAgents }), goWindow: this.deps.goWindow.units, ...(this.caps.limits.goUnits === undefined ? {} : { goCap: this.caps.limits.goUnits }),
 			windows, ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}), ...(this.extraNotRun > 0 ? { extraNotRun: this.extraNotRun } : {}),
-			...(delays.length > 0 ? { delays } : {}),
+			...(delays.length > 0 ? { delays } : {}), ...(refused.length > 0 ? { refused } : {}),
 			...(this.interrupted ? { interrupted: true } : {}), ...(this.deps.replay ? { resumedFrom: this.deps.replay.from } : {}), ...(this.deps.plan ? { plan: this.deps.plan } : {}), ...(this.caps.stoppedAt !== undefined ? { cappedAt: this.caps.stoppedAt } : {}),
 		};
 	}

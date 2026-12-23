@@ -42,8 +42,8 @@ const SHARED_SUFFIXES = [
 	"backblazeb2.com", "firebaseapp.com", "web.app", "onrender.com", "fly.dev", "ngrok.io", "ngrok-free.app",
 ];
 
-/** Hosts on which GitHub itself serves the text of files: a conversation that names github.com names these too. */
-const GITHUB_TEXT: ReadonlySet<string> = new Set(["raw.githubusercontent.com", "gist.githubusercontent.com"]);
+/** Exact documentation hosts (ignoring leading `www.`); subdomains do not inherit passage. */
+const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set(DOCUMENTATION_SITES.map((entry) => entry.toLowerCase().replace(/^www\./, "")));
 
 // The scheme is bounded and anchored on a non-scheme character: an unbounded `\b[a-z][a-z0-9+.-]*` is quadratic on long runs.
 const URL_AUTHORITY = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/([^\s/?#"'<>()[\]{}\\|^`]{1,512})/giu;
@@ -93,7 +93,9 @@ export function isNamed(host: string, named: ReadonlySet<string>): boolean {
 	const target = normalize(host);
 	const bare = withoutWww(target);
 	if (named.has(target) || named.has(bare) || named.has(`www.${bare}`)) return true;
-	if (GITHUB_TEXT.has(target) && named.has("github.com")) return true;
+	const hasGithub = named.has("github.com") || named.has("www.github.com");
+	if (target === "raw.githubusercontent.com" && hasGithub) return true;
+	if (target === "gist.githubusercontent.com" && (hasGithub || named.has("gist.github.com") || named.has("www.gist.github.com"))) return true;
 	if (/^[\d.]+$/.test(target) || target.includes(":")) return false;
 	const labels = bare.split(".");
 	for (let i = 1; i < labels.length - 1; i++) {
@@ -102,6 +104,11 @@ export function isNamed(host: string, named: ReadonlySet<string>): boolean {
 		if (named.has(parent)) return true;
 	}
 	return false;
+}
+
+/** True when the host is an exact built-in official documentation host (ignoring a leading `www.`). */
+export function isDocumented(host: string): boolean {
+	return DOCUMENTED_HOSTS.has(withoutWww(normalize(host)));
 }
 
 /** True when the host is an allowed host or a subdomain of one. The operator chose these, so shared domains count too. */
@@ -264,7 +271,7 @@ export function registerHostGuard(pi: ExtensionAPI, config: () => LinkConfig = l
 		if (hosts.length === 0 && !invalid) return undefined;
 		const named = cache.namedHosts(ctx);
 		if (nested?.session === ctx.sessionManager.getSessionId()) for (const host of nested.hosts) named.add(host);
-		const unnamed = hosts.filter((host) => !isAllowed(host, DOCUMENTATION_SITES) && !isAllowed(host, settings.hostGuardAllow) && !isNamed(host, named));
+		const unnamed = hosts.filter((host) => !isDocumented(host) && !isAllowed(host, settings.hostGuardAllow) && !isNamed(host, named));
 		// A URL that does not parse is refused too: the tool's own error would repeat it, and that echo is a tool result.
 		return unnamed.length || invalid ? { block: true, reason: refusal(unnamed, invalid) } : undefined;
 	});

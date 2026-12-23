@@ -303,9 +303,12 @@ export function confine(prefix: Prefix): (context: BashSpawnContext) => BashSpaw
 	return (context) => {
 		const args = prefix();
 		const names = args.map((_, index) => `${ARG_VARIABLE}${index}`);
+		const command = names.length <= 64
+			? `set -- ${names.map((name) => `"$${name}"`).join(" ")} "$0" -c "$${COMMAND_VARIABLE}"; unset ${[...names, COMMAND_VARIABLE].join(" ")}; exec "$@"`
+			: `_n=${names.length}; _i=0; set --; while [ "$_i" -lt "$_n" ]; do eval "_v=\\\${${ARG_VARIABLE}$_i}"; set -- "$@" "$_v"; unset "${ARG_VARIABLE}$_i"; _i=$((_i + 1)); done; set -- "$@" "$0" -c "$${COMMAND_VARIABLE}"; unset _n _i _v ${COMMAND_VARIABLE}; exec "$@"`;
 		return {
 			...context,
-			command: `set -- ${names.map((name) => `"$${name}"`).join(" ")} "$0" -c "$${COMMAND_VARIABLE}"; unset ${[...names, COMMAND_VARIABLE].join(" ")}; exec "$@"`,
+			command,
 			env: { ...context.env, ...Object.fromEntries(names.map((name, index) => [name, args[index]])), [COMMAND_VARIABLE]: context.command },
 		};
 	};

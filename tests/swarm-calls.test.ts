@@ -29,8 +29,8 @@ test("a writer needs a worktree, and every option is checked", () => {
 		[{ maxTurns: 2.5 }, /maxTurns/],
 		[{ tools: ["bash"] }, /unknown option tools/],
 		[{ label: 5 }, /label/],
-		[{ phase: 5 }, /phase must be a string/],
-		[{ phase: " " }, /phase must be a string/],
+		[{ phase: 5 }, /phase must be a non-empty string/],
+		[{ phase: " " }, /phase must be a non-empty string/],
 		[{ isolation: "vm" }, /isolation/],
 		[{ readOnly: "yes" }, /readOnly/],
 	] as const) {

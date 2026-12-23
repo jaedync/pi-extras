@@ -21,6 +21,7 @@ import { unitDecimals } from "./allowance.ts";
 import { costText, goShareText } from "./spend.ts";
 import { type Delay, delayLines } from "./delays.ts";
 import { paceLine } from "./pace.ts";
+import type { RefusedSummary } from "./refused-calls.ts";
 import { fileText, fitResult } from "./shorten.ts";
 
 /** The characters of a result that the report has room for when main's context is not known, and at the least. */
@@ -140,6 +141,8 @@ export interface RunSummary {
 	readonly extraNotRun?: number;
 	/** Models that answered none of their agents for a while, and how long in all (delays.ts). */
 	readonly delays?: readonly Delay[];
+	/** Script calls that could not run (unknown options, bad shapes), kept even if the run ended before REFUSED_MS. */
+	readonly refused?: readonly RefusedSummary[];
 	/** Stopped by a /reload or the session's end (M3). */
 	readonly interrupted?: boolean;
 	/** The run whose journal this resumed run reused (M3). */
@@ -195,6 +198,15 @@ function failedLines(summary: RunSummary): string[] {
 	const lines = failed.slice(0, MAX_FAILED_LINES).map((agent) => `- ${named(agent)} (${agent.modelLabel ?? agent.model}): ${oneLine(agent.reason ?? agent.state, 200)}`);
 	const more = failed.length - lines.length;
 	return ["Failed or stopped agents:", ...lines, ...(more > 0 ? [`- and ${more} more; the journal has each reason`] : [])];
+}
+
+function refusedLines(summary: RunSummary): string[] {
+	const refused = summary.refused ?? [];
+	if (refused.length === 0) return [];
+	return [
+		"Script calls that could not run (no agent started for them and the script got null):",
+		...refused.map(({ error, count }) => `- ${count} ${count === 1 ? "call" : "calls"}: ${oneLine(error, 400)}`),
+	];
 }
 
 /** The agents whose replies may be incomplete because they used all their turns. They can be most of a run, so they share one line. */
@@ -321,7 +333,7 @@ export function reportText(summary: RunSummary, room = RESULT_ROOM, save?: SaveR
 	const result = fitResult(typeof given.result === "string" ? plainText(given.result) : given.result, room);
 	// Said here, not in the block below: worker output could claim the same.
 	const fitted = result.note === undefined ? undefined : `Result shortened to fit ${room} characters: ${result.note}.${wholeResult(summary, given.result, save)}`;
-	const facts = [savedLine(summary), agentsLine(summary), resumeLine(summary), ...failedLines(summary), ...refusingLines(summary), ...delayLines(summary.delays ?? []), turnLimitLine(summary), outsideLine(summary), ...spendLines(summary), paceLine(summary.agents, summary.goWindow), phaseLine(summary), ...writersLines(summary), summary.journal ? `Journal: ${summary.journal}` : undefined, given.note, fitted, resumeHint(summary)].filter((line): line is string => !!line);
+	const facts = [savedLine(summary), agentsLine(summary), resumeLine(summary), ...refusedLines(summary), ...failedLines(summary), ...refusingLines(summary), ...delayLines(summary.delays ?? []), turnLimitLine(summary), outsideLine(summary), ...spendLines(summary), paceLine(summary.agents, summary.goWindow), phaseLine(summary), ...writersLines(summary), summary.journal ? `Journal: ${summary.journal}` : undefined, given.note, fitted, resumeHint(summary)].filter((line): line is string => !!line);
 	// A script can throw a worker's words, so its error is marked as data too (review L2). Each block ends at a line that no worker can
 	// guess, and has no terminal codes: the report row draws it as it is (review M4 round 2, M1 and M2). The journal keeps the raw values.
 	const end = `swarm-data-${randomBytes(4).toString("hex")}`;

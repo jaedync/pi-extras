@@ -69,8 +69,68 @@ test("the session's repository stays whole when it is a skill as well, by either
 	for (const skill of [project, link]) assert.ok(worker(project, [skill]).sees(join(project, ".env")), skill);
 	const inside = join(project, "notes", "app");
 	put(join(inside, "b.txt"));
+	put(join(inside, ".env"), "APP_SECRET");
 	git(inside, "init", "-q");
 	const within = worker(inside, [project]);
 	assert.ok(within.sees(join(inside, "b.txt")), "a repository in a folder that the skill's project ignores");
+	assert.ok(within.sees(join(inside, ".env")), "the session's own .env inside an ignored folder stays readable");
+	assert.ok(!within.sees(join(project, "notes", "clients.md")), "sibling ignored files beside the session's repo stay hidden");
+	assert.doesNotMatch(within.shell(`cat ${project}/notes/clients.md`), /PRIVATE/);
+	assert.match(within.shell(`cat ${inside}/.env`), /APP_SECRET/);
 	assert.ok(!worker(repo, [link]).sees(join(link, ".env")), "and a link to another project shows no more than its folder");
+});
+
+test("symlinks inside a skill folder, deep login files and newline names stay hidden", { skip }, () => {
+	const sym = join(top, "sym-skill");
+	put(join(sym, "SKILL.md"), "sym");
+	put(join(sym, ".gitignore"), ".env\nnotes\n");
+	put(join(sym, "actual-secrets.txt"), "PRIVATE_SYM_FILE");
+	put(join(sym, "real-notes", "clients.md"), "PRIVATE_SYM_DIR");
+	symlinkSync("./actual-secrets.txt", join(sym, ".env"));
+	symlinkSync("./real-notes", join(sym, "notes"));
+	git(sym, "init", "-q");
+	git(sym, "add", "SKILL.md", ".gitignore");
+	git(sym, "commit", "-qm", "init");
+
+	const plainSym = join(top, "plain-sym");
+	put(join(plainSym, "SKILL.md"), "plain");
+	put(join(plainSym, "prod.cfg"), "PRIVATE_PLAIN_SYM");
+	symlinkSync("./prod.cfg", join(plainSym, ".env"));
+	put(join(plainSym, "a", "b", "c", "d", ".env"), "PRIVATE_DEEP");
+	put(join(plainSym, "a", "b", "c", "d", "bad\nname.pem"), "PRIVATE_NL");
+	symlinkSync("./a/b/c/d", join(plainSym, "cfg"));
+
+	const { sees, shell } = worker(repo, [sym, plainSym]);
+	assert.ok(!sees(join(sym, ".env")), "symlinked .env in git skill");
+	assert.ok(!sees(join(sym, "notes", "clients.md")), "symlinked ignored dir in git skill");
+	assert.ok(!sees(join(plainSym, ".env")), "symlinked .env in plain skill");
+	assert.ok(!sees(join(plainSym, "a", "b", "c", "d", ".env")), "depth-4 .env in plain skill");
+	assert.ok(!sees(join(plainSym, "cfg", ".env")), "symlinked dir .env in plain skill");
+	assert.ok(!sees(join(plainSym, "a", "b", "c", "d", "bad\nname.pem")), "newline pem in plain skill");
+	assert.doesNotMatch(shell(`cat ${sym}/.env ${sym}/notes/clients.md ${plainSym}/.env`), /PRIVATE_/);
+});
+
+test("many ignored files in a skill project do not break worker bash with E2BIG", { skip }, () => {
+	const many = join(top, "many-skill");
+	put(join(many, "SKILL.md"), "many");
+	put(join(many, ".gitignore"), "*.ign\n");
+	git(many, "init", "-q");
+	git(many, "add", "SKILL.md", ".gitignore");
+	git(many, "commit", "-qm", "init");
+	for (let i = 0; i < 900; i++) writeFileSync(join(many, `file-${String(i).padStart(4, "0")}.ign`), "PRIVATE");
+	const { sees, shell } = worker(repo, [many]);
+	assert.ok(!sees(join(many, "file-0000.ign")));
+	assert.ok(!sees(join(many, "file-0899.ign")));
+	assert.equal(shell("echo ok"), "ok");
+	assert.doesNotMatch(shell(`cat ${many}/file-0899.ign`), /PRIVATE/);
+});
+
+test("when git fails in a skill project, private files fail closed while SKILL.md stays readable", () => {
+	const broken = join(top, "broken-git-skill");
+	put(join(broken, "SKILL.md"), "broken");
+	put(join(broken, ".git", "HEAD"), "not valid git");
+	put(join(broken, "secret-notes", "clients.md"), "PRIVATE");
+	const { sees } = worker(repo, [broken]);
+	assert.ok(sees(join(broken, "SKILL.md")));
+	assert.ok(!sees(join(broken, "secret-notes", "clients.md")));
 });

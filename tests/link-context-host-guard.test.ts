@@ -215,17 +215,30 @@ test("the official documentation sites pass without a mention, since only their 
 	assert.doesNotMatch(asks("https://example.org/x")!.reason!, /Do not try this host again/);
 });
 
-test("no built-in documentation site is one where anyone can publish", () => {
+test("no built-in documentation site is one where anyone can publish, and subdomains do not pass by default", () => {
+	const guard = install();
+	const ctx = context("opencode-go", [message("user", "Check docs")]);
+	const asks = (url: string) => guard.get("tool_call")!({ toolName: "fetch_content", input: { url } }, ctx) as { block?: boolean; reason?: string } | undefined;
 	for (const host of DOCUMENTATION_SITES) {
 		assert.ok(!isNamed(`x.${host}`, new Set()), host);
+		assert.equal(asks(`https://x.${host}/page`)?.block, true, `subdomain of ${host}`);
 		assert.doesNotMatch(host, /github|gitlab|medium|blogspot|wordpress|pages\.dev|readthedocs\.io|npmjs|pypi|stackoverflow/, host);
 	}
+	for (const url of [
+		"https://gitlab.freedesktop.org/owner/repo",
+		"https://attacker.pages.freedesktop.org/x",
+		"https://pkg.go.dev/example.com/mod",
+		"https://bugs.webkit.org/show_bug.cgi?id=1",
+	]) assert.equal(asks(url)?.block, true, url);
 });
 
-test("GitHub's own hosts for file text count as named when github.com is", () => {
+test("GitHub's own hosts for file text count as named when github.com or gist.github.com is", () => {
 	const named = new Set(["github.com"]);
 	assert.ok(isNamed("raw.githubusercontent.com", named));
-	assert.ok(isNamed("gist.githubusercontent.com", new Set(["gist.github.com", "github.com"])));
+	assert.ok(isNamed("raw.githubusercontent.com", new Set(["www.github.com"])));
+	assert.ok(isNamed("gist.githubusercontent.com", new Set(["gist.github.com"])));
+	assert.ok(isNamed("gist.githubusercontent.com", named));
+	assert.ok(!isNamed("raw.githubusercontent.com", new Set(["gist.github.com"])));
 	assert.ok(!isNamed("raw.githubusercontent.com", new Set(["example.org"])));
 	assert.ok(!isNamed("evil.githubusercontent.com", named));
 	assert.ok(!isNamed("raw.githubusercontent.com.evil.example", named));
