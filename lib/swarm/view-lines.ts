@@ -68,7 +68,7 @@ const MIN_SPARK = 8;
 
 /** The run's header under the title: honest segmented bar, live agents, rate with a sparkline (when it fits), units, time, and pause. */
 export function runHeader(run: ViewRun, paint: ViewPaint, width: number, now: number, rates: RunRates | undefined): string {
-	const parts = bandParts(run, now, rates?.rate() ?? 0).slice(1);
+	const parts = bandParts(run, now, rates?.rate() ?? 0, "none").slice(1);
 	const b = breakdownOf(run);
 	const total = run.total();
 	const room = width - 1 - visibleWidth(parts.join("  ")) - 2;
@@ -95,7 +95,7 @@ export function runLines(runs: readonly ViewRun[], selected: number, paint: View
 		if (index === selected) focus = { line: lines.length, rows: 2 };
 		const word = run.state === "running" && run.controls.paused ? "paused" : RUN_WORD[run.state];
 		const state = paint.fg(run.state === "running" && run.controls.paused ? "warning" : RUN_COLOR[run.state], word);
-		const rest = bandParts(run, now, rates(run.id)?.rate() ?? 0).slice(1).filter((part) => part !== "paused" && !/^(done|failed|stopped|ended at a cap|stopping: at a cap)$/.test(part)).join("  ");
+		const rest = bandParts(run, now, rates(run.id)?.rate() ?? 0, "none").slice(1).filter((part) => part !== "paused" && !/^(done|failed|stopped|ended at a cap|stopping: at a cap)$/.test(part)).join("  ");
 		const head = `${index === selected ? paint.fg("accent", MARK) : " "} ${paint.bold(paint.fg("text", run.name))}  ${paint.fg("muted", rest)}`;
 		lines.push(`${truncateToWidth(head, Math.max(1, width - visibleWidth(word) - 2), "…")}${" ".repeat(Math.max(2, width - visibleWidth(truncateToWidth(head, Math.max(1, width - visibleWidth(word) - 2), "…")) - visibleWidth(word)))}${state}`);
 		lines.push(`    ${paint.fg("dim", truncateToWidth(run.description ?? run.id, Math.max(1, width - 4), "…"))}`);

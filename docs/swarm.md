@@ -399,8 +399,12 @@ report reached main, and main's turn that reads the report ended. For example,
 Each running swarm has one band line above the editor:
 
 ```
-swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s
+swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s
 ```
+
+The line names the provider and the models that the live agents run on, the
+most used first. In a narrow terminal it leaves out the provider, then the
+models.
 
 `/swarm` opens the swarm view: runs, then phases, then agents, then one
 agent's detail. Each phase has a hive grid, one cell for each agent, and vote

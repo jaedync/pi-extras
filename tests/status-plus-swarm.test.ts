@@ -106,6 +106,25 @@ test("a journal from before 0.52.0 counts where the branch names its run: the to
 	assert.deepEqual(costs(h.stats([...main, report("swarm", T + 7)])), { anthropic: 0.5 }, "a run that knows its start counts there, wherever its report landed");
 });
 
+test("a journal from before 0.52.0 whose run started inside a script, or by a command, counts after the entry that was newest then", () => {
+	const h = home();
+	const at = (ms: number) => ({ startedOn: undefined, startedAt: T + ms });
+	const ask = prompt("p1", T);
+	const script: BranchEntry = { ...reply("a1", T + 1_000), id: "a1" };
+	const result: BranchEntry = { type: "message", id: "r1", timestamp: iso(T + 9_000), message: { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "swarm", status: "ok" }] } } };
+	const other = prompt("p2", T + 20_000);
+	const all = [ask, script, result, other];
+	h.journal("live-0a1b", [agent(0.02, { state: "live" })], at(3_000));
+	h.journal("other-0a1b", [agent(0.4)], at(21_000));
+	h.journal("older-0a1b", [agent(0.9)], at(-5_000));
+	const on = (branch: BranchEntry[]) => costs(h.stats(branch, [], { getEntries: () => all }));
+	assert.deepEqual(on([ask, script]), { anthropic: 0.5, "opencode-go": 0.02 }, "while the script still runs");
+	assert.deepEqual(on([ask, script, result]), { anthropic: 0.5, "opencode-go": 0.02 });
+	assert.deepEqual(on([ask, other]), { "opencode-go": 0.4 }, "on the other branch, that branch's run");
+	const fork = { getSessionFile: () => join(h.dir, "fork.jsonl"), getParentSession: () => h.file, getEntries: () => all };
+	assert.deepEqual(costs(h.stats(all, [], fork)), { anthropic: 0.5 }, "a fork can't tell which of its parent's runs came before it");
+});
+
 test("a worker counts once when its script also started a subagent", () => {
 	const h = home();
 	h.journal("audit-0a1b", [agent(0.02)]);

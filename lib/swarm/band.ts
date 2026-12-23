@@ -1,13 +1,13 @@
 /**
  * One line for each swarm run above the editor (the minimum M2 band line):
  *
- *   swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.8/6.0 units  2m14s
+ *   swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.8/6.0 units  2m14s
  *
  * and the same facts as text for the swarm tool's status and /swarm. A run
  * that ended stays on the band for a short time, then leaves it.
  */
 import { unitDecimals } from "./allowance.ts";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Paint } from "../computer-use/paint.ts";
 import { painter } from "../computer-use/paint.ts";
@@ -25,8 +25,9 @@ const RATE_WINDOW_MS = 10_000;
 const TICK_MS = 1_000;
 const WIDGET_ID = "swarm-runs";
 
+interface BandAgent { readonly state: string; readonly model?: string; readonly provider?: string; readonly shares?: readonly { readonly model: string; readonly provider: string }[] }
 type BandRun = Pick<SwarmRun, "id" | "name" | "state" | "phase" | "phases" | "startedAt" | "endedAt" | "stopReason" | "counts" | "total" | "goUse" | "outputTokens">
-	& { readonly agents?: readonly { readonly state: string }[]; readonly controls?: { readonly paused: boolean } };
+	& { readonly agents?: readonly BandAgent[]; readonly controls?: { readonly paused: boolean } };
 
 export interface AgentBreakdown {
 	readonly ok: number;
@@ -138,6 +139,30 @@ export function bar(done: number, total: number, cells = BAR_CELLS): string {
 const unitsText = (units: number, cap: number): string => units.toFixed(cap < 0.1 ? unitDecimals(cap) : units < 10 ? 2 : 1);
 const rateText = (rate: number): string => (rate >= 1000 ? `${(rate / 1000).toFixed(1)}k` : String(Math.round(rate)));
 
+/** Models named on the band line; more of them are a count. */
+const MODELS_SHOWN = 2;
+type ModelNames = "full" | "short" | "none";
+
+/** The model an agent runs on: the last that answered, since a worker can go on with another one. */
+function modelOf(agent: BandAgent): { provider: string; name: string } | undefined {
+	const { model, provider } = agent.shares?.at(-1) ?? agent;
+	if (!model || !provider) return undefined;
+	return { provider, name: model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model };
+}
+
+/** The models of the live agents, the most used first; between two phases those of the agents that ran, and before the first those that wait. */
+function modelsText(run: BandRun, names: ModelNames): string | undefined {
+	const agents = run.agents ?? [];
+	if (names === "none") return undefined;
+	const live = agents.filter((agent) => agent.state === "live");
+	const ran = agents.filter((agent) => agent.state !== "queued");
+	const used = (live.length > 0 ? live : ran.length > 0 ? ran : agents).flatMap((agent) => modelOf(agent) ?? []);
+	const counts = used.reduce((all, { provider, name }) => all.set(`${provider}\n${name}`, (all.get(`${provider}\n${name}`) ?? 0) + 1), new Map<string, number>());
+	const models = [...counts].sort((a, b) => b[1] - a[1]).map(([key]) => key.split("\n") as [string, string]);
+	const shown = models.slice(0, MODELS_SHOWN).map(([provider, name], index) => (names === "short" || provider === models[index - 1]?.[0] ? name : `${provider}/${name}`));
+	return shown.length > 0 ? `${shown.join(", ")}${models.length > MODELS_SHOWN ? ` +${models.length - MODELS_SHOWN}` : ""}` : undefined;
+}
+
 function phaseText(run: BandRun): string | undefined {
 	if (!run.phase) return undefined;
 	const index = run.phases.indexOf(run.phase);
@@ -152,13 +177,13 @@ function endText(run: BandRun): string | undefined {
 }
 
 /** The band line's parts, in order, as plain text. Reports real succeeded count (never inflating stopped/not-run into 100%). */
-export function bandParts(run: BandRun, now: number, rate: number): string[] {
+export function bandParts(run: BandRun, now: number, rate: number, names: ModelNames = "full"): string[] {
 	const b = breakdownOf(run);
 	const total = run.total();
 	const go = run.goUse();
 	return [
 		`swarm ${run.name}`,
-		...[phaseText(run)].filter((part): part is string => !!part),
+		...[modelsText(run, names), phaseText(run)].filter((part): part is string => !!part),
 		`${bar(b.ok, total)} ${b.ok}/${total}`,
 		...(b.live > 0 ? [`${b.live} live`] : []),
 		...(b.failed > 0 ? [`${b.failed} failed`] : []),
@@ -171,21 +196,37 @@ export function bandParts(run: BandRun, now: number, rate: number): string[] {
 	];
 }
 
+interface Extras { readonly names: ModelNames; readonly spark: boolean; readonly hint: boolean }
+/** What a line that is too wide does without, step by step. */
+const FITS: readonly Extras[] = [
+	{ names: "full", spark: true, hint: true },
+	{ names: "full", spark: true, hint: false },
+	{ names: "full", spark: false, hint: false },
+	{ names: "short", spark: false, hint: false },
+	{ names: "none", spark: false, hint: false },
+];
+
 export function bandLine(run: BandRun, now: number, rate: number, paint: Paint, width: number, history: readonly number[] = []): string {
-	const [title, ...rest] = bandParts(run, now, rate);
+	const lines = FITS.map((extras) => () => lineWith(run, now, rate, paint, width, history, extras));
+	const fit = lines.find((line) => visibleWidth(line()) <= width) ?? lines.at(-1);
+	return truncateToWidth(fit?.() ?? "", width, "…");
+}
+
+function lineWith(run: BandRun, now: number, rate: number, paint: Paint, width: number, history: readonly number[], extras: Extras): string {
+	const [title, ...rest] = bandParts(run, now, rate, extras.names);
 	const ended = run.state !== "running";
 	const b = breakdownOf(run);
 	const total = run.total();
 	const color = (part: string) => (part.startsWith("▕") ? "text" : part === "paused" ? "warning" : part.endsWith(" failed") ? "error" : "muted");
-	const spark = width >= SPARK_WIDTH && !ended && history.length > 1 ? [paint.fg("accent", sparkline(history, SPARK_CELLS))] : [];
+	const spark = extras.spark && width >= SPARK_WIDTH && !ended && history.length > 1 ? [paint.fg("accent", sparkline(history, SPARK_CELLS))] : [];
 	const parts = rest.map((part) => part.startsWith("▕")
 		? `${segmentedBar(b, total, paint, BAR_CELLS)} ${paint.fg("text", `${b.ok}/${total}`)}`
 		: paint.fg(color(part), part));
 	// The sparkline sits after the rate it draws, or after the progress when no agent is live.
-	const at = rest.findIndex((part) => part.endsWith("tok/s"));
-	parts.splice(at >= 0 ? at + 1 : Math.min(parts.length, 2), 0, ...spark);
-	const hint = width >= 105 && !ended ? [paint.fg("dim", "alt+s · click")] : [];
-	return truncateToWidth(` ${[paint.fg(ended ? "muted" : "accent", paint.bold(title ?? "")), ...parts, ...hint].join("  ")}`, width, "…");
+	const rated = rest.findIndex((part) => part.endsWith("tok/s"));
+	parts.splice((rated >= 0 ? rated : rest.findIndex((part) => part.startsWith("▕"))) + 1, 0, ...spark);
+	const hint = extras.hint && width >= 105 && !ended ? [paint.fg("dim", "alt+s · click")] : [];
+	return ` ${[paint.fg(ended ? "muted" : "accent", paint.bold(title ?? "")), ...parts, ...hint].join("  ")}`;
 }
 
 /** The run's state as text, for the swarm tool and /swarm. */

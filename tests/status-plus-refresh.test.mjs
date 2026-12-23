@@ -110,6 +110,30 @@ test("after /undo or a move in /tree, the footer shows the branch it moved to at
 	assert.deepEqual(rows(), ["Ant $0.50", "Go $0.020"]);
 });
 
+test("while a swarm works the footer counts its spend every few seconds, and at rest it does not walk again", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const branch = [reply("anthropic", 0.5)];
+	const spend = (cost) => [{ model: "opencode-go/deepseek-v4.1-flash", provider: "opencode-go", toolCalls: 1, usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, cost } }];
+	const run = { id: "audit-0a1b", startedAt: START, startedOn: branch[0].id, endedAt: undefined, agents: spend(0.02) };
+	const source = { runOf: () => undefined, rateOf: () => 0, runs: () => [run] };
+	shareSwarmSource(source);
+	t.after(() => clearSwarmSource(source));
+	const footer = app(branch);
+	await footer.emit("session_start");
+	t.after(() => footer.emit("session_shutdown"));
+	await settle();
+	run.agents = spend(0.07);
+	t.mock.timers.tick(3_000);
+	assert.match(footer.lines().join("\n"), /\nGo +\$0\.070 /);
+	run.agents = spend(0.09);
+	run.endedAt = START + 1;
+	t.mock.timers.tick(3_000);
+	assert.match(footer.lines().join("\n"), /\nGo +\$0\.090 /, "what its last replies cost counts soon after the end too");
+	const walks = footer.counts.walks;
+	t.mock.timers.tick(15_000);
+	assert.equal(footer.counts.walks, walks);
+});
+
 test("a fork's footer counts the swarm run whose start it copied, from the journal beside its parent", async (t) => {
 	const branch = [reply("anthropic", 0.5)];
 	const parent = join(agentDir, "parent.jsonl");

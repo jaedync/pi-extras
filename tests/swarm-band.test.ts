@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { bandLine, bandParts, bar, createSwarmBand, statusText, Throughput } from "../lib/swarm/band.ts";
 import type { SwarmRun } from "../lib/swarm/run.ts";
 
@@ -60,6 +61,35 @@ test("a paused run says so, and a wide band line draws the last minute's tok/s (
 	assert.match(wide, /4\.9k tok\/s  [▁▂▃▄▅▆▇█]{12}  1\.83\/6\.00 units/);
 	assert.doesNotMatch(bandLine(fakeRun(), 134_000, 4_900, plain, 100, history), /[▁▂▃▄▅▆▇]/, "no sparkline under 120 columns");
 	assert.doesNotMatch(bandLine(fakeRun({ state: "done", endedAt: 1 }), 0, 0, plain, 160, history), /[▁▂▃▄▅▆▇]/, "an ended run draws none");
+});
+
+const worker = (model: string, state: string, extra: object = {}) => ({ state, model, provider: model.split("/")[0], ...extra });
+const FLASH = "opencode-go/deepseek-v4.1-flash";
+
+test("the band line says which provider and models the live agents run on", () => {
+	const models = (agents: object[], extra: object = {}) => bandParts(fakeRun({ agents, ...extra }), 0, 0)[1];
+	assert.equal(models([worker(FLASH, "live"), worker(FLASH, "live"), worker(FLASH, "queued")]), FLASH);
+	assert.equal(models([worker("anthropic/claude-haiku-5-5", "live"), worker(FLASH, "live"), worker("opencode-go/glm-5.2", "live"), worker(FLASH, "live"), worker("opencode-go/glm-5.2", "live"), worker(FLASH, "live")]), `${FLASH}, glm-5.2 +1`, "the most used first");
+	assert.equal(models([worker("anthropic/claude-haiku-5-5", "live"), worker(FLASH, "live"), worker(FLASH, "live")]), `${FLASH}, anthropic/claude-haiku-5-5`);
+	assert.equal(models([worker(FLASH, "done"), worker("anthropic/claude-haiku-5-5", "live")]), "anthropic/claude-haiku-5-5", "what runs now, not what ran");
+	assert.equal(models([worker(FLASH, "done"), worker("anthropic/claude-haiku-5-5", "queued")]), FLASH, "between two phases, what ran");
+	assert.equal(models([worker(FLASH, "queued")]), FLASH);
+	assert.equal(models([]), "Verify 3/4", "none before the first agent");
+	assert.equal(models([worker(FLASH, "live", { shares: [{ model: FLASH, provider: "opencode-go" }, { model: "openrouter/deepseek-v4.1", provider: "openrouter" }] })]), "openrouter/deepseek-v4.1", "a worker that went on with another model runs on that");
+	assert.equal(models([worker("fw01/org/some-model", "live")]), "fw01/org/some-model");
+});
+
+test("a narrow band line drops the hint, then the sparkline, then the provider, then the models, and never the time", () => {
+	const run = fakeRun({ agents: [worker(FLASH, "live"), worker("openrouter/glm-5.2", "live")] });
+	const at = (width: number) => bandLine(run, 134_000, 4_900, plain, width, [0, 10, 40, 90]);
+	const all = at(400);
+	assert.match(all, /^ swarm audit-routes  opencode-go\/deepseek-v4\.1-flash, openrouter\/glm-5\.2  Verify 3\/4 /);
+	const looks = Array.from({ length: all.length - 50 }, (_, index) => at(all.length - index));
+	const has = (line: string) => [/alt\+s/, /[▁▂▃▄▅▆▇]/, /opencode-go/, /deepseek/].map((what) => what.test(line));
+	const steps = looks.map((line) => has(line).join()).filter((step, index, list) => step !== list[index - 1]);
+	assert.deepEqual(steps, ["true,true,true,true", "false,true,true,true", "false,false,true,true", "false,false,false,true", "false,false,false,false"]);
+	for (const line of looks.filter((line) => /deepseek/.test(line) || !line.includes("…"))) assert.ok(line.includes("2m14s"), line);
+	looks.forEach((line, index) => assert.ok(visibleWidth(line) <= all.length - index));
 });
 
 test("the widget shows while a run is visible and leaves after it ended", () => {

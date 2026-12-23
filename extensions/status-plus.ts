@@ -123,6 +123,9 @@ function formatCwd(cwd: string): string {
 	return cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd;
 }
 
+/** How often the footer counts again while a swarm works. */
+const SWARM_REFRESH_MS = 3_000;
+
 export default function statusPlus(pi: ExtensionAPI): void {
 	/** The one provider request the transcript can't see yet. */
 	let inflight: { provider: string; startedMs: number; endedMs?: number } | undefined;
@@ -133,6 +136,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	 */
 	let awaitingReply = false;
 	let timer: ReturnType<typeof setInterval> | undefined;
+	let swarmTimer: ReturnType<typeof setInterval> | undefined;
+	let swarmWasLive = false;
 	let requestFooterRender: (() => void) | undefined;
 	/** Counter animation for the spend cell; a frame timer runs only while a tween is live. */
 	let costTween: Tween | undefined;
@@ -571,6 +576,13 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		}
 	}
 
+	/** What a swarm's workers spend moves between main's replies: count it while one works, and once more after its end. */
+	function followSwarms(ctx: ExtensionContext): void {
+		const live = (swarmSource()?.runs?.() ?? []).some((run) => run.endedAt === undefined);
+		if (live || swarmWasLive) update(ctx);
+		swarmWasLive = live;
+	}
+
 	/**
 	 * After an event that may add an entry. Pi tells extensions about a reply
 	 * before it saves it, so the walk waits for that, and several events in one
@@ -914,6 +926,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			update(ctx);
 			schedulePolls(ctx);
 		}, REFRESH_INTERVAL_MS);
+		if (swarmTimer) clearInterval(swarmTimer);
+		swarmTimer = setInterval(() => followSwarms(ctx), SWARM_REFRESH_MS);
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -924,6 +938,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		latestCtx = undefined;
 		if (timer) clearInterval(timer);
 		timer = undefined;
+		if (swarmTimer) clearInterval(swarmTimer);
+		swarmTimer = undefined;
 		frameTimer?.();
 		frameTimer = undefined;
 	});

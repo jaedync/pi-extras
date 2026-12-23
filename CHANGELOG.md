@@ -11,6 +11,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   that it did not finish. The report names them, the journal has `turns` and
   `atTurnLimit`, and `/swarm` marks them in the phase, in the agent list and
   on the agent's page. A resume still reuses such a reply.
+- Swarm: a run's line above the editor names the provider and the models that
+  its live agents run on, such as `opencode-go/deepseek-v4.1-flash`.
 - Swarm: `agent(prompt, { details: true })` resolves to `{ reply, turns,
   atTurnLimit }`, so a script can give the rest of the work to another worker.
 - Swarm: `vote(n, prompt, { voters: [{ angle, model }] })` gives each voter an
@@ -39,8 +41,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Status Plus: the footer counts what swarm runs spend, each reply on the row
   of the provider that billed it. A swarm counts however it started: with the
   `swarm` tool, from a script, or with `/swarm run`, `/swarm resume` or
-  `/swarm-research`. A live run counts too, at most 30 seconds behind, and a
-  run from before a restart counts from its journal. A resume does not count
+  `/swarm-research`. A live run counts too, at most 3 seconds behind, and a
+  run from before a restart counts from its journal, also one that an earlier
+  version started inside a codemode script. A resume does not count
   reused results again. After `/undo`, a run of the removed branch does not
   count, and a fork keeps the runs that it copied the start of.
 - Status Plus: after `/undo` or a move in `/tree`, the footer shows the totals
