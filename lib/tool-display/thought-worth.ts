@@ -9,8 +9,8 @@ import { SHORT_SENTENCE } from "./live-lines.ts";
 
 interface Tell { readonly in: RegExp; readonly worth: number }
 
-/** Before a word that names a fault: there is none. */
-const NONE = String.raw`(?<!\b(?:no|not an?|any|without) )`;
+/** Before a word that names a fault: there is none, or a word or two between. */
+const NONE = String.raw`(?<!(?:\b(?:no|not|any|without)|n't) (?:\w+ ){0,2})`;
 const FAULT = "bug|race|regression";
 
 const TELLS: readonly Tell[] = [
@@ -31,7 +31,8 @@ const TELLS: readonly Tell[] = [
 	// What it is about: a file, a name in code, a measure.
 	{ in: /\b\w[\w-]{0,40}\.[a-z]{1,5}\b|\b\w{1,40}_\w|\b[a-z]{1,40}[A-Z]\w|\b\d[\d.,]{0,20}\s?(?:ms|s|%|[KMG]i?B|x|times|seconds|minutes)(?!\w)/, worth: 1 },
 	// Talk to itself, also after a word that leads in.
-	{ in: /^(?:(?:wait|actually|but|so|now|ok(?:ay)?|hmm|well)[,.]? )?(?:let me|let's (?:see|check|look|think)|ok(?:ay)?\b|good\b|great\b|perfect\b|hmm\b|alright\b|right\b|sure\b|yes\b|I think (?:that'?s|this|I)\b|looks? good|that'?s (?:fine|it|ok|good|all)\b)/i, worth: -2 },
+	{ in: /^(?:(?:wait|actually|but|so|now|ok(?:ay)?|hmm|well)[,.]? )?(?:let me|let's (?:see|check|look|think))\b/i, worth: -2 },
+	{ in: /^(?:ok(?:ay)?\b|good\b|great\b|perfect\b|hmm\b|alright\b|right\b|sure\b|yes\b|I think (?:that'?s|this|I)\b|looks? good|that'?s (?:fine|it|ok|good|all)\b)/i, worth: -2 },
 	{ in: /\?$/, worth: -1 },
 ];
 /** Too short, or not words. */
@@ -41,12 +42,13 @@ const WORDS_SHARE = 0.75;
 
 const isProse = (sentence: string): boolean => sentence.replace(NOT_WORDS, "").length >= sentence.length * WORDS_SHARE;
 
-/** Words that every English text has, and few others do. */
-const ENGLISH = /\b(?:the|and|of|to|is|are|with|that|for|it)\b/gi;
-const WORD = /[\p{L}\p{M}]+/gu;
-/** One word in so many is such a word, at least. */
-const ENGLISH_EACH = 14;
-const isEnglish = (text: string): boolean => (text.match(ENGLISH)?.length ?? 0) * ENGLISH_EACH >= (text.match(WORD)?.length ?? 0);
+/** Short words that say which language a text is in. Those of two languages, such as "is" and "in", are left out. */
+const ENGLISH = /\b(?:the|and|that|this|with|are|it|from|not|was|have|has|out|by|I|my|now|let|but|which|when|there)\b/gi;
+const OTHER = /(?<!\p{L})(?:het|een|de|en|dat|niet|van|der|das|und|ist|nicht|ein|eine|den|dem|el|la|los|las|que|es|una?|por|para|le|les|et|est|pas|du|og|er|det|ikke|och|att|som|på|il|che|di|è|non|não|os|do|da|się|nie|jest|że)(?!\p{L})/giu;
+const LATIN = /\p{Script=Latin}/gu;
+const LETTER = /\p{L}/gu;
+const count = (text: string, what: RegExp): number => text.match(what)?.length ?? 0;
+const isEnglish = (text: string): boolean => count(text, LATIN) * 2 > count(text, LETTER) && count(text, ENGLISH) >= count(text, OTHER);
 
 /** How much an English `sentence` says; a plain one is 0. */
 export function worth(sentence: string): number {

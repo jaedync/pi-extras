@@ -168,6 +168,30 @@ test("a line can turn over from where it is written to: what is written stays, a
 	assert.equal(plain(advance(bare, next, true, 80), 80), next.text, "with no old words ahead the rest is there at once");
 });
 
+test("old words that went already do not come back as an edge", () => {
+	const old = line("the previous sentence that was here, and it went on for a while");
+	const done = run(begin(old, 0, 0), line("a new one."), 60, 2_000);
+	const more = turnOver(done, 2_000);
+	for (let now = 2_000; now <= 2_300; now += 20) assert.doesNotMatch(plain(advance(more, line("a new one. Good."), true, now), now), /─|previous|while/);
+	assert.ok(advance(more, line("a new one. Good."), true, 2_000).arrived.length === "a new one. Good.".length, "nor does the line wait for them");
+	const past = run(begin(line("short"), 0, 0), NEW, 60, 120);
+	assert.ok(past.arrived.length > "short".length && past.arrived.length < NEW.text.length);
+	assert.equal(plain(advance(turnOver(past, 120), NEW, true, 140), 140), NEW.text, "old words behind the pen are gone too");
+});
+
+test("the old words dim before the edge, a heading too, and the edge is thin", () => {
+	const old = line("Heading of it and words", 7);
+	const state = advance(begin(old, 0, 0, true), NEW, true, 60);
+	assert.ok(cells(paintOverwrite(state, 60, colors))[0]!.light < cells(paintOverwrite(state, 0, colors))[0]!.light - 40);
+	const edge = paintOverwrite(state, 120, colors);
+	assert.ok(edge.includes("─") && !edge.includes("\x1b[1m"));
+});
+
+test("the edge has a gap for every kind of blank", () => {
+	const edge = turned(line("a point\u00a0· and\u3000more"), NEW).frames.find((frame) => frame.text.includes("─"))!;
+	assert.equal(edge.text, "─ ───── ─ ───  ────");
+});
+
 test("with nothing to turn over, a line that is ready is there at once", () => {
 	assert.equal(turned(line(""), NEW).frames[0]!.text, NEW.text);
 });

@@ -23,6 +23,8 @@ const STAY_MS = 1_000;
 /** Far behind, sentences are left out anyway, so a line stays until it could be read: so long a column, and this long at most. */
 const READ_MS_PER_COLUMN = 30;
 const READ_MAX_MS = 3_000;
+/** A sentence that was all there for so long before its turn is not written any more. */
+const WAITED_MS = 1_000;
 /** Characters behind at which a line stays for all of that. */
 const FAR_CHARS = 4 * LAG_CHARS;
 /** Columns a heading must leave to its sentences to stay in front of them. */
@@ -78,7 +80,9 @@ export class ThoughtLine {
 	private room = 0;
 	/** What the open line was read from. */
 	private readFrom: { readonly words: ThoughtWords | undefined; readonly called: CallWords | undefined; readonly room: number } | undefined;
-	private kept: { readonly ink: Overwrite; readonly colors: OverwriteColors; readonly painted: string } | undefined;
+	/** How far the newest block was, at each step of the last moments and at one before them. */
+	private grown: ReadonlyArray<{ readonly thought: number; readonly block: number; readonly length: number; readonly at: number }> = [];
+	private kept: { readonly room: number; readonly ink: Overwrite; readonly colors: OverwriteColors; readonly painted: string } | undefined;
 
 	/** `text` is all of the thought that may show; `ended`: nothing more comes. */
 	note(text: string, ended: boolean): void {
@@ -135,6 +139,7 @@ export class ThoughtLine {
 		this.pass = undefined;
 		this.ink = undefined;
 		this.kept = undefined;
+		this.grown = [];
 	}
 
 	/** The next frame differs from the last. */
@@ -152,36 +157,47 @@ export class ThoughtLine {
 			this.kept = undefined;
 			return fitted(paintOverwrite(ink, now, colors), room);
 		}
-		if (kept?.ink.line.text === ink.line.text && kept.colors === colors) return kept.painted;
+		if (kept?.ink.line.text === ink.line.text && kept.colors === colors && kept.room === room) return kept.painted;
 		const painted = fitted(paintOverwrite(ink, now, colors), room);
-		this.kept = { ink, colors, painted };
+		this.kept = { room, ink, colors, painted };
 		return painted;
 	}
 
 	private step(now: number): void {
 		const { words, called, room, readFrom } = this;
+		if (words && readFrom?.words !== words) this.noteGrowth(words, now);
 		if (this.pass && (!readFrom || readFrom.words !== words || readFrom.called !== called || readFrom.room !== room)) this.pass = this.read(this.pass, false);
 		this.readFrom = { words, called, room };
 		if (this.pass && this.ink) {
 			const { ink, pass } = this;
-			const past = ink.turnsFrom === undefined && pass.whole && !isWritten(ink, pass.line) && this.after(pass) > LAG_CHARS;
+			const past = ink.turnsFrom === undefined && ink.doneAt === undefined && this.after(pass) > LAG_CHARS;
 			this.ink = advance(past ? turnOver(ink, now) : ink, pass.line, pass.whole, now);
 		}
 		if (!this.rested(now)) return;
 		const next = this.calls ? this.nextOfCall() : this.nextOfThought();
 		if (!next) return;
 		const kept = this.keeps(next);
-		const turns = this.waited(next);
+		const turns = this.waited(next, now);
 		this.pass = next;
 		this.ink = advance(begin(this.ink?.line ?? EMPTY, kept, now, turns), next.line, next.whole, now);
 	}
 
-	/** The model was far ahead, and this sentence all there before its turn came; a call's words never count as that. */
-	private waited(next: Pass): boolean {
-		if ("call" in next || next.alone || !next.whole) return false;
+	private noteGrowth({ blocks }: ThoughtWords, now: number): void {
+		const recent = this.grown.findLastIndex(({ at }) => at <= now - WAITED_MS);
+		this.grown = [...this.grown.slice(Math.max(0, recent)), { thought: this.thought, block: blocks.length - 1, length: blocks.at(-1)?.text.length ?? 0, at: now }];
+	}
+
+	/**
+	 * This sentence was all there before its turn came: for a while, or the model
+	 * is far ahead by now. A call's words never count as that.
+	 */
+	private waited(next: Pass, now: number): boolean {
+		if ("call" in next || !next.whole) return false;
 		const { pass } = this;
 		const from = pass && !("call" in pass) && pass.thought === next.thought && pass.block === next.block ? pass.to : 0;
-		return (this.words?.blocks[next.block]?.text.length ?? 0) - from > LAG_CHARS;
+		if ((this.words?.blocks[next.block]?.text.length ?? 0) - from > LAG_CHARS) return true;
+		const then = this.grown.findLast(({ at }) => at <= now - WAITED_MS);
+		return then?.thought === next.thought && then.block === next.block && then.length >= next.to;
 	}
 
 	/** So many characters stay where they are: a block's heading, or what two calls both begin with. */

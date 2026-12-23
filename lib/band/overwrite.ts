@@ -31,12 +31,13 @@ const OLD_DROP = 0.4;
 const OLD_DROP_MS = 300;
 const OLD_FADE = 0.35;
 /** A line that turns over: the old words go, then only its edge shows, for a frame at least. */
-const TURN_FADE_MS = 90;
-const TURN_MS = TURN_FADE_MS + 70;
+const TURN_FADE_MS = 70;
+const TURN_MS = TURN_FADE_MS + 100;
 /** What is left of the old words' light as they go, and the light of the edge. */
 const TURN_DARK = 0.25;
 const EDGE_LIGHT = 0.45;
 const EDGE = "─";
+const BLANK = /^\s+$/;
 /** Empty columns ahead of the new words, then columns over which the old ones come back. */
 const GAP = 2;
 const SOFT = 10;
@@ -98,10 +99,11 @@ export function begin(under: Line, kept: number, now: number, turns = false): Ov
 	return turns ? turnOver(state, now) : state;
 }
 
-/** What is not written yet turns over at once: old words that are still there go first. */
+/** What is not written yet turns over at once: old words that still show go first. */
 export function turnOver(state: Overwrite, now: number): Overwrite {
 	const head = widthOf(cellsOf(state.line).slice(0, state.arrived.length));
-	const covers = cellsOf(state.under).some((cell) => cell.column >= head && cell.char !== " ");
+	const old = cellsOf(state.under);
+	const covers = shade(oldLight(state, head, widthOf(old), now)) > 0 && old.some((cell) => cell.column >= head && !BLANK.test(cell.char));
 	return { ...state, turnsFrom: now, nextAt: covers ? now + TURN_MS : now };
 }
 
@@ -205,13 +207,13 @@ export function paintOverwrite(state: Overwrite, now: number, colors: OverwriteC
 	const old = cellsOf(state.under);
 	const light = oldLight(state, head, widthOf(old), now);
 	const { turnsFrom } = state;
+	// Before the first new character there is nothing to make room for.
+	const apart = cells.length > 0 && turnsFrom !== state.startedAt;
 	const shown = old.flatMap((cell) => {
 		const ahead = cell.column - head;
-		if (ahead < 0 || cell.char === " ") return [];
-		// Before the first new character there is nothing to make room for.
-		const left = light * (cells.length === 0 ? 1 : ramp((ahead - GAP + 1) / SOFT));
-		if (turnsFrom !== undefined) return turned(state, turnsFrom, cell, left, now);
-		return shade(left) === 0 ? [] : [{ ...cell, left: shade(left) }];
+		const left = light * (apart ? ramp((ahead - GAP + 1) / SOFT) : 1);
+		if (ahead < 0 || shade(left) === 0 || BLANK.test(cell.char)) return [];
+		return turnsFrom === undefined ? [{ ...cell, left: shade(left) }] : turned(state, turnsFrom, cell, left, now);
 	});
 	if (shown.length === 0) { flush(); return out; }
 	let column = head;

@@ -63,7 +63,17 @@ test("in another language the newest sentence wins, however short the others are
 		["Das Problem ist, dass die Höhe vorher anders war.", "Also liegt der Fehler in der Liste mit den Zeilen.", "Danach kommt der Test."],
 		["La altura se lee en height-cache.ts cada vez que cambia.", "Luego la lista se dibuja otra vez con las filas.", "Ahora la prueba."],
 	];
+	others.push(
+		["Het probleem is dat de hoogte van de rij anders is dan eerst.", "De lijst is leeg of de rij is weg.", "Nu de test van de tabel."],
+		["Problemet er at højden er en anden end før.", "Listen er tom og rækken er væk.", "Nu kommer testen af tabellen."],
+		["Проблема в том, что высота строки не меняется в height-cache.ts.", "Список пуст и строка пропала.", "Теперь тест."],
+	);
 	for (const sentences of others) assert.equal(mostTelling(sentences), sentences.length - 1, sentences[0]);
+});
+
+test("terse English is English", () => {
+	assert.equal(mostTelling(["Turns out readWidth never takes cache lock.", "Let me run tests again.", "Tests pass now, good."]), 0);
+	assert.equal(mostTelling(["Turns out readWidth never takes cache lock.", "Tests pass here, good."]), 0, "also with none of its short words");
 });
 
 test("a curly apostrophe says the same as a straight one", () => {
@@ -84,5 +94,8 @@ test("a word that only looks like a sign is none", () => {
 	assert.equal(worth("Waiting for the tests to finish on this machine."), worth("Staying for the tests to finish on this machine."));
 	assert.ok(worth("Wait, let me check the loader once more for that.") <= worth(PLAIN));
 	assert.ok(worth("There is no problem here that is worth a change now.") <= worth(PLAIN));
+	assert.equal(worth("It isn't a bug, the row is drawn as it should be."), 0);
+	assert.equal(worth("There is no real bug in there, the row is right."), 0);
+	assert.equal(worth("So right now the lock is held by the second reader."), worth("So by now the lock is held by the second reader."));
 	assert.ok(worth("No bug here, and the list is as it was before.") <= worth(PLAIN));
 });

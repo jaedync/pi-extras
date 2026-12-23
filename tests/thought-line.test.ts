@@ -105,6 +105,47 @@ test("a sentence that is still open, or that waited only a moment, is written in
 	assert.ok(shows(SENTENCES[0]!, `${SENTENCES[0]} ${wide.slice(0, 3).join(" ")}`).some((text) => text.includes("─")), "three behind");
 });
 
+test("a sentence that has been there for less than a second is written in", () => {
+	const line = new ThoughtLine();
+	line.note(SENTENCES[0]!, false);
+	const seen = watch(line, 0, 600, 120);
+	line.note(`${SENTENCES[0]} ${SENTENCES[2]} And`, false);
+	seen.push(...watch(line, 660, 2_000, 120));
+	assert.ok(seen.includes(SENTENCES[2]!), "its turn came");
+	assert.ok(!seen.some((text) => text.includes("─")), "written in");
+});
+
+test("a new thought's first sentence is written in, whatever the thought before it had", () => {
+	const line = new ThoughtLine();
+	line.note(SENTENCES[1]!, true);
+	watch(line, 0, 4_000, 120);
+	line.note(SENTENCES[2]!, false);
+	const seen = watch(line, 4_060, 1_500, 120);
+	assert.equal(seen.at(-1), SENTENCES[2]);
+	assert.ok(!seen.some((text) => text.includes("─")));
+});
+
+test("a new heading's first sentence is written in, whatever the heading before it had", () => {
+	const line = new ThoughtLine();
+	line.note(`**One**\n\n${SENTENCES[1]}`, false);
+	watch(line, 0, 4_000, 120);
+	line.note(`**One**\n\n${SENTENCES[1]}\n\n**Two**\n\n${SENTENCES[2]} And`, false);
+	const seen = watch(line, 4_060, 1_500, 120);
+	assert.ok(seen.includes(`Two · ${SENTENCES[2]}`));
+	assert.ok(!seen.some((text) => text.includes("─")));
+});
+
+test("a short line that is all written lets the old words fade, also when the model goes far ahead", () => {
+	const line = new ThoughtLine();
+	line.note(wide[0]!, true);
+	watch(line, 0, 4_000, 130);
+	line.note(`${SENTENCES[2]} And`, false);
+	const seen = watch(line, 4_060, 240, 130);
+	assert.ok(seen.at(-1)!.startsWith(SENTENCES[2]!) && seen.at(-1)!.length > SENTENCES[2]!.length, `old words still show: ${seen.at(-1)}`);
+	line.note(`${SENTENCES[2]} And ${wide.slice(1, 6).join(" ")}`, false);
+	assert.ok(!watch(line, 4_360, 400, 130).some((text) => text.includes("─")));
+});
+
 test("once the model is far past a line that is still written, the rest of it turns over too", () => {
 	const whole = (rate: number) => stream(wide.join(" ").slice(0, rate * 3), rate, { room: 130, after: 0 }).frames.find((frame) => frame.text === wide[0])!.now;
 	const written = (wide[0]!.length * 1_000) / WRITE_RATE;
@@ -114,6 +155,47 @@ test("once the model is far past a line that is still written, the rest of it tu
 	const { frames } = stream(wide.join(" ").slice(0, 3_000), 1_000, { room: 130, after: 0, line: over.line, from: over.now });
 	const first = frames.slice(0, frames.findIndex((frame) => frame.text === wide[0]));
 	assert.ok(first.some((frame) => frame.text.startsWith(wide[0]!.slice(0, 12)) && frame.text.includes("─")), "the old words behind the pen show their edge");
+});
+
+test("a sentence that was all there for a second turns over too, however little waits", () => {
+	const last = "That gives each of the rows a place of its own.";
+	for (const ends of [true, false]) {
+		const line = new ThoughtLine();
+		line.note(`${SENTENCES[0]} ${last}`, ends);
+		const seen = watch(line, 0, 6_000, 120);
+		assert.ok(seen.some((text) => text.includes("─")), `ended: ${ends}`);
+		for (const text of seen.slice(seen.indexOf(SENTENCES[0]!))) assert.ok(text.includes("─") || text === SENTENCES[0] || text === last, `ended: ${ends}, half a line: ${text}`);
+	}
+});
+
+test("a finished line that gets a short sentence more shows no old words, however much comes after it", () => {
+	const line = new ThoughtLine();
+	const second = "The key lacks the width of it.";
+	line.note(`${wide[0]} ${second}`, false);
+	const before = watch(line, 0, 4_000, 130);
+	assert.equal(before.at(-1), second);
+	line.note(`${wide[0]} ${second} Good. ${wide.slice(1, 4).join(" ")}`, false);
+	for (const text of watch(line, 4_060, 300, 130)) assert.ok(text.startsWith(second) && !text.includes("─") && !/holds|row beside/.test(text), text);
+});
+
+test("text under several later headings counts as ahead", () => {
+	const line = new ThoughtLine();
+	const one = `**One**\n\n${wide[0]}`;
+	line.note(one, false);
+	let now = 0;
+	for (; now < 600; now += FRAME) line.draw(130, now, colors);
+	line.note(`${one}\n\n**Two**\n\n${wide.slice(1, 9).join(" ")}\n\n**Three**\n\nThen the short end of it all.`, false);
+	while (plain(line.draw(130, now, colors)).startsWith("One")) now += FRAME;
+	assert.ok(now >= 2_400, `went on after ${now} ms`);
+});
+
+test("a line that got narrow and wide again has all its words, also one of an earlier thought", () => {
+	const line = new ThoughtLine();
+	line.note(wide[0]!, true);
+	watch(line, 0, 4_000, 130);
+	line.note("", false);
+	assert.ok(visibleWidth(plain(line.draw(60, 4_060, colors))) <= 60);
+	assert.equal(plain(line.draw(130, 4_120, colors)), wide[0]);
 });
 
 test("what came before a heading does not count as ahead", () => {
