@@ -27,7 +27,7 @@ const count = (length: number) => Array.from({ length }, (_, index) => index + 1
 test("by default a run has no limit on agents, time, turns or minutes; the owner's own numbers hold as given", () => {
 	const none = parseSwarmConfig({});
 	assert.deepEqual([none.maxAgents, none.maxWallMinutes, none.maxTurns, none.workerMaxMinutes], [undefined, undefined, undefined, undefined]);
-	assert.equal(none.maxConcurrent, 12);
+	assert.equal(none.maxConcurrent, 16);
 	const own = parseSwarmConfig({ maxAgents: 2_000, maxConcurrent: 100, maxWallMinutes: 600, maxTurns: 500, workerMaxMinutes: 300 });
 	assert.deepEqual([own.maxAgents, own.maxConcurrent, own.maxWallMinutes, own.maxTurns, own.workerMaxMinutes], [2_000, 100, 600, 500, 300]);
 	assert.deepEqual(own.warnings, []);

@@ -76,7 +76,7 @@ export const SWARM_DEFAULTS: SwarmConfig = {
 	models: [FLASH, HAIKU],
 	aliases: DEFAULT_ALIASES,
 	defaultModel: "flash",
-	maxConcurrent: 12,
+	maxConcurrent: 16,
 	localModels: {},
 	allowReducedSandbox: false,
 	warnings: [],

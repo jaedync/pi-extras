@@ -279,7 +279,7 @@ it.
 
 ## Limits
 
-12 agents work at once by default, and the others stand in line.
+16 agents work at once by default, and the others stand in line.
 `swarm.maxConcurrent` changes that number and has no maximum. Nothing else
 limits a run until you or its script sets it:
 
@@ -619,7 +619,7 @@ dropped.
 | `models` | the two models above |
 | `aliases` | `flash`, `haiku` |
 | `defaultModel` | `"flash"` |
-| `maxConcurrent` | 12 |
+| `maxConcurrent` | 16 |
 | `maxAgents`, `maxWallMinutes`, `maxTurns`, `workerMaxMinutes` | none: no limit |
 | `goWindowUnits` | derived from the Go model list |
 | `localModels` | `{}` (no local model) |

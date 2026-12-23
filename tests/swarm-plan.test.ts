@@ -32,7 +32,7 @@ test("the plan shows phases, agents, how full each model's window is, and what l
 	assert.match(text, /Agents: about 20 \(the model's estimate; the script shows 2 agent calls inside a fan-out\)\n/);
 	assert.match(text, /synth \(anthropic\/claude-opus-5-5\): 5-hour window 22% used\n/);
 	assert.match(text, /flash \(opencode-go\/deepseek-v4\.1-flash\)\n/, "nothing is known of its window");
-	assert.match(text, /Caps: 12 at once; no limit on agents, turns, time or spend\n/);
+	assert.match(text, /Caps: 16 at once; no limit on agents, turns, time or spend\n/);
 	assert.doesNotMatch(text, /Warning/);
 	assert.match(text, /Files: read-only/);
 });
@@ -41,7 +41,7 @@ test("the plan names the limits that the owner set", () => {
 	const text = planText(buildPlan(input({ expected: 20, config: parseSwarmConfig({ maxAgents: 10, maxConcurrent: 4, maxWallMinutes: 90, maxTurns: 40, workerMaxMinutes: 30 }) })));
 	assert.match(text, /\), cap 10\n/);
 	assert.match(text, /Caps: 4 at once; 10 agents; 90 min; each agent at most 40 turns and 30 min\n/);
-	assert.match(planText(buildPlan(input({ config: parseSwarmConfig({ maxTurns: 40 }) }))), /Caps: 12 at once; each agent at most 40 turns\n/);
+	assert.match(planText(buildPlan(input({ config: parseSwarmConfig({ maxTurns: 40 }) }))), /Caps: 16 at once; each agent at most 40 turns\n/);
 });
 
 test("the plan says when workers write, and holds no terminal control codes from model text (review round 2, H-C, M-d)", () => {
@@ -118,5 +118,5 @@ test("a script's meta.caps limits its run, and the plan names each limit that it
 	};
 	assert.match(plan("{ goUnits: 0.005, maxAgents: 6, maxConcurrent: 3, maxWallMinutes: 10 }"), /Caps: 3 at once; 6 agents; 10 min; 0\.0050 Go units; set by the script's meta\.caps: maxAgents, maxConcurrent, maxWallMinutes, goUnits\n/);
 	assert.match(plan("{ maxAgents: 200, maxConcurrent: 2 }", { maxAgents: 100 }), /Caps: 2 at once; 100 agents; set by the script's meta\.caps: maxConcurrent\n/, "only those that it lowered");
-	assert.match(plan("{}"), /Caps: 12 at once; no limit on agents, turns, time or spend\n/);
+	assert.match(plan("{}"), /Caps: 16 at once; no limit on agents, turns, time or spend\n/);
 });

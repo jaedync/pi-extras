@@ -19,6 +19,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Swarm: workers have the web tools by default. `web: false` in the script's
   meta takes them away. An interrupted run of an earlier version still resumes
   with its results.
+- Swarm: 16 agents work at once by default, up from 12. Set
+  `swarm.maxConcurrent` in `pi-extras.json` to a higher or lower number; a
+  script's `meta.caps.maxConcurrent` lowers it for one run.
 - Swarm workers and `readOnlyShell` subagents can no longer read your logins,
   keys and shell histories (`~/.ssh`, `~/.config/gh`, Pi's `auth.json` and
   other known places), with a read tool or in their shell, and their shell
