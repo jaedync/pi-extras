@@ -11,6 +11,16 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   once. A search waits for its turn and no longer fails when many ask at the
   same time. The one that has waited longest goes next, and a search of your
   own session goes ahead of those of agents. The row says `waiting for its turn`.
+- Swarm: `read` in a script's meta names the folders and files that its workers
+  read, such as `read: [".", "~/data"]`; `"."` is this session's repository. The
+  report lists the places that workers asked for and could not read.
+- Swarm: `drain`, in the tool and as `/swarm drain <id>`, starts no more agents,
+  lets those at work finish, and then reports.
+- Swarm: after five workers, `/swarm`, `status` and the report say what one
+  takes in time, cost and Go share, and what the calls still open would take.
+  Main gets a note when a run grows past its plan by half. The run goes on.
+- Swarm: the line above the editor shows how far the current phase is, such as
+  `Verify 3/4, 12 of 33`.
 - `subagents.hidePaths`: more files and folders that swarm workers and
   `readOnlyShell` subagents never read.
 
@@ -19,6 +29,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Swarm: workers have the web tools by default. `web: false` in the script's
   meta takes them away. An interrupted run of an earlier version still resumes
   with its results.
+- Swarm: workers with the web read this session's repository, the system, its
+  toolchains, their skills and the pages they saved, and no other folder, since a
+  web page can mislead a worker and a URL can carry out what it read. A run whose script
+  names a folder elsewhere does not start, and the error has the `read` line to add.
 - Swarm: 16 agents work at once by default, up from 12. Set
   `swarm.maxConcurrent` in `pi-extras.json` to a higher or lower number; a
   script's `meta.caps.maxConcurrent` lowers it for one run.
@@ -39,6 +53,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ### Fixed
 
+- Swarm: a run that was stopped or ended at a limit before its script returned
+  reports what its finished agents found, by phase. Before, it said that the
+  script returned nothing.
 - Swarm: the speed, the number of live agents and the count of finished ones
   keep the most room they have had in a run, so the line above the editor and the tool's row no longer move
   when a number gets shorter or the run writes nothing for a moment.

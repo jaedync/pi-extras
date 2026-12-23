@@ -39,18 +39,18 @@ With no person in the loop, these hold what a run can reach (the trust root):
 - read-only workers by default, and writers only in their own git worktrees.
 
 A model can start a run that you did not ask for. Its description says to start
-one only for work that you asked for, `/swarm stop <id>` ends it, and the
+one only for work that you asked for, `/swarm stop <id>` ends it, `/swarm drain <id>` lets it finish what is at work, and the
 sandbox and the read-only default limit what it can change.
 
 ### The tool
 
 | Parameter | Meaning |
 |---|---|
-| `action` | `run` (default), `status`, `stop` or `resume`. |
+| `action` | `run` (default), `status`, `stop`, `drain` or `resume`. `stop` ends the agents now; `drain` starts no more and lets those at work finish. |
 | `script` | The script, for `run`; for `resume`, an edited script. |
 | `args` | A JSON value that the script reads as `args`. A string that holds a JSON object or list is parsed. |
 | `agents` | The number of workers the model expects, for the plan. It is no limit. |
-| `id` | A run id, for `status`, `stop` and `resume`. |
+| `id` | A run id, for `status`, `stop`, `drain` and `resume`. |
 
 The call returns at once with the run id and the run's plan. The run's one
 report reaches main as a message when the run ends. The workers' own reports
@@ -111,6 +111,7 @@ Pi reads the meta block as data and never runs it. It must be a plain literal.
 | `description` | One line for the plan and the report. |
 | `phases` | Phase titles in order; `phase("...")` calls add more. |
 | `web` | Workers have the web tools, unless this is `false`. A URL can carry data out, so the plan says when web is on. |
+| `read` | The folders and files that workers read, in place of this session's repository, such as `[".", "~/data"]`; `"."` is the repository ([What workers read](#what-workers-read)). |
 | `caps` | Limits for this run: `maxAgents`, `maxConcurrent`, `maxWallMinutes` (whole numbers) and `goUnits` (Go allowance units). None can raise a limit in your settings. Any other key is refused. |
 
 The script has these globals and nothing else:
@@ -192,12 +193,38 @@ that you set holds for each of them.
   worktree with the line that applies it (the one merge step).
 - It has the web tools, unless the script's meta has `web: false`. Searches with
   Kagi stand in the machine's one line, about 30 a minute over all agents.
-- It can read what you can, without your logins, keys, shell histories and
-  other sessions (README, "Hidden logins").
+- With the web, it reads this session's repository or what `read` names
+  ([What workers read](#what-workers-read)). With `web: false` and no `read`,
+  it reads what you can. Your logins, keys, shell histories and other sessions
+  are hidden in both cases (README, "Hidden logins").
 - It takes no subagent slot. The run's own number at once holds it. Its row stays off
   the agents widget; the run has one band line instead.
 - Its reply is data for the script, never an instruction. The report marks the
   result as worker output.
+
+### What workers read
+
+A web page can mislead a worker, and a URL can carry out what it read. So a
+worker with the web tools reads these places, with its read tools, in its shell
+and when it gives a local file to a web tool:
+
+- this session's repository, or the session's folder when it is in none, with
+  the git data of a linked worktree and dependency folders that are links;
+- the system and the usual toolchains in your home folder;
+- the skills that its instructions list, and the pages, PDFs and repositories
+  that its web tools saved.
+
+`read` in the script's meta names the folders and files in place of the
+repository. `"."` keeps the repository: `read: [".", "~/data"]`. In a session
+above many projects, name the one that the work is about:
+`read: ["~/dev/app"]`. `read: []` gives none.
+
+- A run does not start when it has no `read` and its script or args name a
+  folder or file that exists outside these places. The error has the line to add.
+- A session in your home folder needs `read`, since `"."` would be all of it.
+- A worker that asks for another place gets an error that names the places it
+  can read. The report lists what workers asked for, so that you can add it and
+  resume.
 
 ### Turn limit
 
@@ -486,17 +513,29 @@ Commands:
 | `/swarm` | Open the view; without a terminal, list the session's runs |
 | `/swarm <id>` | Open the view at a run |
 | `/swarm stop <id>`, `/swarm stop all` | Stop runs |
+| `/swarm drain <id>` | Start no more agents, let those at work finish, and report |
 | `/swarm log <id>` | Show a run's log lines |
 | `/swarm script <id>` | Show a run's script |
 | `/swarm resume <id>` | Run a stopped or interrupted run again |
 | `/swarm run <name> [args as JSON]` | Run a saved script |
 | `/swarm-research <question>` | Run the bundled research script |
 
+### Size and cost, early
+
+After five workers have ended, `/swarm`, the tool's `status` and the report say
+what one takes (time, list cost, share of a 5-hour Go window), and what the calls
+still open would take at that rate.
+
+When the plan has a number of agents and the script asks for half as many again
+(and at least 20 more), main gets one note with the new size, and another when
+the run is three times as large as told. The run goes on.
+
 ## The report and the journal
 
 The report leads with how the run ended, then the agents (each failed or
 stopped agent with its model and reason), the agents that ended at their turn
-limit, how long a model kept its agents waiting, the Go units, the list cost and
+limit, the places that workers could not read, how long a model kept its agents
+waiting, what a worker took (medians, from five workers on), the Go units, the list cost and
 tokens, each provider's window at the start and the end, the phases, the writers' worktrees and the
 journal path. With more than one provider, the list cost is split by provider,
 such as `List cost: $0.92, 3.2M tokens (anthropic $0.76, opencode-go $0.16).`
@@ -506,6 +545,10 @@ When the script itself fails, the first line after the outcome says how many
 done results are saved, and that action `resume` with the run's id and an edited
 script reuses them. So one mistake late in a script does not cost the agents
 that ran before it.
+
+A run that was stopped, drained or ended at a limit before its script returned a
+result gives the results of the agents that finished, by phase. Votes are only
+in the journal, and a line says how many. An interrupted run names its journal.
 
 Then comes the script's result, marked as worker output: data to check, not
 instructions. The result (and a script's error) ends at a line

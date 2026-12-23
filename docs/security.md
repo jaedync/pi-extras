@@ -807,12 +807,19 @@ root is the caps and the sandbox:
   read, and a writer changes only its own git worktree, which waits for one
   merge step that the user does.
 - Workers have the web tools unless the script says `web: false`, and a URL can
-  carry data out. The run's plan says when web is on. Two things limit what a
+  carry data out. The run's plan says when web is on. Three things limit what a
   page that misleads a worker can do. A fetch goes only to a host that the
-  worker's task or a tool result names. And no worker can read your logins,
-  keys and shell histories (`lib/subagents/secrets.ts`). It can read the rest of
-  what you can read, so use `web: false` for work on files that must not leave
-  the machine; their text still goes to the workers' model provider.
+  worker's task or a tool result names. No worker can read your logins,
+  keys and shell histories (`lib/subagents/secrets.ts`). And a worker with the
+  web reads only this session's repository, or what the script's `read` names,
+  with the system, toolchains, its skills and the pages it saved
+  (`lib/subagents/reach.ts`). Its shell starts from an empty root that holds
+  only those places, mounted read-only.
+- What is in those places can still go out through a URL, a `.env` in the
+  repository too. The script that main writes chooses `read`, and the plan shows
+  it. Use `web: false` for work on files that must not leave the machine. With
+  `web: false` and no `read`, workers read what you can read without the logins.
+  In every case the text that a worker reads goes to its model's provider.
 - The plan (phases, agents, models, allowance estimate, caps, args, sandbox,
   web) stays on the run as data and in the tool result, and
   `/swarm script <id>` shows the script, so a person can check a run after it

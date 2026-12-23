@@ -3065,6 +3065,13 @@ repository, or a file of a dotfiles repository that your home folder links to.
 A whole folder there that it links to, such as `~/.ssh`, stays hidden. A subagent of such an agent goes without the logins as
 well; the others keep their access, since their work can need `ssh` or `gh`.
 
+**What a swarm worker with the web reads.** A web page can mislead a worker,
+and a URL can carry out what it read. So a worker with the web tools reads
+this session's repository, the system and its toolchains, its skills and the
+pages that it saved, and no other folder. `read` in the script's meta names
+the folders in place of the repository
+([docs/swarm.md](docs/swarm.md#what-workers-read)).
+
 **Hidden sessions.** A child can't read the sessions and reports of other
 agents, or main's session. Its `read`, `grep`, `find` and `ls` calls refuse
 `~/.pi/agent/sessions/subagents` and main's session file, and the error says
@@ -3410,21 +3417,24 @@ return await agent("Write one ranked report from: " + JSON.stringify(findings), 
 
 The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log` and
 `args`, and no imports, files, shell, network, timers, clock or randomness.
-Workers have the web tools; `meta.web: false` takes them away. `vote` can give each voter its own
+Workers have the web tools and read this session's repository; `meta.read`
+names other folders, and `meta.web: false` takes the web away. `vote` can give each voter its own
 angle or model. The report has the whole result, unless that would take more
 than a third of main's free
 context. Each running swarm has a band
 line above the editor:
 
 ```
-swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  $3.05 · 7.2M tok  2m14s
+swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4, 12 of 33  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  $3.05 · 7.2M tok  2m14s
 ```
 
 `/swarm` opens the swarm view (runs, phases with a hive grid, agents). Enter on
 an agent opens its whole chat, live while it works, and `m` shows the messages
 between the script and its agents. `p` pauses new starts, `x` stops, `r`
 restarts, `s` saves the script. `/swarm stop <id>`, `/swarm log <id>` and `/swarm script <id>` work
-without a terminal. `/swarm resume <id>` runs a stopped, interrupted or
+without a terminal. `/swarm drain <id>` starts no more agents and lets those at
+work finish. A run that is stopped or drained reports what its finished agents
+found. `/swarm resume <id>` runs a stopped, interrupted or
 limited run again and reuses its done results. Saved scripts live in
 `~/.pi/agent/swarms/` (and `<project>/.pi/swarms/` in a trusted project).
 `/swarm-research <question>` returns a cited answer whose claims three voters
