@@ -14,6 +14,7 @@
  * A run that met a ChatGPT plan limit with no fallback left waits for the
  * reset without a session or slot, and goes on as the same run (plan-wait.ts).
  */
+import { ownCopy } from "../own-copy.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterBlock, afterError, isLinePlace, queuedActivity, stopOrder, waitingFor } from "./after.ts";
@@ -94,7 +95,7 @@ type Listener = (record: AgentRecord | null) => void;
 
 /** Characters of a swarm worker's task that its record keeps, for the rows that show it. */
 const TASK_KEEP = 2_000;
-const shownTask = (task: string): string => (task.length > TASK_KEEP ? `${task.slice(0, TASK_KEEP)}… (the start of ${task.length} characters)` : task);
+export const shownTask = (task: string): string => (task.length > TASK_KEEP ? `${ownCopy(task.slice(0, TASK_KEEP))}… (the start of ${task.length} characters)` : task);
 const isUserMessage = (message: unknown): boolean => (message as { role?: string }).role === "user";
 
 /** Resolves after `ms`, or at once when `signal` aborts. */

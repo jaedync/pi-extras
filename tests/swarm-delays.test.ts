@@ -44,7 +44,7 @@ test("a short trouble is not told; one with no named end is told after ten minut
 	assert.equal(told.length, 0);
 	time.now = NOON + DELAY_MS;
 	silent(FLASH, undefined, 1);
-	assert.match(told[0] ?? "", /1 of them waits, and its provider names no time for the end\. The swarm asks it again about every 15 minutes, and gives it up after 6 hours without an answer\./);
+	assert.match(told[0] ?? "", /1 of them waits, and it is not known for how long\. The swarm asks it again about every 15 minutes, and gives it up after 6 hours without an answer\./);
 	for (const hour of [1, 2, 5]) { time.now = NOON + hour * HOUR; silent(FLASH); }
 	assert.equal(told.length, 1);
 });
@@ -64,6 +64,17 @@ test("a later reset than the one told is news, and so is a silence that goes on 
 	assert.equal(told.length, 3, "the reset came and brought nothing");
 	silent(FLASH, time.now + HOUR);
 	assert.equal(told.length, 4, "now it names a time");
+});
+
+test("a reset that slides on by an hour at each try is told ever more seldom, and a short one is not called unnamed", () => {
+	const { time, told, silent } = watcher();
+	for (let hour = 0; hour < 72; hour++) { time.now = NOON + hour * HOUR; silent(FLASH, time.now + HOUR); }
+	assert.ok(told.length >= 4 && told.length <= 11, `${told.length} notes in three days`);
+	const short = watcher();
+	short.silent(FLASH, NOON + MINUTE);
+	short.time.now = NOON + DELAY_MS;
+	short.silent(FLASH, short.time.now + MINUTE);
+	assert.match(short.told[0] ?? "", /3 of them wait, and it is not known for how long\. The swarm asks it again about every 15 minutes/);
 });
 
 test("main hears nothing about a provider whose plan it runs on itself, but does once it runs on another one", () => {
@@ -166,6 +177,23 @@ test("a delay ends when nobody waits for the model any more, as after a stop: th
 		s.call(haiku).finish("fine");
 		await done;
 		assert.match(s.delivered[0]?.text ?? "", /Delayed: opencode-go\/deepseek-v4\.1-flash answered none of its agents for 2m00s/);
+	} finally { await s.cleanup(); }
+});
+
+test("a delay ends when the run's time limit takes its last waiting agent out of the line", async () => {
+	const s = clocked(TWO, { config: { maxWallMinutes: 30 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.live().length === 2, "both workers");
+		const [flash, haiku] = s.live();
+		await s.refuse(flash, BUSY);
+		s.time.now += 30 * MINUTE;
+		s.timers.fire(30 * MINUTE);
+		await until(() => s.run.agents[0]?.state === "failed", "the end of the wait");
+		s.time.now += 4 * MINUTE;
+		s.call(haiku).finish("fine");
+		await done;
+		assert.match(s.delivered[0]?.text ?? "", /answered none of its agents for 30m00s/);
 	} finally { await s.cleanup(); }
 });
 

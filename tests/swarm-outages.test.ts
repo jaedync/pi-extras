@@ -136,7 +136,8 @@ test("a model that is down for hours is given up while agents on another model k
 			s.call(s.live()[0]).finish("fine");
 			await until(() => s.live().length === 2, "the next one");
 		}
-		assert.ok(s.time.now - began >= GIVE_UP_MS && s.time.now - began < GIVE_UP_MS + 60 * MINUTE, `${(s.time.now - began) / MINUTE} minutes`);
+		// The time in which a try was due and no slot was free does not count.
+		assert.ok(s.time.now - began >= GIVE_UP_MS && s.time.now - began < 2 * GIVE_UP_MS, `${(s.time.now - began) / MINUTE} minutes`);
 		await s.finishAll();
 		await done;
 		assert.deepEqual(states(s).filter((state) => state !== "done"), ["failed", "failed"]);

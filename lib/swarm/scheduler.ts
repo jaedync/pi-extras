@@ -153,7 +153,7 @@ export class Scheduler<T> {
 
 	private begin(job: Waiting<T>): void {
 		const others = this.line.filter(({ slot }) => heldAs(slot) === heldAs(job.slot));
-		this.caps.start(job.id, job.slot, Math.min(job.asked, ...others.map(({ asked }) => asked)));
+		this.caps.start(job.id, job.slot, Math.min(job.asked, ...others.map(({ asked }) => asked)), this.host.now());
 		let launched: Promise<T>;
 		try { launched = job.launch(job.id); }
 		catch (error) {

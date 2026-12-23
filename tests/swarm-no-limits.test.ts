@@ -10,7 +10,10 @@ import { parseSwarmConfig, lowerCaps } from "../lib/swarm/config.ts";
 import { planAgent } from "../lib/swarm/calls.ts";
 import { swarmWorkerInstructions } from "../lib/swarm/preamble.ts";
 import { RESEARCH_SCRIPT } from "../lib/swarm/research-script.ts";
-import { workerName } from "../lib/swarm/worker.ts";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { shownTask } from "../lib/subagents/team.ts";
+import { newEntry, workerName } from "../lib/swarm/worker.ts";
 import { IDLE_MS } from "../lib/swarm/run.ts";
 import { clocked, setup, until } from "./support/swarm-run-harness.ts";
 import { teamHarness } from "./support/team-harness.ts";
@@ -284,6 +287,32 @@ test("a day of waiting leaves no pile of timers", async () => {
 		s.pass(24 * HOUR);
 		await s.finishAll();
 		await done;
+	} finally { await s.cleanup(); }
+});
+
+test("a run and its team keep the start of a long prompt, and not the whole of it in memory", async () => {
+	setFlagsFromString("--expose-gc");
+	const collect = runInNewContext("gc") as () => void;
+	const used = () => { collect(); collect(); return process.memoryUsage().heapUsed / 1e6; };
+	const planned = planAgent("x", {}, parseSwarmConfig({}), undefined);
+	assert.ok(planned.ok);
+	const before = used();
+	const kept = Array.from({ length: 40 }, (_, index) => {
+		const prompt = JSON.parse(JSON.stringify(`${index}${"x".repeat(2_000_000)}`)) as string;
+		return [newEntry(index, planned.plan, undefined, false, prompt), shownTask(prompt)] as const;
+	});
+	assert.ok(used() - before < 20, `${Math.round(used() - before)} MB for ${kept.length} agents`);
+	assert.match(kept[0]?.[1] ?? "", /the start of 2000001 characters/);
+});
+
+test("calls that start nothing are counted in a row: an agent that starts shows that the script is not stuck", async () => {
+	const s = setup("for (let n = 0; n < 5; n++) { try { await agent('x', { model: 'gpt-6-luna' }) } catch {} }\nawait agent('Audit')\ntry { await agent('x', { model: 'gpt-6-luna' }) } catch {}\nreturn 1");
+	try {
+		const done = s.run.start();
+		await until(() => s.running().filter(({ name }) => s.h.calls.has(name)).length === 1, "the worker");
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("fine");
+		await done;
+		assert.equal((s.run as unknown as { idleCalls: number }).idleCalls, 1);
 	} finally { await s.cleanup(); }
 });
 

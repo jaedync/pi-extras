@@ -864,13 +864,14 @@ money on a provider that bills by use. To bound that, set `swarm.maxAgents`,
 run, never raise your limits. The band above the editor shows what a live run
 spent, and `/swarm stop <id>` ends it. See [swarm.md](swarm.md#limits).
 
-A model whose provider turns agents away gets one request at a time, at the
-reset time that the provider names and once an hour before it, or at least 15
-seconds and then up to 15 minutes apart, so a run does not flood a provider that
-is down. When a limit names no reset, the run asks the footer's poller for a new
-reading of that provider's usage windows, under the poller's own rate rules. The message to
-main about the delay quotes the provider's words as data, on one line, without
-control codes, and at most 200 characters.
+A model whose provider turns agents away gets one agent at a time, whose
+request has the bounded retries of any subagent, at the reset time that the
+provider names and once an hour before it, or at least 15 seconds and then up
+to 15 minutes apart, so a run does not flood a provider that is down. When a
+limit names no reset, the run asks the footer's poller for a new reading of
+that provider's usage windows, under the poller's own rate rules. The message
+to main about the delay quotes the provider's words as data, on one line,
+without control codes, and at most 200 characters.
 
 A print or JSON session waits while its swarm run is live, so a headless call
 that starts a swarm can take as long as the run, also while the run waits for a

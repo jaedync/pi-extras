@@ -206,6 +206,8 @@ const ASYNC_IO: IndexIO = {
 };
 
 const THROTTLE_MS = 5_000;
+/** With this many records, a look at them all takes milliseconds: the next one waits this many times as long as the last one took. */
+const MANY_RECORDS = 500, REST_TIMES = 9;
 /** Characters of a swarm worker's report in the index: its run's journal has the whole of it. */
 const REPORT_KEEP = 2_000;
 
@@ -251,6 +253,10 @@ export class ChildIndex {
 	private writing: Promise<void> | undefined;
 	/** The newest records given while a write was in flight; written when it ends. */
 	private pending: { records: readonly AgentRecord[]; onError: (error: unknown) => void } | undefined;
+	/** The newest records given while the index rests, and when it looks again. */
+	private resting: { records: readonly AgentRecord[]; onError: (error: unknown) => void } | undefined;
+	private restTimer: ReturnType<typeof setTimeout> | undefined;
+	private restUntil = 0;
 
 	readonly dir: string;
 	readonly parentSession: string;
@@ -296,17 +302,53 @@ export class ChildIndex {
 			this.pending = { records, onError };
 			return;
 		}
+		if (this.resting || performance.now() < this.restUntil) return this.rest(records, onError);
+		const began = performance.now();
 		const signature = this.stateSignature(records);
-		if (signature !== this.signature || Date.now() - this.lastWrite >= THROTTLE_MS) return this.startWrite(records, signature, onError);
+		if (signature !== this.signature || Date.now() - this.lastWrite >= THROTTLE_MS) {
+			this.startWrite(records, signature, onError);
+			return this.worked(records, began);
+		}
+		this.worked(records, began);
 		this.clearTimer();
 		this.scheduled = { records, onError };
 		this.timer = setTimeout(() => this.runScheduled(), THROTTLE_MS - (Date.now() - this.lastWrite));
 		this.timer.unref?.();
 	}
 
+	/** After a look at very many records, the next one waits: a swarm of thousands changes many times a second, and each look reads them all. */
+	private worked(records: readonly AgentRecord[], began: number): void {
+		if (records.length >= MANY_RECORDS) this.restUntil = performance.now() + REST_TIMES * (performance.now() - began);
+	}
+
+	private rest(records: readonly AgentRecord[], onError: (error: unknown) => void): void {
+		const waits = this.resting !== undefined;
+		this.resting = { records, onError };
+		if (waits) return;
+		this.restTimer = setTimeout(() => this.wake(), Math.max(1, this.restUntil - performance.now()));
+		this.restTimer.unref?.();
+	}
+
+	/** Ends the rest, if any, and looks at the records that came during it. */
+	private wake(): void {
+		const next = this.resting;
+		this.clearRest();
+		if (!next) return;
+		try { this.update(next.records, next.onError); }
+		catch (error) { report(next.onError, error); }
+	}
+
+	private clearRest(): void {
+		if (this.restTimer) clearTimeout(this.restTimer);
+		this.restTimer = undefined;
+		this.resting = undefined;
+		this.restUntil = 0;
+	}
+
 	/** Resolves once every change given so far is on disk (or its write failed and was reported). */
 	async flush(): Promise<void> {
 		for (;;) {
+			if (!this.writing) this.wake();
 			if (this.scheduled && !this.writing) this.runScheduled();
 			if (!this.writing) return;
 			await this.writing;
@@ -393,6 +435,7 @@ export class ChildIndex {
 			// No continuation runs between the rename and this, so no older write can land in between.
 			nextGeneration(this.file);
 			this.clearTimer();
+			this.clearRest();
 			this.pending = undefined;
 			this.data = data;
 			this.signature = this.stateSignature(records);

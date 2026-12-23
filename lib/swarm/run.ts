@@ -122,6 +122,8 @@ export class SwarmRun {
 	/** The script ended: the scheduler's stop only ends its line, and is no cap. */
 	private closing = false;
 	private idleCalls = 0;
+	/** Agents of each model that wait or work. */
+	private readonly openOn = new Map<string, number>();
 	/** Each worker's agent, once its record changed: that happens many times for each reply. */
 	private readonly byName = new Map<string, AgentEntry>();
 	/** Agents that go back in line, and whether others go before them. */
@@ -278,6 +280,7 @@ export class SwarmRun {
 			return null;
 		}
 		const entry = this.entry(plan, call.vote === true, prompt, key);
+		this.openOn.set(entry.model, (this.openOn.get(entry.model) ?? 0) + 1);
 		if (saved) replayedEntry(entry, saved.why, this.deps.replay?.from ?? "", (text) => this.log(text));
 		let result = await this.job(entry, prompt, plan);
 		for (let back = this.turnedAway.get(entry.seq); back; back = this.turnedAway.get(entry.seq)) {
@@ -285,8 +288,6 @@ export class SwarmRun {
 			result = await this.job(entry, prompt, plan, { again: true, ...back });
 		}
 		this.caps.holds.left(entry.model, entry.seq);
-		this.nobodyWaits(entry.model);
-		if (result.status === "not-run") this.idleCall();
 		// A person stopped it in line: its state says so already.
 		if (result.status !== "done" && entry.state !== "stopped") {
 			// One that worked before its provider turned it away did run.
@@ -294,6 +295,10 @@ export class SwarmRun {
 			entry.reason = result.reason;
 			if (entry.state === "failed") entry.endedAt = this.deps.now();
 		}
+		this.settled(entry.model);
+		// Counted in a row, since a script that still starts agents is not stuck.
+		if (entry.startedAt !== undefined) this.idleCalls = 0;
+		else if (result.status === "not-run") this.idleCall();
 		this.changed();
 		const value = result.status === "done" ? result.value : null;
 		entry.result = value;
@@ -387,9 +392,11 @@ export class SwarmRun {
 
 	private inLine(model: string): number { return this.agents.filter((agent) => agent.model === model && agent.state === "queued").length; }
 
-	/** A silence that no agent waits in delays nothing, such as after a stop of the last one. */
-	private nobodyWaits(model: string): void {
-		if (this.delays.open(model) && this.inLine(model) === 0 && !this.agents.some((agent) => agent.model === model && agent.state === "live")) this.delays.over(model);
+	/** One agent of `model` came to its end. A silence that no agent waits in delays nothing, such as after a stop of the last one. */
+	private settled(model: string): void {
+		const open = (this.openOn.get(model) ?? 1) - 1;
+		this.openOn.set(model, open);
+		if (open === 0) this.delays.over(model);
 	}
 
 	/** The agent got a reply, from its own model or a fallback: agents that wait for that model may start again, all or one more. */

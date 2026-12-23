@@ -320,9 +320,9 @@ All of them ended within 5.1 s of the limit. The run used 0.0071 units in all.
 
 ### When a provider turns agents away
 
-A provider can refuse an agent for a while: a rate limit, a busy server, or a
-plan whose usage limit is reached. Such an agent does not fail, and the run
-does not stop:
+A provider can refuse an agent for a while: a rate limit, a busy server, a
+dropped connection, or a plan whose usage limit is reached. Such an agent does
+not fail, and the run does not stop:
 
 1. The agent goes back in line, ahead of agents that never started. Later it
    goes on in its own chat, on its own model, so it keeps the work it did. It
@@ -335,17 +335,19 @@ does not stop:
    more room. With no new refusal, more follow, at most once a minute.
 3. When the model gives nobody a reply after a refusal, one agent at a time
    tries it: at the reset time that the provider names, however far away that
-   is, or after the same waits, so about every 15 minutes. When the reset is more
-   than an hour away, one agent also tries once an hour before it, since a plan
-   can be free earlier. When the provider names no reset, the run takes it from
-   the usage windows that the Status Plus footer reads, if one is full. Those on that
-   model that did not try yet go first. After its reply, each further reply lets
-   one more agent start. Agents on other models go on, also those of the same
-   provider, since a limit can be one model's own.
+   is, or after the same waits, so about every 15 minutes. When the reset is
+   more than an hour away, one agent also tries once an hour before it, since a
+   plan can be free earlier. When the provider names no reset, the run takes it
+   from the usage windows that the Status Plus footer reads, if one is full.
+   Those on that model that did not try yet go first. After its reply, each
+   further reply lets one more agent start. Agents on other models go on, also
+   those of the same provider, since a limit can be one model's own.
 4. The run gives up on a model only when it answered nobody for a long time,
    counted from the last reset time that was named: 8 days at a limit, which is
-   longer than a weekly window, and 6 hours when its server is down. After the
-   first 6 hours, one agent tries once an hour. Its agents resolve `null`: those
+   longer than a weekly window, and 6 hours when its server is down. A reset less
+   than 15 minutes away does not start the count again, and time in which nobody
+   could try does not count, such as while the machine slept. After the first 6
+   hours, one agent tries once an hour. Its agents resolve `null`: those
    that had started count as failed, the others as not run. The script goes on with
    what it has. When only one agent was refused, only that one fails, and the next
    one tries. When two models share one limit of their provider, agents on one of
@@ -382,7 +384,8 @@ An agent's own errors, such as a model that does not exist or a bad login, fail
 that agent at once, as before. With `subagents.fallbackModels` set, a refused
 worker first goes on with the next model of that list, and its replies there
 count as replies too. When that model is refused as well, the agent goes back in
-line for its own model; a reset time is not known then, so only the waits count.
+line for its own model. The refusal's own reset time is not known then, so the
+run takes it from the footer's usage windows, or only the waits count.
 
 ### Go allowance units
 

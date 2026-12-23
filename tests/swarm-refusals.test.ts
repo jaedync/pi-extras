@@ -437,3 +437,29 @@ test("a refusal keeps the provider's side of a guard's report and not its advice
 	assert.equal(words(`${down} Send the request again later, switch models, or raise transientMaxWaitSeconds.`), down);
 	assert.equal(words("503 Service Unavailable. Try later."), "503 Service Unavailable. Try later.");
 });
+
+test("a dropped connection or a failing server is a refusal in any wording, since it goes by; an agent's own trouble is none", () => {
+	const kind = (error: string) => refusalOf({ error, runs: 1 } as never, 0)?.kind;
+	for (const error of ["fetch failed", "Connection error.", "500 status code (no body)", "HTTP 500", "Error: 500 Internal", "status code: 520", "520 status code (no body)", "524 A timeout occurred", "Provider returned error", "other side closed", "Connection closed.",
+		"network error", "WebSocket closed 1006", "Anthropic stream ended before message_stop", "connect ETIMEDOUT 1.2.3.4:443", "getaddrinfo EAI_AGAIN opencode.ai", "read ECONNRESET", "socket hang up", "Request timed out.",
+		"Anthropic stream timed out: no response event 45s after headers (keep-alive pings only).", "terminated"]) assert.equal(kind(error), "overloaded", error);
+	for (const error of ["ThrottlingException: Too many tokens per day, please wait before trying again.", "Too many tokens, please wait before trying again."]) assert.equal(kind(error), "rate-limit", error);
+	for (const error of ["429 Request too large for gpt-6 in organization org-x on tokens per min (TPM): Limit 30000, Requested 40000. The input or output tokens must be reduced in order to run successfully.",
+		"prompt is too long: 250000 tokens > 200000 maximum", "400 Bad Request: unknown field", "401 Unauthorized", "The worker's reply did not match its schema", "Its minutes ran out: the budget of 5 minutes ended", "spawn bash ENOENT", "", "It used all of its 500 turns", "The cost limit of $500 was reached", "read 524 files and stopped",
+	]) assert.equal(kind(error), undefined, error);
+	assert.equal(kind("429 Rate limit reached for gpt-6 on tokens per min (TPM): Limit 30000, Used 25000, Requested 10000. Please try again in 10s."), "rate-limit");
+});
+
+test("a run's agents wait out a short network failure in place of ending as failed", async () => {
+	const s = clocked(EACH, { args: [1, 2, 3], config: { maxConcurrent: 3 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.live().length === 3, "three workers");
+		for (const name of s.live()) await s.refuse(name, new Error("fetch failed"));
+		assert.deepEqual(s.run.agents.map((agent) => agent.state), ["queued", "queued", "queued"]);
+		s.pass(FIRST);
+		await s.finishAll();
+		await done;
+		assert.ok(s.run.agents.every((agent) => agent.state === "done"));
+	} finally { await s.cleanup(); }
+});

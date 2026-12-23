@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createChildRateLimitGuard } from "../lib/rate-limit-recovery/child.ts";
 import { recordRetryHint } from "../lib/rate-limit-recovery/retry-hint.ts";
+import { resetTimeIn } from "../lib/rate-limit-recovery/core.ts";
 
 type Handler = (event: any, ctx: any) => any;
 function fixture() {
@@ -101,4 +102,22 @@ test("a used-up plan whose body names no reset gets it from the reply's Retry-Af
 	assert.match(plan(3 * 86_400), /Expected reset at .* 259200 seconds\)/);
 	assert.match(plan(3 * 86_400, 60), /; 60 seconds\)/, "the body's own time comes first");
 	assert.match(plan(), /The reset time is unknown/);
+});
+
+test("a usage limit in a provider's own words keeps them and gets its reset from the header", () => {
+	const after = (errorMessage: string, seconds?: number) => {
+		const f = fixture();
+		try {
+			if (seconds !== undefined) recordRetryHint(f.ctx.signal, seconds);
+			return (f.emit("message_end", { message: { role: "assistant", provider: "opencode-go", api: "openai-completions", model: "synthetic", timestamp: 0, stopReason: "error", content: [], errorMessage } })?.message.errorMessage ?? errorMessage) as string;
+		} finally { f.guard.dispose(); }
+	};
+	for (const text of ["429 Weekly usage limit reached", '429 {"type":"error","error":{"type":"GoUsageLimitError","message":"Monthly usage limit reached"}}', '429 {"error":{"type":"insufficient_quota","message":"You exceeded your current quota"}}']) {
+		const named = after(text, 259_200);
+		assert.ok(named.startsWith(text), named);
+		assert.ok(Math.abs((resetTimeIn(named, Date.now()) ?? 0) - Date.now() - 259_200_000) < 5_000, named);
+		assert.equal(after(text), text);
+	}
+	const own = "429 Weekly usage limit reached. Resets in 2 days";
+	assert.equal(after(own, 60), own, "its own time comes first");
 });

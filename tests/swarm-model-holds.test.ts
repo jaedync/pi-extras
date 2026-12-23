@@ -98,6 +98,41 @@ test("one server error in the middle of a used-up plan does not end the long wai
 	assert.equal(holds.patience(FLASH), GIVE_UP_MS, "a new silence counts for itself");
 });
 
+test("a provider that names a moment to wait each time is given up as one that names none", () => {
+	for (const [refusal, patience] of [[DOWN, GIVE_UP_MS], [LIMIT, LIMIT_GIVE_UP_MS]] as const) {
+		const holds = working(2);
+		let now = 0, goesOn = true, tries = 0;
+		for (const id of [1, 2]) holds.refused(FLASH, by(id), { ...refusal, resetAt: MINUTE }, 0);
+		for (let job = 10; goesOn && now < 20 * 24 * HOUR; now += 1_000) {
+			if (holds.keeps(FLASH, 1, now)) continue;
+			tries++;
+			holds.started(FLASH, by(++job, 1), 0, now);
+			goesOn = holds.refused(FLASH, by(job, 1), { ...refusal, resetAt: now + MINUTE }, now).goesOn;
+			holds.ended(FLASH, job);
+		}
+		assert.ok(!goesOn && now >= patience && now < patience + 2 * HOUR, `${refusal.why}: ${now / HOUR} h`);
+		assert.ok(tries < 240, `${tries} tries`);
+	}
+});
+
+test("time in which nobody could try, as while the machine slept or no slot was free, does not count toward giving up", () => {
+	const holds = working(2);
+	for (const id of [1, 2]) holds.refused(FLASH, by(id), DOWN, 0);
+	holds.started(FLASH, by(3, 1), 0, MINUTE);
+	holds.refused(FLASH, by(3, 1), DOWN, MINUTE);
+	const woke = 10 * HOUR;
+	holds.started(FLASH, by(4, 1), 0, woke);
+	assert.equal(holds.refused(FLASH, by(4, 1), DOWN, woke).goesOn, true);
+	let now = woke, goesOn = true;
+	for (let job = 10; goesOn && now < 48 * HOUR; now += 1_000) {
+		if (holds.keeps(FLASH, 1, now)) continue;
+		holds.started(FLASH, by(++job, 1), 0, now);
+		goesOn = holds.refused(FLASH, by(job, 1), DOWN, now).goesOn;
+		holds.ended(FLASH, job);
+	}
+	assert.ok(now >= woke + GIVE_UP_MS - 5 * MINUTE && now < woke + GIVE_UP_MS + 16 * MINUTE, `${(now - woke) / HOUR} h of tries`);
+});
+
 test("a reset that is far away is asked about once an hour before, in case the plan is free earlier; the last wait ends at the reset", () => {
 	const holds = working(2), reset = 5 * HOUR;
 	for (const id of [1, 2]) holds.refused(FLASH, by(id), { ...PLAN, resetAt: reset }, 0);

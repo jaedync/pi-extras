@@ -105,11 +105,15 @@ const less = (set: ReadonlySet<number>, key: number): Set<number> => new Set([..
 function quietAfter(last: Quiet | undefined, tried: boolean, { kind, resetAt = 0 }: Pick<Refused, "kind" | "resetAt">, now: number): Quiet {
 	const tries = (last?.tries ?? 0) + (tried ? 1 : 0);
 	// The other refusals of one burst are no tries: they move the next one only a little.
-	const since = Math.max(last?.since ?? now, resetAt);
+	// A reset within the usual wait is no news about the end: a server can name "in 60 seconds" each time.
+	const since = Math.max(last?.since ?? now, resetAt - now > waitAfter(WAITS_MS.length) ? resetAt : 0);
 	const wait = tried ? now + (now - since > GIVE_UP_MS ? EARLY_MS : waitAfter(tries + 1)) : Math.max(now + waitAfter(1), last?.nextTry ?? 0);
 	// A try under way goes on when another agent is refused: a request can take minutes to fail.
 	return { since, tries, nextTry: Math.max(wait, askAt(resetAt, now)), limit: last?.limit === true || isLimit(kind), silent: last?.silent ?? false, ...(tried ? {} : { trying: last?.trying }) };
 }
+
+/** The start of a silence without the time in which nobody could try though a try was due, such as while the machine slept or no slot was free. */
+const sinceTried = ({ since, nextTry }: Quiet, now: number): number => Math.max(since, Math.min(since + Math.max(0, now - nextTry), now));
 
 /** Whether the trouble is the agent's own: a server error three times while its model answered others and refused no other agent. A limit is no agent's fault, however often one meets it. */
 function isOwn(state: State, { times, answers, refusals }: Pick<Trouble, "times" | "answers" | "refusals">, kind: FailureKind | undefined): boolean {
@@ -139,14 +143,14 @@ export class ModelHolds {
 		return (from !== undefined && now < from) || (room !== undefined && live.size >= room) ? { wait: true } : undefined;
 	}
 
-	/** A job started on `model`, where agents stand in line since `asked`: while nobody there gets a reply, it is the one that tries. */
-	started(model: string, asker: Asker, asked: number): void {
+	/** A job started on `model` at `now`, where agents stand in line since `asked`: while nobody there gets a reply, it is the one that tries. */
+	started(model: string, asker: Asker, asked: number, now = asked): void {
 		const last = this.of(model);
 		const stale = last.quiet !== undefined && asked - last.quiet.nextTry > STALE_MS;
 		const state: State = stale ? { ...last, quiet: undefined, inRow: new Set(), quick: true } : last;
 		const trouble = asker.agent === undefined ? undefined : state.agents.get(asker.agent);
 		this.states.set(model, {
-			...state, live: new Set([...state.live, asker.job]), ...(state.quiet ? { quiet: { ...state.quiet, trying: asker } } : {}),
+			...state, live: new Set([...state.live, asker.job]), ...(state.quiet ? { quiet: { ...state.quiet, since: sinceTried(state.quiet, now), trying: asker } } : {}),
 			...(asker.agent !== undefined && trouble ? { agents: new Map([...state.agents, [asker.agent, { ...trouble, nextTry: undefined }]]) } : {}),
 		});
 	}

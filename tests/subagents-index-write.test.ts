@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { ChildIndex, type IndexIO } from "../lib/subagents/restore.ts";
 import { NO_USAGE, type AgentRecord } from "../lib/subagents/types.ts";
 
@@ -286,4 +287,23 @@ test("property: in every order of updates, saves, finished and failed writes, th
 		} finally { rmSync(dir, { recursive: true, force: true }); }
 	}
 	t.diagnostic("200 seeds x 25 events");
+});
+
+test("the index of thousands of agents takes only a small part of the main thread, and the last change still lands", async (t) => {
+	const dir = scratch(t);
+	const index = new ChildIndex(dir, "parent-1", dir);
+	const many = (turn: number) => Array.from({ length: 4_000 }, (_, id) => record({ name: `run-${id}`, swarm: "run-1a2b", task: "x".repeat(500), state: id === turn % 4_000 ? "running" : "idle", runs: turn }));
+	const versions = Array.from({ length: 12 }, (_, turn) => many(turn));
+	index.update(versions[0] ?? [], failOnError);
+	await index.flush();
+	const began = performance.now(), loop = performance.eventLoopUtilization();
+	for (let turn = 1; performance.now() - began < 2_000; turn++) {
+		index.update(versions[turn % versions.length] ?? [], failOnError);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	}
+	const share = performance.eventLoopUtilization(loop).utilization;
+	assert.ok(share < 0.25, `${Math.round(share * 100)}% of the main thread`);
+	index.update([record({ task: "last" })], failOnError);
+	await index.flush();
+	assert.deepEqual(savedTasks(dir), ["last"]);
 });

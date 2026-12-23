@@ -5,10 +5,10 @@
 import type { ExtensionContext, InlineExtension, MessageEndEvent, MessageEndEventResult } from "@earendil-works/pi-coding-agent";
 import { CONFIG_FILE, readSection } from "../extras-config.ts";
 import { loadConfig } from "./config.ts";
-import { captureLimit, capturePlanLimit, failureMessage, parseRateLimit, type CapturedLimit } from "./core.ts";
+import { captureLimit, capturePlanLimit, failureMessage, parseRateLimit, resetTimeIn, type CapturedLimit } from "./core.ts";
 import { isPlanLimitText, parsePlanHint, planLimited, takePlanHint, windowName } from "./plan-limit.ts";
 import { RECOVERY_TYPE } from "./entry-type.ts";
-import { TransientBackoff, type ConnectionEvidence, type TransientDeps } from "./transient.ts";
+import { isQuotaError, TransientBackoff, type ConnectionEvidence, type TransientDeps } from "./transient.ts";
 import type { LocalPolicy } from "./local.ts";
 import { createQuotaTransportGuard, type QuotaTransportOptions } from "./transport.ts";
 
@@ -49,6 +49,14 @@ function quotaResult(event: MessageEndEvent, ctx: ExtensionContext, hint: Return
 	ctx.abort();
 	const reason = limit.kind === "plan" ? PLAN_REASON : QUOTA_REASON;
 	return { result: { message: { ...event.message, errorMessage: failureMessage(limit, now, reason) } }, limit };
+}
+
+/** A usage limit in the provider's own words that name no reset: they stay, with the time of the reply's Retry-After. */
+function withReset(message: MessageEndEvent["message"], header: number | undefined): MessageEndEventResult | undefined {
+	if (header === undefined || message.role !== "assistant" || message.stopReason !== "error") return undefined;
+	const text = message.errorMessage ?? "", now = Date.now();
+	if (!isQuotaError(text) || resetTimeIn(text, now) !== undefined) return undefined;
+	return { message: { ...message, errorMessage: `${text} (expected reset at ${new Date(now + header * 1_000).toISOString()})` } };
 }
 
 function namesFallback(section: unknown): boolean {
@@ -108,7 +116,7 @@ export function createChildRateLimitGuard(options: ChildGuardOptions = {}) {
 		if (replaced) return { message: replaced };
 		const quota = quotaResult(event, ctx, hint, transient.hint);
 		if (quota?.limit.kind === "plan") plan = quota.limit;
-		return quota?.result;
+		return quota?.result ?? withReset(event.message, transient.hint);
 	};
 	const extension: InlineExtension = {
 		name: CHILD_GUARD_NAME,

@@ -7,6 +7,7 @@ import type { HostTeam } from "../subagents/contract.ts";
 import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
 import { type AgentPlan, correction, resultOf, workerTask } from "./calls.ts";
+import { ownCopy } from "../own-copy.ts";
 import { oneLine } from "./text.ts";
 import type { Timers } from "./journal.ts";
 import type { CallKey } from "./keys.ts";
@@ -17,7 +18,7 @@ export const workerName = (run: string, seq: number): string => `${run.slice(0, 
 
 export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean, prompt = "", key?: CallKey): AgentEntry {
 	return { seq, label: (plan.label && oneLine(plan.label)) || `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
-		...(prompt ? { prompt: prompt.slice(0, PROMPT_KEEP) } : {}), ...(key ? { key } : {}),
+		...(prompt ? { prompt: ownCopy(prompt.slice(0, PROMPT_KEEP)) } : {}), ...(key ? { key } : {}),
 		state: "queued", units: 0, measured: false, usage: NO_USAGE, toolCalls: 0 };
 }
 

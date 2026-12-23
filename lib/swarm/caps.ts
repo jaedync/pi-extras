@@ -173,11 +173,11 @@ export class RunCaps {
 	}
 
 	/** Call only after `admit` said start; `asked`: since when agents on its model stand in line. */
-	start(id: number, slot: AgentSlot, asked: number): void {
+	start(id: number, slot: AgentSlot, asked: number, now = asked): void {
 		if (this.live.has(id)) throw new Error(`Agent ${id} has already started.`);
 		if (!slot.again) this.started++;
 		this.live.set(id, slot);
-		this.holds.started(heldAs(slot), { job: id, agent: slot.agent }, asked);
+		this.holds.started(heldAs(slot), { job: id, agent: slot.agent }, asked, now);
 		this.claiming.delete(id);
 	}
 

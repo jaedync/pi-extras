@@ -29,7 +29,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   maximum). Before, a worker was cut off after 12 turns or 10 minutes, and a run
   after 64 agents, 60 minutes, half of a provider's 5-hour window or 90% of it.
   `swarm.maxAgents`, `maxTurns`, `maxWallMinutes`, `workerMaxMinutes` and a
-  script's `meta.caps` still set limits, with no hard maximum of their own. The
+  script's `meta.caps` still set limits. The maximum of 256 agents is gone; the two
+  time limits go up to 24 hours for a worker and 24 days for a run. The
   tool tells the model to set one only when you asked for it.
 - Swarm: the settings `allowanceShare`, `windowRisePct`, `windowMaxPct` and
   `fallbackCostUsd` are no longer read, and the plan warns when one is there. The
@@ -53,6 +54,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   on. The run gives up on a model that names no reset only after 8 days at a
   limit, or 6 hours when its server is down, and the report names `/swarm resume`
   for the rest.
+- Swarm: a dropped connection and a server error such as "fetch failed" or a 500
+  put an agent back in line too, in any wording that Pi itself retries. Before,
+  a short outage could end every agent that was at work.
 - Swarm: a run has no limit on its `agent` and `vote` calls in all; before, it was
   stopped after 10,000, votes included. A script may compute for 5 minutes with
   no agent at work, in place of 15 seconds.
@@ -107,7 +111,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   minute, so a crash keeps it. Before, a worker's spend came with its end.
 - Subagents: a used-up plan whose error names no reset takes it from the reply's
   `Retry-After` header, up to a month ahead. "Resets in 2 weeks", "try again in 3
-  hours" and a reset given as a date are read too.
+  hours" and a reset given as an ISO time are read too.
+- Subagents: the index of a team of thousands no longer takes most of Pi's main
+  thread, and a long task is no longer held in memory whole.
 - Subagents: the subagent host version is now 17: the first reload after the
   update interrupts running children, then resumes them.
 
