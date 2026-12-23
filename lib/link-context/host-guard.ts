@@ -42,6 +42,9 @@ const SHARED_SUFFIXES = [
 	"backblazeb2.com", "firebaseapp.com", "web.app", "onrender.com", "fly.dev", "ngrok.io", "ngrok-free.app",
 ];
 
+/** Hosts on which GitHub itself serves the text of files: a conversation that names github.com names these too. */
+const GITHUB_TEXT: ReadonlySet<string> = new Set(["raw.githubusercontent.com", "gist.githubusercontent.com"]);
+
 // The scheme is bounded and anchored on a non-scheme character: an unbounded `\b[a-z][a-z0-9+.-]*` is quadratic on long runs.
 const URL_AUTHORITY = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/([^\s/?#"'<>()[\]{}\\|^`]{1,512})/giu;
 const DOMAIN = /(?<![\p{L}\p{N}_.-])((?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.){1,126}\p{L}[\p{L}\p{N}-]{0,62})(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}_-])/gu;
@@ -90,6 +93,7 @@ export function isNamed(host: string, named: ReadonlySet<string>): boolean {
 	const target = normalize(host);
 	const bare = withoutWww(target);
 	if (named.has(target) || named.has(bare) || named.has(`www.${bare}`)) return true;
+	if (GITHUB_TEXT.has(target) && named.has("github.com")) return true;
 	if (/^[\d.]+$/.test(target) || target.includes(":")) return false;
 	const labels = bare.split(".");
 	for (let i = 1; i < labels.length - 1; i++) {

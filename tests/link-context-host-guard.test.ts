@@ -221,3 +221,13 @@ test("no built-in documentation site is one where anyone can publish", () => {
 		assert.doesNotMatch(host, /github|gitlab|medium|blogspot|wordpress|pages\.dev|readthedocs\.io|npmjs|pypi|stackoverflow/, host);
 	}
 });
+
+test("GitHub's own hosts for file text count as named when github.com is", () => {
+	const named = new Set(["github.com"]);
+	assert.ok(isNamed("raw.githubusercontent.com", named));
+	assert.ok(isNamed("gist.githubusercontent.com", new Set(["gist.github.com", "github.com"])));
+	assert.ok(!isNamed("raw.githubusercontent.com", new Set(["example.org"])));
+	assert.ok(!isNamed("evil.githubusercontent.com", named));
+	assert.ok(!isNamed("raw.githubusercontent.com.evil.example", named));
+	assert.ok(!isNamed("someone.github.io", named));
+});
