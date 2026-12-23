@@ -6,22 +6,28 @@
  * subagent does. A resumed run is a run of its own, and the results it reuses
  * carry no usage, so nothing counts twice.
  */
-import { dirname, join } from "node:path";
-import { evidenceFiles, evidenceHeader, evidenceJson } from "./status-plus-evidence.ts";
+import { basename, dirname, join } from "node:path";
+import { evidenceFiles, evidenceHeader, evidenceJson, type EvidenceBudget } from "./status-plus-evidence.ts";
 import { EMPTY_PROVIDER } from "./status-plus-render.ts";
 import type { BranchEntry, SessionStats, TranscriptSource } from "./status-plus-transcript.ts";
 import { RUN_ID } from "./swarm/journals.ts";
 
-/** What one worker used, as a run (swarm/report.ts AgentEntry) and its journal keep it. */
-export interface WorkerSpend {
-	/** With its provider: `opencode-go/deepseek-v4.1-flash`. */
+/** What one model of a worker used (subagents/types.ts ModelShare). */
+export interface SpendShare {
+	/** A worker's own has its provider too: `opencode-go/deepseek-v4.1-flash`. */
 	readonly model: string;
 	readonly provider: string;
 	readonly usage: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly cost: number };
-	readonly toolCalls: number;
 	/** Its replies and the time the model took for them; a journal from before 0.51.4 has neither. */
 	readonly turns?: number;
 	readonly airtimeMs?: number;
+}
+
+/** What one worker used, as a run (swarm/report.ts AgentEntry) and its journal keep it. */
+export interface WorkerSpend extends SpendShare {
+	readonly toolCalls: number;
+	/** The same usage by the model that answered: a worker can go on with a fallback model of another provider. */
+	readonly shares?: readonly SpendShare[] | undefined;
 }
 
 export interface SwarmRunSpend {
@@ -37,14 +43,22 @@ type Fields = Record<string, unknown>;
 const fields = (value: unknown): Fields | undefined => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : undefined);
 const amount = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
 
-function workerSpend(value: unknown): WorkerSpend[] {
-	const worker = fields(value);
-	const usage = fields(worker?.usage);
-	if (!worker || !usage || typeof worker.model !== "string" || typeof worker.provider !== "string") return [];
+function spendShare(value: unknown): SpendShare[] {
+	const share = fields(value);
+	const usage = fields(share?.usage);
+	if (!share || !usage || typeof share.model !== "string" || typeof share.provider !== "string") return [];
 	return [{
-		model: worker.model, provider: worker.provider, toolCalls: amount(worker.toolCalls), turns: amount(worker.turns), airtimeMs: amount(worker.airtimeMs),
+		model: share.model, provider: share.provider, turns: amount(share.turns), airtimeMs: amount(share.airtimeMs),
 		usage: { input: amount(usage.input), output: amount(usage.output), cacheRead: amount(usage.cacheRead), cacheWrite: amount(usage.cacheWrite), cost: amount(usage.cost) },
 	}];
+}
+
+function workerSpend(value: unknown): WorkerSpend[] {
+	const worker = fields(value);
+	const saved = Array.isArray(worker?.shares) ? worker.shares : [];
+	const shares = saved.flatMap(spendShare);
+	// One that can't be read would leave its spend out: the worker's own total then stands for all.
+	return spendShare(worker).map((total) => ({ ...total, toolCalls: amount(worker?.toolCalls), ...(shares.length === saved.length ? { shares } : {}) }));
 }
 
 /** What the footer needs of a journal; its results and prompts are most of the file. */
@@ -58,14 +72,20 @@ function journalSpend(value: unknown): SwarmRunSpend | undefined {
 /** What every journal of the session at `file` starts with (swarm/journals.ts journalPath). */
 const journalStem = (file: string): string => `${file.replace(/\.jsonl$/, "")}.swarm-`;
 
+/** Journals read in one walk; the rest wait for the next, so many of them do not hold Pi's main thread in one block. */
+const MAX_JOURNAL_BYTES = 16 * 1024 * 1024;
+
 /** The runs of the session at `file` that have a journal, but for those in `known`. */
-function savedRuns(file: string, known: ReadonlySet<string | undefined>): SwarmRunSpend[] {
-	const stem = journalStem(file);
-	return evidenceFiles(dirname(file)).flatMap((name) => {
-		const path = join(dirname(file), name);
-		const id = path.startsWith(stem) && name.endsWith(".json") ? path.slice(stem.length, -".json".length) : "";
-		if (!RUN_ID.test(id) || known.has(path)) return [];
-		const run = evidenceJson(path, undefined, journalSpend) as SwarmRunSpend | undefined;
+function savedRuns(file: string, known: ReadonlySet<string | undefined>, budget: EvidenceBudget): SwarmRunSpend[] {
+	const folder = dirname(file);
+	const stem = basename(journalStem(file));
+	// The folder also has the files of every other session: only the names that fit are worth a path.
+	return evidenceFiles(folder).flatMap((name) => {
+		const id = name.startsWith(stem) && name.endsWith(".json") ? name.slice(stem.length, -".json".length) : "";
+		if (!RUN_ID.test(id)) return [];
+		const path = join(folder, name);
+		if (known.has(path)) return [];
+		const run = evidenceJson(path, budget, journalSpend) as SwarmRunSpend | undefined;
 		return run?.id === id ? [run] : [];
 	});
 }
@@ -106,19 +126,26 @@ function startedHere(runs: readonly SwarmRunSpend[], branch: readonly BranchEntr
 	return runs.filter((run) => run.startedOn === null || (run.startedOn === undefined ? isNamed(run) : entries.has(run.startedOn)));
 }
 
+const isEmpty = ({ usage }: SpendShare): boolean => usage.input + usage.cacheRead + usage.cacheWrite + usage.output + usage.cost === 0;
+
 function addWorker(stats: SessionStats, worker: WorkerSpend, costOf: TranscriptSource["costOf"]): void {
-	const { model, provider: id, usage } = worker;
-	const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
 	// It waits for its turn, or its result came from an earlier run.
-	if (prompt + usage.output + usage.cost === 0) return;
-	stats.turns += worker.turns ?? 0;
+	if (isEmpty(worker)) return;
 	stats.toolCalls += worker.toolCalls;
+	for (const share of worker.shares?.length ? worker.shares : [worker]) addShare(stats, share, costOf);
+}
+
+function addShare(stats: SessionStats, share: SpendShare, costOf: TranscriptSource["costOf"]): void {
+	const { model, provider: id, usage } = share;
+	stats.turns += share.turns ?? 0;
+	// A request that failed before its first token opens no row.
+	if (isEmpty(share)) return;
 	for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) stats.tokens[key] += usage[key];
 	const provider = stats.providers.get(id) ?? { ...EMPTY_PROVIDER };
 	const name = model.startsWith(`${id}/`) ? model.slice(id.length + 1) : model;
 	provider.cost += costOf({ role: "assistant", provider: id, model: name, timestamp: 0, content: [], usage: { ...usage, cost: { total: usage.cost } } });
-	provider.airtimeMs += worker.airtimeMs ?? 0;
-	provider.inputTokens += prompt;
+	provider.airtimeMs += share.airtimeMs ?? 0;
+	provider.inputTokens += usage.input + usage.cacheRead + usage.cacheWrite;
 	provider.outputTokens += usage.output;
 	stats.providers.set(id, provider);
 }
@@ -130,6 +157,8 @@ export function addSwarms(stats: SessionStats, branch: readonly BranchEntry[], s
 	const live = (source.getSwarmRuns?.() ?? []).filter((run) => file === undefined || run.journalFile === `${journalStem(file)}${run.id}.json`);
 	const known = new Set(live.map((run) => run.journalFile));
 	// The journals of sessions with no file share one folder, so nothing there says whose they are.
-	const saved = file === undefined ? [] : lineage(file, source.getParentSession?.()).flatMap((session) => savedRuns(session, known));
+	const budget: EvidenceBudget = { bytes: MAX_JOURNAL_BYTES, anySize: true };
+	const saved = file === undefined ? [] : lineage(file, source.getParentSession?.()).flatMap((session) => savedRuns(session, known, budget));
+	if (budget.deferred) stats.partial = true;
 	for (const run of startedHere([...live, ...saved], branch)) for (const worker of run.agents) addWorker(stats, worker, source.costOf);
 }

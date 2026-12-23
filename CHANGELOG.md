@@ -6,7 +6,7 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ### Fixed
 
-- Status Plus: the footer counts what swarm runs spend, each worker on the row
+- Status Plus: the footer counts what swarm runs spend, each reply on the row
   of the provider that billed it. A swarm counts however it started: with the
   `swarm` tool, from a script, or with `/swarm run`, `/swarm resume` or
   `/swarm-research`. A live run counts too, at most 30 seconds behind, and a
@@ -21,6 +21,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Subagents: an OpenCode Go child no longer writes the whole team index to
   disk with each reply. Such changes wait for the write that comes at most
   every 5 seconds, as other counts do.
+- Swarm: a run's journal gets what its live workers spent at least once a
+  minute, so a crash keeps it. Before, a worker's spend came with its end.
+- Subagents: the subagent host version is now 17: the first reload after the
+  update interrupts running children, then resumes them.
 
 ## 0.51.3 - 2026-12-22
 

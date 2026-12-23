@@ -18,7 +18,7 @@ import { machineSlots, type SlotsFor } from "./local-slots.ts";
 import { capLimits, type GoGate, RunCaps } from "./caps.ts";
 import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
-import { JournalWriter, REAL_TIMERS, type Timers } from "./journal.ts";
+import { JournalWriter, REAL_TIMERS, SPEND_MS, type Timers } from "./journal.ts";
 import { RunMeter } from "./meter.ts";
 import { type AgentEntry, agentCounts, addLog, addPhase, type RunState, type RunSummary, reportRecord, safeReport } from "./report.ts";
 import { MAX_CALLS, runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
@@ -295,7 +295,9 @@ export class SwarmRun {
 	private workerChanged(record: AgentRecord): void {
 		const entry = this.agents.find((candidate) => candidate.name === record.name);
 		if (!entry) return;
+		const replies = entry.turns ?? 0;
 		this.meter.usage(entry, record, this.agents);
+		if (entry.turns !== replies) this.journal.later(SPEND_MS);
 		this.readingsChanged();
 	}
 

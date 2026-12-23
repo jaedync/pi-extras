@@ -28,7 +28,7 @@ import { confine, type Hiding, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFo
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
-import { WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type Usage } from "./types.ts";
+import { NO_USAGE, WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type ModelShare, type Usage } from "./types.ts";
 import { editTarget, outsideWorktree, realTarget, sourcePlace, workspaceError } from "./worktree.ts";
 import { childContextFiles } from "./child-context.ts";
 import type { ChildCodemode } from "./config.ts";
@@ -163,13 +163,27 @@ export function addUsage(total: Usage, usage: AssistantLike["usage"]): Usage {
 	};
 }
 
-type ReplyTotals = Required<Pick<AgentRecord, "usage" | "turns" | "airtimeMs">>;
+type Spent = Required<Pick<AgentRecord, "usage" | "turns" | "airtimeMs">>;
+type ReplyTotals = Spent & { readonly shares: readonly ModelShare[] };
+
+const addReply = (spent: Spent, message: AssistantLike, now: number): Spent => ({
+	usage: addUsage(spent.usage, message.usage),
+	turns: spent.turns + 1,
+	airtimeMs: spent.airtimeMs + Math.max(0, now - (message.timestamp ?? now)),
+});
+
+function addToShare(shares: readonly ModelShare[], message: AssistantLike, now: number): ModelShare[] {
+	const { provider = "", model = "" } = message;
+	const same = (share: ModelShare): boolean => share.provider === provider && share.model === model;
+	const none: ModelShare = { provider, model, usage: NO_USAGE, turns: 0, airtimeMs: 0 };
+	const added = shares.some(same) ? shares : [...shares, none];
+	return added.map((share) => (same(share) ? { provider, model, ...addReply(share, message, now) } : share));
+}
 
 /** `totals` and one more reply, which ended at `now`. */
 export const countReply = (totals: ReplyTotals, message: AssistantLike, now: number): ReplyTotals => ({
-	usage: addUsage(totals.usage, message.usage),
-	turns: totals.turns + 1,
-	airtimeMs: totals.airtimeMs + Math.max(0, now - (message.timestamp ?? now)),
+	...addReply(totals, message, now),
+	shares: addToShare(totals.shares, message, now),
 });
 
 /**
@@ -699,7 +713,7 @@ export function compactionDone(event: { readonly type: string; readonly result?:
 interface ChildContext { window(message: AssistantLike): number | undefined; readonly limits: CompactionLimits | undefined }
 
 function watchChild(session: AgentSession, hooks: ChildHooks, context: ChildContext, record: AgentRecord): () => void {
-	let totals: ReplyTotals = { usage: { ...record.usage }, turns: record.turns ?? 0, airtimeMs: record.airtimeMs ?? 0 };
+	let totals: ReplyTotals = { usage: { ...record.usage }, turns: record.turns ?? 0, airtimeMs: record.airtimeMs ?? 0, shares: record.shares ?? [] };
 	let toolCalls = record.toolCalls;
 	let compactions = record.compactions ?? 0;
 	const watch = activityWatch();
@@ -721,7 +735,9 @@ function watchChild(session: AgentSession, hooks: ChildHooks, context: ChildCont
 			const contextTokens = u ? (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.output ?? 0) : undefined;
 			const contextWindow = context.window(e.message);
 			const compactAt = compactionPoint(contextWindow, context.limits);
-			hooks.update({ ...totals, ...(contextTokens ? { contextTokens } : {}), ...(contextWindow ? { contextWindow } : {}), ...(compactAt ? { compactAt } : {}) });
+			const { shares, ...spent } = totals;
+			// Any other child's replies are counted from its session file.
+			hooks.update({ ...spent, ...(record.swarm ? { shares } : {}), ...(contextTokens ? { contextTokens } : {}), ...(contextWindow ? { contextWindow } : {}), ...(compactAt ? { compactAt } : {}) });
 		}
 	});
 }

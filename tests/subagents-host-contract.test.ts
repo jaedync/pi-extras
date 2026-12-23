@@ -14,7 +14,7 @@ import { MainMail } from "../lib/subagents/deliver.ts";
 import { Team } from "../lib/subagents/team.ts";
 import { ToolActivity } from "../lib/subagents/tool-activity.ts";
 
-const PINNED = { version: 17, digest: "db71235caefd1bb761913110bd5db578e27147b2704a3ac2e98c09ec5c1eb8e4" };
+const PINNED = { version: 17, digest: "6fef0878bbfc70a71fff05cdf554aead6f0539f8c66b198fd83ff54b7359e558" };
 
 /**
  * Every declaration that crosses from one evaluation to the next, by the file
@@ -26,7 +26,7 @@ const PINNED = { version: 17, digest: "db71235caefd1bb761913110bd5db578e27147b27
 const CONTRACT: Record<string, readonly string[]> = {
 	"lib/subagents/contract.ts": ["MESSAGE_TYPE", "REPORT_TYPE", "Route", "MainContext", "OutgoingMessage", "MailDetails", "ReportSummary", "PendingItem", "reportSenders", "REPORT_SENDERS", "reportsPending", "SendResult", "Watched", "callId",
 		"HostTeam", "HostMail", "HostActivity", "HeldMail", "HostMessage", "ModelScope", "HostPorts", "HostState", "ParkedHost"],
-	"lib/subagents/types.ts": ["AgentState", "ACTIVE_STATES", "LIVE_STATES", "Usage", "AgentWork", "FailureKind", "FallbackStep", "Worktree", "AgentRecord", "CheckSpec", "CheckUpdate", "CheckResult", "CheckRun", "SpawnRequest", "ChildHandle", "ChildHooks", "Launcher"],
+	"lib/subagents/types.ts": ["AgentState", "ACTIVE_STATES", "LIVE_STATES", "Usage", "ModelShare", "AgentWork", "FailureKind", "FallbackStep", "Worktree", "AgentRecord", "CheckSpec", "CheckUpdate", "CheckResult", "CheckRun", "SpawnRequest", "ChildHandle", "ChildHooks", "Launcher"],
 	"lib/subagents/models.ts": ["THINKING_LEVELS", "Thinking", "ModelLike", "ModelChoice"],
 	"lib/subagents/stamp.ts": ["LaunchStamp"],
 	"lib/subagents/host.ts": ["Registry", "REGISTRY"],

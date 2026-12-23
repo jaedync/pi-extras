@@ -200,6 +200,17 @@ export interface AgentRecord {
 	/** Its replies over all its runs, and the time the model took for them (child.ts countReply). */
 	turns?: number;
 	airtimeMs?: number;
+	/** A swarm worker's usage by the model that answered: the footer reads no session file for it, and a fallback can be another provider's. */
+	shares?: readonly ModelShare[];
+}
+
+/** What one model used of an agent's `usage`, `turns` and `airtimeMs`. */
+export interface ModelShare {
+	readonly provider: string;
+	readonly model: string;
+	readonly usage: Usage;
+	readonly turns: number;
+	readonly airtimeMs: number;
 }
 
 /** A run's waits for a ChatGPT plan reset (plan-wait.ts); the times are epoch milliseconds. */
@@ -320,7 +331,7 @@ export interface ChildHandle {
 }
 
 export interface ChildHooks {
-	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance" | "turns" | "airtimeMs">>): void;
+	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance" | "turns" | "airtimeMs" | "shares">>): void;
 	/**
 	 * Called where the run's loop would ask the model again, with the turn's
 	 * tool results recorded and no tool running: true ends the run's prompt

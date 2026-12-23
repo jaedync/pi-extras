@@ -71,12 +71,20 @@ test("an edited reserveTokens and contextWindow reach a new launch, and a resume
 		assert.deepEqual(launched.at(-1), { reserveTokens: 9_000, contextWindow: 70_000 }, "the resume relaunched on the edited files");
 		const record = team.get("fresh")!;
 		assert.equal(record.report, "Relaunched.");
+		assert.deepEqual([record.turns, record.shares], [3, undefined], "its replies over all its runs");
+		assert.ok((record.airtimeMs ?? -1) >= 0);
 		assert.deepEqual([record.contextWindow, record.compactAt], [70_000, 61_000], "the relaunch replaces the older point");
 		assert.equal(runtime.getModel("faux", "cheap")?.contextWindow, 70_000, "main's runtime reads the edit too, as /model would");
 		settings(4_000);
 		assert.ok(team.spawn({ name: "second", task: "Look too", parent: "main", model: "faux/cheap", readOnly: false, fork: false, blocking: false }).ok);
 		await team.whenDone("second");
 		assert.deepEqual(launched.at(-1), { reserveTokens: 4_000, contextWindow: 70_000 }, "a new child reads the files as they are now");
+		// A swarm's footer and journal read these from the record: a worker's session file is not read for them.
+		faux.setResponses([ai.fauxAssistantMessage("A worker.")]);
+		assert.ok(team.spawn({ name: "worker-1", task: "Count", parent: "main", model: "faux/cheap", readOnly: true, fork: false, blocking: false, swarm: "count-0a1b" }).ok);
+		const worker = await team.whenDone("worker-1");
+		assert.equal(worker.report, "A worker.");
+		assert.deepEqual(worker.shares, [{ provider: "faux", model: "cheap", usage: worker.usage, turns: 1, airtimeMs: worker.airtimeMs }]);
 	} finally {
 		await team.close();
 	}

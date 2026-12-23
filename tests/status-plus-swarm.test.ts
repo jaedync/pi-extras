@@ -5,7 +5,7 @@
  */
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collect, type BranchEntry, type SessionStats, TranscriptCollector } from "../lib/status-plus-transcript.ts";
@@ -111,13 +111,14 @@ test("a worker counts once when its script also started a subagent", () => {
 	h.journal("audit-0a1b", [agent(0.02)]);
 	const team = join(h.dir, "team");
 	mkdirSync(team);
-	const child = (name: string, over: object) => {
+	// Each replied at a time of its own: two equal replies would count as one copy, and hide a worker counted twice.
+	const child = (name: string, at: number, over: object) => {
 		const sessionFile = join(team, `${name}.jsonl`);
-		writeFileSync(sessionFile, [prompt(`${name}-p`, T + 500), { ...reply(`${name}-a`, T + 600), message: { ...reply(`${name}-a`, T + 600).message, provider: "opencode-go" } }].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+		writeFileSync(sessionFile, [prompt(`${name}-p`, at), { ...reply(`${name}-a`, at + 100), message: { ...reply(`${name}-a`, at + 100).message, provider: "opencode-go" } }].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
 		return { name, parent: "main", createdAt: T + 1_400, state: "idle", sessionFile, ...over };
 	};
 	const index = join(team, "index.json");
-	writeFileSync(index, JSON.stringify({ version: 1, records: [child("audit-1", { swarm: "audit-0a1b" }), child("helper", {})] }));
+	writeFileSync(index, JSON.stringify({ version: 1, records: [child("audit-1", T + 500, { swarm: "audit-0a1b" }), child("helper", T + 700, {})] }));
 	const script = { ...reply("a1"), message: { ...reply("a1").message, content: [{ type: "toolCall", id: "s1", name: "codemode", arguments: { code: "await tools.swarm({}); await tools.subagent({})" } }] } } as unknown as BranchEntry;
 	const result = { type: "message", id: "r1", timestamp: iso(T + 2_000), message: { role: "toolResult", toolName: "codemode", toolCallId: "s1", nestedCalls: { calls: [{ id: "s1/1", name: "swarm" }, { id: "s1/2", name: "subagent" }] } } } as unknown as BranchEntry;
 	const stats = h.stats([prompt("p1"), script, result], [], { getChildIndex: () => index });
@@ -137,6 +138,52 @@ test("a fork keeps the spend of the runs it copied the start of", () => {
 	header("oldest.jsonl", h.file);
 	assert.deepEqual(costs(h.stats(main, [], fork)), { anthropic: 0.5, "opencode-go": 0.03 }, "headers that name each other end the search");
 	assert.deepEqual(costs(h.stats(main, [], { ...fork, getParentSession: () => join(h.dir, "deleted.jsonl") })), { anthropic: 0.5 });
+});
+
+test("a parent session that can't be read leaves the footer its other totals", { skip: process.getuid?.() === 0 }, () => {
+	const h = home();
+	h.journal("audit-0a1b", [agent(0.02)]);
+	const parent = join(h.dir, "locked.jsonl");
+	writeFileSync(parent, `${JSON.stringify({ type: "session", id: "locked" })}\n`);
+	chmodSync(parent, 0o000);
+	assert.deepEqual(costs(h.stats(main, [], { getParentSession: () => parent })), { anthropic: 0.5, "opencode-go": 0.02 });
+	assert.deepEqual(costs(h.stats(main, [], { getParentSession: () => join(parent, "below-a-file.jsonl") })), { anthropic: 0.5, "opencode-go": 0.02 });
+	assert.deepEqual(costs(h.stats(main, [], { getParentSession: () => h.dir })), { anthropic: 0.5, "opencode-go": 0.02 });
+});
+
+test("a worker that went on with another model counts on the row of each provider that answered it", () => {
+	const h = home();
+	const share = (provider: string, model: string, cost: number) => ({ provider, model, usage: spent(cost), turns: 1, airtimeMs: 2_000 });
+	const shares = [share("opencode-go", "deepseek-v4.1-flash", 0.01), share("anthropic", "claude-haiku-4-5", 1)];
+	const moved = agent(1.01, { usage: { input: 200, output: 40, cacheRead: 600, cacheWrite: 8, cost: 1.01 }, shares });
+	h.journal("audit-0a1b", [moved]);
+	const saved = h.stats([], [], {});
+	assert.deepEqual(costs(saved), {});
+	h.journal("audit-0a1b", [moved], { startedOn: null });
+	const stats = h.stats([]);
+	assert.deepEqual(costs(stats), { "opencode-go": 0.01, anthropic: 1 });
+	assert.deepEqual([stats.turns, stats.toolCalls, stats.tokens.output, stats.providers.get("anthropic")?.airtimeMs], [2, 3, 40, 2_000], "its tool calls count once");
+	const live = { id: "audit-0a1b", startedAt: T, startedOn: null, journalFile: join(h.dir, "main.swarm-audit-0a1b.json"), agents: [moved] };
+	assert.deepEqual(costs(h.stats([], [live])), { "opencode-go": 0.01, anthropic: 1 });
+	h.journal("audit-0a1b", [{ ...moved, shares: [null, { provider: 5 }] }], { startedOn: null });
+	assert.deepEqual(costs(h.stats([])), { "opencode-go": 1.01 }, "shares that can't be read leave the worker's own total");
+});
+
+test("many large journals are read over a few walks, not in one block", () => {
+	const h = home();
+	for (const id of ["a-0a1b", "b-0a1b", "c-0a1b"]) h.journal(id, [agent(0.01)], { script: "x".repeat(7_000_000) });
+	const walks = new TranscriptCollector();
+	const first = walks.collect(h.source(main) as never);
+	assert.deepEqual([costs(first), first.partial], [{ anthropic: 0.5, "opencode-go": 0.02 }, true]);
+	const second = walks.collect(h.source(main) as never);
+	assert.deepEqual([costs(second), second.partial], [{ anthropic: 0.5, "opencode-go": 0.03 }, undefined]);
+});
+
+test("a journal larger than one walk reads still counts", () => {
+	const h = home();
+	h.journal("audit-0a1b", [agent(0.02)], { script: "x".repeat(17 * 1024 * 1024) });
+	const stats = h.stats(main);
+	assert.deepEqual([costs(stats), stats.partial], [{ anthropic: 0.5, "opencode-go": 0.02 }, undefined]);
 });
 
 test("a worker whose provider recorded no cost is priced like any other reply", () => {

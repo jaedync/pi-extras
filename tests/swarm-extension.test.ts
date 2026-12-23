@@ -231,3 +231,14 @@ test("a run keeps where in the session it started, from the tool and from /swarm
 	await s.swarm.close("quit");
 	assert.equal(swarmSource(), undefined);
 });
+
+test("a run that starts on a label keeps the entry under it: a fork copies that one, and gives the label a new id", async () => {
+	const s = setup();
+	const entries: Record<string, { type: string; parentId: string | null }> = { a1: { type: "message", parentId: null }, l1: { type: "label", parentId: "a1" }, l2: { type: "label", parentId: "l1" }, l0: { type: "label", parentId: null } };
+	const at = (leaf: string) => ({ ...s.ctx, sessionManager: { ...s.ctx.sessionManager, getLeafId: () => leaf, getEntry: (id: string) => entries[id] } });
+	try {
+		s.swarm.attach(s.ctx as never);
+		for (const leaf of ["l2", "a1", "l0"]) await s.tools[0]?.execute(leaf, { script: 'return await agent("one")' }, undefined, undefined, at(leaf));
+		assert.deepEqual(swarmSource()?.runs?.().map((run) => run.startedOn), ["a1", "a1", null]);
+	} finally { await s.cleanup(); }
+});

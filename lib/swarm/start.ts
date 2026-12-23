@@ -53,7 +53,7 @@ export interface StartDeps {
 
 export interface StartContext extends GateContext {
 	readonly model?: { readonly provider: string; readonly id: string };
-	readonly sessionManager?: { getSessionFile?(): string | undefined; getLeafId?(): string | null };
+	readonly sessionManager?: { getSessionFile?(): string | undefined; getLeafId?(): string | null; getEntry?(id: string): { readonly type: string; readonly parentId: string | null } | undefined };
 }
 
 /** A script to start, with its args, the model's agent count, and for a resume its journal; `origin` says where a saved or bundled script came from. */
@@ -78,6 +78,14 @@ export interface Started {
 }
 
 /** Starts the run that `request` asks for, at once; throws why it can't start here. An aborted call starts nothing. */
+/** The session entry that a run started now follows. A label's id is not kept by a fork, so it is the entry under the label. */
+function startEntry(ctx: StartContext): string | null | undefined {
+	const session = ctx.sessionManager;
+	let id = session?.getLeafId?.();
+	for (let entry = id ? session?.getEntry?.(id) : undefined; entry?.type === "label"; entry = id ? session?.getEntry?.(id) : undefined) id = entry.parentId;
+	return id;
+}
+
 export async function startRun(deps: StartDeps, request: StartRequest, signal: AbortSignal | undefined, ctx: StartContext): Promise<Started> {
 	const refusal = gateRefusal(ctx);
 	if (refusal) throw new Error(refusal);
@@ -90,7 +98,7 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	if (reduced) throw new Error(reduced);
 	const now = deps.now();
 	// Before the wait: main's session can go on meanwhile.
-	const startedOn = ctx.sessionManager?.getLeafId?.();
+	const startedOn = startEntry(ctx);
 	const goWindow = await deps.goWindow(config, now);
 	const mainModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 	const guard = goGuardNow(deps, request.script, config, mainModel, goWindow, now);

@@ -10,7 +10,7 @@ import type { RunPlan } from "./plan.ts";
 import { mkdirSync } from "node:fs";
 import { writeTextAtomic } from "../json-file.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
-import type { AgentRecord, Usage } from "../subagents/types.ts";
+import type { AgentRecord, ModelShare, Usage } from "../subagents/types.ts";
 import { MAIN } from "../subagents/names.ts";
 import type { CallKey } from "./keys.ts";
 import type { ProviderKind } from "./models.ts";
@@ -50,6 +50,8 @@ export interface AgentEntry {
 	/** Its replies, and the time the model took for them. */
 	turns?: number;
 	airtimeMs?: number;
+	/** Its usage by the model that answered: a fallback can be another provider's. */
+	shares?: readonly ModelShare[];
 	startedAt?: number;
 	endedAt?: number;
 	/** A writer's worktree and the line that applies its changes. */
@@ -65,7 +67,7 @@ export interface AgentEntry {
 	replay?: "reused" | "rerun" | "changed" | "new";
 	/** Times a person restarted it (M2), and what its earlier workers used, which its usage and units include. */
 	restarts?: number;
-	prior?: { usage: Usage; units: number; toolCalls: number; turns?: number; airtimeMs?: number };
+	prior?: { usage: Usage; units: number; toolCalls: number; turns?: number; airtimeMs?: number; shares?: readonly ModelShare[] };
 }
 
 export interface RunSummary {

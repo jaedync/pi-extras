@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,7 +23,7 @@ function reply(provider, cost, seconds = 2) {
 }
 
 /** Status Plus wired to a fake Pi whose transcript walks are counted. */
-function app(branch, models = [], find = () => undefined) {
+function app(branch, models = [], find = () => undefined, session = {}) {
 	const handlers = new Map();
 	let component;
 	const counts = { walks: 0 };
@@ -37,6 +37,7 @@ function app(branch, models = [], find = () => undefined) {
 			getEntries: () => entries,
 			getLeafId: () => branch.at(-1)?.id ?? null,
 			getSessionDir: () => "/nonexistent-status-plus-test", getSessionFile: () => undefined, getCwd: () => "~", getSessionName: () => undefined,
+			...session,
 		},
 		getContextUsage: () => undefined,
 		ui: { setWidget() {}, setStatus() {}, setFooter(factory) {
@@ -107,6 +108,18 @@ test("after /undo or a move in /tree, the footer shows the branch it moved to at
 	await footer.emit("session_tree", { oldLeafId: undone.id, newLeafId: kept.id });
 	await settle();
 	assert.deepEqual(rows(), ["Ant $0.50", "Go $0.020"]);
+});
+
+test("a fork's footer counts the swarm run whose start it copied, from the journal beside its parent", async (t) => {
+	const branch = [reply("anthropic", 0.5)];
+	const parent = join(agentDir, "parent.jsonl");
+	writeFileSync(parent, `${JSON.stringify({ type: "session", id: "parent" })}\n`);
+	const worker = { model: "opencode-go/deepseek-v4.1-flash", provider: "opencode-go", toolCalls: 1, usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, cost: 0.02 } };
+	writeFileSync(join(agentDir, "parent.swarm-audit-0a1b.json"), JSON.stringify({ id: "audit-0a1b", startedAt: START, startedOn: branch[0].id, agents: [worker] }));
+	const footer = app(branch, [], undefined, { getSessionFile: () => join(agentDir, "fork.jsonl"), getHeader: () => ({ type: "session", id: "fork", parentSession: parent }) });
+	await footer.emit("session_start");
+	t.after(() => footer.emit("session_shutdown"));
+	assert.match(footer.lines().join("\n"), /\nGo +\$0\.020 /);
 });
 
 test("providers whose models cost nothing get a $0.00 row with their tokens and airtime", async (t) => {

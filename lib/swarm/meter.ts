@@ -56,6 +56,7 @@ export class RunMeter {
 		entry.toolCalls = (prior?.toolCalls ?? 0) + record.toolCalls;
 		entry.turns = (prior?.turns ?? 0) + (record.turns ?? 0);
 		entry.airtimeMs = (prior?.airtimeMs ?? 0) + (record.airtimeMs ?? 0);
+		if (record.shares || prior?.shares) entry.shares = [...(prior?.shares ?? []), ...(record.shares ?? [])];
 		if (entry.kind === "window") {
 			const spent = agents.filter((agent) => agent.provider === entry.provider).reduce((sum, agent) => sum + agent.usage.cost, 0);
 			this.deps.caps.addCost(entry.provider, spent, this.deps.now());

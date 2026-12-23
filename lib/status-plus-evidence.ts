@@ -39,6 +39,8 @@ export interface EvidenceBudget {
 	bytes: number;
 	/** Set when a read waited for a later walk: what this walk saw is not yet everything. */
 	deferred?: boolean;
+	/** Lets the next read through whatever its size, so a file larger than the whole budget does not wait for good. */
+	anySize?: boolean;
 }
 
 const signatureOf = (stat: Stats): string => `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
@@ -72,11 +74,12 @@ function touch(key: string, entry: Entry): unknown {
 /** Charge a read to the walk. One it cannot pay for waits, and the walk is marked as having waited. */
 function afford(budget: EvidenceBudget | undefined, bytes: number): boolean {
 	if (!budget) return true;
-	if (bytes > budget.bytes) {
+	if (bytes > budget.bytes && !budget.anySize) {
 		budget.deferred = true;
 		return false;
 	}
-	budget.bytes -= bytes;
+	budget.anySize = false;
+	budget.bytes = Math.max(0, budget.bytes - bytes);
 	return true;
 }
 
@@ -233,10 +236,25 @@ export function evidenceLines(path: string, budget?: EvidenceBudget, keep: (reco
 	}
 }
 
-/** A session file's first record, which is its header; undefined for a file that is gone or has none yet. */
+/** A session file's first record, which is its header; undefined for a file that is gone, can't be read or has none yet. */
 export function evidenceHeader(path: string): unknown {
-	const stat = statSync(path, { throwIfNoEntry: false });
-	return stat?.isFile() ? parse(readRange(path, 0, Math.min(stat.size, MAX_HEADER_BYTES)), (record) => record).records[0] : undefined;
+	const key = `header:${path}`;
+	const previous = cache.get(key);
+	try {
+		const stat = statSync(path);
+		if (!stat.isFile()) return undefined;
+		const signature = signatureOf(stat);
+		if (previous?.signature === signature) return touch(key, previous);
+		const { records: [value], bytes } = parse(readRange(path, 0, Math.min(stat.size, MAX_HEADER_BYTES)), (record) => record);
+		remember(key, { signature, value, bytes });
+		return value;
+	} catch (error) {
+		if (missing(error)) {
+			forget(key);
+			return;
+		}
+		return previous?.value;
+	}
 }
 
 export function evidenceFiles(path: string): string[] {

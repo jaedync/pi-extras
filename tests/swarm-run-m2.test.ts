@@ -10,7 +10,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalSlots } from "../lib/swarm/local-slots.ts";
-import { LOCAL_RETRY_MS } from "../lib/swarm/run.ts";
+import { JOURNAL_MS, LOCAL_RETRY_MS } from "../lib/swarm/run.ts";
+import { SPEND_MS } from "../lib/swarm/journal.ts";
 import { planAgent } from "../lib/swarm/calls.ts";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { newEntry, runWithRestarts } from "../lib/swarm/worker.ts";
@@ -170,6 +171,49 @@ test("a restart stops a live agent and starts it again; it counts against the ag
 		assert.deepEqual([saved.turns, saved.airtimeMs], [3, 3_500]);
 		assert.match(s.delivered[0]?.text ?? "", /Result \(worker output[^)]*\):\nagain/);
 		assert.match(await s.run.controls.restartAgent(1) ?? "", /not live/);
+	} finally { await s.cleanup(); }
+});
+
+test("an agent whose worker went on with another model keeps what each one used, a restart's earlier worker too", async () => {
+	const s = setup("return await agent('task', { label: 'only' })", { config: { maxAgents: 3 } });
+	const flash = { provider: "opencode-go", model: "deepseek-v4.1-flash", usage: usage(0.01), turns: 1, airtimeMs: 100 };
+	const haiku = { provider: "anthropic", model: "claude-haiku-4-5", usage: usage(1), turns: 2, airtimeMs: 200 };
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const first = s.running()[0]?.name ?? "";
+		s.h.hooks.get(first)?.update({ usage: usage(0.01), turns: 1, airtimeMs: 100, shares: [flash] });
+		assert.deepEqual(s.run.agents[0]?.shares, [flash]);
+		assert.equal(await s.run.controls.restartAgent(1), undefined);
+		await until(() => s.running().length === 1 && s.running()[0]?.name !== first, "the new worker");
+		const second = s.running()[0]?.name ?? "";
+		s.h.hooks.get(second)?.update({ usage: usage(1.01), turns: 3, airtimeMs: 300, shares: [flash, haiku] });
+		s.h.lastCall(second).finish("done");
+		await done;
+		const [saved] = JSON.parse(readFileSync(join(s.dir, "swarm-test.json"), "utf8")).agents;
+		assert.deepEqual(saved.shares, [flash, flash, haiku]);
+		assert.equal(saved.turns, 4);
+	} finally { await s.cleanup(); }
+});
+
+test("what a live worker spends reaches the journal within a minute, so a crash loses no more than that", async () => {
+	const s = setup("return await agent('task')");
+	const file = join(s.dir, "swarm-test.json");
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const name = s.running()[0]?.name ?? "";
+		s.h.hooks.get(name)?.update({ activity: "reading" });
+		assert.equal(s.timers.has(SPEND_MS), false, "activity is no spend");
+		s.h.hooks.get(name)?.update({ usage: usage(0.5), turns: 1 });
+		assert.equal(s.timers.has(JOURNAL_MS), false);
+		assert.equal(s.timers.fire(SPEND_MS), 1);
+		const [saved] = JSON.parse(readFileSync(file, "utf8")).agents;
+		assert.deepEqual([saved.state, saved.usage.cost], ["live", 0.5]);
+		s.h.hooks.get(name)?.update({ usage: usage(0.6), turns: 2 });
+		s.h.lastCall(name).finish("done");
+		await done;
+		assert.equal(s.timers.has(SPEND_MS), false, "the run's last write leaves none waiting");
 	} finally { await s.cleanup(); }
 });
 

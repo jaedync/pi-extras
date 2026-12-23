@@ -18,8 +18,12 @@ export const REAL_TIMERS: Timers = {
 /** The journal is written at most this often while the run works, and once at its end. */
 export const JOURNAL_MS = 2_000;
 
+/** What live workers spend is written at most this late, so a crash loses no more than that of it. */
+export const SPEND_MS = 60_000;
+
 export class JournalWriter {
 	private timer: unknown;
+	private wait = 0;
 	private closed = false;
 	private readonly file: string | undefined;
 	private readonly timers: Timers;
@@ -33,13 +37,15 @@ export class JournalWriter {
 		this.warn = warn;
 	}
 
-	/** Writes once the interval passes, unless a write already waits. */
-	later(): void {
-		if (!this.file || this.timer !== undefined || this.closed) return;
+	/** Writes once `ms` pass, unless a write with no longer wait is already set. */
+	later(ms = JOURNAL_MS): void {
+		if (!this.file || this.closed || (this.timer !== undefined && this.wait <= ms)) return;
+		if (this.timer !== undefined) this.timers.clear(this.timer);
+		this.wait = ms;
 		this.timer = this.timers.set(() => {
 			this.timer = undefined;
 			this.write();
-		}, JOURNAL_MS);
+		}, ms);
 	}
 
 	/** Writes at once, in place of a write that waits (M3: a run that Pi interrupts as it ends). */
