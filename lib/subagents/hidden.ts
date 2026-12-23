@@ -10,6 +10,7 @@
  * check. A child's bash runs with the folder covered by an empty tmpfs where
  * a sandbox tool is available (sandbox.ts).
  */
+import { existsSync } from "node:fs";
 import { sep } from "node:path";
 import { PI_READ_TOOLS } from "./allowlist.ts";
 import type { HostTeam } from "./contract.ts";
@@ -29,19 +30,32 @@ export interface HiddenPaths {
 	readonly files: readonly string[];
 	/** Whether the child may read the real path `path` in a hidden folder: its own files, its subagents', the reports given to it. */
 	readable(path: string): boolean;
-	/** The user's logins, keys and histories, for an agent that has no use for them. */
-	readonly secrets?: Hiding;
+	/** The user's logins, keys and histories as they are now, for an agent that has no use for them. */
+	secrets?(): Hiding;
 }
 
 /** What `hidden` hides, and the user's logins. */
-export function withSecrets(hidden: HiddenPaths | undefined, secrets: Hiding): HiddenPaths {
+export function withSecrets(hidden: HiddenPaths | undefined, secrets: () => Hiding): HiddenPaths {
 	return { ...(hidden ?? { dirs: [], files: [], readable: () => true }), secrets };
 }
 
 /** All of it, for a sandbox that covers it whole. */
-export function covered({ dirs, files, secrets }: HiddenPaths): Hiding {
-	return { dirs: [...dirs, ...(secrets?.dirs ?? [])], files: [...files, ...(secrets?.files ?? [])] };
+export function covered(hidden: HiddenPaths): Hiding {
+	const logins = hidden.secrets?.();
+	return { dirs: [...hidden.dirs, ...(logins?.dirs ?? [])], files: [...hidden.files, ...(logins?.files ?? [])] };
 }
+
+/**
+ * A program's folder in Linux's /proc: its `environ` can hold logins, Pi's own
+ * among them, and the read tools run in Pi. A sandboxed shell has a /proc of its own.
+ */
+const PROGRAM = /^\/proc\/(?:\d+|self|thread-self)(?:\/|$)/;
+const PROGRAMS = "/proc";
+
+const loginsOf = (hidden: HiddenPaths): readonly string[] => {
+	const logins = hidden.secrets?.();
+	return logins ? [...logins.dirs, ...logins.files] : [];
+};
 
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
 
@@ -52,20 +66,25 @@ export function hiddenReason(hidden: HiddenPaths, tool: string, input: unknown, 
 	// A malformed path fails in the tool itself.
 	if (raw !== undefined && typeof raw !== "string") return undefined;
 	const shown = raw ?? ".";
-	for (const target of toolPlaces(cwd, shown).map(realTarget)) {
-		const refused = hiddenPath(hidden, target, shown);
+	const logins = loginsOf(hidden);
+	for (const place of toolPlaces(cwd, shown)) {
+		const target = realTarget(place);
+		const refused = hiddenPath(hidden, logins, place, shown);
 		if (refused) return refused;
 		if (!SEARCH_TOOLS.has(tool)) continue;
 		if (hidden.dirs.some((dir) => within(dir, target) && dir !== target)) return `${shown} holds a folder hidden from subagents (other agents' sessions and reports). Search a narrower folder.`;
 		if (hidden.files.some((file) => within(file, target))) return `${shown} holds a file hidden from subagents (main's session). Search a narrower folder.`;
-		if (hidden.secrets && [...hidden.secrets.dirs, ...hidden.secrets.files].some((path) => within(path, target))) return `${shown} holds logins or keys, which are hidden from you. Search a narrower folder.`;
+		if (hidden.secrets && within(PROGRAMS, target)) return `${shown} holds the environment of other programs, which is hidden from you. Search a narrower folder.`;
+		if (logins.some((path) => within(path, target) && existsSync(path))) return `${shown} holds logins or keys, which are hidden from you. Search a narrower folder.`;
 	}
 	return undefined;
 }
 
-/** Why the real path `target` (shown as `shown`) is hidden from the child, or undefined when it may use it. */
-function hiddenPath(hidden: HiddenPaths, target: string, shown: string): string | undefined {
-	if (hidden.secrets && [...hidden.secrets.dirs, ...hidden.secrets.files].some((path) => within(target, path))) return `${shown} is hidden from you: it holds logins, keys or a history of commands. If your task needs it, say so in your reply.`;
+/** Why the absolute path `place` (shown as `shown`) is hidden from the child, or undefined when it may use it. */
+function hiddenPath(hidden: HiddenPaths, logins: readonly string[], place: string, shown: string): string | undefined {
+	const target = realTarget(place);
+	if (hidden.secrets && [place, target].some((path) => PROGRAM.test(path))) return `${shown} is hidden from you: it shows the environment of other programs, which can hold logins.`;
+	if (logins.some((path) => within(target, path))) return `${shown} is hidden from you: it holds logins, keys or a history of commands. If your task needs it, say so in your reply.`;
 	if (!hidden.files.includes(target) && !hidden.dirs.some((dir) => within(target, dir) && !hidden.readable(target))) return undefined;
 	return `${shown} is hidden from subagents: it holds other agents' sessions and reports, or main's session. Use your own files, your subagents' and the reports you were given; ask your parent for anything else.`;
 }
@@ -73,8 +92,9 @@ function hiddenPath(hidden: HiddenPaths, target: string, shown: string): string 
 /** Why an `edit` or `write` of `path` from `cwd` is refused: a child may change no file it may not read. */
 export function hiddenEdit(hidden: HiddenPaths, path: unknown, cwd: string): string | undefined {
 	if (typeof path !== "string") return undefined;
+	const logins = loginsOf(hidden);
 	for (const place of toolPlaces(cwd, path)) {
-		const refused = hiddenPath(hidden, realTarget(place), path);
+		const refused = hiddenPath(hidden, logins, place, path);
 		if (refused) return refused;
 	}
 	return undefined;

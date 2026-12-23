@@ -171,7 +171,7 @@ test("a real bwrap sandbox: bash can't read the hidden folder or main's session,
 	const p = place();
 	try {
 		writeFileSync(join(p.project, "plain.txt"), "plain");
-		const prefix = hidingFor({ dirs: [p.dir], files: [p.main] }, (why) => assert.fail(why));
+		const prefix = hidingFor({ dirs: [p.dir], files: [p.main] }, (why) => assert.fail(why))?.();
 		assert.ok(prefix);
 		const run = (command: string) => spawnSync(prefix[0]!, [...prefix.slice(1), "sh", "-c", command], { encoding: "utf8", cwd: p.project });
 		assert.equal(run(`ls -A ${JSON.stringify(p.dir)}`).stdout, "", "an empty folder");

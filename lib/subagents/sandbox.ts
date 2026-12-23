@@ -9,8 +9,8 @@
  * file read-only, a private /tmp, no network and no view of other processes.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, sep } from "node:path";
 import type { BashSpawnContext } from "@earendil-works/pi-coding-agent";
 import type { Worktree } from "./types.ts";
 import { unixSocketFilter } from "./seccomp.ts";
@@ -27,9 +27,11 @@ const COMMAND_VARIABLE = "PI_SUBAGENT_SANDBOX_COMMAND";
 export interface Sandbox {
 	/** The parent's checkout, named when a write is denied. */
 	root: string;
-	/** The command that confines the shell and the child's own command after it. */
-	prefix: readonly string[];
+	prefix: Prefix;
 }
+
+/** The command that confines the shell and the child's own command after it, made for each command: hidden files come and go while a child works. */
+export type Prefix = () => readonly string[];
 
 /** Every checkout the worktree at `path` was made from, nearest first: a nested worktree protects its parent's worktree and main's checkout. */
 export function protectedRoots(path: string): string[] {
@@ -63,15 +65,28 @@ export interface Hiding {
 
 export const NO_HIDING: Hiding = { dirs: [], files: [] };
 
+/** The same all the time, or as it is when a command starts. */
+export type HidingSource = Hiding | (() => Hiding);
+const hidingNow = (hiding: HidingSource): Hiding => (typeof hiding === "function" ? hiding() : hiding);
+
 /** Seatbelt rules that deny reads of the hidden paths; last, since the last matching rule wins. */
 export function seatbeltHiding(hiding: Hiding): string[] {
 	return [...hiding.dirs.map((dir) => `(deny file-read* (subpath ${seatbeltString(dir)}))`), ...hiding.files.map((file) => `(deny file-read* (literal ${seatbeltString(file)}))`)];
 }
 
-/** bwrap arguments that cover the hidden paths that exist: a bind needs a path to bind over. */
+/** What a cover must fit: a folder or a file. Undefined for a path that is missing, out of reach or something else, such as a socket, which holds nothing to read. */
+function kindOf(path: string): "folder" | "file" | undefined {
+	const found = existsSync(path) ? statSync(path, { throwIfNoEntry: false }) : undefined;
+	return found?.isDirectory() ? "folder" : found?.isFile() ? "file" : undefined;
+}
+
+/** bwrap arguments that cover the hidden paths that exist, each by what it is now, since a cover that does not fit makes bwrap fail. */
 export function bwrapHiding(hiding: Hiding): string[] {
-	return [...hiding.dirs.filter((dir) => existsSync(dir)).flatMap((dir) => ["--tmpfs", dir]),
-		...hiding.files.filter((file) => existsSync(file)).flatMap((file) => ["--ro-bind", "/dev/null", file])];
+	const found = [...new Set([...hiding.dirs, ...hiding.files])].flatMap((path) => { const kind = kindOf(path); return kind ? [{ path, kind }] : []; });
+	const folders = found.filter(({ kind }) => kind === "folder").map(({ path }) => path);
+	// A path in a covered folder is gone with it.
+	const outermost = found.filter(({ path }) => !folders.some((folder) => path.startsWith(`${folder}${sep}`)));
+	return outermost.flatMap(({ path, kind }) => (kind === "folder" ? ["--tmpfs", path] : ["--ro-bind", "/dev/null", path]));
 }
 
 /**
@@ -127,10 +142,17 @@ export function bwrapPrefix(roots: readonly string[], git: GitWrites, hiding: Hi
 
 const onPath = (name: string): boolean => (process.env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && existsSync(join(dir, name)));
 
-function confinement(roots: readonly string[], git: () => GitWrites, hiding: Hiding): string[] | undefined {
-	if (process.platform === "darwin") return existsSync(SANDBOX_EXEC) ? [SANDBOX_EXEC, "-p", seatbeltProfile(roots, git(), hiding)] : undefined;
-	if (process.platform === "linux") return onPath(BWRAP) ? bwrapPrefix(roots, git(), hiding) : undefined;
-	return undefined;
+/** What a sandbox runs with to hide what it is given. */
+type Confinement = (hiding: Hiding) => string[];
+
+function confinement(roots: readonly string[], git: () => GitWrites): Confinement | undefined {
+	if (process.platform === "darwin" && existsSync(SANDBOX_EXEC)) {
+		const writes = git();
+		return (hiding) => [SANDBOX_EXEC, "-p", seatbeltProfile(roots, writes, hiding)];
+	}
+	if (process.platform !== "linux" || !onPath(BWRAP)) return undefined;
+	const base = bwrapPrefix(roots, git());
+	return (hiding) => [...base, ...bwrapHiding(hiding)];
 }
 
 /** The prefix that only hides paths, for a child with no worktree; undefined where no sandbox tool is available. */
@@ -195,7 +217,7 @@ function probe(prefix: readonly string[]): string | undefined {
  * `onUnavailable` hears once why an installed sandbox tool failed;
  * `onNoGit` why the sandbox keeps all git data read-only, so commits fail.
  */
-export function sandboxFor(worktree: Pick<Worktree, "path" | "branch">, onUnavailable?: (why: string) => void, onNoGit?: (why: string) => void, hiding: Hiding = NO_HIDING): Sandbox | undefined {
+export function sandboxFor(worktree: Pick<Worktree, "path" | "branch">, onUnavailable?: (why: string) => void, onNoGit?: (why: string) => void, hiding: HidingSource = NO_HIDING): Sandbox | undefined {
 	const roots = protectedRoots(worktree.path).filter((root) => existsSync(root)).map((root) => realpathSync(root));
 	const git = (): GitWrites => {
 		// The first checkout, not a parent worktree, whose .git the parent child can write.
@@ -204,14 +226,15 @@ export function sandboxFor(worktree: Pick<Worktree, "path" | "branch">, onUnavai
 		onNoGit?.(found);
 		return NO_GIT_WRITES;
 	};
-	const prefix = roots.length > 0 ? confinement(roots, git, hiding) : undefined;
-	if (!prefix || !works(prefix, onUnavailable)) return undefined;
-	return { root: roots[0]!, prefix };
+	const confined = roots.length > 0 ? confinement(roots, git) : undefined;
+	if (!confined || !works(confined(NO_HIDING), onUnavailable)) return undefined;
+	return { root: roots[0]!, prefix: () => confined(hidingNow(hiding)) };
 }
 
 /**
  * Whether the sandbox tool of `prefix` runs here; the first failure is told
- * once and the tool is not tried again. `key` keeps apart the uses that need
+ * once and the tool is not tried again. Asked with nothing hidden: a hidden
+ * path that the tool can't cover fails a command, not every later child's shell. `key` keeps apart the uses that need
  * more of the tool: bwrap can hide paths where it can't take the network away.
  */
 function works(prefix: readonly string[], onUnavailable?: (why: string) => void, key = prefix[0]!): boolean {
@@ -227,24 +250,25 @@ function works(prefix: readonly string[], onUnavailable?: (why: string) => void,
  * The prefix that hides paths from the bash of a child with no worktree, or
  * undefined where no sandbox tool runs; `onUnavailable` hears once why one failed.
  */
-export function hidingFor(hiding: Hiding, onUnavailable?: (why: string) => void): readonly string[] | undefined {
-	if (hiding.dirs.length === 0 && hiding.files.length === 0) return undefined;
-	const prefix = hidingPrefix(hiding);
-	return prefix && works(prefix, onUnavailable) ? prefix : undefined;
+export function hidingFor(hiding: HidingSource, onUnavailable?: (why: string) => void): Prefix | undefined {
+	const { dirs, files } = hidingNow(hiding);
+	if (dirs.length === 0 && files.length === 0) return undefined;
+	const bare = hidingPrefix(NO_HIDING);
+	return bare && works(bare, onUnavailable) ? () => hidingPrefix(hidingNow(hiding)) ?? bare : undefined;
 }
 
 /**
  * The prefix of a read-only shell, or undefined where no sandbox runs; then
  * `onUnavailable` hears why, once if a tool failed.
  */
-export function readOnlyShellFor(hiding: Hiding, onUnavailable?: (why: string) => void, cwd?: string): readonly string[] | undefined {
-	const prefix = readOnlyShellPrefix(hiding, process.platform, cwd && existsSync(cwd) ? realpathSync(cwd) : cwd);
-	if (!prefix) {
+export function readOnlyShellFor(hiding: HidingSource, onUnavailable?: (why: string) => void, cwd?: string): Prefix | undefined {
+	const bare = readOnlyShellPrefix(NO_HIDING, process.platform, cwd && existsSync(cwd) ? realpathSync(cwd) : cwd);
+	if (!bare) {
 		onUnavailable?.(readOnlyShellMissing());
 		return undefined;
 	}
-	if (broken.has(READ_ONLY_KEY)) { onUnavailable?.(`${prefix[0]} failed before.`); return undefined; }
-	return works(prefix, onUnavailable, READ_ONLY_KEY) ? prefix : undefined;
+	if (broken.has(READ_ONLY_KEY)) { onUnavailable?.(`${bare[0]} failed before.`); return undefined; }
+	return works(bare, onUnavailable, READ_ONLY_KEY) ? () => [...bare, ...bwrapHiding(hidingNow(hiding))] : undefined;
 }
 
 /** Why a read-only shell can't run here, or undefined when it can; for the spawn, before a child starts. */
@@ -261,14 +285,16 @@ const READ_ONLY_KEY = "read-only shell";
  * with nothing to quote, and the variables are gone before the command runs.
  * `$0` is the shell Pi started, which then runs the child's own command.
  */
-export function confine(prefix: readonly string[]): (context: BashSpawnContext) => BashSpawnContext {
-	const names = prefix.map((_, index) => `${ARG_VARIABLE}${index}`);
-	const line = `set -- ${names.map((name) => `"$${name}"`).join(" ")} "$0" -c "$${COMMAND_VARIABLE}"; unset ${[...names, COMMAND_VARIABLE].join(" ")}; exec "$@"`;
-	return (context) => ({
-		...context,
-		command: line,
-		env: { ...context.env, ...Object.fromEntries(names.map((name, index) => [name, prefix[index]])), [COMMAND_VARIABLE]: context.command },
-	});
+export function confine(prefix: Prefix): (context: BashSpawnContext) => BashSpawnContext {
+	return (context) => {
+		const args = prefix();
+		const names = args.map((_, index) => `${ARG_VARIABLE}${index}`);
+		return {
+			...context,
+			command: `set -- ${names.map((name) => `"$${name}"`).join(" ")} "$0" -c "$${COMMAND_VARIABLE}"; unset ${[...names, COMMAND_VARIABLE].join(" ")}; exec "$@"`,
+			env: { ...context.env, ...Object.fromEntries(names.map((name, index) => [name, args[index]])), [COMMAND_VARIABLE]: context.command },
+		};
+	};
 }
 
 const DENIED_WRITE = /Operation not permitted|Read-only file system/;

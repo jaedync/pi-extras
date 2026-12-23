@@ -115,7 +115,7 @@ test("a worktree's git writes are its own git folder, the object store and its b
 
 test("the confined command line is fixed text; the prefix and the command travel in the environment", () => {
 	const command = `printf '%s|%s|%s|%s' "$PROBE" "\${PI_SUBAGENT_SANDBOX_COMMAND-unset}" "\${PI_SUBAGENT_SANDBOX_ARG_0-unset}" "it's \\"quoted\\""`;
-	const hooked = confine(["/usr/bin/env", "PROBE=from prefix"])({ command, cwd: tmpdir(), env: { PATH: process.env.PATH } });
+	const hooked = confine(() => ["/usr/bin/env", "PROBE=from prefix"])({ command, cwd: tmpdir(), env: { PATH: process.env.PATH } });
 	assert.doesNotMatch(hooked.command, /printf|from prefix|\/usr\/bin\/env/);
 	assert.equal(hooked.cwd, tmpdir());
 	const output = execFileSync("/bin/bash", ["-c", hooked.command], { env: hooked.env, encoding: "utf8" });
@@ -125,7 +125,7 @@ test("the confined command line is fixed text; the prefix and the command travel
 type Result = { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean };
 const fakeBash = (result: Result) => ({ name: "bash", label: "bash", description: "", parameters: {} as never, execute: async () => result });
 const run = async (definition: ReturnType<typeof guardBash>) => definition.execute("id", { command: "x" } as never, undefined, undefined, {} as never) as Promise<Result>;
-const sandbox: Sandbox = { root: "/x/repo", prefix: ["/usr/bin/sandbox-exec"] };
+const sandbox: Sandbox = { root: "/x/repo", prefix: () => ["/usr/bin/sandbox-exec"] };
 const DENIED_NOTE = "Writes outside your worktree are blocked. /x/repo is your parent's checkout, and node_modules links into it. Change files only in your worktree, or tell your parent what to change there.";
 
 test("a sandboxed command that hit a denied write gets one line naming the parent's checkout, whatever its exit code", async () => {

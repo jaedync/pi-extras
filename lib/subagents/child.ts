@@ -24,7 +24,7 @@ import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
 import { callId, type HostActivity } from "./contract.ts";
 import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
-import { confine, type Hiding, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
+import { confine, type HidingSource, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
 import { withoutSecrets } from "./secrets.ts";
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
@@ -248,7 +248,7 @@ export interface LauncherDeps {
  */
 export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, deps: LauncherDeps, hidden: HiddenPaths | undefined): ToolDefinition {
 	const warn = (message: string) => deps.warn?.(message);
-	const hiding = hidden ? covered(hidden) : undefined;
+	const hiding = hidden ? () => covered(hidden) : undefined;
 	if (record.readOnlyShell) return readOnlyBash(sdk, cwd, settings, record, warn, hiding);
 	const sandbox = record.worktree
 		? sandboxFor(record.worktree, (why) => warn(`subagents: bash in worktrees runs without a sandbox, so it can write into your checkout. ${why}`),
@@ -278,7 +278,7 @@ export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, reco
  * A read-only shell child's bash: every command in the read-only sandbox,
  * else none at all, since without it the child could write anything.
  */
-function readOnlyBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, warn: (message: string) => void, hiding: Hiding | undefined): ToolDefinition {
+function readOnlyBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, warn: (message: string) => void, hiding: HidingSource | undefined): ToolDefinition {
 	let why = "The sandbox tool failed.";
 	const prefix = readOnlyShellFor(hiding ?? NO_HIDING, (reason) => { why = reason; }, cwd);
 	const shellPath = settings.getShellPath();

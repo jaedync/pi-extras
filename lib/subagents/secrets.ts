@@ -5,57 +5,140 @@
  * misleads a worker with web tools could have it put a key into an address.
  * Other subagents keep them, since their work can need `ssh` or `gh`.
  *
- * It is a list of known places, not a proof that nothing else is secret:
- * `subagents.hidePaths` adds to it, and a `.env` in the repository stays
- * readable, because the repository is what the agents work on.
+ * It is a list of known places, copies beside them and names that say what
+ * they hold, not a proof that nothing else is secret: `subagents.hidePaths`
+ * adds to it, and a `.env` in the repository stays readable, because the
+ * repository is what the agents work on.
  */
-import { statSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { AgentRecord } from "./types.ts";
 import type { Hiding } from "./sandbox.ts";
-import { realTarget } from "./worktree.ts";
+import { errorCode, realTarget, within } from "./worktree.ts";
 
 /** Folders in the home folder. */
 const FOLDERS: readonly string[] = [
 	".ssh", ".gnupg", ".aws", ".azure", ".kube", ".secrets", ".password-store", ".config/gcloud", ".config/gh", ".config/op", ".config/sops", ".config/rclone",
 	".local/share/keyrings", ".mozilla", ".config/google-chrome", ".config/chromium", "Library/Keychains", "Library/Application Support/Google/Chrome",
 ];
-/** Files in the home folder. */
+/** Files in the home folder, each with its copies: `.npmrc.bak`, `.bash_history-123.tmp`. */
 const FILES: readonly string[] = [
 	".netrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".s3cfg", ".boto", ".vault-token", ".git-credentials", ".config/git/credentials", ".docker/config.json",
-	".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", ".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface/token",
-	".claude/.credentials.json", ".claude.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json",
+	".cargo/credentials", ".gem/credentials", ".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface/token",
+	".claude/.credentials.json", ".claude.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json", ".pi/web-search.json",
 	".bash_history", ".zsh_history", ".local/share/fish/fish_history", ".python_history", ".node_repl_history", ".psql_history", ".sqlite_history",
 ];
-/** Pi's own logins; models.json can hold a provider's key. */
-const AGENT_FILES: readonly string[] = ["auth.json", "models.json"];
+/** Pi's own logins, with their copies; models.json and web-search.json can hold a provider's key. */
+const AGENT_FILES: readonly string[] = ["auth.json", "models.json", "web-search.json"];
+/** `tokenfold-api-key`, `token`, `client_secret.json`: a file in a program's settings folder that says what it holds. */
+const LOGIN_FILE = /(?:^|[-_.])(?:api[-_]?key|token|secret|credential|password|passwd)s?(?:[-_.]|$)/i;
+
+/** How long one look at the folders serves: a swarm's workers read many files a second. */
+const LOOK_MS = 1_000;
 
 export interface SecretPlaces {
 	readonly agentDir: string;
-	/** Where the agent works: a folder that holds it stays readable, since the user started it there. */
-	readonly cwd: string;
 	/** `subagents.hidePaths`: more of them, absolute or from `~/`. */
 	readonly more?: readonly string[];
 	readonly home?: string;
+	readonly env?: NodeJS.ProcessEnv;
 }
 
-/** Whether this agent goes without them. */
-export const hidesSecrets = (record: Pick<AgentRecord, "swarm" | "readOnlyShell">): boolean => record.swarm !== undefined || record.readOnlyShell === true;
+/** What is hidden from an agent now that works in the folders `works`. */
+export type Logins = (works: readonly string[]) => Hiding;
 
-/** Their real paths. One that does not exist is hidden too, for when it is made later. */
-export function secretPaths({ agentDir, cwd, more = [], home = homedir() }: SecretPlaces): Hiding {
-	const own = more.map((path) => (path === "~" || path.startsWith("~/") ? join(home, path.slice(1)) : path)).filter((path) => isAbsolute(path));
-	const at = realTarget(cwd);
-	const outside = (dir: string): boolean => at !== dir && !at.startsWith(`${dir}${sep}`);
-	const isFile = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
-	const dirs = [...FOLDERS.map((path) => join(home, path)), ...own.filter((path) => !isFile(path))].map(realTarget).filter(outside);
-	const files = [...FILES.map((path) => join(home, path)), ...AGENT_FILES.map((name) => join(agentDir, name)), ...own.filter(isFile)].map(realTarget);
-	return { dirs: [...new Set(dirs)], files: [...new Set(files)] };
+type Asked = Pick<AgentRecord, "swarm" | "readOnlyShell" | "parent">;
+
+/** Whether this agent goes without them: it, or an agent it works under, is a swarm worker or a read-only shell. */
+export function hidesSecrets(record: Asked, get: (name: string) => Asked | undefined): boolean {
+	if (record.swarm !== undefined || record.readOnlyShell === true) return true;
+	const parent = get(record.parent);
+	return parent !== undefined && hidesSecrets(parent, get);
 }
 
-/** `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `KAGI_TOKEN_FILE`, `npm_config_authToken`: a word of the name says so. */
-const SECRET_NAME = /(?:^|_)(?:(?:api|access|private|secret|auth)?keys?|tokens?|secrets?|pass|passw(?:or)?d|passphrase|credentials?|auth(?:token|orization)?)(?:_|$)/i;
+/** A login by the path that names it and the real one it leads to. */
+interface Login { readonly named: string; readonly real: string }
+
+interface Look {
+	readonly folders: readonly string[];
+	readonly files: readonly Login[];
+	/** Files that a name or a variable gives away. */
+	readonly guessed: readonly string[];
+}
+
+/** A folder that is missing or can't be read has no entry that an agent could read either. */
+function entries(folder: string): Dirent[] {
+	try { return readdirSync(folder, { withFileTypes: true }); }
+	catch (error) {
+		if (["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"].includes(errorCode(error) ?? "")) return [];
+		throw error;
+	}
+}
+
+const isCopy = (name: string, of: string): boolean => name.startsWith(of) && /^[^A-Za-z0-9]/.test(name.slice(of.length));
+const login = (path: string): Login => ({ named: join(realTarget(dirname(path)), basename(path)), real: realTarget(path) });
+
+/** The files themselves, also when they don't exist yet, and their copies. */
+function withCopies(paths: readonly string[]): Login[] {
+	const folders = [...new Set(paths.map((path) => dirname(path)))];
+	return folders.flatMap((folder) => {
+		const own = paths.filter((path) => dirname(path) === folder);
+		const copies = entries(folder).filter(({ name }) => own.some((path) => isCopy(name, basename(path)))).map(({ name }) => join(folder, name));
+		return [...own, ...copies].map(login);
+	});
+}
+
+/** The files of `folder` and of the folders in it whose names say login. */
+function namedLogins(folder: string): string[] {
+	const files = (dir: string, inside: readonly Dirent[]) => inside.filter((entry) => !entry.isDirectory() && LOGIN_FILE.test(entry.name)).map(({ name }) => join(dir, name));
+	const top = entries(folder);
+	return [...files(folder, top), ...top.filter((entry) => entry.isDirectory()).flatMap(({ name }) => files(join(folder, name), entries(join(folder, name))))];
+}
+
+const isPlace = (path: string): boolean => path === "~" || path.startsWith("~/") || isAbsolute(path);
+
+/** What to tell the user about entries of `subagents.hidePaths` that name no fixed place, or undefined. */
+export function hidePathsProblem(paths: readonly string[]): string | undefined {
+	const loose = paths.filter((path) => !isPlace(path)).map((path) => JSON.stringify(path));
+	return loose.length > 0 ? `subagents.hidePaths: ${loose.join(", ")} ${loose.length === 1 ? "hides" : "hide"} nothing. Give an absolute path or one from ~/.` : undefined;
+}
+
+function look({ agentDir, more = [], home = homedir(), env = process.env }: SecretPlaces): Look {
+	const own = more.filter(isPlace).map((path) => (path.startsWith("~") ? join(home, path.slice(1)) : path));
+	const fromEnv = Object.entries(env).flatMap(([name, value]) => (value && SECRET_NAME.test(name) && isAbsolute(value) && existsSync(value) && statSync(value, { throwIfNoEntry: false })?.isFile() ? [value] : []));
+	return {
+		folders: [...FOLDERS.map((path) => join(home, path)), ...own].map(realTarget),
+		files: withCopies([...FILES.map((path) => join(home, path)), ...AGENT_FILES.map((name) => join(agentDir, name))]),
+		guessed: [...namedLogins(join(home, ".config")), ...fromEnv].map(realTarget),
+	};
+}
+
+/**
+ * The logins as real paths, looked up as they are when asked, so one made
+ * while an agent works is hidden too. What the agent works on stays whole:
+ * a hidden folder that holds its working folder, and a file in its repository
+ * that the home folder only links to, as with dotfiles.
+ */
+export function loginsIn(places: SecretPlaces, now: () => number = Date.now): Logins {
+	const home = realTarget(places.home ?? homedir());
+	let last: { at: number; look: Look } | undefined;
+	return (works) => {
+		const at = now();
+		if (!last || Math.abs(at - last.at) >= LOOK_MS) last = { at, look: look(places) };
+		const { folders, files, guessed } = last.look;
+		const mine = works.map(realTarget);
+		const inWork = (path: string): boolean => mine.some((dir) => within(dir, path));
+		const inRepository = (path: string): boolean => mine.some((dir) => within(dir, path) && !within(dir, home));
+		return {
+			dirs: [...new Set(folders.filter((dir) => !mine.some((work) => within(dir, work))))],
+			files: [...new Set([...files.filter(({ named, real }) => inWork(named) || !inWork(real)).map(({ real }) => real), ...guessed.filter((path) => !inRepository(path))])],
+		};
+	};
+}
+
+/** `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `KAGI_TOKEN_FILE`, `npm_config_authToken`, `PGPASSWORD`: the name says so. */
+const SECRET_NAME = /(?:^|_)(?:(?:api|access|private|secret|auth)?keys?|tokens?|secrets?|pass|pat|passw(?:or)?d|passphrase|credentials?|auth(?:token|orization)?)(?:_|$)|(?:password|passwd|(?<!com|by)pass|_pwd)$/i;
 /** `postgres://user:password@host`. */
 const LOGIN_IN_URL = /:\/\/[^/\s:@]*:[^/\s@]+@/;
 

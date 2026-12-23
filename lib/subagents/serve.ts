@@ -21,7 +21,7 @@ import type { AgentRecord, Launcher } from "./types.ts";
 import { swarmWorkerInstructions } from "../swarm/preamble.ts";
 import { childInstructions, conversationDigest, entriesUntil, rosterText } from "./format.ts";
 import { hiddenFrom, withSecrets } from "./hidden.ts";
-import { hidesSecrets, secretPaths } from "./secrets.ts";
+import { hidePathsProblem, hidesSecrets, loginsIn } from "./secrets.ts";
 import { readOnlyShellProblem } from "./sandbox.ts";
 import { liveWindowReading } from "./windows.ts";
 import { closingHost, parkHost } from "./host.ts";
@@ -266,6 +266,9 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 	// Read now: a launch can end after a /reload, and `ctx` is stale then.
 	const { cwd } = ctx;
 	const sessions = scope.config.hideSessions ? hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) : undefined;
+	const problem = hidePathsProblem(scope.config.hidePaths);
+	if (problem) inputs.warn(problem);
+	const logins = loginsIn({ agentDir, more: scope.config.hidePaths });
 	return createLauncher({
 		sdk, agentDir, cwd, generation: inputs.generation,
 		// Read at this start, a takeover's included: the module that serves the session launches with its own `ctx`'s decision.
@@ -281,7 +284,8 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		codemode: (record) => codemodeFor(scope.config, record.model),
 		hidden: (record) => {
 			const hidden = sessions?.(record);
-			return hidesSecrets(record) ? withSecrets(hidden, secretPaths({ agentDir, cwd: record.worktree?.path ?? cwd, more: scope.config.hidePaths })) : hidden;
+			const works = [cwd, record.cwd, record.worktree?.path].filter((dir) => dir !== undefined);
+			return hidesSecrets(record, (name) => team().get(name)) ? withSecrets(hidden, () => logins(works)) : hidden;
 		},
 		toolsFor: (record) => {
 			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);

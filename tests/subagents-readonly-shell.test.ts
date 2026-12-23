@@ -125,7 +125,7 @@ test("a real read-only shell: reads and git work; writes, the network and the hi
 		const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
 		git("init", "-q"); git("add", "a.txt"); git("commit", "-qm", "first");
 		writeFileSync(join(repo, "a.txt"), "b\n");
-		const prefix = readOnlyShellFor({ dirs: [hidden], files: [] }, (why) => assert.fail(why), repo);
+		const prefix = readOnlyShellFor({ dirs: [hidden], files: [] }, (why) => assert.fail(why), repo)?.();
 		assert.ok(prefix);
 		const run = (command: string) => spawnSync(prefix[0]!, [...prefix.slice(1), "sh", "-c", command], { encoding: "utf8", cwd: repo });
 		assert.equal(run("cat a.txt").stdout, "b\n");

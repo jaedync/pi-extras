@@ -23,23 +23,24 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   `swarm.maxConcurrent` in `pi-extras.json` to a higher or lower number; a
   script's `meta.caps.maxConcurrent` lowers it for one run.
 - Swarm workers and `readOnlyShell` subagents can no longer read your logins,
-  keys and shell histories (`~/.ssh`, `~/.config/gh`, Pi's `auth.json` and
-  other known places), with a read tool or in their shell, and their shell
-  gets no environment variable that looks like a login. Before, what such an
+  keys and shell histories (`~/.ssh`, `~/.config/gh`, Pi's `auth.json`, copies
+  of them, token files under `~/.config` and other known places) or the
+  environment of other programs, with a read tool or in their shell, and their
+  shell gets no environment variable that looks like a login. Before, what such an
   agent read there would have gone to its model's provider. Other subagents
   keep their access, since their work can need `ssh` or `gh`.
 - Swarm: the plan says what workers can read, and that its sandbox line is
   about the script.
-- Kagi Search: when Kagi limits the rate, every agent pauses for the time that
-  it names (a minute when it names none, longer when it refuses again), and
-  then goes on. After a check or a dead login, searches stop on the machine for
+- Kagi Search: when Kagi limits the rate, every agent pauses for a minute (or
+  for the time that Kagi names if that is longer, and longer when it refuses
+  again), and then goes on. After a check or a dead login, searches stop on the machine for
   a while, or until the token file has another login. Before, one agent stopped
   until Pi restarted, and the others went on.
 
 ### Fixed
 
-- Swarm: the speed and the number of live agents keep the most room they have
-  had in a run, so the line above the editor and the tool's row no longer move
+- Swarm: the speed, the number of live agents and the count of finished ones
+  keep the most room they have had in a run, so the line above the editor and the tool's row no longer move
   when a number gets shorter or the run writes nothing for a moment.
 - Kagi Search: the limit of 30 requests a minute held for each agent alone, so
   a swarm could send many times that.

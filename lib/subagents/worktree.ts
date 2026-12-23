@@ -184,7 +184,7 @@ export function within(dir: string, target: string): boolean {
 	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
+export const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 
 /**
  * Where a write to the absolute `path` lands: the symlinks of its nearest

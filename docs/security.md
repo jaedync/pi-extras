@@ -699,10 +699,16 @@ refuses every command.
 Swarm workers and `readOnlyShell` children can't read your logins, keys and
 shell histories: known files and folders in your home folder, Pi's `auth.json`
 and `models.json`, and what `subagents.hidePaths` names. The read tools refuse
-them before and after the call, the sandbox covers them, and the shell gets no
-environment variable whose name or value looks like a login. It is a list of
-known places: a secret elsewhere, such as a `.env` in the repository, stays
-readable. Other children can read them, since their work can need a login.
+them before and after the call, as they do `/proc/<pid>`, where Pi's own
+environment shows. The sandbox covers them anew for each command, and the shell
+gets no environment variable whose name or value looks like a login. A subagent
+of such a child goes without them too. It is a list of known places, copies
+beside them and names under `~/.config` that say what they hold: a secret
+elsewhere, such as a `.env` in the repository, stays readable. A login file that
+another program replaces by a rename while a command of the child runs can be
+read by that command, since the cover goes with the old file; the folders on the
+list have no such gap. Other children can read them, since their work can need a
+login.
 
 Children can't read the sessions and reports of other agents, or main's
 session. `read`, `grep`, `find` and `ls` refuse those paths before and after

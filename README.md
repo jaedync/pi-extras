@@ -3052,11 +3052,17 @@ child can't.
 logins, keys and shell histories: `~/.ssh`, `~/.gnupg`, `~/.aws`,
 `~/.config/gh`, `~/.secrets`, `~/.netrc`, `~/.npmrc`, Pi's `auth.json` and
 `models.json`, the logins of other agent programs, browser profiles and more
-(the list is in `lib/subagents/secrets.ts`; `hidePaths` adds to it). Their read
-tools refuse these paths, also through a link, and in their shell the files are
-empty and variables such as `GITHUB_TOKEN` are gone. A `.env` in the repository
-stays readable. Other children keep their access, since their work can need
-`ssh` or `gh`.
+(the list is in `lib/subagents/secrets.ts`; `hidePaths` adds to it). Copies
+beside them count too, such as `auth.json.bak`, and so do files under
+`~/.config` whose name says token, API key, credential, secret or password, and
+a file that a variable such as `KAGI_TOKEN_FILE` names. Their read tools refuse
+these paths, also through a link, and the environment of other programs in
+`/proc`. In their shell the folders are empty, the files can't be opened, and
+variables such as `GITHUB_TOKEN` are gone. `grep` and `find` refuse a folder
+that holds one of them, such as the whole home folder. What the agent works on
+stays whole: a `.env` in the repository, or a dotfiles repository that your
+home folder links to. A subagent of such an agent goes without the logins as
+well; the others keep their access, since their work can need `ssh` or `gh`.
 
 **Hidden sessions.** A child can't read the sessions and reports of other
 agents, or main's session. Its `read`, `grep`, `find` and `ls` calls refuse
@@ -3531,10 +3537,10 @@ the agent can spend its next ones well. The line is a folder of empty files,
 `~/.local/state/pi-extras/kagi/` (under `$XDG_STATE_HOME` when that is set),
 with no query, result or credential in it.
 
-When Kagi answers "too many requests", every agent pauses for the time that it
-names, or for a minute, and longer each time that it refuses again. Then the
-searches go on. When the pause is longer than five minutes, a search fails at
-once and says when searches start again. After a challenge or a dead login they
+When Kagi answers "too many requests", every agent pauses for a minute, or for
+the time that Kagi names if that is longer, and twice as long each time that it
+refuses again. Then the searches go on. Only when the pause is longer than five
+minutes does a search fail; it says when searches start again. After a challenge or a dead login they
 stop for at least ten minutes, or until the token file has another login.
 
 The client uses a **cooperative I/O deadline** of 20 seconds for each search,
