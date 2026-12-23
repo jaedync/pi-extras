@@ -10,6 +10,7 @@ import { onBackground } from "../band/surface.ts";
 import { describeTool } from "../subagents/child.ts";
 import { formatMoney } from "../status-plus-logic.ts";
 import { bandParts, breakdownOf, isEndText, segmentedBar } from "./band.ts";
+import { endedWord, endingWord } from "./end-words.ts";
 import { type CellPaint, type CellState, CELL_GLYPH, cellState, hiveRows, legend, liveFrame, paintCell, sparkline, STATE_WORD, stateCounts } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
 import { doneText } from "./speed.ts";
@@ -18,7 +19,7 @@ import type { AgentEntry } from "./report.ts";
 import type { SwarmRun } from "./run.ts";
 
 export type ViewRun = Pick<SwarmRun, "id" | "name" | "description" | "state" | "phase" | "phases" | "startedAt" | "endedAt" | "stopReason" | "agents" | "logs"
-	| "counts" | "total" | "goUse" | "outputTokens" | "caps" | "controls" | "stop">;
+	| "counts" | "total" | "goUse" | "outputTokens" | "caps" | "controls" | "stop"> & Partial<Pick<SwarmRun, "draining">>;
 
 export interface ViewPaint extends CellPaint {
 	bold(text: string): string;
@@ -85,7 +86,6 @@ export function runHeader(run: ViewRun, paint: ViewPaint, width: number, now: nu
 	return truncateToWidth(` ${painted.join("  ")}`, width, "…");
 }
 
-const RUN_WORD: Readonly<Record<ViewRun["state"], string>> = { running: "running", stopping: "stopping", done: "done", failed: "failed", stopped: "stopped" };
 const RUN_COLOR: Readonly<Record<ViewRun["state"], string>> = { running: "accent", stopping: "warning", done: "success", failed: "error", stopped: "muted" };
 
 /** The run list: one line for each run, then its description. */
@@ -95,7 +95,7 @@ export function runLines(runs: readonly ViewRun[], selected: number, paint: View
 	let focus: Lines["focus"];
 	runs.forEach((run, index) => {
 		if (index === selected) focus = { line: lines.length, rows: 2 };
-		const word = run.state === "running" && run.controls.paused ? "paused" : RUN_WORD[run.state];
+		const word = run.state === "running" && run.controls.paused ? "paused" : run.state === "stopping" ? endingWord(run) : run.state === "done" && run.stopReason ? endedWord(run) : run.state;
 		const state = paint.fg(run.state === "running" && run.controls.paused ? "warning" : RUN_COLOR[run.state], word);
 		const speed = rates(run.id);
 		const rest = bandParts(run, now, speed?.rate() ?? 0, "none", speed?.widths()).slice(1).filter((part) => part !== "paused" && !isEndText(part)).join("  ");

@@ -16,6 +16,7 @@ import type { BandTheme } from "../band/palette.ts";
 import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { listLines, type ItemState, type ListItem } from "./calls-view.ts";
 import { sanitize } from "./format.ts";
+import { endedWord, endingWord } from "../swarm/end-words.ts";
 import { doneText, liveText, NO_WIDTHS, speedText, type Widths } from "../swarm/speed.ts";
 import { nearCapText, spendText } from "../swarm/spend.ts";
 
@@ -74,6 +75,8 @@ export interface SwarmRunView {
 	readonly stopReason?: string;
 	readonly scriptError?: string;
 	readonly interrupted?: boolean;
+	/** Asked to start no more agents and let those at work finish. */
+	readonly draining?: boolean;
 	readonly agents: readonly SwarmAgentView[];
 	readonly plan?: SwarmPlanView;
 	counts(): { done: number; total: number; live: number };
@@ -130,8 +133,8 @@ export function swarmLead(run: SwarmRunView, rate = 0, widths: Widths = NO_WIDTH
 		...(speed ? [{ text: speed, color: "muted" }] : []),
 		...(spent ? [{ text: spent, color: "muted" }] : []),
 		...(near && isLive(run) ? [{ text: near, color: "warning" }] : []),
-		...(run.state === "stopping" ? [{ text: "stopping", color: "warning" }] : []),
-		...(run.state === "done" && run.stopReason ? [{ text: "ended at a cap", color: "warning" }] : []),
+		...(run.state === "stopping" ? [{ text: endingWord(run), color: "warning" }] : []),
+		...(run.state === "done" && run.stopReason ? [{ text: endedWord(run), color: "warning" }] : []),
 		...(run.state === "stopped" ? [{ text: run.interrupted ? "interrupted" : "stopped", color: "muted" }] : []),
 		...(run.state === "failed" ? [{ text: "failed", color: "error" }] : []),
 	];

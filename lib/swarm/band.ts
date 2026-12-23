@@ -14,6 +14,7 @@ import type { Paint } from "../computer-use/paint.ts";
 import { painter } from "../computer-use/paint.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
 import { noColor, sparkline } from "./hive.ts";
+import { endedWord, endingWord } from "./end-words.ts";
 import { paceOf, paceText } from "./pace.ts";
 import { RateBook, type RunRates } from "./rates.ts";
 import type { Refusing } from "./model-holds.ts";
@@ -173,11 +174,11 @@ function phaseText(run: BandRun, names: ModelNames): string | undefined {
 }
 
 function endText(run: BandRun): string | undefined {
-	if (run.state === "done") return !run.stopReason ? "done" : run.draining ? "ended early" : "ended at a cap";
+	if (run.state === "done") return run.stopReason ? endedWord(run) : "done";
 	if (run.state === "failed") return "failed";
 	if (run.state === "stopped") return "stopped";
 	if (run.state !== "stopping") return undefined;
-	return run.draining ? "finishing" : "stopping: at a cap";
+	return run.draining ? endingWord(run) : `${endingWord(run)}: at a cap`;
 }
 
 /** The band's words for a run that ends or has ended, which a line with a state of its own leaves out. */
