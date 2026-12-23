@@ -205,11 +205,15 @@ test("an error that the reload guard caught reaches the main session as a warnin
 test("a hold from another extension keeps the session where it is; the quiet time starts when it ends", (t) => {
 	t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_800_000_000_000 });
 	const m = machine(t);
-	const entry = join(m.paths.root, "packages", "npm-pi-extras", "99.0.0", "node_modules", "pi-extras");
-	const current = { pi: { version: VERSION, dir: realpathSync(getPackageDir()) }, packages: { "npm-pi-extras": { origin: "npm:pi-extras", id: "99.0.0", dir: join(m.paths.root, "packages", "npm-pi-extras", "99.0.0"), entry, label: "pi-extras 99.0.0" } } };
+	mkdirSync(m.paths.root, { recursive: true });
+	// Resolved, as the updater's CLI has it: macOS has its temp folder behind a link.
+	const store = storePaths(realpathSync(m.paths.root));
+	const dir = store.releaseDir("npm-pi-extras", "99.0.0");
+	const entry = join(dir, "node_modules", "pi-extras");
+	const current = { pi: { version: VERSION, dir: realpathSync(getPackageDir()) }, packages: { "npm-pi-extras": { origin: "npm:pi-extras", id: "99.0.0", dir, entry, label: "pi-extras 99.0.0" } } };
 	mkdirSync(entry, { recursive: true });
-	flipPiCurrent(m.paths, current.pi.dir);
-	writeState(m.paths.state, { ...emptyState(), current, lastCheck: Date.now() });
+	flipPiCurrent(store, current.pi.dir);
+	writeState(store.state, { ...emptyState(), current, lastCheck: Date.now() });
 	// A check that comes due would start a real updater process.
 	writeConfig(m.agentDir, { enabled: true, intervalMinutes: 24 * 60 });
 	const settings = join(m.agentDir, "settings.json");
