@@ -21,7 +21,7 @@
 import type { ModelChoice } from "./models.ts";
 import type { AgentRecord, CheckUpdate, Launcher, MainDelivery, SpawnRequest } from "./types.ts";
 
-export const HOST_VERSION = 17;
+export const HOST_VERSION = 18;
 
 export const MESSAGE_TYPE = "subagent-message";
 export const REPORT_TYPE = "subagent-report";

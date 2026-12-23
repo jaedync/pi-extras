@@ -14,7 +14,7 @@ import { MainMail } from "../lib/subagents/deliver.ts";
 import { Team } from "../lib/subagents/team.ts";
 import { ToolActivity } from "../lib/subagents/tool-activity.ts";
 
-const PINNED = { version: 17, digest: "6fef0878bbfc70a71fff05cdf554aead6f0539f8c66b198fd83ff54b7359e558" };
+const PINNED = { version: 18, digest: "980d40536464025b3afc24c1f0a55489a2e863b5db596a3390e49784093f26c4" };
 
 /**
  * Every declaration that crosses from one evaluation to the next, by the file
