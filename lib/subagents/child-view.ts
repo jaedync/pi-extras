@@ -75,7 +75,10 @@ export function childView({ cwd, logins, sessions, get }: ViewInputs): ChildView
 function carveWork(hiding: Hiding, work: readonly string[]): Hiding {
 	const dirs: string[] = [];
 	const files: string[] = hiding.files.filter((file) => !work.some((folder) => within(folder, file) || within(folder, realTarget(file))));
+	const seen = new Set<string>();
 	const expand = (dir: string): void => {
+		if (seen.has(dir)) return;
+		seen.add(dir);
 		let entries;
 		try { entries = readdirSync(dir, { withFileTypes: true }); } catch (error) {
 			if (["ENOENT", "EACCES", "ENOTDIR", "ELOOP"].includes(errorCode(error) ?? "")) return;

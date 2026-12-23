@@ -70,6 +70,7 @@ test("the session's repository stays whole when it is a skill as well, by either
 	const inside = join(project, "notes", "app");
 	put(join(inside, "b.txt"));
 	put(join(inside, ".env"), "APP_SECRET");
+	symlinkSync(join(project, "notes"), join(project, "notes", "self-loop"));
 	git(inside, "init", "-q");
 	const within = worker(inside, [project]);
 	assert.ok(within.sees(join(inside, "b.txt")), "a repository in a folder that the skill's project ignores");
