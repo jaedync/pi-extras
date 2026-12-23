@@ -23,8 +23,9 @@ import { guardBash } from "./bash-guard.ts";
 import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
 import { callId, type HostActivity } from "./contract.ts";
-import { HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
+import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
 import { confine, type Hiding, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
+import { withoutSecrets } from "./secrets.ts";
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
@@ -93,10 +94,10 @@ const SWARM_REFUSED = /^(artifact_|postbox_|intercom$|contact_supervisor$|agent_
  */
 const SWARM_WRITER_TOOLS: ReadonlySet<string> = new Set([...READ_ONLY_TOOLS, "edit", "write"]);
 
-/** The tools that fetch or search the web: a GET URL can carry data out, so a swarm worker gets them only when its script asks (M2). */
+/** The tools that fetch or search the web: a GET URL can carry data out, so a script can take them from its swarm workers (M2). */
 export const WEB_TOOLS: ReadonlySet<string> = new Set(["pull_link", "fetch_content", "get_search_content", "web_search", "kagi_search", "web_fetch"]);
 
-/** A swarm worker's tools: a read-only worker's sandboxed bash, or a writer's edit and write, beside the read-only tools; web tools only with `web`; never these. */
+/** A swarm worker's tools: a read-only worker's sandboxed bash, or a writer's edit and write, beside the read-only tools; the web tools with `web`; never these. */
 export function swarmToolNames(names: readonly string[], readOnly: boolean, web = false): string[] {
 	const allowed = readOnly ? readOnlyTools(true) : SWARM_WRITER_TOOLS;
 	return names.filter((name) => allowed.has(name) && !SWARM_REFUSED.test(name) && (web || !WEB_TOOLS.has(name)));
@@ -247,7 +248,7 @@ export interface LauncherDeps {
  */
 export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, deps: LauncherDeps, hidden: HiddenPaths | undefined): ToolDefinition {
 	const warn = (message: string) => deps.warn?.(message);
-	const hiding = hidden ? { dirs: hidden.dirs, files: hidden.files } : undefined;
+	const hiding = hidden ? covered(hidden) : undefined;
 	if (record.readOnlyShell) return readOnlyBash(sdk, cwd, settings, record, warn, hiding);
 	const sandbox = record.worktree
 		? sandboxFor(record.worktree, (why) => warn(`subagents: bash in worktrees runs without a sandbox, so it can write into your checkout. ${why}`),
@@ -285,7 +286,7 @@ function readOnlyBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: 
 		commandPrefix: settings.getShellCommandPrefix(),
 		...(shellPath ? { shellPath } : {}),
 		operations: treeBashOperations(sdk, shellPath),
-		...(prefix ? { spawnHook: confine(prefix) } : {}),
+		...(prefix ? { spawnHook: (context) => confine(prefix)({ ...context, env: withoutSecrets(context.env) }) } : {}),
 	})) as ToolDefinition;
 	if (prefix) return definition;
 	warn(`subagents: ${record.name}'s bash is off, because its read-only sandbox does not run here. ${why}`);

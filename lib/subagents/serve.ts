@@ -20,7 +20,8 @@ import type { Route } from "./contract.ts";
 import type { AgentRecord, Launcher } from "./types.ts";
 import { swarmWorkerInstructions } from "../swarm/preamble.ts";
 import { childInstructions, conversationDigest, entriesUntil, rosterText } from "./format.ts";
-import { hiddenFrom } from "./hidden.ts";
+import { hiddenFrom, withSecrets } from "./hidden.ts";
+import { hidesSecrets, secretPaths } from "./secrets.ts";
 import { readOnlyShellProblem } from "./sandbox.ts";
 import { liveWindowReading } from "./windows.ts";
 import { closingHost, parkHost } from "./host.ts";
@@ -275,7 +276,10 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		mayEdit: (name, root) => team().mayEdit(name, root),
 		bashChanged: (name, paths, root) => team().bashChanged(name, paths, root),
 		codemode: (record) => codemodeFor(scope.config, record.model),
-		...(scope.config.hideSessions ? { hidden: hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) } : {}),
+		hidden: (record) => {
+			const sessions = scope.config.hideSessions ? hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team)(record) : undefined;
+			return hidesSecrets(record) ? withSecrets(sessions, secretPaths({ agentDir, cwd: record.worktree?.path ?? ctx.cwd, more: scope.config.hidePaths })) : sessions;
+		},
 		toolsFor: (record) => {
 			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
 			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly, record.swarmWeb === true) : offered;

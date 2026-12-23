@@ -1,6 +1,7 @@
 /**
- * What a child may not read: every subagent's sessions and reports, and
- * main's session. An agent asked for an independent opinion must not read the
+ * What a child may not read: every subagent's sessions and reports, main's
+ * session, and for a swarm worker or a read-only shell the user's logins
+ * (secrets.ts). An agent asked for an independent opinion must not read the
  * work of the agents beside it, and no child needs main's whole transcript.
  * Its own files, its subagents' and the reports it was given stay readable.
  *
@@ -12,6 +13,7 @@
 import { sep } from "node:path";
 import { PI_READ_TOOLS } from "./allowlist.ts";
 import type { HostTeam } from "./contract.ts";
+import type { Hiding } from "./sandbox.ts";
 import type { AgentRecord } from "./types.ts";
 import { realTarget, toolPlaces } from "./worktree.ts";
 
@@ -27,6 +29,18 @@ export interface HiddenPaths {
 	readonly files: readonly string[];
 	/** Whether the child may read the real path `path` in a hidden folder: its own files, its subagents', the reports given to it. */
 	readable(path: string): boolean;
+	/** The user's logins, keys and histories, for an agent that has no use for them. */
+	readonly secrets?: Hiding;
+}
+
+/** What `hidden` hides, and the user's logins. */
+export function withSecrets(hidden: HiddenPaths | undefined, secrets: Hiding): HiddenPaths {
+	return { ...(hidden ?? { dirs: [], files: [], readable: () => true }), secrets };
+}
+
+/** All of it, for a sandbox that covers it whole. */
+export function covered({ dirs, files, secrets }: HiddenPaths): Hiding {
+	return { dirs: [...dirs, ...(secrets?.dirs ?? [])], files: [...files, ...(secrets?.files ?? [])] };
 }
 
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
@@ -44,12 +58,14 @@ export function hiddenReason(hidden: HiddenPaths, tool: string, input: unknown, 
 		if (!SEARCH_TOOLS.has(tool)) continue;
 		if (hidden.dirs.some((dir) => within(dir, target) && dir !== target)) return `${shown} holds a folder hidden from subagents (other agents' sessions and reports). Search a narrower folder.`;
 		if (hidden.files.some((file) => within(file, target))) return `${shown} holds a file hidden from subagents (main's session). Search a narrower folder.`;
+		if (hidden.secrets && [...hidden.secrets.dirs, ...hidden.secrets.files].some((path) => within(path, target))) return `${shown} holds logins or keys, which are hidden from you. Search a narrower folder.`;
 	}
 	return undefined;
 }
 
 /** Why the real path `target` (shown as `shown`) is hidden from the child, or undefined when it may use it. */
 function hiddenPath(hidden: HiddenPaths, target: string, shown: string): string | undefined {
+	if (hidden.secrets && [...hidden.secrets.dirs, ...hidden.secrets.files].some((path) => within(target, path))) return `${shown} is hidden from you: it holds logins, keys or a history of commands. If your task needs it, say so in your reply.`;
 	if (!hidden.files.includes(target) && !hidden.dirs.some((dir) => within(target, dir) && !hidden.readable(target))) return undefined;
 	return `${shown} is hidden from subagents: it holds other agents' sessions and reports, or main's session. Use your own files, your subagents' and the reports you were given; ask your parent for anything else.`;
 }

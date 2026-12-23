@@ -191,7 +191,7 @@ export interface AgentRecord {
 	planWait?: PlanWaitState;
 	/** The swarm run it works for (lib/swarm): its report goes to that run, not to main's mail, and it takes no team slot. */
 	swarm?: string;
-	/** A swarm worker whose script set `web: true`: only then does it get web tools (child.ts `swarmToolNames`). */
+	/** A swarm worker with the web tools: its script did not set `web: false` (child.ts `swarmToolNames`). */
 	swarmWeb?: boolean;
 	/** Model replies a run may make; at the last one its tools are blocked and it must reply (wrap-up.ts). */
 	maxTurns?: number;
@@ -294,7 +294,7 @@ export interface SpawnRequest {
 	check?: CheckSpec;
 	/** The swarm run it works for (lib/swarm). */
 	swarm?: string;
-	/** Web tools for a swarm worker (its script's `web: true`). */
+	/** Web tools for a swarm worker (its script did not set `web: false`). */
 	swarmWeb?: boolean;
 	/** Model replies a run may make before it must reply. */
 	maxTurns?: number;

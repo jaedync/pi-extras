@@ -36,6 +36,8 @@ export interface SubagentsConfig {
 	swapAtTurn: boolean;
 	/** Children can't read other agents' sessions and reports or main's session (hidden.ts); their bash runs in a sandbox that hides them. */
 	hideSessions: boolean;
+	/** More files and folders that swarm workers and read-only shells never read, beside the known logins (secrets.ts). */
+	hidePaths: readonly string[];
 	/** Whether children get Pi's `codemode` tool, and its `codemode.mode`: for every model, then by exact `provider/id`. */
 	codemode: { default: ChildCodemode; models: Readonly<Record<string, ChildCodemode>> };
 }
@@ -59,6 +61,7 @@ export const DEFAULTS: SubagentsConfig = {
 	maxRunCost: null,
 	swapAtTurn: true,
 	hideSessions: true,
+	hidePaths: [],
 	codemode: { default: "off", models: {} },
 };
 
@@ -87,6 +90,7 @@ export function parseConfig(section: Record<string, unknown>): SubagentsConfig {
 		maxRunCost: positive(section.maxRunCost) ? section.maxRunCost : DEFAULTS.maxRunCost,
 		swapAtTurn: typeof section.swapAtTurn === "boolean" ? section.swapAtTurn : DEFAULTS.swapAtTurn,
 		hideSessions: typeof section.hideSessions === "boolean" ? section.hideSessions : DEFAULTS.hideSessions,
+		hidePaths: Array.isArray(section.hidePaths) ? section.hidePaths.filter((path): path is string => typeof path === "string" && path.trim().length > 0).map((path) => path.trim()) : DEFAULTS.hidePaths,
 		codemode: parseCodemode(section.codemode),
 	};
 	const fallbacks = Array.isArray(section.fallbackModels)

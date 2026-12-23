@@ -150,6 +150,12 @@ test("a child is never named after a /subagents subcommand, so /subagents <name>
 	assert.equal(nameFor("stats-check", "x", () => false), "stats-check");
 });
 
+test("hidePaths names more files and folders that swarm workers never read", () => {
+	assert.deepEqual(parseConfig({}).hidePaths, []);
+	assert.deepEqual(parseConfig({ hidePaths: ["~/.config/mine", "", 3, " /etc/app.key "] }).hidePaths, ["~/.config/mine", "/etc/app.key"]);
+	assert.deepEqual(parseConfig({ hidePaths: "~/.config/mine" }).hidePaths, []);
+});
+
 test("hideSessions is on by default and only a boolean turns it off", () => {
 	assert.equal(parseConfig({}).hideSessions, true);
 	assert.equal(parseConfig({ hideSessions: false }).hideSessions, false);
