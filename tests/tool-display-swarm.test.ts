@@ -29,19 +29,27 @@ function swarmRow(run: SwarmRunView, nowMs: number, expanded = false) {
 	return { ...h, script };
 }
 
-test("the plan shows from the start: size, files, web, compact models collapsed, full details expanded, and every warning", () => {
+test("the plan shows from the start: size, files, web, model names collapsed, full details expanded, and every warning", () => {
 	const { run, now } = fixture("swarm-starting");
 	const shown = lines(run, now).join("\n");
-	assert.match(shown, /plan +about 52 agents, at most 60 · read-only · web off/);
-	assert.match(shown, /models +flash×48 · opus×4/);
+	assert.match(shown, /plan +about 52 agents · read-only · web off/);
+	assert.match(shown, /models +flash · opus\n/);
 	assert.match(shown, /⚠ Go peak hours/);
 	assert.match(shown, /phases +◆ Scout 0\/8 +○ Verify +○ Synthesize/);
 	assert.doesNotMatch(shown, /sandbox|caps|window/, "the rest waits for the expand key");
 	const expanded = lines(run, now, 120, true).join("\n");
 	for (const model of PLAN.models) assert.ok(expanded.includes(model), model);
-	assert.match(expanded, /caps +60 agents/);
+	assert.match(expanded, /caps +8 at once; no limit on agents, turns, time or spend/);
 	assert.match(expanded, /sandbox +process \+ namespaces/);
-	assert.match(expanded, /window +Go window 41% full/);
+	assert.match(expanded, /web +off: workers get no web tools/);
+});
+
+test("collapsed, a model that the script names by provider and id shows that name alone", () => {
+	const { run, now } = fixture("swarm-starting");
+	assert.match(lines({ ...run, plan: { ...PLAN, agents: "1 (what the script text shows)" } }, now).join("\n"), /plan +1 agent \(what the script text shows\) · read-only/);
+	assert.match(lines({ ...run, plan: { ...PLAN, web: "on: workers may search and fetch web pages" } }, now).join("\n"), /· read-only · web on\n/);
+	const plan = { ...PLAN, models: ["opencode-go/glm-5.1: 5-hour window 41% used", "local/my-model:7b: free, at most 2 at a time on this machine"] };
+	assert.match(lines({ ...run, plan }, now).join("\n"), /models +opencode-go\/glm-5\.1 · local\/my-model:7b\n/);
 });
 
 test("the band names the run and carries progress, live agents, rate and allowance; it runs and times with the run, not the call", () => {
@@ -109,7 +117,7 @@ test("a swarm tool result without a known run keeps the tool's own text", () => 
 test("collapsed swarm view compacts models onto one line, widens label gutter, and avoids orphan wraps at 80 cols", () => {
 	const { run, now } = fixture("swarm-starting");
 	const collapsed = lines(run, now, 80, false);
-	assert.match(collapsed.join("\n"), /models +flash×48 · opus×4/, collapsed.join("\n"));
+	assert.match(collapsed.join("\n"), /models +flash · opus\n/, collapsed.join("\n"));
 	assert.equal(collapsed.filter((line) => /flash|opus/.test(line) && !/scout/.test(line)).length, 1, "models fit on one line collapsed");
 	const expanded = lines(run, now, 80, true);
 	// Label gutter has at least 2 spaces after "sandbox".

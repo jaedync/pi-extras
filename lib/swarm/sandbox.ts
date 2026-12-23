@@ -10,9 +10,9 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_LIVE_JSON, MAX_LOGS, MAX_PHASES, MAX_RESULT_JSON, MAX_VOTERS, SCRIPT_PROCESS_SOURCE } from "./worker-source.ts";
+import { MAX_CALL_JSON, MAX_IN_FLIGHT, MAX_LIST, MAX_LIVE_JSON, MAX_LOGS, MAX_PHASES, MAX_RESULT_JSON, MAX_VOTERS, SCRIPT_PROCESS_SOURCE } from "./worker-source.ts";
 
-export { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_RESULT_JSON };
+export { MAX_CALL_JSON, MAX_IN_FLIGHT, MAX_LIST, MAX_RESULT_JSON };
 
 /** What the script asks the host for. */
 export interface ScriptHost {
@@ -286,8 +286,8 @@ export function lineReader(max: number, onLine: (line: string) => void, onTooLon
 }
 
 /** What the script sent so far: the prelude keeps it inside these limits, so a line past one came from code that escaped it. */
-interface Counts { calls: number; live: number; liveJson: number; logs: number; phases: number }
-const newCounts = (): Counts => ({ calls: 0, live: 0, liveJson: 0, logs: 0, phases: 0 });
+interface Counts { live: number; liveJson: number; logs: number; phases: number }
+const newCounts = (): Counts => ({ live: 0, liveJson: 0, logs: 0, phases: 0 });
 
 /** Characters that Pi holds while the call waits: each voter of a vote has its prompt. */
 const heldBy = ({ kind, json }: FromScript): number => (json?.length ?? 0) * (kind === "vote" ? MAX_VOTERS : 1);
@@ -306,12 +306,10 @@ function overLimit(counts: Counts, message: FromScript): string | undefined {
 	if (kind === "bad") return "a line that is not a message";
 	if (!KINDS.has(kind)) return `a line of unknown kind ${JSON.stringify(kind.slice(0, 20))}`;
 	if (kind === "agent" || kind === "vote") {
-		counts.calls++;
 		counts.live++;
 		counts.liveJson += heldBy(message);
 		if (counts.liveJson > MAX_LIVE_JSON) return `more than ${MAX_LIVE_JSON} characters in waiting calls`;
 		if (counts.live > MAX_IN_FLIGHT) return `more than ${MAX_IN_FLIGHT} calls at once`;
-		if (counts.calls > MAX_CALLS + 1) return `more than ${MAX_CALLS + 1} calls`;
 	}
 	if (kind === "log" && ++counts.logs > MAX_LOGS + 1) return `more than ${MAX_LOGS + 1} log lines`;
 	if (kind === "phase" && ++counts.phases > MAX_PHASES) return `more than ${MAX_PHASES} phases`;

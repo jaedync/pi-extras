@@ -1,7 +1,7 @@
 ## done at 80 columns, NO_COLOR
 ● swarm audit-routes            32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
-    plan     about 52 agents, at most 60 · read-only · web off
-    models   flash×48 · opus×4
+    plan     about 52 agents · read-only · web off
+    models   flash · opus
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 23/24 1 failed  ✓ Verify 9/12 3 not run ✓4 ✗1 ?2
              ○ Synthesize
@@ -18,8 +18,8 @@
 
 ## done at 120 columns, NO_COLOR
 ● swarm audit-routes                                                    32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
-    plan     about 52 agents, at most 60 · read-only · web off
-    models   flash×48 · opus×4
+    plan     about 52 agents · read-only · web off
+    models   flash · opus
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 23/24 1 failed  ✓ Verify 9/12 3 not run ✓4 ✗1 ?2  ○ Synthesize
 
@@ -34,8 +34,8 @@
 
 ## done at 120 columns, theme slots
 ‹success›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                    ‹text›32/52‹dim›  ‹muted›$1.12 · 4.1M tok‹dim›  ‹warning›ended at a cap‹dim›   ‹mdHeading›1m36s‹›
-‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
-‹dim›    models   ‹›‹toolOutput›flash×48 · opus×4‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web off‹›
+‹dim›    models   ‹›‹toolOutput›flash · opus‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 23/24‹›‹error› 1 failed‹›‹dim›  ‹›‹muted›✓ Verify‹›‹dim› 9/12‹›‹warning› 3 not run‹› ‹success›✓4‹› ‹error›✗1‹› ‹warning›?2‹›‹dim›  ‹›‹dim›○ Synthesize‹›
 
@@ -50,13 +50,13 @@
 
 ## expanded at 80 columns, NO_COLOR
 ● swarm audit-routes            32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
-    plan     about 52 agents, at most 60 · read-only · web off
-    models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
-             opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
-    caps     60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent
+    plan     about 52 agents · read-only · web off
+    models   flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used
+             opus (anthropic/claude-opus-5-5): 5-hour window 12% used
+    caps     8 at once; no limit on agents, turns, time or spend
+    web      off: workers get no web tools
     sandbox  process + namespaces + cgroup (Node 26.13 permission model with no
              network; cgroup of 512 MB and 64 tasks)
-    window   Go window 41% full across sessions; pauses new Go agents past 85%
     about    Check every route handler for a missing auth guard, then verify
              each finding with two voters.
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -93,12 +93,12 @@
 
 ## expanded at 120 columns, NO_COLOR
 ● swarm audit-routes                                                    32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
-    plan     about 52 agents, at most 60 · read-only · web off
-    models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
-             opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
-    caps     60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent
+    plan     about 52 agents · read-only · web off
+    models   flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used
+             opus (anthropic/claude-opus-5-5): 5-hour window 12% used
+    caps     8 at once; no limit on agents, turns, time or spend
+    web      off: workers get no web tools
     sandbox  process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)
-    window   Go window 41% full across sessions; pauses new Go agents past 85%
     about    Check every route handler for a missing auth guard, then verify each finding with two voters.
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 23/24 1 failed  ✓ Verify 9/12 3 not run ✓4 ✗1 ?2  ○ Synthesize
@@ -136,12 +136,12 @@
 
 ## expanded at 120 columns, theme slots
 ‹success›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                    ‹text›32/52‹dim›  ‹muted›$1.12 · 4.1M tok‹dim›  ‹warning›ended at a cap‹dim›   ‹mdHeading›1m36s‹›
-‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
-‹dim›    models   ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
-‹dim›             ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›
-‹dim›    caps     ‹›‹toolOutput›60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web off‹›
+‹dim›    models   ‹›‹toolOutput›flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used‹›
+‹dim›             ‹›‹toolOutput›opus (anthropic/claude-opus-5-5): 5-hour window 12% used‹›
+‹dim›    caps     ‹›‹toolOutput›8 at once; no limit on agents, turns, time or spend‹›
+‹dim›    web      ‹›‹toolOutput›off: workers get no web tools‹›
 ‹dim›    sandbox  ‹›‹toolOutput›process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)‹›
-‹dim›    window   ‹›‹toolOutput›Go window 41% full across sessions; pauses new Go agents past 85%‹›
 ‹dim›    about    ‹›‹toolOutput›Check every route handler for a missing auth guard, then verify each finding with two voters.‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 23/24‹›‹error› 1 failed‹›‹dim›  ‹›‹muted›✓ Verify‹›‹dim› 9/12‹›‹warning› 3 not run‹› ‹success›✓4‹› ‹error›✗1‹› ‹warning›?2‹›‹dim›  ‹›‹dim›○ Synthesize‹›

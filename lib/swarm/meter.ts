@@ -1,7 +1,6 @@
 /**
- * A swarm run's spend: each Go worker's allowance units into the run's total
- * and its cap, and each provider's 5-hour window from the run's start, which
- * the rise cap counts from.
+ * A swarm run's spend: each Go worker's allowance units into the run's total,
+ * and each provider's 5-hour window at the run's start and end, for its report.
  */
 import type { AgentRecord, Usage } from "../subagents/types.ts";
 import { type GoWindow, ratioFor, workerMultiplier } from "./allowance.ts";
@@ -27,6 +26,8 @@ export class RunMeter {
 	private readonly windowStart = new Map<string, number | undefined>();
 	/** Each worker's list cost and estimated units at its last update, so new cost is priced at the peak factor of its own time (M4). */
 	private readonly estimates = new Map<string, { cost: number; units: number }>();
+	/** The Go agents' units now, and the highest they were. */
+	private goNow = 0;
 	private goTotal = 0;
 
 	constructor(deps: MeterDeps) {
@@ -39,37 +40,33 @@ export class RunMeter {
 	}
 
 	/** Each provider's window at the start, for the models the script names and the default. */
-	baseline(models: readonly string[], config: SwarmConfig, mainModel: string | undefined, at: number): void {
+	baseline(models: readonly string[], config: SwarmConfig, mainModel: string | undefined): void {
 		for (const query of [...models, config.defaultModel]) {
 			const resolved = resolveWorkerModel(query, config, mainModel);
 			if (!resolved.ok || resolved.model.kind === "local" || this.windowStart.has(resolved.model.provider)) continue;
-			const pct = this.deps.windowPct(resolved.model.provider);
-			this.windowStart.set(resolved.model.provider, pct);
-			if (pct !== undefined) this.deps.caps.reading(resolved.model.provider, pct, at);
+			this.windowStart.set(resolved.model.provider, this.deps.windowPct(resolved.model.provider));
 		}
 	}
 
 	/** A worker's record into its entry, beside what its earlier workers used (a restart): its usage, and for Go its units, which raise the run's total. */
-	usage(entry: AgentEntry, record: AgentRecord, agents: readonly AgentEntry[]): void {
+	usage(entry: AgentEntry, record: AgentRecord): void {
 		const prior = entry.prior;
 		entry.usage = prior ? addUsage(prior.usage, record.usage) : record.usage;
 		entry.toolCalls = (prior?.toolCalls ?? 0) + record.toolCalls;
 		entry.turns = (prior?.turns ?? 0) + (record.turns ?? 0);
 		entry.airtimeMs = (prior?.airtimeMs ?? 0) + (record.airtimeMs ?? 0);
 		if (record.shares || prior?.shares) entry.shares = [...(prior?.shares ?? []), ...(record.shares ?? [])];
-		if (entry.kind === "window") {
-			const spent = agents.filter((agent) => agent.provider === entry.provider).reduce((sum, agent) => sum + agent.usage.cost, 0);
-			this.deps.caps.addCost(entry.provider, spent, this.deps.now());
-		}
+		if (entry.kind !== "local" && !this.windowStart.has(entry.provider)) this.windowStart.set(entry.provider, undefined);
 		if (entry.kind !== "go") return;
 		const use = this.workerUnits(record);
-		entry.units = (prior?.units ?? 0) + use.units;
+		const units = (prior?.units ?? 0) + use.units;
+		this.goNow += units - entry.units;
+		entry.units = units;
 		entry.measured = use.measured;
-		const total = agents.filter((agent) => agent.kind === "go").reduce((sum, agent) => sum + agent.units, 0);
 		// Measured units can come in under the estimate they replace; the cap keeps the highest total, never more.
-		if (total > this.goTotal) {
-			this.deps.caps.addUnits(total - this.goTotal, this.deps.now());
-			this.goTotal = total;
+		if (this.goNow > this.goTotal) {
+			this.deps.caps.addUnits(this.goNow - this.goTotal, this.deps.now());
+			this.goTotal = this.goNow;
 		}
 	}
 
@@ -84,18 +81,14 @@ export class RunMeter {
 		return { units, measured: false };
 	}
 
-	/** New window readings for the providers the run uses. */
-	readings(agents: readonly AgentEntry[]): void {
-		const now = this.deps.now();
-		for (const provider of this.providers(agents)) {
-			const pct = this.deps.windowPct(provider);
-			if (pct !== undefined) this.deps.caps.reading(provider, pct, now);
-		}
+	/** New window readings: a provider's first one stands for its start, when there was none then. */
+	readings(): void {
+		for (const [provider, start] of this.windowStart) if (start === undefined) this.windowStart.set(provider, this.deps.windowPct(provider));
 	}
 
 	/** Each provider's window at the start and now, for the report. */
 	windows(agents: readonly AgentEntry[]): WindowUse[] {
-		return this.providers(agents).map((provider) => ({ provider, start: this.windowStart.get(provider) ?? this.deps.caps.window(provider).start, end: this.deps.windowPct(provider) }));
+		return this.providers(agents).map((provider) => ({ provider, start: this.windowStart.get(provider), end: this.deps.windowPct(provider) }));
 	}
 
 	private providers(agents: readonly AgentEntry[]): string[] {

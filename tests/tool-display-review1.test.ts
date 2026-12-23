@@ -79,10 +79,10 @@ test("F2: swarm-view strips ANSI/OSC escapes and compactModel does not break on 
 		}],
 		plan: {
 			name: "\x1b[31maudit\x1b[0m",
-			agents: "1 agent",
+			agents: "1",
 			phases: ["Scout"],
-			models: ["\x1b[32mflash\x1b[0m ×12 (provider/flash) ≈ 0.1 units"],
-			caps: "10 agents",
+			models: ["\x1b[32mflash\x1b[0m (provider/flash): 5-hour window 4% used"],
+			caps: "12 at once",
 			files: "read-only",
 			web: "web off",
 			sandbox: "strict",
@@ -99,7 +99,7 @@ test("F2: swarm-view strips ANSI/OSC escapes and compactModel does not break on 
 	const out = swarmLines(theme, run, { width: 80, indent: 4, now: 2_000, motion: "full", expanded: false }).join("\n");
 	assert.doesNotMatch(out, /52;c;|\]0;title/);
 	assert.equal(hasControl(stripTerminalSequences(out)), false);
-	assert.match(stripTerminalSequences(out), /models +flash×12/, stripTerminalSequences(out));
+	assert.match(stripTerminalSequences(out), /models +flash/, stripTerminalSequences(out));
 });
 
 test("F6: listLines does not throw RangeError on NaN or Infinity timestamps", () => {

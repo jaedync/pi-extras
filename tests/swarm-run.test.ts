@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
-import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, MAX_CALLS, SwarmRun } from "../lib/swarm/run.ts";
+import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, MAX_IDLE_CALLS, SwarmRun } from "../lib/swarm/run.ts";
 import { parseScript } from "../lib/swarm/script.ts";
 import type { AgentEntry } from "../lib/swarm/report.ts";
 import { settleEntry } from "../lib/swarm/worker.ts";
@@ -26,7 +26,7 @@ test("a pipeline of three workers returns one report to main, and no worker mail
 		assert.deepEqual(s.h.main, []);
 		const [report] = s.delivered;
 		assert.match(report?.text ?? "", /^Swarm test-run finished in/);
-		assert.match(report?.text ?? "", /Agents: 3 ran \(3 done, 0 failed\), 0 not run; cap 128\./);
+		assert.match(report?.text ?? "", /Agents: 3 ran \(3 done, 0 failed\), 0 not run\.\n/);
 		assert.match(report?.text ?? "", /Phases: Audit 3\./);
 		assert.match(report?.text ?? "", /clean: Audit a\.ts/);
 		assert.equal(report?.record.state, "idle");
@@ -34,7 +34,7 @@ test("a pipeline of three workers returns one report to main, and no worker mail
 		const journal = JSON.parse(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
 		assert.equal(journal.agents.length, 3);
 		assert.deepEqual(journal.agents.map((agent: { label: string }) => agent.label), ["a.ts", "b.ts", "c.ts"]);
-		assert.deepEqual(s.workers().map((record) => [record.readOnly, record.maxTurns, record.model]), Array(3).fill([true, 12, "opencode-go/deepseek-v4.1-flash"]));
+		assert.deepEqual(s.workers().map((record) => [record.readOnly, record.maxTurns, record.model]), Array(3).fill([true, undefined, "opencode-go/deepseek-v4.1-flash"]));
 	} finally { await s.cleanup(); }
 });
 
@@ -74,8 +74,8 @@ test("the concurrency cap holds workers back until others end", async () => {
 	} finally { await s.cleanup(); }
 });
 
-test("at the Go allowance cap, live workers wrap up and the rest are not run", async () => {
-	const s = setup("return await pipeline([1, 2, 3, 4], (n) => agent('task ' + n))", { config: { maxConcurrent: 2 }, goUnits: 2 });
+test("at a Go allowance cap that its script set, live workers wrap up and the rest are not run", async () => {
+	const s = setup("export const meta = { name: 'test-run', caps: { goUnits: 1 } }\nreturn await pipeline([1, 2, 3, 4], (n) => agent('task ' + n))", { config: { maxConcurrent: 2 } });
 	try {
 		const done = s.run.start();
 		await until(() => s.running().length === 2, "two workers");
@@ -145,24 +145,7 @@ test("a script stuck on nothing is stopped by the idle check", async () => {
 		assert.equal(s.timers.fire(IDLE_MS), 1);
 		await done;
 		assert.equal(s.run.state, "stopped");
-		assert.match(s.delivered[0]?.text ?? "", /waited 15 s with no agent live or waiting/);
-	} finally { await s.cleanup(); }
-});
-
-test("a window that rose 50 points during the run stops it", async () => {
-	let pct = 10;
-	const s = setup("await agent('one', { model: 'haiku' })\nreturn await agent('two', { model: 'haiku' })", { windowPct: (provider) => (provider === "anthropic" ? pct : undefined) });
-	try {
-		const done = s.run.start();
-		await until(() => s.running().length === 1, "the worker");
-		pct = 61;
-		const name = s.running()[0]?.name ?? "";
-		s.h.lastCall(name).finish("one done");
-		await done;
-		const text = s.delivered[0]?.text ?? "";
-		assert.match(text, /the anthropic 5-hour window rose 51 points during the run/);
-		assert.match(text, /anthropic 5-hour window: 10% at the start, 61% at the end/);
-		assert.equal(s.workers().length, 1);
+		assert.match(s.delivered[0]?.text ?? "", /went on for 5 minutes with no agent live or waiting/);
 	} finally { await s.cleanup(); }
 });
 
@@ -230,8 +213,8 @@ test("calls past the agent cap get no entry, and the report counts them (review 
 	} finally { await s.cleanup(); }
 });
 
-test("a script that floods agent() calls is stopped at the call limit, once (review H3, round 3 H1)", async () => {
-	const s = setup("const all = []\nfor (let i = 0; i < 20000; i++) all.push(agent('x'))\nreturn await Promise.allSettled(all)", { config: { maxAgents: 2, maxConcurrent: 1 } });
+test("a script that floods agent() calls past the agent cap is stopped at the limit for calls that start nothing, once (review H3, round 3 H1)", async () => {
+	const s = setup("let last\nfor (let i = 1; ; i++) { last = agent('x'); if (i % 5000 === 0) await last }", { config: { maxAgents: 2, maxConcurrent: 1 } });
 	const stop = s.h.team.stop.bind(s.h.team);
 	const stopped: string[] = [];
 	s.h.team.stop = (name, how) => { stopped.push(name); return stop(name, how); };
@@ -240,7 +223,7 @@ test("a script that floods agent() calls is stopped at the call limit, once (rev
 		assert.deepEqual(stopped, ["test-run-1"], "the one live worker is stopped once");
 		assert.equal(s.run.state, "stopped");
 		const text = s.delivered[0]?.text ?? "";
-		assert.match(text, new RegExp(`was stopped after .*: its script made more than ${MAX_CALLS} agent and vote calls\\.`));
+		assert.match(text, new RegExp(`was stopped after .*: its script made more than ${MAX_IDLE_CALLS} calls that started no agent\\.`));
 		assert.doesNotMatch(text, /Error \(/, "a stop is no script error");
 		assert.ok(s.run.agents.length <= 3);
 	} finally { await s.cleanup(); }
@@ -282,7 +265,7 @@ test("at the agent cap the live workers finish their tasks; only calls past it a
 });
 
 test("after the agent cap, a spend cap still cuts the live workers short", async () => {
-	const s = setup("return await pipeline([1, 2, 3], (n) => agent('task ' + n))", { config: { maxAgents: 2, maxConcurrent: 2 }, goUnits: 2 });
+	const s = setup("export const meta = { name: 'test-run', caps: { goUnits: 1 } }\nreturn await pipeline([1, 2, 3], (n) => agent('task ' + n))", { config: { maxAgents: 2, maxConcurrent: 2 } });
 	try {
 		const done = s.run.start();
 		await until(() => s.running().length === 2 && s.run.state === "stopping", "two workers and the agent cap");
@@ -307,11 +290,11 @@ test("a result nested too deep still ends in one report and a journal (review ro
 	} finally { await s.cleanup(); }
 });
 
-test("a refused vote counts toward the call limit (review round 2, M-a)", async () => {
-	const s = setup("for (;;) { try { await vote(3, 'x', { model: 'gpt-6-luna' }) } catch {} }");
+test("a refused vote counts toward the limit for calls that start nothing (review round 2, M-a)", async () => {
+	const s = setup("for (;;) await Promise.allSettled(Array.from({ length: 5000 }, () => vote(3, 'x', { model: 'gpt-6-luna' })))");
 	try {
 		await s.run.start();
-		assert.match(s.delivered[0]?.text ?? "", new RegExp(`its script made more than ${MAX_CALLS} agent and vote calls`));
+		assert.match(s.delivered[0]?.text ?? "", new RegExp(`its script made more than ${MAX_IDLE_CALLS} calls that started no agent`));
 	} finally { await s.cleanup(); }
 });
 

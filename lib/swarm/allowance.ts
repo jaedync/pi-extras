@@ -1,6 +1,6 @@
 /**
- * How much of each provider's 5-hour window a swarm run uses, for its caps
- * (caps.ts) and its plan (plan.ts).
+ * How much of each provider's 5-hour window a swarm run uses, for its report
+ * and its plan (plan.ts). No window stops a run by itself.
  *
  * Go: each worker's record sums the `usage.opencode.allowance` that its
  * responses reported (subagents/allowance-meter.ts). A response without the
@@ -20,7 +20,9 @@
  */
 import { join } from "node:path";
 import { readSection } from "../extras-config.ts";
-import { sharedLimitStore } from "../limit-store.ts";
+import { type LimitStore, sharedLimitStore } from "../limit-store.ts";
+import { limitKey } from "../plan-billing.ts";
+import { entryApplies, entryKind } from "../usage-guard-core.ts";
 import { activeMultiplier, createGoCatalogSource, type GoCatalog } from "../usage-dollars/opencode-go-catalog.ts";
 import { OPENCODE_GO_WINDOW_SHARE, openCodeGoMonthlyCap } from "../usage-dollars/opencode-go.ts";
 import { normalizeDollarsConfig } from "../usage-dollars/sources.ts";
@@ -34,8 +36,6 @@ const DEFAULT_RATIO = 0.6;
 /** Used when no list or table knows the model: about 60 units a month on this account (derived 2026-12-16). */
 export const FALLBACK_MONTHLY_UNITS = 60;
 const WINDOW_SHARE = OPENCODE_GO_WINDOW_SHARE.rolling ?? 0.2;
-/** Units a small worker (about 12 short turns) uses, for the plan's estimate: a median 60-turn run used about 0.043. */
-export const UNITS_PER_TURN = 0.0008;
 const FIVE_HOURS_S = 5 * 3600;
 
 export interface GoWindow {
@@ -74,12 +74,6 @@ export function workerMultiplier(window: GoWindow, ref: string, now: number): nu
 	return rules ? activeMultiplier([...rules], now) ?? 1 : 1;
 }
 
-/** The highest price factor at `now` of the run's Go models: what the Go guard holds back for one agent (review M4 round 1, L3 and L4). */
-export function peakFactor(window: GoWindow, now: number): number {
-	const factors = Object.values(window.models ?? {}).map((rules) => activeMultiplier([...rules], now) ?? 1);
-	return Math.max(multiplierAt(window, now), ...factors);
-}
-
 const clock = (ms: number): string => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 
 /** The first minute from `from` to `to` whose factor `test` accepts, or undefined. */
@@ -88,8 +82,11 @@ function firstMinute(window: GoWindow, from: number, to: number, test: (factor: 
 	return undefined;
 }
 
-/** The plan's peak-hour warning (M4): in peak hours now and until when, or their start inside the run's wall-time cap; undefined otherwise. */
-export function peakText(window: GoWindow, now: number, wallMinutes: number): string | undefined {
+/** Peak hours that start later than this are no warning of the plan. */
+const PEAK_SOON_MINUTES = 60;
+
+/** The plan's peak-hour warning (M4): in peak hours now and until when, or their start within the hour, if the run lasts until then; undefined otherwise. */
+export function peakText(window: GoWindow, now: number, wallMinutes = PEAK_SOON_MINUTES): string | undefined {
 	const factor = multiplierAt(window, now);
 	if (!window.rules) return factor > 1 ? `OpenCode peak hours now: Go counts each token ${factor} times.` : undefined;
 	const schedule = JSON.stringify(window.rules) === JSON.stringify(PEAK_RULES) ? ` (${PEAK_SCHEDULE})` : " (from OpenCode's model list)";
@@ -97,9 +94,9 @@ export function peakText(window: GoWindow, now: number, wallMinutes: number): st
 		const end = firstMinute(window, now + 1, now + 24 * 60 * MINUTE, (at) => at <= 1);
 		return `OpenCode peak hours now${schedule}: Go counts each token ${factor} times${end === undefined ? "" : ` until ${clock(end)}`}.`;
 	}
-	const start = firstMinute(window, now + 1, now + wallMinutes * MINUTE, (at) => at > 1);
+	const start = firstMinute(window, now + 1, now + Math.min(wallMinutes, PEAK_SOON_MINUTES) * MINUTE, (at) => at > 1);
 	if (start === undefined) return undefined;
-	return `OpenCode peak hours start at ${clock(start)}, in ${Math.round((start - now) / MINUTE)} min, inside this run's ${wallMinutes}-minute cap${schedule}: Go then counts each token ${multiplierAt(window, start)} times.`;
+	return `OpenCode peak hours start at ${clock(start)}, in ${Math.round((start - now) / MINUTE)} min${schedule}: Go then counts each token ${multiplierAt(window, start)} times.`;
 }
 
 const modelId = (ref: string): string => ref.slice(ref.indexOf("/") + 1);
@@ -142,9 +139,6 @@ export async function readGoWindow(agentDir: string, config: SwarmConfig, model:
 /** Decimals that show units beside their cap: two, or four when the cap is under 0.1 units (a script's small cap, M4). */
 export const unitDecimals = (cap: number | undefined): number => (cap !== undefined && cap < 0.1 ? 4 : 2);
 
-/** The plan's estimate for `agents` workers of up to `maxTurns` replies each. */
-export const estimateUnits = (agents: number, maxTurns: number, multiplier = 1): number => agents * maxTurns * UNITS_PER_TURN * multiplier;
-
 /** Whether an entry is a whole-provider 5-hour window. */
 function fiveHour(entry: LimitEntry): boolean {
 	if (entry.modelFamily) return false;
@@ -159,4 +153,20 @@ export function windowPct(provider: string, now: number, read = (id: string) => 
 	const reset = (entry as { resetMs?: number }).resetMs;
 	if (reset !== undefined && reset <= now) return undefined;
 	return entry.exhausted ? 100 : entry.usedPct;
+}
+
+/**
+ * When a used-up plan has room for `model` again, from the readings that the
+ * footer keeps: the last reset of the windows that are full now. For a refusal
+ * that names no reset; when no full window is known, it asks for a new
+ * reading, for the next refusal.
+ */
+export function limitReset(model: string, now: number, store: Pick<LimitStore, "get" | "refresh"> = sharedLimitStore(), warn: (message: string) => void = console.warn): number | undefined {
+	const provider = limitKey(model.slice(0, model.indexOf("/")));
+	const id = model.slice(model.indexOf("/") + 1);
+	const resets = (store.get(provider)?.entries ?? []).filter((entry) => entryKind(entry) === "window" && entryApplies(entry, { provider, id }) && (entry.exhausted === true || (entry.exhausted === undefined && (entry.usedPct ?? 0) >= 100)))
+		.flatMap(({ resetMs }) => (resetMs !== undefined && resetMs > now ? [resetMs] : []));
+	if (resets.length > 0) return Math.max(...resets);
+	store.refresh(provider, false).catch((error: unknown) => warn(`swarm: could not read the usage windows of ${provider} (${error instanceof Error ? error.message : String(error)}).`));
+	return undefined;
 }

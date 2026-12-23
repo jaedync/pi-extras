@@ -294,12 +294,12 @@ test("Esc during a check ends the local wait with no resend", async () => {
 	assert.equal(b.consumeReady(), false);
 });
 
-function childFixture(config: Record<string, unknown>) {
+function childFixture(config: Record<string, unknown>, options: { hostWaits?: boolean } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "local-retry-child-"));
 	const file = join(dir, "pi-extras.json");
 	writeFileSync(file, JSON.stringify(config));
 	const handlers = new Map<string, (event: any, ctx: any) => any>();
-	const guard = createChildRateLimitGuard({ configFile: file, transient: { wait: async () => true, probe: async () => false } });
+	const guard = createChildRateLimitGuard({ ...options, configFile: file, transient: { wait: async () => true, probe: async () => false } });
 	guard.extension.factory({ on: (name: string, handler: any) => handlers.set(name, handler), appendEntry() {} } as never);
 	const provider = { id: "fw01", name: "fw01", stream() {}, streamSimple() {} };
 	const modelRegistry = { getProvider: () => provider, getRegisteredNativeProvider: () => provider, getRegisteredProviderConfig: () => undefined, registerProvider() {}, unregisterProvider() {}, find: () => model("fw01", "http://fw01:8080/v1") };
@@ -317,6 +317,9 @@ test("a subagent waits on a local server only when no fallback model is named", 
 	const withFallback = childFixture({ subagents: { fallbackModels: ["opencode-go/deepseek-v4.1-flash"] } });
 	try { assert.match(withFallback.emit("message_end", { message: failed("fw01", DOWN) }).message.errorMessage, /at most 3 min/); }
 	finally { withFallback.close(); }
+	const worker = childFixture({}, { hostWaits: true });
+	try { assert.match(worker.emit("message_end", { message: failed("fw01", DOWN) }).message.errorMessage, /at most 3 min/, "a swarm waits for its workers, and can say so"); }
+	finally { worker.close(); }
 });
 
 test("a resend after the 10 min timer that fails breaks the row of failures while the server answers", async () => {

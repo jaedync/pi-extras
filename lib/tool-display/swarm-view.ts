@@ -58,7 +58,6 @@ export interface SwarmPlanView {
 	readonly args?: string;
 	readonly resume?: string;
 	readonly origin?: string;
-	readonly window?: string;
 }
 
 /** SwarmRun (lib/swarm/run.ts), read only. */
@@ -170,14 +169,14 @@ const paint = (theme: BandTheme, color: string, text: string): string => {
 	try { return theme.fg(color, text); } catch { return text; }
 };
 
-/** Short model token for normal (collapsed) swarm view: `flash ×48 (opencode-go/…) ≈ …` -> `flash×48`. */
-function compactModel(model: string): string {
-	const clean = flat(model);
-	const count = /^(\S+)\s*×\s*(\d+)/.exec(clean);
-	if (count) return `${count[1]}×${count[2]}`;
-	const cut = clean.search(/\s*[([≈]/);
-	return cut > 0 ? clean.slice(0, cut).trim() : clean;
-}
+/** The name of a model line (lib/swarm/plan.ts), for the collapsed view: `flash (opencode-go/…): …` -> `flash`. */
+const compactModel = (model: string): string => flat(model).split(/ \(|: /, 1)[0] ?? "";
+
+/** `off: workers get no web tools` -> `web off`. */
+const webState = (web: string): string => flat(web).replace(/^(on|off):.*$/, "web $1");
+
+/** How many agents, with the word: `about 52, cap 60` -> `about 52 agents, cap 60`. */
+const agentCount = (agents: string): string => flat(agents).replace(/(\d+)( or more)?/, (count, n) => `${count} ${n === "1" ? "agent" : "agents"}`);
 
 /**
  * The plan the run started with. Collapsed: how big it is and what it may
@@ -191,15 +190,15 @@ export function planLines(theme: BandTheme, plan: SwarmPlanView, options: SwarmL
 		: plan.models.length > 0 ? field(theme, "models", plan.models.map(compactModel).join(" · "), options) : [];
 	const lines = [
 		// The phases have lines of their own below; this one says how big the run is and what it may touch.
-		...field(theme, "plan", [flat(plan.agents), flat(plan.files), flat(plan.web)].filter(Boolean).join(" · "), options),
+		...field(theme, "plan", [agentCount(plan.agents), flat(plan.files), webState(plan.web)].filter(Boolean).join(" · "), options),
 		...models,
 		// A resume says what it reuses even collapsed: the counts on the band are this run's.
 		...(plan.resume ? field(theme, "resume", flat(plan.resume), options) : []),
 	];
 	const more = options.expanded ? [
 		...field(theme, "caps", flat(plan.caps), options),
+		...field(theme, "web", flat(plan.web), options),
 		...field(theme, "sandbox", flat(plan.sandbox), options),
-		...(plan.window ? field(theme, "window", flat(plan.window), options) : []),
 		...(plan.args ? field(theme, "args", flat(plan.args), options) : []),
 		...(plan.origin ? field(theme, "from", flat(plan.origin), options) : []),
 		...(plan.description ? field(theme, "about", flat(plan.description), options) : []),

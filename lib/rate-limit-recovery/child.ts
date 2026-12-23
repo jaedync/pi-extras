@@ -38,11 +38,12 @@ function planLimit(message: Extract<MessageEndEvent["message"], { role: "assista
 const PLAN_REASON = "The subagent's own session never waits. Choose another provider or retry after the reset.";
 const QUOTA_REASON = "Subagents never automatically wait or resume. Choose another provider or retry after the reset.";
 
-function quotaResult(event: MessageEndEvent, ctx: ExtensionContext, hint: ReturnType<typeof takePlanHint>): { result: MessageEndEventResult; limit: CapturedLimit } | undefined {
+/** `header`: the seconds of the reply's Retry-After, for a body that names no reset. */
+function quotaResult(event: MessageEndEvent, ctx: ExtensionContext, hint: ReturnType<typeof takePlanHint>, header: number | undefined): { result: MessageEndEventResult; limit: CapturedLimit } | undefined {
 	if (event.message.role !== "assistant" || event.message.stopReason !== "error") return undefined;
 	const now = Date.now();
 	const parsed = parseRateLimit(event.message.errorMessage);
-	const limit = parsed ? captureLimit(event.message, parsed, now) : planLimit(event.message, hint, now);
+	const limit = parsed ? captureLimit(event.message, { ...(header === undefined ? {} : { retryAfterSeconds: header }), ...parsed }, now) : planLimit(event.message, hint, now);
 	if (!limit) return undefined;
 	// Keep the error intact for the parent while preventing native turn retries.
 	ctx.abort();
@@ -58,6 +59,8 @@ function namesFallback(section: unknown): boolean {
 export interface ChildGuardOptions extends QuotaTransportOptions {
 	/** The parent's pi-extras.json, for the transient wait budget. */
 	readonly configFile?: string;
+	/** What started the child waits for its provider itself, as a swarm run does: no wait here goes past the budget, also not for a local server. */
+	readonly hostWaits?: boolean;
 	/** Test seams for the transient backoff. */
 	readonly transient?: Pick<TransientDeps, "wait" | "random" | "probe" | "now">;
 }
@@ -72,7 +75,7 @@ export function createChildRateLimitGuard(options: ChildGuardOptions = {}) {
 		budgetMs = config.transientMaxWaitSeconds * 1000;
 		// With a fallback model named, the budget ends the wait so the run can move to it (the
 		// fallback reads only the final report). With none, waiting until maxMinutes beats failing.
-		local = { enabled: config.localRetry && !namesFallback(readSection("subagents", file)), providers: config.localProviders };
+		local = { enabled: config.localRetry && options.hostWaits !== true && !namesFallback(readSection("subagents", file)), providers: config.localProviders };
 	};
 	loadBudget();
 	let record: ((entry: ConnectionEvidence) => void) | undefined;
@@ -103,7 +106,7 @@ export function createChildRateLimitGuard(options: ChildGuardOptions = {}) {
 		const replaced = transient.messageEnd(event.message, ctx);
 		plan = undefined;
 		if (replaced) return { message: replaced };
-		const quota = quotaResult(event, ctx, hint);
+		const quota = quotaResult(event, ctx, hint, transient.hint);
 		if (quota?.limit.kind === "plan") plan = quota.limit;
 		return quota?.result;
 	};

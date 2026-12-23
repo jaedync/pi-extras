@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createChildRateLimitGuard } from "../lib/rate-limit-recovery/child.ts";
+import { recordRetryHint } from "../lib/rate-limit-recovery/retry-hint.ts";
 
 type Handler = (event: any, ctx: any) => any;
 function fixture() {
@@ -86,4 +87,18 @@ test("child quota finalization preserves the error while aborting further native
 		assert.equal(f.ctx.signal.aborted, true);
 		assert.equal(f.guard.failure(), undefined);
 	} finally { f.guard.dispose(); }
+});
+
+test("a used-up plan whose body names no reset gets it from the reply's Retry-After header", () => {
+	const plan = (seconds?: number, retry_after?: number) => {
+		const f = fixture();
+		try {
+			if (seconds !== undefined) recordRetryHint(f.ctx.signal, seconds);
+			const errorMessage = `429 ${JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "This request would exceed your account's rate limit.", ...(retry_after === undefined ? {} : { retry_after }) } })}`;
+			return f.emit("message_end", { message: { role: "assistant", provider: "anthropic", api: "anthropic-messages", model: "synthetic", timestamp: 0, stopReason: "error", content: [], errorMessage } }).message.errorMessage as string;
+		} finally { f.guard.dispose(); }
+	};
+	assert.match(plan(3 * 86_400), /Expected reset at .* 259200 seconds\)/);
+	assert.match(plan(3 * 86_400, 60), /; 60 seconds\)/, "the body's own time comes first");
+	assert.match(plan(), /The reset time is unknown/);
 });

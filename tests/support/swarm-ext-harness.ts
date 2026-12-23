@@ -13,7 +13,6 @@ import type { HostState } from "../../lib/subagents/contract.ts";
 import type { MainDelivery } from "../../lib/subagents/types.ts";
 import { parseSwarmConfig } from "../../lib/swarm/config.ts";
 import { installSwarm, type SwarmAccess } from "../../lib/swarm/extension.ts";
-import { GoLedger } from "../../lib/swarm/go-ledger.ts";
 import { planText } from "../../lib/swarm/plan.ts";
 import { teamHarness } from "./team-harness.ts";
 
@@ -28,7 +27,10 @@ export async function until(check: () => boolean, what: string): Promise<void> {
 export const theme = { fg: (_key: string, text: string) => text, bold: (text: string) => text };
 export const UP = "\x1b[A", ENTER = "\r";
 
-export function setup(access: Partial<SwarmAccess> = {}) {
+/** Pi's events between extensions, for a test that listens to them. */
+export interface Events { emit(name: string, payload: unknown): void; on(name: string, handler: (payload: unknown) => void): void }
+
+export function setup(access: Partial<SwarmAccess> = {}, events?: Events) {
 	const h = teamHarness({ warn: () => undefined });
 	const delivered: MainDelivery[] = [];
 	const warnings: string[] = [];
@@ -37,15 +39,13 @@ export function setup(access: Partial<SwarmAccess> = {}) {
 	let open = true;
 	const tools: Array<{ name: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }> }> }> = [];
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
-	const pi = { registerTool: (tool: never) => tools.push(tool), registerCommand: (name: string, command: never) => commands.set(name, command) };
+	const pi = { registerTool: (tool: never) => tools.push(tool), registerCommand: (name: string, command: never) => commands.set(name, command), ...(events ? { events } : {}) };
 	const dir = mkdtempSync(join(tmpdir(), "swarm-ext-"));
-	let ledger: GoLedger | undefined;
 	const swarm = installSwarm(pi as never, {
 		host: () => (open ? host : null), agentDir: () => dir, warn: (message) => warnings.push(message),
 		// CI runs on Node 22/24 (< 25.3); sandbox refusal itself is tested in swarm-tool.test.ts and swarm-sandbox-level.test.ts.
 		config: () => parseSwarmConfig({ allowReducedSandbox: true }),
-		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }), windowPct: () => undefined,
-		goLedger: () => (ledger ??= new GoLedger(join(dir, "go-ledger"))), goReading: () => undefined, ...access,
+		goWindow: async () => ({ units: 12, source: "default", multiplier: 1 }), windowPct: () => undefined, ...access,
 	});
 	const widgets: unknown[] = [];
 	const notes: string[] = [];
@@ -60,7 +60,7 @@ export function setup(access: Partial<SwarmAccess> = {}) {
 			for (const key of [UP, UP, ENTER]) shown.handleInput?.(key);
 		}),
 	};
-	const ctx = { hasUI: true, mode: "tui", ui, cwd: dir, isProjectTrusted: () => false, sessionManager: { getSessionFile: () => join(dir, "main.jsonl") }, model: { provider: "anthropic", id: "claude-opus-5-5" } };
+	const ctx = { hasUI: true, mode: "tui", ui, cwd: dir, isProjectTrusted: () => false, sessionManager: { getSessionFile: () => join(dir, "main.jsonl"), getSessionId: () => "s1" }, model: { provider: "anthropic", id: "claude-opus-5-5" } };
 	const workers = () => h.team.list().filter((record) => record.swarm !== undefined && record.state === "running");
 	/** Each run's plan as text, in start order: what the approval card showed before the owner removed it. */
 	const plans = () => swarm.registry.list().map((run) => (run.plan ? planText(run.plan) : ""));

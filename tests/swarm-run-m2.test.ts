@@ -1,7 +1,6 @@
 /**
- * The M2 parts of a swarm run: the web switch on its workers, the list-dollar
- * cap for a provider with no window reading, the failed and stopped agents in
- * the report, and the overlay's controls: stop one agent, pause new starts,
+ * The M2 parts of a swarm run: the web switch on its workers, the failed and
+ * stopped agents in the report, and the overlay's controls: stop one agent, pause new starts,
  * restart a live agent, and the vote tally.
  */
 import { test } from "node:test";
@@ -30,37 +29,6 @@ test("workers get the web switch only when the script's meta sets web: true", as
 			await done;
 		} finally { await s.cleanup(); }
 	}
-});
-
-test("a windowed provider with no reading at the start gets a list-dollar cap (swarm.fallbackCostUsd)", async () => {
-	const s = setup("return await pipeline([1, 2, 3], (n) => agent('task ' + n, { model: 'haiku' }))", { config: { maxConcurrent: 1, fallbackCostUsd: 0.05 } });
-	try {
-		const done = s.run.start();
-		await until(() => s.running().length === 1, "the first worker");
-		const first = s.running()[0]?.name ?? "";
-		s.h.hooks.get(first)?.update({ usage: usage(0.06) });
-		await until(() => s.run.state === "stopping", "the cost cap");
-		s.h.lastCall(first).finish("partial");
-		await done;
-		const text = s.delivered[0]?.text ?? "";
-		assert.match(text, /after it stopped starting agents: it spent \$0\.06 of its \$0\.05 list-cost cap on anthropic, which had no 5-hour reading/);
-		assert.match(text, /Agents: 1 ran \(1 done, 0 failed\), 2 not run/);
-		assert.match(text, /anthropic list cost: \$0\.06 of its \$0\.05 cap \(no 5-hour reading at the start\)/);
-	} finally { await s.cleanup(); }
-});
-
-test("a provider with a window reading keeps the window caps and gets no list-dollar cap", async () => {
-	const s = setup("return await agent('task', { model: 'haiku' })", { config: { fallbackCostUsd: 0.05 }, windowPct: () => 10 });
-	try {
-		const done = s.run.start();
-		await until(() => s.running().length === 1, "the worker");
-		const name = s.running()[0]?.name ?? "";
-		s.h.hooks.get(name)?.update({ usage: usage(0.5) });
-		s.h.lastCall(name).finish("ok");
-		await done;
-		assert.equal(s.run.stopReason, undefined);
-		assert.doesNotMatch(s.delivered[0]?.text ?? "", /list-cost cap/);
-	} finally { await s.cleanup(); }
 });
 
 test("the report lists each failed or stopped agent with its label, model and reason", async () => {
@@ -334,23 +302,6 @@ test("vote results are kept for the tally: verified, refuted and unverified", as
 		await done;
 		assert.deepEqual(s.run.controls.tally("Verify"), { verified: 1, refuted: 1, unverified: 1 });
 		assert.deepEqual(s.run.controls.tally("Other"), { verified: 0, refuted: 0, unverified: 0 });
-	} finally { await s.cleanup(); }
-});
-
-test("a restart that the Go window guard would refuse leaves the agent running, and an ended run closes its gate (M4)", async () => {
-	let why: string | undefined;
-	const gate = { refusal: () => why, live: () => undefined, spent: () => undefined, closed: 0, close() { this.closed++; } };
-	const s = setup("return await agent('task', { label: 'only' })", { deps: { goGate: gate } });
-	try {
-		const done = s.run.start();
-		await until(() => s.running().length === 1, "the worker");
-		const name = s.running()[0]?.name ?? "";
-		why = "the OpenCode Go 5-hour window would pass 90%";
-		assert.equal(await s.run.controls.restartAgent(1), `no Go agent starts now: ${why}`);
-		assert.equal(s.h.team.get(name)?.state, "running", "the worker was not stopped");
-		s.h.lastCall(name).finish("ok");
-		await done;
-		assert.equal(gate.closed, 1);
 	} finally { await s.cleanup(); }
 });
 

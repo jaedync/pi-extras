@@ -5,7 +5,7 @@
  * options are data from a model: every key is checked, and a writer needs a
  * worktree of its own.
  */
-import { HARD_MAX, type SwarmConfig } from "./config.ts";
+import type { SwarmConfig } from "./config.ts";
 import { resolveWorkerModel, type WorkerModel } from "./models.ts";
 import { checkSchema, schemaProblem } from "./schema.ts";
 
@@ -20,7 +20,8 @@ export interface AgentPlan {
 	readonly shell: boolean;
 	/** A writer in a git worktree of its own. */
 	readonly worktree: boolean;
-	readonly maxTurns: number;
+	/** Its most replies, when the script or the owner set a limit. */
+	readonly maxTurns?: number;
 	/** The call resolves to WorkerDetails in place of the reply. */
 	readonly details: boolean;
 }
@@ -63,13 +64,13 @@ function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
 	if (shell !== undefined && typeof shell !== "boolean") return { ok: false, error: "agent(): shell must be true or false." };
 	if (details !== undefined && typeof details !== "boolean") return { ok: false, error: "agent(): details must be true or false." };
 	if (isolation !== undefined && isolation !== "worktree" && isolation !== "shared") return { ok: false, error: 'agent(): isolation must be "worktree" or "shared".' };
-	const turns = maxTurns === undefined ? config.maxTurns : maxTurns;
-	if (typeof turns !== "number" || !Number.isInteger(turns) || turns < 1 || turns > HARD_MAX.turns) return { ok: false, error: `agent(): maxTurns must be a whole number from 1 to ${HARD_MAX.turns}.` };
+	if (maxTurns !== undefined && (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1)) return { ok: false, error: "agent(): maxTurns must be a whole number of 1 or more." };
 	const writer = readOnly === false;
 	if (writer && isolation !== "worktree") return { ok: false, error: 'agent(): a worker that writes needs isolation: "worktree"; workers are read-only by default.' };
 	if (writer && shell === true) return { ok: false, error: "agent(): shell is the read-only sandbox's bash; a writer in its worktree has its own shell." };
-	// The owner's swarm.maxTurns is a cap that the script can lower, never raise: the Go guard holds back that many turns for each live agent (review M4 round 1, M1).
-	return { ok: true, plan: { ...(label ? { label } : {}), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", maxTurns: Math.min(turns, config.maxTurns), details: details === true } };
+	// The owner's swarm.maxTurns, when set, is a cap that the script can lower, never raise.
+	const turns = Math.min(maxTurns ?? Number.POSITIVE_INFINITY, config.maxTurns ?? Number.POSITIVE_INFINITY);
+	return { ok: true, plan: { ...(label ? { label } : {}), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", ...(Number.isFinite(turns) ? { maxTurns: turns } : {}), details: details === true } };
 }
 
 /** The worker's task: the prompt, and with a schema, the reply's required shape. */

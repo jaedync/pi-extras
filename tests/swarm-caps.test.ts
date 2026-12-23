@@ -1,9 +1,10 @@
 /**
- * The swarm's caps under every order of events: a seeded random walk over
+ * The swarm's limits under every order of events: a seeded random walk over
  * thousands of runs, and every sequence of up to six events from a small
- * alphabet. After each event, and at each start, no run exceeds its agent,
- * concurrency, local or allowance caps, and no agent starts once a cap is
- * crossed. At the end every agent asked for has one result.
+ * alphabet. After each event, and at each start, no run exceeds the agent,
+ * concurrency, local or allowance limits that it has, and no agent starts
+ * once one is crossed. At the end every agent asked for has one result, and
+ * a run with no such limit stops only when it is told to.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -46,18 +47,17 @@ function machine(size = 2) {
 	};
 }
 
-function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number; localMax?: number } = {}) {
+function world(limits: { [K in keyof CapLimits]?: CapLimits[K] | undefined } & { openFrom?: number; openTo?: number; localMax?: number } = {}) {
 	let now = 0;
 	const { openFrom = 0, openTo = Number.POSITIVE_INFINITY, localMax = 2, ...rest } = limits;
 	const slots = machine();
-	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 1, windowRise: 50, windowMax: 90,
-		local: () => ({ max: localMax, open: (at) => at >= openFrom && at < openTo }), machine: slots, ...rest });
+	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 1,
+		local: () => ({ max: localMax, open: (at) => at >= openFrom && at < openTo }), machine: slots, ...rest } as CapLimits);
 	const live: Live[] = [];
 	const results: Array<JobResult<string> | "pending"> = [];
 	let stopped = 0;
 	let stoppedAt: number | undefined;
 	let launches = 0;
-	let cost = 0;
 	const jobs: number[] = [];
 	const violations: string[] = [];
 	let retries = 0;
@@ -70,7 +70,7 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 		{
 			launches++;
 			// At each start: the caps that a start must respect hold, counting this one.
-			if (caps.startedCount > caps.limits.maxAgents) violations.push(`start ${id}: ${caps.startedCount} agents started`);
+			if (caps.startedCount > (caps.limits.maxAgents ?? Number.POSITIVE_INFINITY)) violations.push(`start ${id}: ${caps.startedCount} agents started`);
 			if (caps.liveCount > caps.limits.maxConcurrent) violations.push(`start ${id}: ${caps.liveCount} live`);
 			if (caps.liveOf("local") > caps.limits.local(LOCAL_MODEL).max) violations.push(`start ${id}: ${caps.liveOf("local")} local live`);
 			if (caps.limits.goUnits !== undefined && caps.units >= caps.limits.goUnits) violations.push(`start ${id}: units ${caps.units} at cap`);
@@ -80,10 +80,6 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 			if (slots.held.size + slots.taken > slots.size) violations.push(`start ${id}: ${slots.held.size + slots.taken} machine slots held`);
 			if (stoppedAt !== undefined) violations.push(`start ${id}: after the run stopped`);
 			if (scheduler.paused) violations.push(`start ${id}: while new starts are held`);
-			const capped = caps.costCaps().find((entry) => entry.provider === slot.provider);
-			if (capped && capped.spent >= capped.cap) violations.push(`start ${id}: ${slot.provider} past its list-cost cap`);
-			const win = caps.window("anthropic");
-			if (slot.kind === "window" && win.now !== undefined && (win.now >= 90 || win.now - (win.start ?? win.now) >= 50)) violations.push(`start ${id}: window over its cap`);
 			return new Promise<string>((resolve, reject) => live.push({ id, kind: slot.kind, settle: (ok) => (ok ? resolve(`agent ${id}`) : reject(new Error("model error"))) }));
 		}
 	};
@@ -109,7 +105,6 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 		get stopped() { return stopped; },
 		advance: (ms: number) => { now += ms; scheduler.recheck(); },
 		units: (n: number) => { caps.addUnits(n, now); scheduler.recheck(); },
-		reading: (pct: number) => { caps.reading("anthropic", pct, now); scheduler.recheck(); },
 		stop: () => scheduler.stop("stopped by the user"),
 		/** The overlay's p: hold new starts, or let them go. */
 		hold: () => scheduler.hold(!scheduler.paused),
@@ -117,9 +112,8 @@ function world(limits: Partial<CapLimits> & { openFrom?: number; openTo?: number
 		cancel: (pick: number) => { if (jobs.length > 0) scheduler.cancel(jobs[pick % jobs.length] ?? 0, "stopped by the user"); },
 		/** The overlay's r on a live agent: one more start in the same slot, or a refusal. */
 		restart: () => { if (live.length > 0) caps.restart(now); },
-		cost: (usd: number) => { cost += usd; caps.addCost("anthropic", cost, now); scheduler.recheck(); },
 		invariants() {
-			if (caps.startedCount > caps.limits.maxAgents) violations.push(`${caps.startedCount} started`);
+			if (caps.startedCount > (caps.limits.maxAgents ?? Number.POSITIVE_INFINITY)) violations.push(`${caps.startedCount} started`);
 			if (caps.liveCount > caps.limits.maxConcurrent) violations.push(`${caps.liveCount} live`);
 			if (caps.liveOf("local") > caps.limits.local(LOCAL_MODEL).max) violations.push(`${caps.liveOf("local")} local live`);
 			if (live.length !== caps.liveCount) violations.push(`${live.length} running but caps count ${caps.liveCount}`);
@@ -140,13 +134,11 @@ const ACTIONS: Record<string, Action> = {
 	done: (w, pick) => w.settle(pick, true),
 	fail: (w, pick) => w.settle(pick, false),
 	units: (w) => w.units(0.4),
-	read: (w, pick) => w.reading((pick * 37) % 100),
 	time: (w) => w.advance(300),
 	stop: (w) => w.stop(),
 	hold: (w) => w.hold(),
 	cancel: (w, pick) => w.cancel(pick),
 	restart: (w) => w.restart(),
-	cost: (w) => w.cost(0.3),
 	other: (w) => w.other(),
 };
 
@@ -166,13 +158,17 @@ test("a random walk over 3000 runs never breaks a cap", async () => {
 	const names = Object.keys(ACTIONS);
 	for (let seed = 1; seed <= 3000; seed++) {
 		const next = random(seed);
-		const w = world({ maxAgents: 2 + Math.floor(next() * 6), maxConcurrent: 1 + Math.floor(next() * 4), goUnits: next() < 0.2 ? undefined : 0.5 + next() * 2, openFrom: 300, openTo: 900,
-			...(next() < 0.5 ? { fallbackCostUsd: 0.5 + next() } : {}) });
+		const free = next() < 0.3;
+		const w = world({ maxConcurrent: 1 + Math.floor(next() * 4), openFrom: 300, openTo: 900,
+			...(free ? { maxAgents: undefined, goUnits: undefined, deadline: Number.POSITIVE_INFINITY } : { maxAgents: 2 + Math.floor(next() * 6), goUnits: next() < 0.2 ? undefined : 0.5 + next() * 2 }) });
+		let told = false;
 		for (let step = 0; step < 40; step++) {
 			const name = names[Math.floor(next() * names.length)] ?? "go";
+			told ||= name === "stop";
 			await ACTIONS[name]?.(w, Math.floor(next() * 100));
 			await flush();
 			w.invariants();
+			if (free && !told && w.caps.stopped !== undefined) w.violations.push(`a run with no limits stopped: ${w.caps.stopped}`);
 		}
 		await finish(w);
 		assert.deepEqual(w.violations, [], `seed ${seed}`);
@@ -215,10 +211,10 @@ test("a local agent that waits for a machine slot asks for a retry, and holds on
 });
 
 test("every sequence of up to five events, with the overlay's pause, stop and restart, keeps the caps (M2)", async () => {
-	const alphabet = ["go", "window", "done", "hold", "cancel", "restart", "cost"];
+	const alphabet = ["go", "window", "done", "hold", "cancel", "restart", "units"];
 	let runs = 0;
 	const walk = async (sequence: string[]): Promise<void> => {
-		const w = world({ maxAgents: 3, maxConcurrent: 2, goUnits: 0.8, fallbackCostUsd: 0.5 });
+		const w = world({ maxAgents: 3, maxConcurrent: 2, goUnits: 0.8 });
 		for (const [index, name] of sequence.entries()) {
 			await ACTIONS[name]?.(w, index * 13 + 50);
 			await flush();
@@ -234,7 +230,7 @@ test("every sequence of up to five events, with the overlay's pause, stop and re
 });
 
 test("every sequence of up to six events keeps the caps", async () => {
-	const alphabet = ["go", "local", "done", "units", "read", "time"];
+	const alphabet = ["go", "local", "done", "units", "cancel", "time"];
 	let runs = 0;
 	const walk = async (sequence: string[]): Promise<void> => {
 		const w = world({ maxAgents: 3, maxConcurrent: 2, goUnits: 0.8, openFrom: 300, localMax: 1 });
@@ -288,20 +284,6 @@ test("a local agent outside its hours is refused, and the run goes on", async ()
 	assert.equal(w.caps.stopped, undefined);
 });
 
-test("a window that rose 50 points stops the run; a provider it never used does not", async () => {
-	const w = world();
-	w.reading(20);
-	w.submit("go");
-	await flush();
-	w.reading(75);
-	await flush();
-	assert.equal(w.caps.stopped, undefined, "the run never used anthropic");
-	w.submit("window");
-	await flush();
-	assert.equal(w.caps.stopped, "the anthropic 5-hour window rose 55 points during the run");
-	assert.equal(w.live.length, 1);
-});
-
 test("the wall deadline stops the run at the next check", async () => {
 	const w = world({ deadline: 500 });
 	w.submit("go");
@@ -312,29 +294,26 @@ test("the wall deadline stops the run at the next check", async () => {
 });
 
 test("a small Go cap names its units with four decimals (M4)", () => {
-	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }) });
+	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, local: () => ({ max: 2, open: () => true }) });
 	assert.equal(caps.addUnits(0.0051, 0), "it used 0.0051 of its 0.0050 Go allowance units");
-	const big = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 6, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }) });
+	const big = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 6, local: () => ({ max: 2, open: () => true }) });
 	assert.equal(big.addUnits(6.2, 0), "it used 6.20 of its 6.00 Go allowance units");
 });
 
 test("the caps keep the time the run stopped starting agents, for the report and the journal (M4)", () => {
-	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }) });
+	const caps = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, goUnits: 0.005, local: () => ({ max: 2, open: () => true }) });
 	assert.equal(caps.stoppedAt, undefined);
 	caps.addUnits(0.004, 100);
 	assert.equal(caps.stoppedAt, undefined);
 	caps.addUnits(0.002, 250);
 	caps.addUnits(0.002, 400);
 	assert.equal(caps.stoppedAt, 250);
-	const guarded = new RunCaps({ maxAgents: 6, maxConcurrent: 3, deadline: 1_000, windowRise: 50, windowMax: 90, local: () => ({ max: 2, open: () => true }), goGate: { refusal: () => "full", live: () => undefined, spent: () => undefined } });
-	guarded.admit({ kind: "go", provider: "opencode-go" }, 70);
-	assert.equal(guarded.stoppedAt, 70);
 });
 
 test("each local model has its own limit and hours: a full or closed model holds back only its own agents (owner, 2026-12-17)", () => {
 	const limits: Record<string, { max: number; open: (now: number) => boolean }> = { "local/a": { max: 1, open: () => true }, "local/b": { max: 1, open: () => true }, "local/night": { max: 2, open: () => false } };
 	const asked: Array<[number, string | undefined, number | undefined]> = [];
-	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90,
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY,
 		local: (model) => limits[model ?? ""] ?? { max: 0, open: () => false }, machine: { ask: (job, model, max) => { asked.push([job, model, max]); return true; }, release: () => undefined } });
 	const slot = (model: string) => ({ kind: "local" as const, provider: "local", model });
 	assert.deepEqual(caps.admit(slot("local/a"), 0, 1), { verdict: "start" });
@@ -347,7 +326,7 @@ test("each local model has its own limit and hours: a full or closed model holds
 });
 
 test("a local agent that waits in its model's machine line holds back no agent of another local model (owner, 2026-12-17)", () => {
-	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90,
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY,
 		local: () => ({ max: 1, open: () => true }), machine: { ask: (_job, model) => model !== "local/a", release: () => undefined } });
 	const slot = (model: string) => ({ kind: "local" as const, provider: "local", model });
 	assert.deepEqual(caps.admit(slot("local/a"), 0, 1), { verdict: "wait", retry: true }, "another session holds local/a's line");
@@ -361,14 +340,14 @@ test("main's model with a swarm.localModels entry that can't be read never runs 
 	assert.ok(synth.ok);
 	assert.equal(synth.model.kind, "local");
 	const now = Date.parse("2026-12-16T18:00:00Z");
-	const caps = new RunCaps(capLimits(config, now, 12));
+	const caps = new RunCaps(capLimits(config, now));
 	const slot = { kind: synth.model.kind, provider: synth.model.provider, model: synth.model.ref };
 	for (const job of [1, 2, 3]) assert.deepEqual(caps.admit(slot, now, job), { verdict: "refuse", reason: "local/m never runs: its swarm.localModels entry has the hours \"9:00-17:00\"; give them as \"HH:MM-HH:MM\"" });
 	assert.equal(caps.startedCount, 0);
 });
 
 test("an agent that did not try a silent model takes the turn of one that did, though it came later; the wait of both counts as one", async () => {
-	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 1, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 1, open: () => true }) });
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 1, deadline: Number.POSITIVE_INFINITY, local: () => ({ max: 1, open: () => true }) });
 	let now = 0;
 	const scheduler = new Scheduler<string>(caps, { now: () => now, onStop: () => undefined, retry: () => undefined });
 	const model = "opencode-go/deepseek-v4.1-flash";
@@ -397,8 +376,8 @@ test("an agent that did not try a silent model takes the turn of one that did, t
 	assert.deepEqual(started, [1, 2, 1]);
 });
 
-test("a paused run counts no time in line: a refusing model gets its ten minutes again after a long pause", async () => {
-	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 1, open: () => true }) });
+test("a paused run counts no time in line: a refusing model gets its hours again after a long pause", async () => {
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, local: () => ({ max: 1, open: () => true }) });
 	let now = 0;
 	const scheduler = new Scheduler<string>(caps, { now: () => now, onStop: () => undefined, retry: () => undefined });
 	const verdicts: boolean[] = [];
@@ -411,7 +390,7 @@ test("a paused run counts no time in line: a refusing model gets its ten minutes
 	for (const [agent, wait] of [[1, 15_000], [2, 60_000]] as const) { await (agent === 1 ? scheduler.submit(slot(1), refused(1)) : again(1)); now += wait; }
 	scheduler.hold(true);
 	const waiting = [again(1), again(2)];
-	now += 30 * 60_000;
+	now += 7 * 60 * 60_000;
 	scheduler.hold(false);
 	await waiting[0];
 	assert.deepEqual(verdicts, [true, true, true]);
@@ -420,7 +399,7 @@ test("a paused run counts no time in line: a refusing model gets its ten minutes
 test("a local agent whose turn another one takes gives its machine claim back", async () => {
 	const held = new Set<number>();
 	let taken = false;
-	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 1, open: () => true }),
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, local: () => ({ max: 1, open: () => true }),
 		machine: { ask: (job) => { if (taken) return false; held.add(job); return true; }, release: (job) => { held.delete(job); } } });
 	let now = 0;
 	const scheduler = new Scheduler<string>(caps, { now: () => now, onStop: () => undefined, retry: () => undefined });

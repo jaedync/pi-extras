@@ -18,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import { MAX_PHASE_CHARS, MAX_PHASES, oneLine as plainLine, plainText } from "./text.ts";
 import { unitDecimals } from "./allowance.ts";
 import { costText, goShareText } from "./spend.ts";
+import { type Delay, delayLines } from "./delays.ts";
 import { fileText, fitResult } from "./shorten.ts";
 
 /** The characters of a result that the report has room for when main's context is not known, and at the least. */
@@ -124,7 +125,8 @@ export interface RunSummary {
 	readonly result?: unknown;
 	readonly agents: readonly AgentEntry[];
 	readonly phases: readonly string[];
-	readonly maxAgents: number;
+	/** The run's limit on agents, when it has one. */
+	readonly maxAgents?: number;
 	readonly goCap?: number;
 	/** Go units in one 5-hour window. */
 	readonly goWindow?: number;
@@ -132,8 +134,8 @@ export interface RunSummary {
 	readonly journal?: string;
 	/** agent() calls past the agent cap, which got no entry (review H3). */
 	readonly extraNotRun?: number;
-	/** Providers under the list-dollar cap (no window reading at the start), with what the run spent (M2). */
-	readonly costCaps?: ReadonlyArray<{ provider: string; spent: number; cap: number }>;
+	/** Models that answered none of their agents for a while, and how long in all (delays.ts). */
+	readonly delays?: readonly Delay[];
 	/** Stopped by a /reload or the session's end (M3). */
 	readonly interrupted?: boolean;
 	/** The run whose journal this resumed run reused (M3). */
@@ -171,7 +173,7 @@ function agentsLine(summary: RunSummary): string {
 	const ran = agents.length - count(agents, "not-run") - count(agents, "queued");
 	const extra = summary.extraNotRun ? `, and ${summary.extraNotRun} more agent calls past the cap were not run` : "";
 	const stopped = count(agents, "stopped");
-	return `Agents: ${ran} ran (${count(agents, "done")} done, ${count(agents, "failed")} failed${stopped ? `, ${stopped} stopped` : ""}), ${count(agents, "not-run")} not run${extra}; cap ${summary.maxAgents}.`;
+	return `Agents: ${ran} ran (${count(agents, "done")} done, ${count(agents, "failed")} failed${stopped ? `, ${stopped} stopped` : ""}), ${count(agents, "not-run")} not run${extra}${summary.maxAgents === undefined ? "" : `; cap ${summary.maxAgents}`}.`;
 }
 
 const oneLine = (text: string, max: number): string => {
@@ -215,7 +217,6 @@ function spendLines(summary: RunSummary): string[] {
 		lines.push(`Go allowance: ${shown(units)} units${cap} (${shown(measured)} reported by OpenCode, ${shown(units - measured)} estimated from list cost).`);
 	}
 	lines.push(`List cost: ${costText(summary.agents, money)}.`);
-	for (const cap of summary.costCaps ?? []) lines.push(`${cap.provider} list cost: ${money(cap.spent)} of its ${money(cap.cap)} cap (no 5-hour reading at the start).`);
 	for (const window of summary.windows) {
 		if (window.start === undefined && window.end === undefined) continue;
 		lines.push(`${window.provider} 5-hour window: ${window.start ?? "?"}% at the start, ${window.end ?? "?"}% at the end.`);
@@ -280,7 +281,7 @@ export function reportText(summary: RunSummary, room = RESULT_ROOM, save?: SaveR
 	const result = fitResult(typeof summary.result === "string" ? plainText(summary.result) : summary.result, room);
 	// Said here, not in the block below: worker output could claim the same.
 	const fitted = result.note === undefined ? undefined : `Result shortened to fit ${room} characters: ${result.note}.${wholeResult(summary, save)}`;
-	const facts = [savedLine(summary), agentsLine(summary), resumeLine(summary), ...failedLines(summary), ...refusingLines(summary), turnLimitLine(summary), ...spendLines(summary), phaseLine(summary), ...writersLines(summary), summary.journal ? `Journal: ${summary.journal}` : undefined, fitted, resumeHint(summary)].filter((line): line is string => !!line);
+	const facts = [savedLine(summary), agentsLine(summary), resumeLine(summary), ...failedLines(summary), ...refusingLines(summary), ...delayLines(summary.delays ?? []), turnLimitLine(summary), ...spendLines(summary), phaseLine(summary), ...writersLines(summary), summary.journal ? `Journal: ${summary.journal}` : undefined, fitted, resumeHint(summary)].filter((line): line is string => !!line);
 	// A script can throw a worker's words, so its error is marked as data too (review L2). Each block ends at a line that no worker can
 	// guess, and has no terminal codes: the report row draws it as it is (review M4 round 2, M1 and M2). The journal keeps the raw values.
 	const end = `swarm-data-${randomBytes(4).toString("hex")}`;

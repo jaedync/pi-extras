@@ -8,15 +8,24 @@
  * the provider names. While the model gives nobody a reply after a refusal,
  * one agent at a time tries it, also past that number: one that is at work
  * may only be in a long command. When none is at work any more, the model is
- * silent, and after ten minutes the run gives it up. Agents on other models
- * never wait for it, since a limit can be one model's own.
+ * silent. A reset that the provider names is waited for, however far away it
+ * is; a model that names none is tried again and again, and the run gives it
+ * up only after a silence longer than any weekly window, or than any 5-hour
+ * one when its server is down (owner, 2026-12-23: no agent is cut short that
+ * could still go on). Agents on other models never wait for it, since a limit
+ * can be one model's own.
  */
 import type { FailureKind } from "../subagents/types.ts";
 
 /** Waits after each refusal in a row, of one agent or of a silent model; the last one repeats. */
-export const WAITS_MS: readonly number[] = [15_000, 60_000, 120_000, 180_000, 240_000];
-/** A silent model is given up at the first refused try after this long, or after as many tries as there are waits. */
-export const GIVE_UP_MS = 10 * 60_000;
+export const WAITS_MS: readonly number[] = [15_000, 60_000, 120_000, 180_000, 240_000, 600_000, 900_000];
+/** A silent model is given up at the first refused try after this long, counted from the last reset that it named; one at a limit after longer. */
+export const GIVE_UP_MS = 6 * 3_600_000;
+export const LIMIT_GIVE_UP_MS = 8 * 24 * 3_600_000;
+/** Between tries before a reset that is far away, since a plan can be free earlier, and in a silence longer than `GIVE_UP_MS`. */
+export const EARLY_MS = 3_600_000;
+/** One agent alone that meets only server errors fails after this long, if others got replies since its first refusal: the trouble may be its own. */
+export const ALONE_MS = 3_600_000;
 const MIN_TRIES = 2;
 /**
  * Once a model has shown its limit, more agents may start after this many
@@ -32,11 +41,13 @@ const TIMES_ALONE = 3;
 const STALE_MS = 60_000;
 
 const waitAfter = (refusals: number): number => WAITS_MS[Math.min(refusals, WAITS_MS.length) - 1] ?? 0;
+/** When to ask after a refusal that names a reset: then, but every hour before one that is far away. */
+const askAt = (resetAt: number, now: number): number => (resetAt - now > EARLY_MS + waitAfter(WAITS_MS.length) ? now + EARLY_MS : resetAt);
+const isLimit = (kind: FailureKind | undefined): boolean => kind === "quota" || kind === "rate-limit";
 
 /** An agent's refusals since its own last reply. */
 interface Trouble {
 	readonly times: number;
-	readonly since: number;
 	/** When it may ask again, and when it may if nobody else is at work on the model; none while it asks. */
 	readonly nextTry?: number | undefined;
 	readonly soonest: number;
@@ -44,8 +55,8 @@ interface Trouble {
 	readonly answers: number;
 	readonly refusals: number;
 }
-/** The model gave nobody a reply since a refusal: the tries that were refused, the next one, and whether no agent is at work any more. */
-interface Quiet { readonly since: number; readonly tries: number; readonly nextTry: number; readonly trying?: Asker | undefined; readonly silent: boolean }
+/** The model gave nobody a reply since a refusal: the tries that were refused, the next one, whether one of them named a limit, and, once no agent is at work any more, how long the run waits. */
+interface Quiet { readonly since: number; readonly tries: number; readonly nextTry: number; readonly trying?: Asker | undefined; readonly limit: boolean; readonly silent: boolean; readonly patience?: number }
 interface State {
 	/** Over the whole run. */
 	readonly answers: number;
@@ -91,23 +102,23 @@ const without = <V>(map: ReadonlyMap<number, V>, key: number): Map<number, V> =>
 const less = (set: ReadonlySet<number>, key: number): Set<number> => new Set([...set].filter((each) => each !== key));
 
 /** The next try after a refusal: later each time that a try was refused, and at the reset time if one is named. */
-function quietAfter(last: Quiet | undefined, tried: boolean, resetAt: number, now: number): Quiet {
+function quietAfter(last: Quiet | undefined, tried: boolean, { kind, resetAt = 0 }: Pick<Refused, "kind" | "resetAt">, now: number): Quiet {
 	const tries = (last?.tries ?? 0) + (tried ? 1 : 0);
 	// The other refusals of one burst are no tries: they move the next one only a little.
-	const wait = tried ? now + waitAfter(tries + 1) : Math.max(now + waitAfter(1), last?.nextTry ?? 0);
+	const since = Math.max(last?.since ?? now, resetAt);
+	const wait = tried ? now + (now - since > GIVE_UP_MS ? EARLY_MS : waitAfter(tries + 1)) : Math.max(now + waitAfter(1), last?.nextTry ?? 0);
 	// A try under way goes on when another agent is refused: a request can take minutes to fail.
-	return { since: resetAt > wait ? resetAt : last?.since ?? now, tries, nextTry: Math.max(wait, resetAt), silent: last?.silent ?? false, ...(tried ? {} : { trying: last?.trying }) };
+	return { since, tries, nextTry: Math.max(wait, askAt(resetAt, now)), limit: last?.limit === true || isLimit(kind), silent: last?.silent ?? false, ...(tried ? {} : { trying: last?.trying }) };
 }
 
-/** Whether the trouble is the agent's own, as its model answered others meanwhile: a server error three times with no other agent refused, or any refusal for ten minutes. */
-function isOwn(state: State, { times, since, answers, refusals }: Pick<Trouble, "times" | "since" | "answers" | "refusals">, kind: FailureKind | undefined, now: number): boolean {
-	if (state.answers === answers) return false;
-	return (kind === "overloaded" && times >= TIMES_ALONE && state.refusals - refusals === times) || (times >= WAITS_MS.length && now - since >= GIVE_UP_MS);
+/** Whether the trouble is the agent's own: a server error three times while its model answered others and refused no other agent. A limit is no agent's fault, however often one meets it. */
+function isOwn(state: State, { times, answers, refusals }: Pick<Trouble, "times" | "answers" | "refusals">, kind: FailureKind | undefined): boolean {
+	return kind === "overloaded" && state.answers > answers && times >= TIMES_ALONE && state.refusals - refusals === times;
 }
 
 export class ModelHolds {
 	private readonly states = new Map<string, State>();
-	/** The run's end: a try after it can't come. */
+	/** The run's end, if it has a time limit: a try after it can't come. */
 	private readonly deadline: number;
 
 	constructor(deadline: number) {
@@ -163,6 +174,11 @@ export class ModelHolds {
 		return { freed, more: raised || quiet !== undefined };
 	}
 
+	/** How long the run waits for `model` if it names no reset, once it refused an agent and has none at work, with no reply since; else undefined. */
+	patience(model: string): number | undefined {
+		return this.of(model).quiet?.patience;
+	}
+
 	/** `agent` ended for a reason of its own, such as a stop: it waits for nothing. */
 	left(model: string, agent: number): void {
 		const state = this.of(model);
@@ -176,30 +192,32 @@ export class ModelHolds {
 		const tried = last.quiet?.trying?.job === job;
 		const state: State & { readonly quiet: Quiet } = {
 			...last, live, why: refusal.why, refusals: last.refusals + 1, inRow: new Set([...last.inRow, agent]),
-			room: Math.max(1, live.size), credit: 0, raises: 0, changedAt: now, quick: false, quiet: quietAfter(last.quiet, tried, refusal.resetAt ?? 0, now),
+			room: Math.max(1, live.size), credit: 0, raises: 0, changedAt: now, quick: false, quiet: quietAfter(last.quiet, tried, refusal, now),
 		};
 		if (state.out) return this.put(model, { ...state, quiet: undefined }, { goesOn: false });
-		return live.size === 0 ? this.silent(model, state, agent, now) : this.limited(model, state, agent, refusal, tried, now);
+		return live.size === 0 ? this.silent(model, state, agent, refusal.resetAt, now) : this.limited(model, state, agent, refusal, tried, now);
 	}
 
 	/** Others are at work on the model: this agent waits on its own, unless the trouble is its own or the reset comes after the run's end. */
 	private limited(model: string, state: State, agent: number, { kind, resetAt = 0 }: Refused, tried: boolean, now: number): Verdict {
-		const last = state.agents.get(agent) ?? { times: 0, since: now, answers: state.answers, refusals: state.refusals - 1 };
+		const last = state.agents.get(agent) ?? { times: 0, answers: state.answers, refusals: state.refusals - 1 };
 		const times = last.times + 1;
-		const soonest = Math.max(now + waitAfter(1), resetAt), nextTry = Math.max(now + waitAfter(times), resetAt);
-		if (isOwn(state, { ...last, times }, kind, now) || nextTry >= this.deadline) {
+		const soonest = Math.max(now + waitAfter(1), askAt(resetAt, now)), nextTry = Math.max(now + waitAfter(times), askAt(resetAt, now));
+		if (isOwn(state, { ...last, times }, kind) || Math.max(nextTry, resetAt) >= this.deadline) {
 			// Its reset, if that comes after the run's end, is no wait for the others.
-			const quiet = quietAfter(this.of(model).quiet, tried, 0, now);
+			const quiet = quietAfter(this.of(model).quiet, tried, kind ? { kind } : {}, now);
 			return this.put(model, { ...state, quiet, agents: without(state.agents, agent) }, { goesOn: false });
 		}
 		return this.put(model, { ...state, agents: new Map([...state.agents, [agent, { ...last, times, soonest, nextTry }]]) }, { goesOn: true, ...(tried ? { last: true } : {}) });
 	}
 
 	/** Nobody gets through: the next try, or the end. One agent alone does not give the model up: another one tries it at once. */
-	private silent(model: string, state: State & { readonly quiet: Quiet }, agent: number, now: number): Verdict {
-		const { since, tries, nextTry, silent } = state.quiet;
-		const quiet: Quiet = { ...state.quiet, silent: true };
-		const over = nextTry >= this.deadline || tries >= WAITS_MS.length || (tries >= MIN_TRIES && now - since >= GIVE_UP_MS);
+	private silent(model: string, state: State & { readonly quiet: Quiet }, agent: number, resetAt = 0, now: number): Verdict {
+		const { since, tries, nextTry, silent, limit } = state.quiet;
+		const alone = state.inRow.size === 1 && state.answers > (state.agents.get(agent)?.answers ?? state.answers);
+		const patience = limit ? LIMIT_GIVE_UP_MS : alone ? ALONE_MS : GIVE_UP_MS;
+		const quiet: Quiet = { ...state.quiet, silent: true, patience };
+		const over = Math.max(nextTry, resetAt) >= this.deadline || (tries >= MIN_TRIES && now - since >= patience);
 		if (!over) return this.put(model, { ...state, quiet }, { goesOn: true, last: true, ...(silent ? {} : { turned: "held" as const }) });
 		if (state.inRow.size > 1) return this.put(model, { ...state, quiet: undefined, out: true }, { goesOn: false, turned: "out" });
 		return this.put(model, { ...state, quiet: { ...quiet, since: Math.min(since, now), nextTry: now }, agents: without(state.agents, agent) }, { goesOn: false });

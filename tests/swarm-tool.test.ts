@@ -110,29 +110,15 @@ test("status and stop say when a run is unknown", async () => {
 	await assert.rejects(call(d, { action: "stop", id: "nope" }, context(true, "tui", false)), /No swarm run nope/);
 });
 
-test("the description is fixed text that names the gate, the models and the caps", () => {
+test("the description is fixed text that names the gate, the models and the limits", () => {
 	assert.equal(swarmTool(deps().d).description, SWARM_DESCRIPTION);
 	assert.match(SWARM_DESCRIPTION, /no length limit of their own/);
 	assert.match(SWARM_DESCRIPTION, /details: true gives \{ reply, turns, atTurnLimit \}/);
 	assert.doesNotMatch(SWARM_DESCRIPTION, /card|approv(e|al) (it|the run)/i);
 	assert.equal(gateRefusal({ sessionManager: {} }), undefined);
-	for (const needed of [/The run starts at once, with no approval prompt; its caps and its sandbox hold it/, /A subagent's call is refused/, /flash \(the default, opencode-go\/deepseek-v4\.1-flash\)/, /untrusted data/, /128 agents, 12 at once, 60 minutes/,
-		/meta may also set web: true .* and caps: \{ maxAgents, maxConcurrent, maxWallMinutes, goUnits \}, which only lower this run's caps/, /no Go agent starts once the OpenCode Go 5-hour window, counted across all runs and sessions, would pass 90%/]) assert.match(SWARM_DESCRIPTION, needed);
+	for (const needed of [/The run starts at once, with no approval prompt, in a sandbox/, /A subagent's call is refused/, /flash \(the default, opencode-go\/deepseek-v4\.1-flash\)/, /untrusted data/, /no limit on agents, turns, time or spend: 12 agents work at once/, /Set caps or maxTurns only when the user asked for that limit/,
+		/meta may also set web: true .* and caps: \{ maxAgents, maxConcurrent, maxWallMinutes, goUnits \}, limits for this run/, /stop it only when the user wants that/]) assert.match(SWARM_DESCRIPTION, needed);
 	assert.doesNotMatch(SWARM_DESCRIPTION, /deepseek-v4\.1-flash-fast/);
-});
-
-test("a run whose models are all Go starts no run when the Go window guard refuses; a mixed run starts with the guard's line in its plan (M4)", async () => {
-	const { d, launched } = deps();
-	const refusing = { ...d, goGuard: () => ({ text: "91% used (OpenCode's usage reading of 91%, 1 min old, plus 0.00 swarm units since); no Go agent starts once one would pass 90%", refusal: "the OpenCode Go 5-hour window would pass 90%: 91% used" }) };
-	await assert.rejects(call(refusing, { script: VALID }, context(true, "tui", false)), /No swarm started: the OpenCode Go 5-hour window would pass 90%: 91% used/);
-	assert.equal(launched.length, 0);
-	const mixed = 'export const meta = { name: "mixed" }\nawait agent("a", { model: "haiku" })\nreturn agent("b")';
-	const result = await call(refusing, { script: mixed }, context(true, "tui", false));
-	assert.equal(launched.length, 1);
-	assert.match(result.content[0]?.type === "text" ? result.content[0].text : "", /Go window: 91% used/);
-	const room = { ...d, goGuard: () => ({ text: "10% used (no OpenCode reading; swarm runs on this machine used 0.00 units in the last 5 hours); no Go agent starts once one would pass 90%" }) };
-	const ok = await call(room, { script: VALID }, context(true, "tui", false));
-	assert.match(ok.content[0]?.type === "text" ? ok.content[0].text : "", /Go window: 10% used/);
 });
 
 test("a script's meta.caps reaches the run's config (M4)", async () => {

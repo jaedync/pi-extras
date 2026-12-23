@@ -261,8 +261,7 @@ export class Team implements HostTeam {
 		if (request.readOnlyShell && parent?.readOnly && !parent.readOnlyShell) return { ok: false, error: "A read-only subagent without a shell can't start one with readOnlyShell." };
 		const badCheck = request.check ? checkError(request.check, { readOnly: request.readOnly || request.readOnlyShell === true || parent?.readOnly === true }) : undefined;
 		if (badCheck) return { ok: false, error: badCheck };
-		const maxMinutes = request.maxMinutes ?? this.options.runBudget?.minutes;
-		const maxCost = request.maxCost ?? this.options.runBudget?.cost;
+		const { minutes: maxMinutes, cost: maxCost } = this.limits(request);
 		const placed = placeChild(request, parent ?? null, name, { ...(this.options.cwd ? { cwd: this.options.cwd } : {}), checkout: () => this.sessionCheckout() });
 		if (!placed.ok) return placed;
 		const { worktree, cwd: startsIn, checkout } = placed.place;
@@ -934,7 +933,8 @@ export class Team implements HostTeam {
 	 */
 	private holdForPlan(name: string, error: string): true | string {
 		const record = this.records.get(name);
-		if (!record) return error;
+		// A swarm waits as a whole (swarm/model-holds.ts): a worker that waited here would keep its slot, and others would start into the same limit.
+		if (!record || record.swarm !== undefined) return error;
 		let config: RecoveryConfig | undefined;
 		try { config = this.options.planWait?.(); }
 		catch (failure) { (this.options.warn ?? console.warn)(`subagents: could not read rateLimitRecovery settings: ${failure instanceof Error ? failure.message : String(failure)}`); }
@@ -990,9 +990,9 @@ export class Team implements HostTeam {
 		return `${head}\n\n${text}`;
 	}
 
-	/** Limits fixed at spawn; records saved before budgets existed get today's defaults. */
-	private limits(record: AgentRecord): RunLimits {
-		return { minutes: record.maxMinutes ?? this.options.runBudget?.minutes, cost: record.maxCost ?? this.options.runBudget?.cost };
+	/** Limits fixed at spawn; records saved before budgets existed get today's defaults. A swarm worker's time is its swarm's to limit (swarm.workerMaxMinutes). */
+	private limits({ maxMinutes, maxCost, swarm }: Pick<AgentRecord, "maxMinutes" | "maxCost" | "swarm">): RunLimits {
+		return { minutes: maxMinutes ?? (swarm === undefined ? this.options.runBudget?.minutes : undefined), cost: maxCost ?? this.options.runBudget?.cost };
 	}
 
 	/**

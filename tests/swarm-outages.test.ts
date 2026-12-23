@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resumeModel } from "../lib/subagents/host-state.ts";
-import { REPLIES_PER_RAISE, WAITS_MS } from "../lib/swarm/model-holds.ts";
+import { GIVE_UP_MS, REPLIES_PER_RAISE, WAITS_MS } from "../lib/swarm/model-holds.ts";
 import { bandParts } from "../lib/swarm/band.ts";
 import { clocked, until } from "./support/swarm-run-harness.ts";
 
@@ -117,26 +117,26 @@ test("an agent that tried a silent model goes ahead of those that never started 
 	} finally { await s.cleanup(); }
 });
 
-test("a model that is down is given up in time while agents on another model keep every slot busy", async () => {
+test("a model that is down for hours is given up while agents on another model keep every slot busy", async () => {
 	const down = "opencode-go/deepseek-v4.1-flash";
 	const script = 'return await parallel(args.map((n) => () => agent("Audit " + n, { model: n > 2 ? "haiku" : "flash" })))';
-	const s = clocked(script, { args: Array.from({ length: 32 }, (_, n) => n + 1), config: { maxConcurrent: 2 } });
+	const s = clocked(script, { args: Array.from({ length: 60 }, (_, n) => n + 1), config: { maxConcurrent: 2 } });
 	const began = s.time.now;
 	const out = () => s.run.refusing().some(({ state }) => state === "out");
 	try {
 		const done = s.run.start();
-		while (!out() && s.time.now - began < 40 * MINUTE) {
+		while (!out() && s.time.now - began < 20 * 60 * MINUTE) {
 			await until(() => s.live().length === 2, "both slots busy");
 			for (const name of s.live()) {
 				if (s.h.team.get(name)?.model === down) await s.refuse(name, new Error("503 Service Unavailable"));
 			}
 			if (out()) break;
 			await until(() => s.live().length === 2, "another model's agents in every slot");
-			s.pass(90_000);
+			s.pass(10 * MINUTE);
 			s.call(s.live()[0]).finish("fine");
 			await until(() => s.live().length === 2, "the next one");
 		}
-		assert.ok(s.time.now - began < 20 * MINUTE, `${(s.time.now - began) / MINUTE} minutes`);
+		assert.ok(s.time.now - began >= GIVE_UP_MS && s.time.now - began < GIVE_UP_MS + 60 * MINUTE, `${(s.time.now - began) / MINUTE} minutes`);
 		await s.finishAll();
 		await done;
 		assert.deepEqual(states(s).filter((state) => state !== "done"), ["failed", "failed"]);
@@ -163,7 +163,7 @@ test("one agent in a long command does not keep the others of its model from try
 });
 
 test("the band names no next try when no agent waits for one", async () => {
-	const s = clocked(EACH, { args: [1, 2], config: { maxConcurrent: 2 } });
+	const s = clocked(EACH, { args: [1, 2], config: { maxConcurrent: 2, maxWallMinutes: 60 } });
 	const text = () => bandParts(s.run, s.time.now, 0).join(" ");
 	try {
 		const done = s.run.start();
@@ -236,28 +236,28 @@ test("an agent that is alone when an outage starts waits too, though others got 
 	} finally { await s.cleanup(); }
 });
 
-test("a script that asks one agent after another gives a provider that is down up after ten minutes, not after ten for each agent", async () => {
+test("a script that asks one agent after another gives a provider that is down up after six hours, not after six for each agent", async () => {
 	const s = clocked("const all = []; for (const n of args) all.push(await agent('Audit ' + n)); return all;", { args: [1, 2, 3, 4] });
 	const began = s.time.now;
 	try {
 		const done = s.run.start();
-		while (s.run.endedAt === undefined && s.time.now - began < 50 * MINUTE) {
+		while (s.run.endedAt === undefined && s.time.now - began < 10 * 60 * MINUTE) {
 			await until(() => s.live().length === 1 || s.run.endedAt !== undefined || s.run.refusing()[0]?.state === "held", "a request, a wait or the end");
 			const [name] = s.live();
 			if (name) await s.refuse(name, new Error("503 Service Unavailable"));
-			else s.pass(5_000);
+			else s.pass(60_000);
 		}
 		await done;
 		assert.deepEqual(states(s), ["failed", "failed", "not-run", "not-run"]);
-		assert.ok(s.time.now - began < 12 * MINUTE, `${(s.time.now - began) / MINUTE} minutes`);
+		assert.ok(s.time.now - began < GIVE_UP_MS + 20 * MINUTE, `${(s.time.now - began) / MINUTE} minutes`);
 		assert.match(s.delivered[0]?.text ?? "", /\/swarm resume swarm-test/);
 	} finally { await s.cleanup(); }
 });
 
-test("a limit of one model turns away only that model's agents, and the report says so with a way to resume", async () => {
+test("a limit of one model turns away only that model's agents; past the run's time limit they fail, and the report says so with a way to resume", async () => {
 	const s = clocked(`phase("one");
 		const first = await parallel([() => agent("Judge", { model: "synth" }), ...args.map((n) => () => agent("Read " + n, { model: "haiku" }))]);
-		return [first, await parallel(args.map((n) => () => agent("Check " + n, { model: "haiku" })))];`, { args: [1, 2, 3], config: { maxConcurrent: 4 } });
+		return [first, await parallel(args.map((n) => () => agent("Check " + n, { model: "haiku" })))];`, { args: [1, 2, 3], config: { maxConcurrent: 4, maxWallMinutes: 60 } });
 	try {
 		const done = s.run.start();
 		await until(() => s.live().length === 4, "the first phase");
@@ -326,7 +326,7 @@ test("a worker that its provider turns away while it wraps up at its budget goes
 });
 
 test("past the agent cap, agents that the wall cap ends while they wait name the wall cap", async () => {
-	const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 3, maxAgents: 3 } });
+	const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 3, maxAgents: 3, maxWallMinutes: 60 } });
 	try {
 		const done = s.run.start();
 		await until(() => s.live().length === 3 && s.run.stopReason !== undefined, "three workers at the cap");

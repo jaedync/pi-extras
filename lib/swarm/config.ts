@@ -1,8 +1,10 @@
 /**
  * The `swarm` section of pi-extras.json: which models swarm workers may use,
- * their short names, and each run's caps. Read when a swarm starts, so a
- * change applies to the next run. Invalid values fall back to the defaults,
- * and every cap has a hard maximum that config can't pass.
+ * their short names, and how many agents work at once. Read when a swarm
+ * starts, so a change applies to the next run. Invalid values fall back to
+ * the defaults. A run has no limit on agents, turns, time or spend unless the
+ * owner sets one here or the script does in meta.caps (owner, 2026-12-23):
+ * agents work until their task is done.
  *
  * The defaults are two public worker models. A local model is config only
  * (`swarm.localModels`, owner 2026-12-17): its limit on the machine and its
@@ -10,10 +12,11 @@
  * even when configured: it costs ten times the Go allowance per token.
  */
 import { readSection } from "../extras-config.ts";
+import { MAX_RUN_MINUTES } from "../subagents/budget.ts";
 
 /** A local model (swarm.localModels): free, held to a limit on the machine, and run only in its hours. */
 export interface LocalModel {
-	/** Its agents at once on this machine, across runs and sessions; at most `HARD_MAX.local`. */
+	/** Its agents at once on this machine, across runs and sessions. */
 	readonly maxConcurrent: number;
 	/** Minutes after midnight in `timeZone`; an end before the start passes midnight. None: any hour. */
 	readonly hours?: { readonly start: number; readonly end: number };
@@ -29,29 +32,25 @@ export interface SwarmConfig {
 	readonly aliases: Readonly<Record<string, string>>;
 	/** The model of an agent() call that names none: an alias or a reference. */
 	readonly defaultModel: string;
-	readonly maxAgents: number;
+	/** Agents a run may start; unset: no limit. */
+	readonly maxAgents?: number;
+	/** Agents that work at once; the others stand in line. */
 	readonly maxConcurrent: number;
-	readonly maxWallMinutes: number;
-	/** The share of one 5-hour window that a run may use, for each provider. */
-	readonly allowanceShare: number;
-	/** Model turns before a worker must reply. */
-	readonly maxTurns: number;
-	/** Minutes one worker may work before it must reply. */
-	readonly workerMaxMinutes: number;
+	/** Minutes after which a run starts no agent and the live ones wrap up; unset: no limit. */
+	readonly maxWallMinutes?: number;
+	/** Model turns before a worker must reply; unset: no limit but the one that its agent() call gives. */
+	readonly maxTurns?: number;
+	/** Minutes one worker may work before it must reply; unset: no limit. */
+	readonly workerMaxMinutes?: number;
 	/** Go allowance units in one 5-hour window, when the owner measured it; unset, it is derived (allowance.ts). */
 	readonly goWindowUnits?: number;
-	/** Points a window may rise during a run, and the percent at which no agent starts (Anthropic and other windowed providers). */
-	readonly windowRisePct: number;
-	readonly windowMaxPct: number;
 	/** The local models, by reference: the machine's slot lock and the hours check apply to each (owner, 2026-12-17). */
 	readonly localModels: Readonly<Record<string, LocalModel>>;
-	/** List dollars a run may spend on a windowed provider that had no 5-hour reading when the run started. */
-	readonly fallbackCostUsd: number;
 	/** Run scripts even below Node 25.3, where nothing keeps the network and local sockets from the script's process. */
 	readonly allowReducedSandbox: boolean;
-	/** Go allowance units this run may use, when its script's meta.caps set a lower cap than the window share (M4); never from pi-extras.json. */
+	/** Go allowance units this run may use, when its script's meta.caps set a cap (M4); never from pi-extras.json. */
 	readonly maxGoUnits?: number;
-	/** The caps that the script's meta.caps lowered, by name, for the plan (M4). */
+	/** The limits that the script's meta.caps set or lowered, by name, for the plan (M4). */
 	readonly lowered?: readonly string[];
 	/** What parsing dropped, for a notice. */
 	readonly warnings: readonly string[];
@@ -62,7 +61,10 @@ export const HAIKU = "anthropic/claude-haiku-5-5";
 /** Never a worker model (answer 1351). */
 export const REFUSED_MODELS: ReadonlySet<string> = new Set(["opencode-go/deepseek-v4.1-flash-fast"]);
 
-export const HARD_MAX = { agents: 256, concurrent: 32, wallMinutes: 240, turns: 100, workerMinutes: 60, local: 8, fallbackCostUsd: 100 } as const;
+/** A timer waits at most 2^31 ms and a later one fires at once, so the run's end and its grace stay inside that. */
+const MAX_WALL_MINUTES = 35_000;
+/** Settings that stopped a run at a share of a usage window, gone since 0.52.0 (owner, 2026-12-23). */
+const GONE = ["allowanceShare", "windowRisePct", "windowMaxPct", "fallbackCostUsd"] as const;
 
 const DEFAULT_ALIASES: Readonly<Record<string, string>> = { flash: FLASH, haiku: HAIKU };
 const GO_PREFIX = "opencode-go/";
@@ -74,23 +76,19 @@ export const SWARM_DEFAULTS: SwarmConfig = {
 	models: [FLASH, HAIKU],
 	aliases: DEFAULT_ALIASES,
 	defaultModel: "flash",
-	maxAgents: 128,
 	maxConcurrent: 12,
-	maxWallMinutes: 60,
-	allowanceShare: 0.5,
-	maxTurns: 12,
-	workerMaxMinutes: 10,
-	windowRisePct: 50,
-	windowMaxPct: 90,
 	localModels: {},
-	fallbackCostUsd: 2,
 	allowReducedSandbox: false,
 	warnings: [],
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-const positiveInt = (value: unknown, fallback: number, max: number): number =>
-	typeof value === "number" && Number.isInteger(value) && value >= 1 ? Math.min(value, max) : fallback;
+const positiveInt = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
+/** The limit `key`, when the section sets it to a whole number of 1 or more; no key otherwise, which is no limit. */
+const limit = <K extends string>(section: Record<string, unknown>, key: K, max = Number.POSITIVE_INFINITY): Partial<Record<K, number>> => {
+	const value = section[key];
+	return positiveInt(value) ? { [key]: Math.min(value, max) } as Partial<Record<K, number>> : {};
+};
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
 /** The configured models, without repeats, junk or refused ones; the defaults when none is left. */
@@ -121,7 +119,7 @@ function parseHours(text: unknown): LocalModel["hours"] {
 const LOCAL_KEYS: ReadonlySet<string> = new Set(["maxConcurrent", "hours", "timeZone"]);
 
 /** One swarm.localModels entry, or why it can't be used: a typo or a missing zone never means "any hour" or "UTC" (review local, 2). */
-function localModel(entry: unknown, ref: string, warnings: string[]): LocalModel | string {
+function localModel(entry: unknown): LocalModel | string {
 	if (!isRecord(entry)) return "is not an object of maxConcurrent, hours and timeZone";
 	const unknown = Object.keys(entry).filter((key) => !LOCAL_KEYS.has(key));
 	if (unknown.length > 0) return `has the unknown key ${unknown.map((key) => JSON.stringify(key)).join(", ")}; it may hold only maxConcurrent, hours and timeZone`;
@@ -131,9 +129,8 @@ function localModel(entry: unknown, ref: string, warnings: string[]): LocalModel
 	const zone = entry.timeZone === undefined ? "UTC" : entry.timeZone;
 	if (typeof zone !== "string" || !validZone(zone)) return `has the time zone ${JSON.stringify(entry.timeZone)}, which this runtime does not know`;
 	const wanted = entry.maxConcurrent === undefined ? 1 : entry.maxConcurrent;
-	if (typeof wanted !== "number" || !Number.isInteger(wanted) || wanted < 1) return `has maxConcurrent ${JSON.stringify(entry.maxConcurrent)}, which is not a whole number of 1 or more`;
-	if (wanted > HARD_MAX.local) warnings.push(`swarm.localModels: ${ref} has maxConcurrent ${wanted}, above the hard limit of ${HARD_MAX.local}; ${HARD_MAX.local} is used.`);
-	return { maxConcurrent: Math.min(wanted, HARD_MAX.local), ...(hours ? { hours } : {}), timeZone: zone };
+	if (!positiveInt(wanted)) return `has maxConcurrent ${JSON.stringify(entry.maxConcurrent)}, which is not a whole number of 1 or more`;
+	return { maxConcurrent: wanted, ...(hours ? { hours } : {}), timeZone: zone };
 }
 
 /** Sets an own property, even one named "__proto__", which plain assignment would turn into the object's prototype. */
@@ -148,7 +145,7 @@ function parseLocalModels(value: unknown, warnings: string[]): { localModels: Re
 	const bad: string[] = [];
 	for (const [ref, entry] of isRecord(value) ? Object.entries(value) : []) {
 		if (ref.startsWith(GO_PREFIX)) { warnings.push(`swarm.localModels: ${ref} is a Go model; Go counts allowance units, so it is never a local model.`); continue; }
-		const parsed = REF.test(ref) ? localModel(entry, ref, warnings) : "is not a provider/id reference";
+		const parsed = REF.test(ref) ? localModel(entry) : "is not a provider/id reference";
 		if (typeof parsed !== "string") { setOwn(localModels, ref, parsed); continue; }
 		bad.push(ref);
 		setOwn(localModels, ref, { maxConcurrent: 0, timeZone: "UTC", bad: parsed });
@@ -182,43 +179,29 @@ export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig 
 	if (section.local !== undefined) warnings.push("swarm.local is no longer read; list each local model in swarm.localModels, with its maxConcurrent, hours and timeZone.");
 	const aliases = parseAliases(section.aliases, models);
 	const defaultModel = typeof section.defaultModel === "string" && section.defaultModel.trim() ? section.defaultModel.trim() : SWARM_DEFAULTS.defaultModel;
-	const share = positive(section.allowanceShare) ? Math.min(section.allowanceShare, 1) : SWARM_DEFAULTS.allowanceShare;
-	const pct = (value: unknown, fallback: number) => (positive(value) && value <= 100 ? value : fallback);
+	for (const key of GONE.filter((name) => section[name] !== undefined)) warnings.push(`swarm.${key} is no longer read: a run does not stop at a share of a usage window; its agents wait when their provider refuses them, and go on after its reset.`);
 	return {
 		models, aliases, defaultModel,
-		maxAgents: positiveInt(section.maxAgents, SWARM_DEFAULTS.maxAgents, HARD_MAX.agents),
-		maxConcurrent: positiveInt(section.maxConcurrent, SWARM_DEFAULTS.maxConcurrent, HARD_MAX.concurrent),
-		maxWallMinutes: positiveInt(section.maxWallMinutes, SWARM_DEFAULTS.maxWallMinutes, HARD_MAX.wallMinutes),
-		allowanceShare: share,
-		maxTurns: positiveInt(section.maxTurns, SWARM_DEFAULTS.maxTurns, HARD_MAX.turns),
-		workerMaxMinutes: positiveInt(section.workerMaxMinutes, SWARM_DEFAULTS.workerMaxMinutes, HARD_MAX.workerMinutes),
+		...limit(section, "maxAgents"),
+		maxConcurrent: positiveInt(section.maxConcurrent) ? section.maxConcurrent : SWARM_DEFAULTS.maxConcurrent,
+		...limit(section, "maxWallMinutes", MAX_WALL_MINUTES), ...limit(section, "maxTurns"), ...limit(section, "workerMaxMinutes", MAX_RUN_MINUTES),
 		...(positive(section.goWindowUnits) ? { goWindowUnits: section.goWindowUnits } : {}),
-		windowRisePct: pct(section.windowRisePct, SWARM_DEFAULTS.windowRisePct),
-		windowMaxPct: pct(section.windowMaxPct, SWARM_DEFAULTS.windowMaxPct),
 		localModels,
-		fallbackCostUsd: positive(section.fallbackCostUsd) ? Math.min(section.fallbackCostUsd, HARD_MAX.fallbackCostUsd) : SWARM_DEFAULTS.fallbackCostUsd,
 		allowReducedSandbox: section.allowReducedSandbox === true,
 		warnings,
 	};
 }
 
-/** The run's config with the caps its script lowered (meta.caps, M4): the lower of each, so a script can never raise one. */
+const CAP_KEYS = ["maxAgents", "maxConcurrent", "maxWallMinutes"] as const;
+
+/** The run's config with the limits its script set (meta.caps, M4): the lower of each, so a script can never raise the owner's. */
 export function lowerCaps(config: SwarmConfig, caps: { readonly maxAgents?: number; readonly maxConcurrent?: number; readonly maxWallMinutes?: number; readonly goUnits?: number } | undefined): SwarmConfig {
 	if (!caps) return config;
-	const lowered: string[] = [...(config.lowered ?? [])];
-	const lower = (key: "maxAgents" | "maxConcurrent" | "maxWallMinutes"): number => {
-		const wanted = caps[key];
-		if (wanted === undefined || wanted >= config[key]) return config[key];
-		if (!lowered.includes(key)) lowered.push(key);
-		return wanted;
-	};
-	const goUnits = caps.goUnits === undefined ? config.maxGoUnits : Math.min(config.maxGoUnits ?? Number.POSITIVE_INFINITY, caps.goUnits);
-	// The Go cap is the lower of this and the window share, which only the run knows (caps.ts goCapUnits); the plan says which applies.
-	if (caps.goUnits !== undefined && !lowered.includes("goUnits")) lowered.push("goUnits");
-	return {
-		...config, maxAgents: lower("maxAgents"), maxConcurrent: lower("maxConcurrent"), maxWallMinutes: lower("maxWallMinutes"),
-		...(goUnits !== undefined ? { maxGoUnits: goUnits } : {}), ...(lowered.length > 0 ? { lowered } : {}),
-	};
+	const wanted = { ...caps, ...(caps.maxWallMinutes === undefined ? {} : { maxWallMinutes: Math.min(caps.maxWallMinutes, MAX_WALL_MINUTES) }) };
+	const lower = CAP_KEYS.filter((key) => (wanted[key] ?? Number.POSITIVE_INFINITY) < (config[key] ?? Number.POSITIVE_INFINITY));
+	const goUnits = caps.goUnits !== undefined && caps.goUnits < (config.maxGoUnits ?? Number.POSITIVE_INFINITY) ? caps.goUnits : undefined;
+	const lowered = [...new Set([...(config.lowered ?? []), ...lower, ...(goUnits === undefined ? [] : ["goUnits"])])];
+	return { ...config, ...Object.fromEntries(lower.map((key) => [key, wanted[key]])), ...(goUnits === undefined ? {} : { maxGoUnits: goUnits }), ...(lowered.length > 0 ? { lowered } : {}) };
 }
 
 export function loadSwarmConfig(file?: string): SwarmConfig {

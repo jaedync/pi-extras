@@ -7,14 +7,13 @@ import type { HostTeam } from "../subagents/contract.ts";
 import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
 import { type AgentPlan, correction, resultOf, workerTask } from "./calls.ts";
-import { HARD_MAX } from "./config.ts";
 import { oneLine } from "./text.ts";
 import type { Timers } from "./journal.ts";
 import type { CallKey } from "./keys.ts";
 import { type AgentEntry, PROMPT_KEEP } from "./report.ts";
 
 /** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
-export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - String(HARD_MAX.agents).length).replace(/-+$/, "")}-${seq}`;
+export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - Math.max(3, String(seq).length)).replace(/-+$/, "")}-${seq}`;
 
 export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean, prompt = "", key?: CallKey): AgentEntry {
 	return { seq, label: (plan.label && oneLine(plan.label)) || `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
@@ -25,7 +24,8 @@ export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined
 export interface WorkerRun {
 	readonly runId: string;
 	readonly runName: string;
-	readonly maxMinutes: number;
+	/** The owner's swarm.workerMaxMinutes, when set. */
+	readonly maxMinutes?: number | undefined;
 	/** The script's meta web: workers get the web tools only then. */
 	readonly web: boolean;
 	readonly now: () => number;
@@ -69,8 +69,8 @@ const usedSoFar = (entry: AgentEntry): NonNullable<AgentEntry["prior"]> =>
 function spawnWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): string {
 	const spawned = team.spawn({
 		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
-		...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: run.runId, maxTurns: plan.maxTurns,
-		maxMinutes: run.maxMinutes, name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}),
+		...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: run.runId, ...(plan.maxTurns === undefined ? {} : { maxTurns: plan.maxTurns }),
+		...(run.maxMinutes === undefined ? {} : { maxMinutes: run.maxMinutes }), name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}),
 	});
 	if (!spawned.ok) throw new Error(`the team refused the worker: ${spawned.error}`);
 	return spawned.record.name;

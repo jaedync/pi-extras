@@ -12,10 +12,8 @@ import type { HostState } from "../subagents/contract.ts";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { estimateUnits, goWindow, type GoWindow, peakFactor, readGoWindow, windowPct } from "./allowance.ts";
-import { sharedLimitStore } from "../limit-store.ts";
-import { GoLedger, goLedgerDir } from "./go-ledger.ts";
-import { fileReading, freshest, type GoReading, goUse, guardRefusal, type GuardLimits, RunGoGate, storeReading, useText } from "./go-guard.ts";
+import { goWindow, type GoWindow, limitReset, readGoWindow, windowPct } from "./allowance.ts";
+import { UPDATE_HOLD_EVENT, UPDATE_HOLD_REQUEST_EVENT } from "../auto-update/hold.ts";
 import { createSwarmBand } from "./band.ts";
 import { type PlaceContext, registerSwarmCommand, withSavedSwarms } from "./commands.ts";
 import { journalIds, journalPath, loadJournal } from "./journals.ts";
@@ -47,12 +45,10 @@ export interface SwarmAccess {
 	readonly config?: () => SwarmConfig;
 	readonly goWindow?: (config: SwarmConfig, now: number) => Promise<GoWindow>;
 	readonly windowPct?: (provider: string) => number | undefined;
+	readonly resetOf?: (model: string, now: number) => number | undefined;
 	readonly sandbox?: () => SandboxLevel;
 	/** The machine's local slots; tests give a folder of their own. */
 	readonly localSlots?: SlotsFor;
-	/** The machine's Go ledger and the freshest OpenCode Go reading (M4); tests give their own. */
-	readonly goLedger?: () => GoLedger;
-	readonly goReading?: () => GoReading | undefined;
 	/** A run id's random part; tests give their own. */
 	readonly runSuffix?: () => string;
 }
@@ -70,7 +66,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	const warn = access.warn ?? console.warn;
 	let activeUi: ViewHost | undefined;
 	let openView: (ui: ViewHost, run: string | undefined) => void = () => undefined;
-	const registry = new SwarmRegistry(() => band.update(), warn);
+	const registry = new SwarmRegistry(() => { band.update(); hold(); }, warn);
 	const band = createSwarmBand(registry, Date.now, undefined, process.env, (id) => {
 		if (activeUi) openView(activeUi, id);
 	});
@@ -88,10 +84,9 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		lines.set(key, line);
 		return line;
 	});
-	const guard = goGuard(access, warn);
 	// Set once close() gave the runs their grace: the host may still be there, but its mail takes nothing more.
 	let closed = false;
-	// Two runs with one id would share a journal, a registry entry and a ledger record (review M4 round 1, L2).
+	// Two runs with one id would share a journal and a registry entry (review M4 round 1, L2).
 	const freshId = (name: string, sessionFile: string | undefined): string => {
 		for (let attempt = 0; attempt < 64; attempt++) {
 			const id = runId(name, access.runSuffix?.());
@@ -103,12 +98,9 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	const launch = (input: Launch): string => {
 		const id = freshId(input.script.name, input.sessionFile);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
-		const bounds = guard.limits(input.config, input.goWindow, Date.now());
-		const perAgentAt = (now: number): number => guard.limits(input.config, input.goWindow, now).perAgent;
-		const goGate = new RunGoGate({ run: id, ledger: guard.ledger(), reading: guard.reading, ...bounds, perAgentAt, now: Date.now, warn });
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, plan: input.plan, ...(input.replay ? { replay: input.replay } : {}),
-			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots, goGate,
+			windowPct: readPct, resetOf: access.resetOf ?? ((model, now) => limitReset(model, now, undefined, warn)), now: Date.now, expected: input.expected, warn, localSlots,
 			...(input.startedOn !== undefined ? { startedOn: input.startedOn } : {}),
 			deliver: ({ record, text }) => {
 				const host = access.host();
@@ -117,6 +109,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 				if (host && !closed) host.mail.deliver({ kind: "swarm", record, text });
 				else warn(`swarm ${id}: the session's subagents closed before its report reached main; it is in ${journalFile}.`);
 			},
+			tell: (text) => { if (!closed) access.host()?.mail.deliver({ kind: "note", from: `swarm ${id}`, text }); }, mainProvider: () => fromMain("model", (main) => main.model?.provider),
 			changed: () => band.update(), journalFile, resultRoom: () => room.left(contextUsage()),
 		}));
 		return id;
@@ -128,20 +121,22 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	};
 	const start: StartDeps = {
 		served: () => access.host() !== null, config: access.config ?? (() => loadSwarmConfig()), goWindow: readWindow,
-		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch, goGuard: guard.view, settle,
+		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch, settle,
 	};
 	const journal = (id: string, sessionFile: string | undefined) => loadJournal(sessionFile, access.agentDir(), id);
 	const rowSource = { runOf: (id: string) => registry.get(id), rateOf: (id: string) => band.rates(id)?.rate() ?? 0, runs: () => registry.list() };
 	shareSwarmSource(rowSource);
 	pi.registerTool(markRow(swarmTool({ ...start, registry, journal }), "swarm"));
-	let mainContext: Partial<Pick<ExtensionContext, "getContextUsage">> | undefined;
-	const contextUsage = () => {
-		try { return mainContext?.getContextUsage?.(); } catch (error) {
-			// A stale context after a session switch: the report then takes the room it has when none is known.
-			warn(`swarm: could not read main's context use (${error instanceof Error ? error.message : String(error)}).`);
+	let mainContext: MainContext | undefined;
+	/** Reads main's context; undefined, with a warning, for a stale one after a session switch. */
+	const fromMain = <T>(what: string, read: (main: MainContext) => T): T | undefined => {
+		try { return mainContext && read(mainContext); } catch (error) {
+			warn(`swarm: could not read main's ${what} (${error instanceof Error ? error.message : String(error)}).`);
 			return undefined;
 		}
 	};
+	const contextUsage = () => fromMain("context use", (main) => main.getContextUsage?.());
+	const hold = updateHold(pi, registry, () => fromMain("session", (main) => main.sessionManager?.getSessionId?.()));
 	// The session the extension last attached to: completions get no context of their own.
 	let session: { file?: string; cwd?: string; trusted?: boolean } = {};
 	const places = (ctx?: PlaceContext): SavedPlaces => {
@@ -202,38 +197,21 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	};
 }
 
-/**
- * The Go window guard of this Pi (M4): one ledger for the machine, the
- * freshest OpenCode Go reading (Status Plus's poll in this process, or the
- * usage tool's file), each run's limits, and the view a run's plan shows.
- */
-function goGuard(access: SwarmAccess, warn: (message: string) => void) {
-	let ledger: GoLedger | undefined;
-	let warned = false;
-	const mine = access.goLedger ?? (() => (ledger ??= new GoLedger(goLedgerDir())));
-	const fromFile = (): GoReading | undefined => {
-		try { return fileReading(join(access.agentDir(), "usage-dollars", "window-readings.json")); } catch (error) {
-			// The ledger still counts swarm units; only the measured part is missing. Each start reads it, so say so once.
-			if (!warned) warn(`swarm: could not read the usage tool's window readings (${error instanceof Error ? error.message : String(error)}); the Go guard counts swarm runs only.`);
-			warned = true;
-			return undefined;
-		}
+type MainContext = Partial<Pick<ExtensionContext, "getContextUsage" | "model" | "sessionManager">>;
+
+/** Keeps an update from reloading the session while a swarm is live (auto-update/hold.ts): it would end the run, also one whose agents only wait. Returns what to call when the runs change. */
+function updateHold(pi: Pick<ExtensionAPI, "events">, registry: Pick<SwarmRegistry, "live">, session: () => string | undefined): () => void {
+	let last: string | undefined;
+	const words = (): string | undefined => {
+		const [run, ...more] = registry.live();
+		return run && (more.length === 0 ? `swarm ${run.name}` : `${more.length + 1} swarms`);
 	};
-	const reading = access.goReading ?? (() => freshest(Date.now(), [storeReading(sharedLimitStore().get("opencode-go")), fromFile()]));
-	// One agent's estimate: the owner's turn cap at the highest peak factor of the run's Go models at that time.
-	const limits = (config: SwarmConfig, window: GoWindow, now: number): GuardLimits => ({ windowUnits: window.units, maxPct: config.windowMaxPct, perAgent: estimateUnits(1, config.maxTurns, peakFactor(window, now)) });
-	const view = (config: SwarmConfig, window: GoWindow, now: number): { text: string; refusal?: string } => {
-		const bounds = limits(config, window, now);
-		try {
-			const use = goUse(mine(), reading(), window.units, now);
-			const refusal = guardRefusal(use, bounds, now);
-			return { text: useText(use, bounds, now), ...(refusal ? { refusal } : {}) };
-		} catch (error) {
-			const why = `the Go ledger in ${mine().dir} can't be read, so the OpenCode Go 5-hour window is unknown: ${error instanceof Error ? error.message : String(error)}`;
-			return { text: why, refusal: why };
-		}
+	const tell = (): void => {
+		last = words();
+		pi.events?.emit(UPDATE_HOLD_EVENT, { sessionId: session(), source: "swarm", waitsFor: last });
 	};
-	return { ledger: mine, reading, limits, view };
+	pi.events?.on(UPDATE_HOLD_REQUEST_EVENT, tell);
+	return () => { if (words() !== last) tell(); };
 }
 
 /** "s" in the view: saves run `id`'s script as the person's swarm of its name (M3). */

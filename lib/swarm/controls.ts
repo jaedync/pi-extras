@@ -13,7 +13,7 @@ import type { Scheduler } from "./scheduler.ts";
 export interface ControlDeps {
 	readonly agents: readonly AgentEntry[];
 	readonly scheduler: Pick<Scheduler<unknown>, "cancel" | "hold" | "paused">;
-	readonly caps: Pick<RunCaps, "stopped" | "startedCount" | "limits">;
+	readonly caps: Pick<RunCaps, "stopped" | "full" | "limits">;
 	readonly team: () => HostTeam | null;
 	/** Whether the run still starts agents: a pause means nothing after it ends. */
 	readonly running: () => boolean;
@@ -85,7 +85,7 @@ export class RunControls {
 		if (caps.stopped) return `the run stopped starting agents: ${caps.stopped}`;
 		const refused = this.restartRefusal(entry);
 		if (refused) return refused;
-		if (caps.startedCount >= caps.limits.maxAgents) return `a restart would pass the agent cap of ${caps.limits.maxAgents}`;
+		if (caps.full()) return `a restart would pass the agent cap of ${caps.limits.maxAgents}`;
 		this.restarting.add(seq);
 		await this.deps.team()?.stop(entry.name, { by: MAIN, reason: "the user restarted it" });
 		return undefined;
@@ -94,11 +94,7 @@ export class RunControls {
 	/** Why a restart can't start now, apart from the caps: a pause holds it, and a local agent waits for the local hours (review M2 round 1, L2). */
 	restartRefusal(entry: Pick<AgentEntry, "kind" | "model">): string | undefined {
 		if (this.paused) return "the run holds new starts, and a restart is a new start; resume the run first";
-		const closed = entry.kind === "local" ? localRefusal(this.deps.caps.limits.local(entry.model), entry.model, this.deps.now()) : undefined;
-		if (closed) return closed;
-		// Asked before the worker stops, so a restart that the Go window guard would refuse leaves the agent running (M4).
-		const window = entry.kind === "go" ? this.deps.caps.limits.goGate?.refusal(this.deps.now()) : undefined;
-		return window === undefined ? undefined : `no Go agent starts now: ${window}`;
+		return entry.kind === "local" ? localRefusal(this.deps.caps.limits.local(entry.model), entry.model, this.deps.now()) : undefined;
 	}
 
 	/** Whether the agent's worker ended for a restart; asking takes the request. */

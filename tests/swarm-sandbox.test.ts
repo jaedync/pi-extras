@@ -4,7 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import { MAX_CALL_JSON, MAX_LIVE_JSON, MAX_RESULT_JSON } from "../lib/swarm/worker-source.ts";
-import { cgroupMemoryMb, exitError, MAX_CALLS, MAX_IN_FLIGHT, runScript, SCRIPT_PROCESS_OPTIONS, SCRIPT_TASKS_MAX, type ScriptHost, scriptIsolation, scriptProcessCommand } from "../lib/swarm/sandbox.ts";
+import { cgroupMemoryMb, exitError, MAX_IN_FLIGHT, MAX_LIST, runScript, SCRIPT_PROCESS_OPTIONS, SCRIPT_TASKS_MAX, type ScriptHost, scriptIsolation, scriptProcessCommand } from "../lib/swarm/sandbox.ts";
 
 function host(answer: (prompt: string, options: Record<string, unknown>) => Promise<unknown> = async (prompt) => `did: ${prompt}`) {
 	const events: string[] = [];
@@ -90,7 +90,7 @@ test("bad arguments are refused with what is wrong", async () => {
 		['return await agent("x", { schema: { a: 1n } })', /plain JSON data/],
 		['return await vote(0, "x")', /whole number from 1 to 9/],
 		["return await pipeline('abc', (x) => x)", /takes a list/],
-		["return await parallel(new Array(5000).fill(0))", /at most 4096/],
+		[`return await parallel(new Array(${MAX_LIST + 1}).fill(0))`, /at most 100000/],
 		["return () => 1", /plain JSON data|undefined/],
 	] as const) {
 		const outcome = await runScript(code, undefined, h.value).done;
@@ -284,8 +284,8 @@ test("a flood of calls stays in the worker: a few in flight, each small, none pa
 	assert.match(big.ok ? "" : big.error, /larger than 4000000 characters/);
 	assert.equal(calls, 0);
 	const flood = await runScript('const all = []\nfor (let i = 0; i < 12000; i++) all.push(agent("go " + i))\nconst settled = await Promise.allSettled(all)\nreturn settled.filter((r) => r.status === "rejected").length', undefined, value).done;
-	assert.deepEqual(flood, { ok: true, value: 12000 - (MAX_CALLS + 1) });
-	assert.equal(calls, MAX_CALLS + 1, "the call that crosses the limit reaches the host, which stops the run; none after it");
+	assert.deepEqual(flood, { ok: true, value: 0 });
+	assert.equal(calls, 12000, "a run has no limit on calls");
 	assert.ok(most <= MAX_IN_FLIGHT, `${most} calls were in flight`);
 });
 
@@ -458,8 +458,8 @@ test("Pi holds the bridge's limits itself, for lines that escaped code writes (r
 	let calls = 0;
 	const value: ScriptHost = { agent: () => { calls++; return new Promise(() => undefined); }, vote: async () => null, phase: () => undefined, log: () => undefined };
 	const forge = (line: string, count: number) => `const fs = require("node:fs"); for (let i = 1; i <= ${count}; i++) fs.writeSync(1, ${JSON.stringify(line)}.replace("ID", String(i)) + "\\n"); process.stdin.resume();`;
-	const flood = await runScript("", undefined, value, { source: forge('agent ID {"prompt":"x","options":{}}', 500) }).done;
-	assert.match(flood.ok ? "" : flood.error, /broke the bridge's limits: more than 128 calls at once/);
+	const flood = await runScript("", undefined, value, { source: forge('agent ID {"prompt":"x","options":{}}', MAX_IN_FLIGHT + 400) }).done;
+	assert.match(flood.ok ? "" : flood.error, /broke the bridge's limits: more than 10000 calls at once/);
 	assert.ok(calls <= MAX_IN_FLIGHT, `${calls} calls reached the host`);
 	const logs = await runScript("", undefined, value, { source: forge('log 0 "line"', 1500) }).done;
 	assert.match(logs.ok ? "" : logs.error, /broke the bridge's limits: more than 1001 log lines/);

@@ -16,7 +16,7 @@ test("the bundled script reads as a swarm script: its name, phases, web on, no c
 	assert.equal(parsed.script.name, "swarm-research");
 	assert.equal(parsed.script.web, true);
 	assert.deepEqual(parsed.script.phases, ["plan", "search", "verify", "report"]);
-	assert.ok(RESEARCH_AGENTS <= 64);
+	assert.equal(RESEARCH_AGENTS, 78);
 });
 
 interface Call { kind: "agent" | "vote"; prompt: string; options: Record<string, unknown> }
@@ -112,7 +112,7 @@ test("/swarm-research <question> starts the bundled script at once with web on",
 		assert.match(plan, /^Swarm swarm-research: /);
 		assert.match(plan, /Script: bundled \/swarm-research/);
 		assert.match(plan, /Web: on: workers may search and fetch web pages/);
-		assert.match(plan, /Agents: at most 54 \(what the script can start\), cap 128/);
+		assert.match(plan, /Agents: at most 78 \(what the script can start\)\n/);
 		await until(() => s.workers().length === 1, "the plan worker");
 		assert.match(s.workers()[0]?.task ?? "", /Which flag turns the guard on\?/);
 		await s.swarm.registry.stopAll("the test ended", 50);

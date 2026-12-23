@@ -7,8 +7,8 @@
  * (synth) leads it, written only from the claims that stayed.
  */
 
-/** Its most agents: the plan, 4 angles, 16 claims with 3 voters each, and the summary. */
-export const RESEARCH_AGENTS = 1 + 4 + 16 * 3 + 1;
+/** Its most agents: the plan, 4 angles, up to 6 claims from each with 3 voters a claim, and the summary. */
+export const RESEARCH_AGENTS = 1 + 4 + 4 * 6 * 3 + 1;
 
 export const RESEARCH_SCRIPT = String.raw`export const meta = {
 	name: "swarm-research",
@@ -17,24 +17,24 @@ export const RESEARCH_SCRIPT = String.raw`export const meta = {
 	web: true,
 };
 
-const MAX_ANGLES = 4, MAX_CLAIMS = 16, VOTERS = 3;
+const MAX_ANGLES = 4, VOTERS = 3;
 const question = args && typeof args.question === "string" ? args.question.trim() : "";
 if (!question) throw new Error("swarm-research needs a question: args.question.");
 
-const text = (max) => ({ type: "string", minLength: 1, maxLength: max });
+const text = { type: "string", minLength: 1 };
 const ANGLES = { type: "object", required: ["angles"], additionalProperties: false, properties: {
 	angles: { type: "array", minItems: 1, maxItems: MAX_ANGLES, items: { type: "object", required: ["angle", "queries"], additionalProperties: false, properties: {
-		angle: text(200), queries: { type: "array", minItems: 1, maxItems: 3, items: text(200) } } } } } };
+		angle: text, queries: { type: "array", minItems: 1, maxItems: 3, items: text } } } } } };
 const CLAIMS = { type: "object", required: ["claims"], additionalProperties: false, properties: {
 	claims: { type: "array", maxItems: 6, items: { type: "object", required: ["claim", "sources"], additionalProperties: false, properties: {
-		claim: text(400),
-		sources: { type: "array", minItems: 1, maxItems: 3, items: { type: "object", required: ["url", "quote"], additionalProperties: false, properties: { url: text(500), quote: text(500) } } } } } } } };
+		claim: text,
+		sources: { type: "array", minItems: 1, maxItems: 3, items: { type: "object", required: ["url", "quote"], additionalProperties: false, properties: { url: text, quote: text } } } } } } } };
 
 phase("plan");
 const plan = await agent([
 	"Plan web research for the question below. Give at most " + MAX_ANGLES + " distinct angles that together answer it, each with one to three search queries. Do not search yet.",
 	"Question: " + question,
-].join("\n"), { model: "flash", schema: ANGLES, label: "plan", maxTurns: 2 });
+].join("\n"), { model: "flash", schema: ANGLES, label: "plan" });
 const angles = plan && plan.angles.length ? plan.angles.slice(0, MAX_ANGLES) : [{ angle: question, queries: [question] }];
 
 phase("search");
@@ -45,7 +45,7 @@ const found = await pipeline(angles, (angle, index) => agent([
 	"Queries to start with: " + angle.queries.join(" | "),
 	"Search with your web search tool, then read the two or three best pages with your fetch or link tool.",
 	"Return at most 6 claims that help answer the question from this angle. Each claim is one sentence of fact. Each source is a page you read: its URL and an exact quote from it that supports the claim. Use only what the pages say, and leave out what you could not confirm on a page.",
-].join("\n"), { model: "flash", schema: CLAIMS, label: "angle " + (index + 1), maxTurns: 10 }));
+].join("\n"), { model: "flash", schema: CLAIMS, label: "angle " + (index + 1) }));
 
 // One claim once: the same words (case, spaces and punctuation aside) from two angles are one claim.
 const key = (claim) => claim.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -61,10 +61,9 @@ for (const result of found) {
 		claims.push(claim);
 	}
 }
-const checked = claims.slice(0, MAX_CLAIMS);
 
 phase("verify");
-const votes = await pipeline(checked, (claim, index) => vote(VOTERS, [
+const votes = await pipeline(claims, (claim, index) => vote(VOTERS, [
 	"Check one claim against the sources cited for it.",
 	"Claim: " + claim.claim,
 	"Sources:",
@@ -72,7 +71,7 @@ const votes = await pipeline(checked, (claim, index) => vote(VOTERS, [
 	"Open each URL with your fetch or link tool. Do not search for other sources.",
 	"verdict true: a cited page clearly supports the claim as written. verdict false: the pages contradict it, the quote is not on the page, or it does not support the claim.",
 	"If no cited page opens, reply verdict false with a reason that starts with UNVERIFIABLE:.",
-].join("\n"), { model: "flash", label: "claim " + (index + 1), maxTurns: 6 }));
+].join("\n"), { model: "flash", label: "claim " + (index + 1) }));
 
 // A voter that could not open a page neither confirms nor refutes. Verified needs a majority of all the voters, so one page that
 // steers one voter is not enough; more refutes than confirms removes the claim; anything else leaves it unverified.
@@ -85,7 +84,7 @@ const status = votes.map((result) => {
 });
 
 phase("report");
-const kept = checked.map((claim, index) => ({ claim: claim.claim, sources: claim.sources, status: status[index] })).filter((claim) => claim.status !== "removed");
+const kept = claims.map((claim, index) => ({ claim: claim.claim, sources: claim.sources, status: status[index] })).filter((claim) => claim.status !== "removed");
 const urls = [];
 // Each claim with its source numbers; the summary sees them with no claim numbers, so its brackets can only cite sources.
 const cited = kept.map((claim) => {
@@ -107,11 +106,10 @@ const summary = kept.length === 0 ? null : await agent([
 	"",
 	"Claims:",
 	...cited.map((line) => "- " + line),
-].join("\n"), { label: "summary", model: "synth", maxTurns: 1 });
+].join("\n"), { label: "summary", model: "synth" });
 
 const removed = count("removed");
 const dropped = duplicates ? " (" + duplicates + " duplicate" + (duplicates === 1 ? "" : "s") + " dropped)" : "";
-const unchecked = claims.length > checked.length ? " " + (claims.length - checked.length) + " more claims were not checked: the limit is " + MAX_CLAIMS + "." : "";
 const answer = typeof summary === "string" && summary.trim() ? summary.trim() : kept.length ? "(The summary worker gave no answer; the checked claims follow.)" : "No claim survived the cross-check.";
 return [
 	"# " + question,
@@ -124,6 +122,6 @@ return [
 	"## Sources",
 	...urls.map((url, index) => "[" + (index + 1) + "] " + url),
 	"",
-	"Cross-check: " + checked.length + " claims checked by " + VOTERS + " voters each" + dropped + ": " + count("verified") + " verified, " + count("unverified") + " unverified, " + removed + " removed because the check refuted " + (removed === 1 ? "it" : "them") + "." + unchecked,
+	"Cross-check: " + claims.length + " claims checked by " + VOTERS + " voters each" + dropped + ": " + count("verified") + " verified, " + count("unverified") + " unverified, " + removed + " removed because the check refuted " + (removed === 1 ? "it" : "them") + ".",
 ].join("\n");
 `;

@@ -1,13 +1,12 @@
 /**
- * A run's plan: what it will do and what it may spend, worked out when it
- * starts. The owner's decision of 2026-12-16 removed the approval card: a
- * swarm starts at once, and its caps and sandbox are what hold it. The plan
+ * A run's plan: what it will do, worked out when it starts. The owner's
+ * decision of 2026-12-16 removed the approval card: a swarm starts at once,
+ * and its sandbox and the limits that someone set hold it. The plan
  * stays on the run as data (RunSummary.plan, the tool result's details), so
  * the transcript and /swarm can show what the card showed. Every string in
  * it is plain text: model text loses its terminal escapes (plainText).
  */
-import { estimateUnits, type GoWindow, peakText, unitDecimals } from "./allowance.ts";
-import { goCapUnits } from "./caps.ts";
+import { type GoWindow, peakText, unitDecimals } from "./allowance.ts";
 import { localModelOf, type SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
 import type { SandboxLevel } from "./sandbox-level.ts";
@@ -43,8 +42,6 @@ export interface PlanInput {
 	readonly origin?: string;
 	/** The args the script reads, shown cut (review M3 round 1, M1). */
 	readonly args?: unknown;
-	/** The Go window guard's line across runs and sessions (M4, go-guard.ts useText), shown when the run uses Go. */
-	readonly goGuard?: string;
 }
 
 /** What the run will do, as plain text for each part: stable data for the transcript row and /swarm. */
@@ -54,8 +51,9 @@ export interface RunPlan {
 	readonly description?: string;
 	readonly phases: readonly string[];
 	readonly agents: string;
-	/** One line for each model, with its provider's allowance estimate and cap. */
+	/** One line for each model, with how full its provider's 5-hour window is when that is known. */
 	readonly models: readonly string[];
+	/** The limits that hold it: how many agents at once, and those that the owner or the script set. */
 	readonly caps: string;
 	/** Whether workers only read, or some write in worktrees. */
 	readonly files: string;
@@ -69,8 +67,6 @@ export interface RunPlan {
 	/** What a resume reuses, and where a saved or bundled script came from (M3). */
 	readonly resume?: string;
 	readonly origin?: string;
-	/** The OpenCode Go 5-hour window across runs and sessions, and the percent past which no Go agent starts (M4); absent when the run uses no Go model. */
-	readonly window?: string;
 }
 
 /** The most characters of the args that a plan shows. */
@@ -86,7 +82,7 @@ function argsText(args: unknown): string | undefined {
 
 /** The agents the run is expected to start: the model's count, else what the script text shows. */
 export function expectedAgents(input: Pick<PlanInput, "script" | "expected" | "config">): number {
-	return Math.min(input.config.maxAgents, input.expected ?? input.script.estimate.agents);
+	return Math.min(input.config.maxAgents ?? Number.POSITIVE_INFINITY, input.expected ?? input.script.estimate.agents);
 }
 
 function agentsText(input: PlanInput): string {
@@ -95,12 +91,8 @@ function agentsText(input: PlanInput): string {
 	const from = input.expectedFrom;
 	const about = input.expected === undefined ? `${estimate.agents}${estimate.open ? " or more" : ""}`
 		: from ? `${from.atMost ? "at most" : "about"} ${input.expected} (${from.text})` : `about ${input.expected} (the model's estimate; ${shown})`;
-	return `${about}, cap ${input.config.maxAgents}`;
+	return input.config.maxAgents === undefined ? about : `${about}, cap ${input.config.maxAgents}`;
 }
-
-/** The models a run may use, without the ones it can't (start.ts: a run of Go models only). */
-export const runModels = (input: Pick<PlanInput, "script" | "config" | "mainModel">): WorkerModel[] => modelsOf(input).models;
-
 
 /** The models the run may use: those the script names, and the default. */
 function modelsOf(input: Pick<PlanInput, "script" | "config" | "mainModel">): { models: WorkerModel[]; problems: string[] } {
@@ -117,14 +109,6 @@ function modelsOf(input: Pick<PlanInput, "script" | "config" | "mainModel">): { 
 function modelLine(model: WorkerModel, input: PlanInput): string {
 	const name = model.label === model.ref ? model.ref : `${model.label} (${model.ref})`;
 	const { config } = input;
-	if (model.kind === "go") {
-		const share = input.goWindow.units * config.allowanceShare;
-		const cap = goCapUnits(config, input.goWindow.units);
-		const units = estimateUnits(expectedAgents(input), config.maxTurns, input.goWindow.multiplier);
-		const of = `${Math.round(config.allowanceShare * 100)}% of ${cap < share ? "the" : "a"} ${input.goWindow.units.toFixed(1)}-unit 5-hour window, from the ${input.goWindow.source}`;
-		const why = cap < share ? `the script's meta.caps; ${of}, is ${share.toFixed(2)}` : of;
-		return `${name}: Go allowance up to about ${units.toFixed(2)} units; cap ${cap.toFixed(unitDecimals(cap))} units (${why})`;
-	}
 	const local = model.kind === "local" ? localModelOf(config, model.ref) : undefined;
 	if (local?.bad !== undefined) return `${name}: refused: its swarm.localModels entry ${local.bad}`;
 	if (local) {
@@ -132,8 +116,7 @@ function modelLine(model: WorkerModel, input: PlanInput): string {
 		return `${name}: free, at most ${local.maxConcurrent} at a time on this machine across all runs and sessions, ${localHoursText(local)} (${open})`;
 	}
 	const pct = input.windowPct(model.provider);
-	if (pct === undefined) return `${name}: ${model.provider} 5-hour window: no reading now, so the run may spend up to $${config.fallbackCostUsd.toFixed(2)} list on it (swarm.fallbackCostUsd)`;
-	return `${name}: ${model.provider} 5-hour window ${Math.round(pct)}% now; no agent starts after it rises ${config.windowRisePct} points or reaches ${config.windowMaxPct}%`;
+	return pct === undefined ? name : `${name}: 5-hour window ${Math.round(pct)}% used`;
 }
 
 function resumeText(note: ResumeNote): string {
@@ -144,10 +127,15 @@ function resumeText(note: ResumeNote): string {
 /** Model text in the plan has no terminal escapes or control characters (review round 2, M-d). */
 export { plainText };
 
-/** Which caps the script's meta.caps lowered (M4); goUnits only when it is below the window share. */
-function loweredText(config: SwarmConfig, windowUnits: number): string {
-	const names = (config.lowered ?? []).filter((name) => name !== "goUnits" || goCapUnits(config, windowUnits) < windowUnits * config.allowanceShare);
-	return names.length > 0 ? `; lowered by the script's meta.caps (${names.join(", ")})` : "";
+/** The limits that hold the run, and which of them the script set (M4). */
+function capsText({ maxAgents, maxConcurrent, maxWallMinutes, maxTurns, workerMaxMinutes, maxGoUnits, lowered = [] }: SwarmConfig): string {
+	const each = [...(maxTurns === undefined ? [] : [`${maxTurns} turns`]), ...(workerMaxMinutes === undefined ? [] : [`${workerMaxMinutes} min`])].join(" and ");
+	const set = [
+		...(maxAgents === undefined ? [] : [`${maxAgents} agents`]), ...(maxWallMinutes === undefined ? [] : [`${maxWallMinutes} min`]),
+		...(maxGoUnits === undefined ? [] : [`${maxGoUnits.toFixed(unitDecimals(maxGoUnits))} Go units`]), ...(each ? [`each agent at most ${each}`] : []),
+	];
+	const by = lowered.length > 0 ? `; set by the script's meta.caps: ${lowered.join(", ")}` : "";
+	return `${maxConcurrent} at once; ${set.length > 0 ? set.join("; ") : "no limit on agents, turns, time or spend"}${by}`;
 }
 
 const WRITES = /\breadOnly\s*:\s*false\b/;
@@ -169,14 +157,13 @@ export function buildPlan(input: PlanInput): RunPlan {
 		phases: script.phases.map(plainText),
 		agents: agentsText(input),
 		models: models.map((model) => plainText(modelLine(model, input))),
-		caps: `${config.maxAgents} agents, ${config.maxConcurrent} at once, ${config.maxWallMinutes} min; each agent at most ${config.maxTurns} turns and ${config.workerMaxMinutes} min${loweredText(config, input.goWindow.units)}`,
+		caps: capsText(config),
 		files: writes ? "some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step" : "read-only",
 		web: script.web ? "on: workers may search and fetch web pages (meta web: true); a URL can carry data out" : "off: workers get no web tools",
 		sandbox: `${input.sandbox.text} (${input.sandbox.detail})`,
 		warnings: warnings.map(plainText),
 		...(args !== undefined ? { args: plainText(args) } : {}),
 		...(input.resume ? { resume: plainText(resumeText(input.resume)) } : {}), ...(input.origin ? { origin: plainText(input.origin) } : {}),
-		...(go && input.goGuard ? { window: plainText(input.goGuard) } : {}),
 	};
 }
 
@@ -190,7 +177,6 @@ export function planText(plan: RunPlan): string {
 		`Phases: ${plan.phases.length ? plan.phases.join(" → ") : "none named"}`,
 		`Agents: ${plan.agents}`,
 		"Models:", ...plan.models.map((line) => `  ${line}`),
-		...(plan.window ? [`Go window: ${plan.window}`] : []),
 		`Caps: ${plan.caps}`,
 		`Files: ${plan.files}`,
 		`Web: ${plan.web}`,

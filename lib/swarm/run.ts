@@ -1,11 +1,15 @@
 /**
  * One swarm run: the script in its sandbox (sandbox.ts), each agent() call
  * through the scheduler (scheduler.ts) to a worker in the subagent team, the
- * run's caps (caps.ts), its journal, and one report to main at the end.
+ * run's limits (caps.ts), its journal, and one report to main at the end.
  *
- * At a cap no agent starts, live workers wrap up (tools blocked, then their
- * reply), and later calls resolve null as not run; the script goes on to its
- * end with what it has. A stop ends the workers and the script at once.
+ * A run works until its script ends: it has no limit on agents, time or
+ * spend unless the owner or the script set one, and it waits for a provider
+ * that turns its agents away (model-holds.ts), however long, and tells main
+ * so (delays.ts). At a limit that was set no agent starts, live workers wrap
+ * up (tools blocked, then their reply), and later calls resolve null as not
+ * run; the script goes on to its end with what it has. A stop ends the
+ * workers and the script at once.
  */
 import type { HostTeam } from "../subagents/contract.ts";
 import type { AgentRecord } from "../subagents/types.ts";
@@ -15,28 +19,30 @@ import { type AgentPlan, keyOptions, planAgent, runVote, type WorkerDetails } fr
 import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
 import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
 import { RunControls } from "./controls.ts";
+import { RunDelays } from "./delays.ts";
 import { machineSlots, type SlotsFor } from "./local-slots.ts";
-import { type AgentSlot, capLimits, type GoGate, RunCaps } from "./caps.ts";
+import { type AgentSlot, capLimits, RunCaps } from "./caps.ts";
 import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
 import { JournalWriter, resultSaver, REAL_TIMERS, SPEND_MS, type Timers } from "./journal.ts";
 import { RunMeter } from "./meter.ts";
 import { type AgentEntry, agentCounts, addLog, addPhase, type RunState, type RunSummary, reportRecord, safeReport } from "./report.ts";
-import { MAX_CALLS, runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
+import { runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
 import { type JobResult, Scheduler } from "./scheduler.ts";
 import type { Refusing } from "./model-holds.ts";
-import { refusalOf } from "./refusal.ts";
+import { type Refusal, refusalOf } from "./refusal.ts";
 import type { RunPlan } from "./plan.ts";
 import type { ParsedScript } from "./script.ts";
 import { drainAgents, newEntry, runWithRestarts, settleEntry, stopWorkers, wrapUpWorkers } from "./worker.ts";
 export { JOURNAL_MS, type Timers } from "./journal.ts";
 export { workerName } from "./worker.ts";
-export { MAX_CALLS } from "./sandbox.ts";
 
 /** After the wall cap, live workers get this long to wrap up before the run stops them. */
 export const WALL_GRACE_MS = 5 * 60_000;
-/** A script with no agent live or waiting for this long waits on nothing: it is stuck. */
-export const IDLE_MS = 15_000;
+/** A script with no agent live or waiting for this long waits on nothing, or computes without an end: it is stuck. */
+export const IDLE_MS = 5 * 60_000;
+/** Calls that start no agent, such as refused ones or those past a cap: a script that never stops making them is stuck too. */
+export const MAX_IDLE_CALLS = 100_000;
 /** After the script ends or the run stops, workers get this long to end before the report goes without them. */
 export const END_WAIT_MS = 30_000;
 /** How often a local agent asks again for a machine slot that other sessions hold (M2). */
@@ -73,8 +79,11 @@ export interface RunDeps {
 	readonly resultRoom?: () => number;
 	/** A resumed run's earlier journal, which answers the calls whose keys match (M3). */
 	readonly replay?: Replay;
-	/** The Go window guard across runs and sessions (M4, go-guard.ts); at the run's end it holds back nothing, and its spend stays for 5 hours. */
-	readonly goGate?: GoGate & { close(): void };
+	/** When a used-up plan has room for the model again, for a refusal that does not say (allowance.ts limitReset). */
+	readonly resetOf?: (model: string, now: number) => number | undefined;
+	/** A note to main while the run works, and the provider of main's model now: who hears of a delay (delays.ts). */
+	readonly tell?: (text: string) => void;
+	readonly mainProvider?: () => string | undefined;
 }
 
 export class SwarmRun {
@@ -101,7 +110,10 @@ export class SwarmRun {
 	private readonly inFlight = new Set<Promise<unknown>>();
 	private readonly cleanups: Array<() => void> = [];
 	private readonly meter: RunMeter;
+	private readonly delays: RunDelays;
 	private script: ScriptRun | undefined;
+	private watched: HostTeam | undefined;
+	private unwatch: (() => void) | undefined;
 	private idleTimer: unknown;
 	private retryTimer: unknown;
 	private halting = false;
@@ -109,7 +121,9 @@ export class SwarmRun {
 	private wrapped = false;
 	/** The script ended: the scheduler's stop only ends its line, and is no cap. */
 	private closing = false;
-	private calls = 0;
+	private idleCalls = 0;
+	/** Each worker's agent, once its record changed: that happens many times for each reply. */
+	private readonly byName = new Map<string, AgentEntry>();
 	/** Agents that go back in line, and whether others go before them. */
 	private readonly turnedAway = new Map<number, { readonly last: boolean }>();
 	private extraNotRun = 0;
@@ -129,9 +143,10 @@ export class SwarmRun {
 		this.phases = [...deps.script.phases];
 		this.startedAt = deps.now();
 		this.timers = deps.timers ?? REAL_TIMERS;
-		this.caps = new RunCaps(capLimits(deps.config, this.startedAt, deps.goWindow.units, deps.localSlots ? machineSlots(deps.localSlots, deps.id, deps.warn) : undefined, deps.goGate));
+		this.caps = new RunCaps(capLimits(deps.config, this.startedAt, deps.localSlots ? machineSlots(deps.localSlots, deps.id, deps.warn) : undefined));
 		this.scheduler = new Scheduler<unknown>(this.caps, { now: deps.now, onStop: (reason) => this.capped(reason), retry: () => this.retryLater() });
 		this.meter = new RunMeter({ caps: this.caps, goWindow: deps.goWindow, windowPct: deps.windowPct, now: deps.now });
+		this.delays = new RunDelays({ id: deps.id, now: deps.now, tell: deps.tell, mainProvider: deps.mainProvider });
 		this.journal = new JournalWriter(deps.journalFile, this.timers, () => this.journalData(), deps.warn);
 		this.controls = new RunControls({ agents: this.agents, scheduler: this.scheduler, caps: this.caps, team: deps.team, running: () => this.state === "running", changed: () => this.changed(), now: deps.now });
 	}
@@ -139,13 +154,14 @@ export class SwarmRun {
 	/** Starts the script; `done` resolves once the report went to main. */
 	start(): Promise<void> {
 		if (this.finished) return this.finished;
-		this.meter.baseline(this.deps.script.models, this.deps.config, this.deps.mainModel, this.startedAt);
+		this.meter.baseline(this.deps.script.models, this.deps.config, this.deps.mainModel);
 		const team = this.deps.team();
 		if (!team) throw new Error("This session's subagents are not open, and swarm workers are subagents.");
-		this.cleanups.push(team.onChange((record) => { if (record?.swarm === this.id) this.workerChanged(record); }), () => this.deps.goGate?.close());
+		this.watch(team);
+		this.cleanups.push(() => this.unwatch?.());
 		if (this.deps.subscribeReadings) this.cleanups.push(this.deps.subscribeReadings(() => this.readingsChanged()));
-		const wall = this.deps.config.maxWallMinutes * 60_000;
-		this.handles.push(this.timers.set(() => this.recheck(), wall), this.timers.set(() => void this.stop("it ran past its wall-time cap and grace"), wall + WALL_GRACE_MS));
+		const { maxWallMinutes } = this.deps.config;
+		if (maxWallMinutes !== undefined) this.armWall(maxWallMinutes * 60_000);
 		this.script = runScript(this.deps.script.body, this.deps.args, {
 			agent: (request) => this.agent(request.prompt, request.options, { seq: scriptSeq(request.site) }),
 			vote: (request) => this.vote(request.n, request.prompt, request.options, scriptSeq(request.site)),
@@ -155,6 +171,18 @@ export class SwarmRun {
 		this.armIdle();
 		this.finished = this.script.done.then((outcome) => this.end(outcome));
 		return this.finished;
+	}
+
+	/** Hears of the workers' changes from the team that has them: a quiet host may be renewed after a reload, and the next worker then works in another one. */
+	private watch(team: HostTeam): void {
+		if (team === this.watched) return;
+		this.unwatch?.();
+		this.watched = team;
+		this.unwatch = team.onChange((record) => { if (record?.swarm === this.id) this.workerChanged(record); });
+	}
+
+	private armWall(ms: number): void {
+		this.handles.push(this.timers.set(() => this.recheck(), ms), this.timers.set(() => void this.stop("it ran past its wall-time cap and grace"), ms + WALL_GRACE_MS));
 	}
 
 	/** Stops the run now: no agent starts, live workers stop, the script ends. */
@@ -187,7 +215,6 @@ export class SwarmRun {
 	private retryLater(): void {
 		if (this.retryTimer !== undefined) return;
 		this.retryTimer = this.timers.set(() => { this.retryTimer = undefined; this.scheduler.pump(); }, LOCAL_RETRY_MS);
-		this.handles.push(this.retryTimer);
 	}
 
 	/** Agents that ended, of all asked for so far. */
@@ -223,17 +250,15 @@ export class SwarmRun {
 	/** The Go units the run used, its cap, and one 5-hour window. */
 	goUse(): GoShare { return { units: this.meter.units, cap: this.caps.limits.goUnits, window: this.deps.goWindow.units }; }
 
-	/** Counts a call; past the limit the run stops (review H3), also for refused calls (review round 2, M-a). */
-	private overCalls(): boolean {
-		if (++this.calls <= MAX_CALLS) return false;
-		void this.stop(`its script made more than ${MAX_CALLS} agent and vote calls`);
-		return true;
+	/** Counts a call that started no agent; past the limit the run stops (review H3; round 2, M-a). A call that starts one is never too many. */
+	private idleCall(): void {
+		if (++this.idleCalls > MAX_IDLE_CALLS) void this.stop(`its script made more than ${MAX_IDLE_CALLS} calls that started no agent`);
 	}
 
 	private async agent(prompt: string, options: Record<string, unknown>, call: { vote?: boolean; seq?: string | undefined } = {}): Promise<unknown> {
-		if (this.overCalls()) return null;
 		const planned = planAgent(prompt, options, this.deps.config, this.deps.mainModel);
 		if (!planned.ok) {
+			this.idleCall();
 			this.log(`agent() refused: ${planned.error}`);
 			throw new Error(planned.error);
 		}
@@ -246,8 +271,10 @@ export class SwarmRun {
 			return saved.value;
 		}
 		// Past the one that meets the cap, a call can never start: it is counted, with no entry or journal write. Reused entries started no worker (M3).
-		if (this.agents.filter((entry) => entry.replay !== "reused").length > this.caps.limits.maxAgents) {
+		const { maxAgents } = this.caps.limits;
+		if (maxAgents !== undefined && this.agents.filter((entry) => entry.replay !== "reused").length > maxAgents) {
 			this.extraNotRun++;
+			this.idleCall();
 			return null;
 		}
 		const entry = this.entry(plan, call.vote === true, prompt, key);
@@ -258,6 +285,8 @@ export class SwarmRun {
 			result = await this.job(entry, prompt, plan, { again: true, ...back });
 		}
 		this.caps.holds.left(entry.model, entry.seq);
+		this.nobodyWaits(entry.model);
+		if (result.status === "not-run") this.idleCall();
 		// A person stopped it in line: its state says so already.
 		if (result.status !== "done" && entry.state !== "stopped") {
 			// One that worked before its provider turned it away did run.
@@ -284,11 +313,10 @@ export class SwarmRun {
 	}
 
 	private async vote(n: number, prompt: string, options: Record<string, unknown>, seq: string | undefined): Promise<unknown> {
-		if (this.overCalls()) return null;
 		const { config, mainModel } = this.deps;
 		const phase = this.phase;
 		const voter = (task: string, ballot: Record<string, unknown>, index: number) => this.agent(task, ballot, { vote: true, seq: seq === undefined ? undefined : voterSeq(seq, index) });
-		const result = await runVote(n, prompt, options, { config, mainModel, agent: voter, log: (text) => this.log(text) });
+		const result = await runVote(n, prompt, options, { config, mainModel, agent: voter, log: (text) => this.log(text) }).catch((error: unknown) => { this.idleCall(); throw error; });
 		this.controls.voted(phase, result.verdict);
 		return result;
 	}
@@ -308,7 +336,7 @@ export class SwarmRun {
 		};
 		// A restart takes the same task in the same slot (M2).
 		const end = await runWithRestarts(() => this.liveTeam(), entry, prompt, plan, run, {
-			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.controls.restartRefusal(entry) ?? this.caps.restart(this.deps.now(), entry.kind), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
+			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.controls.restartRefusal(entry) ?? this.caps.restart(this.deps.now()), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
 		});
 		settleEntry(entry, end, this.deps.now());
 		if (entry.state === "done") this.answered(entry);
@@ -322,7 +350,7 @@ export class SwarmRun {
 	/** The agent goes back in line for the model that turned it away, unless the trouble is its own or no try can come before the run's end. */
 	private backInLine(entry: AgentEntry, record: AgentRecord, job: number): void {
 		const now = this.deps.now();
-		const refusal = refusalOf(record, now);
+		const refusal = this.withReset(entry.model, refusalOf(record, now), now);
 		if (!refusal) {
 			delete entry.turnedAway;
 			return;
@@ -331,12 +359,37 @@ export class SwarmRun {
 		const { goesOn, last = false, turned } = this.caps.holds.refused(entry.model, { job, agent: entry.seq }, refusal, now);
 		if (turned === "held") this.log(`${entry.model} turns every agent away: ${refusal.why}; one at a time tries it again now and then`);
 		if (turned === "out") this.log(`${entry.model} kept turning agents away; no more of its agents start`);
-		if (!goesOn || this.caps.stopsAgain(now) !== undefined || this.closing || this.halting) return;
-		this.turnedAway.set(entry.seq, { last });
-		entry.state = "queued";
-		entry.reason = `its provider turned it away: ${refusal.why}`;
-		delete entry.endedAt;
+		if (this.caps.stopsAgain(now) !== undefined || this.closing || this.halting) return;
+		if (goesOn) {
+			this.turnedAway.set(entry.seq, { last });
+			entry.state = "queued";
+			entry.reason = `its provider turned it away: ${refusal.why}`;
+			delete entry.endedAt;
+		}
+		this.delayed(entry.model, refusal);
 		this.changed();
+	}
+
+	/** A limit that names no reset: the provider's own readings may know it. */
+	private withReset(model: string, refusal: Refusal | undefined, now: number): Refusal | undefined {
+		if (!refusal || refusal.resetAt !== undefined || refusal.kind === "overloaded") return refusal;
+		const resetAt = this.deps.resetOf?.(model, now);
+		return resetAt === undefined ? refusal : { ...refusal, resetAt };
+	}
+
+	/** After a refusal: whether the model keeps its agents waiting now, which main may hear of. */
+	private delayed(model: string, refusal: Refusal): void {
+		const waiting = this.inLine(model);
+		const patience = this.caps.holds.patience(model);
+		if (waiting === 0 || patience === undefined) return this.delays.over(model);
+		this.delays.silent(model, { ...refusal, patience }, { waiting, others: this.agents.filter((agent) => agent.model !== model && agent.state === "live").length });
+	}
+
+	private inLine(model: string): number { return this.agents.filter((agent) => agent.model === model && agent.state === "queued").length; }
+
+	/** A silence that no agent waits in delays nothing, such as after a stop of the last one. */
+	private nobodyWaits(model: string): void {
+		if (this.delays.open(model) && this.inLine(model) === 0 && !this.agents.some((agent) => agent.model === model && agent.state === "live")) this.delays.over(model);
 	}
 
 	/** The agent got a reply, from its own model or a fallback: agents that wait for that model may start again, all or one more. */
@@ -344,21 +397,24 @@ export class SwarmRun {
 		delete entry.turnedAway;
 		const { freed, more } = this.caps.holds.answered(entry.model, entry.seq, this.deps.now());
 		if (freed) this.log(`agents on ${entry.model} get replies again`);
+		this.delays.over(entry.model);
 		if (more) this.scheduler.answers(entry.model);
 	}
 
 	private liveTeam(): HostTeam {
 		const team = this.deps.team();
 		if (!team) throw new Error("This session's subagents closed.");
+		this.watch(team);
 		return team;
 	}
 
 	/** A worker's usage changed: its units, the run's Go total, and the caps. */
 	private workerChanged(record: AgentRecord): void {
-		const entry = this.agents.find((candidate) => candidate.name === record.name);
+		const entry = this.byName.get(record.name) ?? this.agents.find((candidate) => candidate.name === record.name);
 		if (!entry) return;
+		this.byName.set(record.name, entry);
 		const replies = entry.turns ?? 0;
-		this.meter.usage(entry, record, this.agents);
+		this.meter.usage(entry, record);
 		if (entry.turns !== replies) this.journal.later(SPEND_MS);
 		// A request that failed adds no turn; one that a stop cut short is no reply either.
 		if ((entry.turns ?? 0) > replies && record.state !== "stopped") this.answered(entry);
@@ -367,7 +423,7 @@ export class SwarmRun {
 
 	/** New window readings for the providers the run uses. */
 	private readingsChanged(): void {
-		this.meter.readings(this.agents);
+		this.meter.readings();
 		this.recheck();
 		this.changed();
 	}
@@ -417,7 +473,7 @@ export class SwarmRun {
 		this.idleTimer = undefined;
 		if (this.inFlight.size > 0 || this.endedAt !== undefined || !this.script) return;
 		this.idleTimer = this.timers.set(() => {
-			if (this.inFlight.size === 0 && this.endedAt === undefined) void this.stop(`its script waited ${IDLE_MS / 1000} s with no agent live or waiting`);
+			if (this.inFlight.size === 0 && this.endedAt === undefined) void this.stop(`its script went on for ${IDLE_MS / 60_000} minutes with no agent live or waiting`);
 		}, IDLE_MS);
 	}
 
@@ -432,7 +488,7 @@ export class SwarmRun {
 		await drainAgents(this.inFlight, this.timers, END_WAIT_MS, this.agents, this.deps.now);
 		this.endedAt = this.deps.now();
 		this.state = this.halting ? "stopped" : outcome.ok ? "done" : "failed";
-		for (const handle of [...this.handles, this.idleTimer]) if (handle !== undefined) this.timers.clear(handle);
+		for (const handle of [...this.handles, this.idleTimer, this.retryTimer]) if (handle !== undefined) this.timers.clear(handle);
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		this.caps.limits.machine?.end?.();
 		const { summary, text } = safeReport(() => this.summary(), this.deps.resultRoom?.(), (error) => {
@@ -449,14 +505,14 @@ export class SwarmRun {
 
 	private summary(): RunSummary {
 		const { config, script } = this.deps;
-		const windows = this.meter.windows(this.agents);
+		const windows = this.meter.windows(this.agents), delays = this.delays.list();
 		return {
 			id: this.id, name: this.name, ...(script.description ? { description: script.description } : {}), state: this.state, startedAt: this.startedAt, endedAt: this.endedAt ?? this.deps.now(),
 			...(this.stopReason ? { stopReason: this.stopReason } : {}),
 			...(this.error ? { error: this.error } : {}), ...(this.result !== undefined ? { result: this.result } : {}),
-			agents: this.agents, phases: this.phases, maxAgents: config.maxAgents, ...(this.caps.limits.goUnits !== undefined ? { goCap: this.caps.limits.goUnits, goWindow: this.deps.goWindow.units } : {}),
+			agents: this.agents, phases: this.phases, ...(config.maxAgents === undefined ? {} : { maxAgents: config.maxAgents }), goWindow: this.deps.goWindow.units, ...(this.caps.limits.goUnits === undefined ? {} : { goCap: this.caps.limits.goUnits }),
 			windows, ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}), ...(this.extraNotRun > 0 ? { extraNotRun: this.extraNotRun } : {}),
-			...(this.caps.costCaps().length > 0 ? { costCaps: this.caps.costCaps() } : {}),
+			...(delays.length > 0 ? { delays } : {}),
 			...(this.interrupted ? { interrupted: true } : {}), ...(this.deps.replay ? { resumedFrom: this.deps.replay.from } : {}), ...(this.deps.plan ? { plan: this.deps.plan } : {}), ...(this.caps.stoppedAt !== undefined ? { cappedAt: this.caps.stoppedAt } : {}),
 		};
 	}

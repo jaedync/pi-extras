@@ -9,7 +9,7 @@ import { captureLimit, failureMessage, parseRateLimit, resetTimeIn } from "../li
 import { type FallbackStep, NO_USAGE } from "../lib/subagents/types.ts";
 import { bandParts } from "../lib/swarm/band.ts";
 import { RunCaps } from "../lib/swarm/caps.ts";
-import { REPLIES_PER_RAISE, WAITS_MS } from "../lib/swarm/model-holds.ts";
+import { EARLY_MS, GIVE_UP_MS, LIMIT_GIVE_UP_MS, REPLIES_PER_RAISE, WAITS_MS } from "../lib/swarm/model-holds.ts";
 import { refusalOf } from "../lib/swarm/refusal.ts";
 import { clocked, until } from "./support/swarm-run-harness.ts";
 
@@ -70,7 +70,7 @@ test("a model that turns several agents away holds only its own agents; its firs
 	} finally { await s.cleanup(); }
 });
 
-test("a model that stays at its limit is given up after ten minutes; the others' results stand, and a resume is offered", async () => {
+test("a plan that stays used up for longer than a week is given up; the others' results stand, and a resume is offered", async () => {
 	const s = clocked('return await parallel(args.map((n) => () => agent("Audit " + n, { model: n > 3 ? "haiku" : "flash" })))', { args: [1, 2, 3, 4], config: { maxConcurrent: 4 } });
 	try {
 		const done = s.run.start();
@@ -79,14 +79,16 @@ test("a model that stays at its limit is given up after ten minutes; the others'
 		s.call(names[3]).finish("from the other provider");
 		for (const name of names.slice(0, 3)) s.call(name).fail(LIMIT);
 		await until(() => s.run.refusing().length === 1, "the hold");
-		for (const wait of WAITS_MS) {
+		const began = s.time.now;
+		for (let time = 0; s.run.refusing()[0]?.state !== "out"; time++) {
 			await until(() => s.run.agents.filter((agent) => agent.state === "queued").length === 3, "all in line");
+			const wait = s.time.now - began > GIVE_UP_MS ? EARLY_MS : WAITS_MS[Math.min(time, WAITS_MS.length - 1)] ?? 0;
 			s.pass(wait);
 			await until(() => s.live().length === 1, `the try after ${wait} more ms`);
 			s.call(s.live()[0]).fail(LIMIT);
 			await until(() => s.run.refusing()[0]?.state !== "trying", "its refusal");
 		}
-		assert.equal(s.run.refusing()[0]?.state, "out", "given up");
+		assert.ok(s.time.now - began >= LIMIT_GIVE_UP_MS && s.time.now - began <= LIMIT_GIVE_UP_MS + EARLY_MS, `${(s.time.now - began) / MINUTE} minutes`);
 		await done;
 		assert.equal(s.run.state, "done");
 		const text = s.delivered[0]?.text ?? "";
@@ -160,9 +162,9 @@ test("going back in line takes no place of another agent under the agent cap", a
 	} finally { await s.cleanup(); }
 });
 
-test("a provider whose reset comes after the run's end is given up at once; one that comes before it is waited for", async () => {
+test("in a run with a time limit, a provider whose reset comes after its end is given up at once; one that comes before it is waited for", async () => {
 	for (const [words, state] of [["resets in 2h 10m", "out"], ["resets in 25 minutes", "held"]] as const) {
-		const s = clocked(EACH, { args: [1, 2, 3], config: { maxConcurrent: 3 } });
+		const s = clocked(EACH, { args: [1, 2, 3], config: { maxConcurrent: 3, maxWallMinutes: 60 } });
 		try {
 			const done = s.run.start();
 			await until(() => s.live().length === 3, "all workers");
@@ -197,6 +199,12 @@ test("the reset time is read from the words that a worker's own guard leaves, an
 	for (const [words, minutes] of [["resets in 2h10m", 130], ["Reset after 1.5 hours", 90], ["resets in ~35 minutes", 35], ["resets in about 3 mins.", 3], ["resets in 90.6s", 1.51]] as const) {
 		assert.equal(resetTimeIn(words, now), now + minutes * MINUTE, words);
 	}
+	for (const [words, time] of [
+		["Resets in 2 weeks", now + 14 * 24 * 60 * MINUTE], ["Weekly limit reached, resets in 1 week 2 days", now + 9 * 24 * 60 * MINUTE], ["Try again in 3 hours.", now + 180 * MINUTE],
+		["Please retry in 45 minutes", now + 45 * MINUTE], ["retry after 7200 seconds", now + 120 * MINUTE], ["The provider asked to wait 259200 seconds, longer than the automatic wait allows.", now + 72 * 60 * MINUTE],
+		["Your limit resets at 2026-12-26T10:00:00Z.", Date.UTC(2026, 11, 26, 10)], ["resets at 2026-12-26T10:00:00+02:00", Date.UTC(2026, 11, 26, 8)],
+	] as const) assert.equal(resetTimeIn(words, now), time, words);
+	assert.deepEqual(parseRateLimit(JSON.stringify({ error: { type: "rate_limit_error", retry_after: 9 * 86_400 } })), { retryAfterSeconds: 9 * 86_400 }, "longer than a week");
 	for (const none of ["resets in 500ms", "503 Service Unavailable", "resets in a while", "The reset time is unknown."]) assert.equal(resetTimeIn(none, now), undefined, none);
 });
 
@@ -286,7 +294,7 @@ test("with more calls than the agent cap, an agent that was turned away keeps it
 
 test("past the agent cap, a stop or the wall cap still ends the agents that wait to go on", async () => {
 	for (const how of ["stop", "wall"] as const) {
-		const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 3, maxAgents: 3 } });
+		const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 3, maxAgents: 3, maxWallMinutes: 60 } });
 		try {
 			const done = s.run.start();
 			await until(() => s.live().length === 3 && s.run.stopReason !== undefined, "three workers at the cap");
@@ -301,7 +309,7 @@ test("past the agent cap, a stop or the wall cap still ends the agents that wait
 });
 
 test("an agent that worked before its provider was given up counts as one that ran and failed", async () => {
-	const s = clocked(EACH, { args: [1, 2, 3], config: { maxConcurrent: 3 } });
+	const s = clocked(EACH, { args: [1, 2, 3], config: { maxConcurrent: 3, maxWallMinutes: 60 } });
 	try {
 		const done = s.run.start();
 		await until(() => s.live().length === 3, "all workers");

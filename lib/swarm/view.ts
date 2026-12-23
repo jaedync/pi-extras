@@ -157,7 +157,7 @@ export class SwarmView implements SheetSource {
 		const stop = run.stopReason ? [this.paint.fg("warning", `Stop reason: ${run.stopReason}`)] : [];
 		if (level.kind === "phases") {
 			const caps = run.caps.limits;
-			const facts = [`agents ${run.agents.length}/${caps.maxAgents}`, `${caps.maxConcurrent} at once`, ...[goShareText(run.goUse())].filter((fact) => fact !== undefined), ...(run.controls.paused ? ["new starts held"] : [])];
+			const facts = [`agents ${run.agents.length}${caps.maxAgents === undefined ? "" : `/${caps.maxAgents}`}`, `${caps.maxConcurrent} at once`, ...[goShareText(run.goUse())].filter((fact) => fact !== undefined), ...(run.controls.paused ? ["new starts held"] : [])];
 			return [...(run.description ? [this.paint.fg("muted", run.description)] : []), this.paint.fg("dim", facts.join("  ·  ")), ...stop].slice(0, Math.max(1, width));
 		}
 		if (level.kind === "agents") {

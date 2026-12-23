@@ -452,7 +452,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const settled = stampOf(generation, launchFiles(agentDir, cwd, sdk.CONFIG_DIR_NAME ?? ".pi"));
 			const { modelRuntime, model } = await childModel(deps, record);
 			const wanted = new Set(scripted ? [...tools, CODEMODE_TOOL] : tools);
-			const guard = createChildRateLimitGuard({ configFile: join(agentDir, "pi-extras.json"), onWarning: (code) => operationalError(join(agentDir, "rate-limit-recovery.log"), CHILD_GUARD_NAME, `transport protection: ${code}`) });
+			const guard = createChildRateLimitGuard({ configFile: join(agentDir, "pi-extras.json"), hostWaits: record.swarm !== undefined, onWarning: (code) => operationalError(join(agentDir, "rate-limit-recovery.log"), CHILD_GUARD_NAME, `transport protection: ${code}`) });
 			const settingsManager = childSettings(deps, cwd, record);
 			// An SDK tool wins over a built-in or extension tool of the same name.
 			const hidden = deps.hidden?.(record);

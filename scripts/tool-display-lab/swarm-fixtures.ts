@@ -12,14 +12,13 @@ export const PLAN: SwarmPlanView = {
 	name: "audit-routes",
 	description: "Check every route handler for a missing auth guard, then verify each finding with two voters.",
 	phases: ["Scout", "Verify", "Synthesize"],
-	agents: "about 52 agents, at most 60",
-	models: ["flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0", "opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00"],
-	caps: "60 agents · 8 live · 3.0 Go · $4.00 Anthropic · 20 turns/agent",
+	agents: "about 52",
+	models: ["flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used", "opus (anthropic/claude-opus-5-5): 5-hour window 12% used"],
+	caps: "8 at once; no limit on agents, turns, time or spend",
 	files: "read-only",
-	web: "web off",
+	web: "off: workers get no web tools",
 	sandbox: "process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)",
 	warnings: ["Go peak hours (8 to 11 AM Central): Go agents may queue."],
-	window: "Go window 41% full across sessions; pauses new Go agents past 85%",
 };
 
 interface AgentSpec { phase: string; model: string; label: string; state: SwarmAgentState; start?: number; end?: number; reason?: string; vote?: boolean; wrapped?: boolean; replay?: SwarmAgentView["replay"]; restarts?: number }

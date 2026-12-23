@@ -6,7 +6,8 @@ import { limitKey, planBilled } from "../plan-billing.ts";
 import type { ReadingRefusal } from "./plan-limit.ts";
 
 const MAX_ERROR_CHARS = 32_768;
-const MAX_RETRY_SECONDS = 7 * 24 * 3600;
+/** A month: plans have windows of up to that. */
+const MAX_RETRY_SECONDS = 31 * 24 * 3600;
 const RATE_LIMIT_TYPES = new Set(["rate_limit_error", "rate_limit_exceeded"]);
 const object = (v: unknown): Record<string, unknown> | undefined => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 
@@ -90,15 +91,15 @@ export function capturePlanLimit(model: ModelIdentity, observedAtMs: number, res
 	};
 }
 
-const RESET_AT = /\bExpected reset at (\d{4}-\d\d-\d\dT[\d:.]+Z)/;
-const RESETS_IN = /\bresets? (?:in|after) (?:~ ?|about |approximately )?((?:\d+(?:\.\d+)? ?(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[ ,]*(?:and )?)+)/i;
-const UNIT_MS: Readonly<Record<string, number>> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1_000 };
+const RESET_AT = /\bresets? at (\d{4}-\d\d-\d\dT\d\d:\d\d[\d:.]*(?:Z|[+-]\d\d:?\d\d))/i;
+const RESETS_IN = /\b(?:resets? (?:in|after)|(?:try again|retry) (?:in|after)|asked to wait) (?:~ ?|about |approximately )?((?:\d+(?:\.\d+)? ?(?:weeks?|w|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[ ,]*(?:and )?)+)/i;
+const UNIT_MS: Readonly<Record<string, number>> = { w: 604_800_000, d: 86_400_000, h: 3_600_000, m: 60_000, s: 1_000 };
 
-/** The reset time that an error's words give: those of `failureMessage`, or a provider's "resets in 2h 10m". */
+/** The reset time that an error's words give: those of `failureMessage`, or a provider's "resets in 2h 10m" or "try again in 3 hours". */
 export function resetTimeIn(text: string, now: number): number | undefined {
 	const at = Date.parse(RESET_AT.exec(text)?.[1] ?? "");
 	if (Number.isFinite(at)) return at;
-	const spans = [...(RESETS_IN.exec(text)?.[1] ?? "").matchAll(/(\d+(?:\.\d+)?) ?([dhms])/gi)];
+	const spans = [...(RESETS_IN.exec(text)?.[1] ?? "").matchAll(/(\d+(?:\.\d+)?) ?([wdhms])/gi)];
 	if (spans.length === 0) return undefined;
 	return now + spans.reduce((sum, [, count, unit]) => sum + Number(count) * (UNIT_MS[(unit ?? "").toLowerCase()] ?? 0), 0);
 }

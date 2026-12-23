@@ -1532,6 +1532,8 @@ The wait has no limit only where it can end well:
 - A subagent waits with no limit only when `subagents.fallbackModels` is empty.
   With a fallback model, the budget ends the wait and the run moves to the
   fallback. Without one, the run waits until its `maxMinutes`.
+- A swarm worker keeps the budget and then goes back in line, so its swarm waits
+  for the server and can say so (see [docs/swarm.md](docs/swarm.md)).
 - If the server answers the check but the request fails 3 times in a row (a
   crash on this prompt, a proxy with no engine behind it), the budget applies
   again until a good reply.
@@ -3347,22 +3349,26 @@ from a short JavaScript script, and returns one report. The full reference is
 A run starts at once: there is no approval prompt, so a session that runs
 overnight never waits on one. It starts from the tool, `/swarm run <name>`,
 `/swarm resume <id>` and `/swarm-research <question>`, in every mode. A print
-or JSON session waits for its live run, up to the run's wall-time cap. A
+or JSON session waits for its live run until that ends. A
 subagent at any depth gets a refusal, and a child never gets the tool. The
 tool is registered once at load and its description does not change, so the
 prompt cache holds. It works from `codemode` scripts.
 
-What holds a run is its limits, not a person:
+A run has no limit on agents, turns, time or spend. Its agents work until their
+tasks are done, 12 at once (`swarm.maxConcurrent`), and the others stand in
+line. When a provider turns agents away, also for a used-up plan, they wait for
+its reset and go on in their own chats, while agents on other models work. Main
+gets a message about a long delay, unless it runs on the same plan. You can set
+limits (`swarm.maxAgents`, `maxTurns`, `maxWallMinutes`, `workerMaxMinutes`),
+and so can a script in `meta.caps`. At such a limit no agent starts, live
+workers wrap up, and later `agent()` calls resolve `null`.
+
+These hold what a run can reach:
 
 - the model allowlist (`swarm.models`): `flash`
   (`opencode-go/deepseek-v4.1-flash`, the default), `haiku`
   (`anthropic/claude-haiku-5-5`), the models that you add, and `synth`
   (main's model); `deepseek-v4.1-flash-fast` is always refused;
-- the caps for each run: 128 agents, 12 at once, 60 minutes, 12 turns and
-  10 minutes for each worker, and half of one 5-hour window of each provider
-  it uses (Go in allowance units from each DeepSeek response);
-- the Go window guard: no Go agent starts once the OpenCode Go 5-hour window,
-  counted across every run and session on the machine, would pass 90%;
 - local models: only the models that you list in `swarm.localModels` (for
   example `local/my-model`), each with its own limit on the machine and its
   hours; there is none by default;
@@ -3371,15 +3377,13 @@ What holds a run is its limits, not a person:
 - read-only workers by default, and writers only in their own git worktrees.
 
 The call returns the run id and the run's plan at once: the phases, the agent
-estimate, each model with its allowance estimate and cap, the Go window, the
-caps, the args, the file mode, web on or off, the sandbox level and warnings
+estimate, each model with how full its provider's 5-hour window is, the limits,
+the args, the file mode, web on or off, the sandbox level and warnings
 (OpenCode's peak hours, weekdays 01:00 to 04:00 and 06:00 to 10:00 UTC, when
-Go counts each DeepSeek token twice). The run keeps the plan as data. At a cap
-no agent starts, live workers wrap up, and later `agent()` calls resolve
-`null`.
+Go counts each DeepSeek token twice). The run keeps the plan as data.
 
 ```js
-export const meta = { name: "audit-routes", phases: ["Audit", "Synthesize"], caps: { maxAgents: 30 } };
+export const meta = { name: "audit-routes", phases: ["Audit", "Synthesize"] };
 const findings = await pipeline(args.files, (file) => agent("Audit " + file + " for missing auth checks.", { label: file }));
 phase("Synthesize");
 return await agent("Write one ranked report from: " + JSON.stringify(findings), { model: "synth" });
@@ -3387,10 +3391,9 @@ return await agent("Write one ranked report from: " + JSON.stringify(findings), 
 
 The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log` and
 `args`, and no imports, files, shell, network, timers, clock or randomness.
-`meta.web: true` gives workers the web tools, and `meta.caps` can lower the
-run's caps. `vote` can give each voter its own angle or model. The report names
-the workers that used all their turns, since their replies may be incomplete, and
-has the whole result, unless that would take more than a third of main's free
+`meta.web: true` gives workers the web tools. `vote` can give each voter its own
+angle or model. The report has the whole result, unless that would take more
+than a third of main's free
 context. Each running swarm has a band
 line above the editor:
 
@@ -3403,7 +3406,7 @@ an agent opens its whole chat, live while it works, and `m` shows the messages
 between the script and its agents. `p` pauses new starts, `x` stops, `r`
 restarts, `s` saves the script. `/swarm stop <id>`, `/swarm log <id>` and `/swarm script <id>` work
 without a terminal. `/swarm resume <id>` runs a stopped, interrupted or
-capped run again and reuses its done results. Saved scripts live in
+limited run again and reuses its done results. Saved scripts live in
 `~/.pi/agent/swarms/` (and `<project>/.pi/swarms/` in a trusted project).
 `/swarm-research <question>` returns a cited answer whose claims three voters
 checked. Settings are in the `swarm` section of `pi-extras.json`; see

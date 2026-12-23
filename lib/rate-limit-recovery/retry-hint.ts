@@ -6,7 +6,8 @@
 const SHARED = Symbol.for("pi-extras.retry-hints.v2");
 // A hint describes the response that just failed; an older one belongs to some other request.
 const MAX_AGE_MS = 30_000;
-const MAX_SECONDS = 24 * 3600;
+// A plan's weekly or monthly window can be that far from its reset.
+const MAX_SECONDS = 31 * 24 * 3600;
 const SECONDS = /^\d+(?:\.\d+)?$/;
 
 interface Hint { readonly seconds: number; readonly atMs: number }

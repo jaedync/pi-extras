@@ -6,14 +6,14 @@ import { parseSwarmConfig } from "../lib/swarm/config.ts";
 const config = parseSwarmConfig({});
 const MAIN = "anthropic/claude-opus-5-5";
 
-test("an agent call is read-only on the default model with the default turn limit", () => {
+test("an agent call is read-only on the default model, with no turn limit", () => {
 	const planned = planAgent("Audit a.ts", {}, config, MAIN);
 	assert.ok(planned.ok);
 	assert.equal(planned.plan.model.ref, "opencode-go/deepseek-v4.1-flash");
 	assert.equal(planned.plan.readOnly, true);
 	assert.equal(planned.plan.shell, false);
 	assert.equal(planned.plan.worktree, false);
-	assert.equal(planned.plan.maxTurns, 12);
+	assert.equal(planned.plan.maxTurns, undefined);
 });
 
 test("a writer needs a worktree, and every option is checked", () => {
@@ -26,7 +26,7 @@ test("a writer needs a worktree, and every option is checked", () => {
 		[{ model: "opencode-go/deepseek-v4.1-flash-fast" }, /not a swarm worker model/],
 		[{ schema: { type: "object", oneOf: [] } }, /oneOf is not supported/],
 		[{ maxTurns: 0 }, /maxTurns/],
-		[{ maxTurns: 1000 }, /maxTurns/],
+		[{ maxTurns: 2.5 }, /maxTurns/],
 		[{ tools: ["bash"] }, /unknown option tools/],
 		[{ label: 5 }, /label/],
 		[{ isolation: "vm" }, /isolation/],
@@ -71,7 +71,7 @@ test("runVote checks n itself: a forged n starts no voter (review M3 round 1, H1
 	}
 });
 
-test("a script's maxTurns can only lower the owner's swarm.maxTurns cap, which the Go guard's reserve assumes (review M4 round 1, M1)", () => {
+test("a script's maxTurns can only lower the owner's swarm.maxTurns cap (review M4 round 1, M1)", () => {
 	for (const [cap, asked, got] of [[12, 100, 12], [12, 13, 12], [12, 4, 4], [30, 20, 20], [100, 100, 100]] as const) {
 		const planned = planAgent("x", { maxTurns: asked }, parseSwarmConfig({ maxTurns: cap }), MAIN);
 		assert.ok(planned.ok, `${cap} ${asked}`);

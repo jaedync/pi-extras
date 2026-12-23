@@ -6,10 +6,10 @@
  * once, and its plan (plan.ts) stays on it as data. What holds a run is
  * the gate (no subagent starts one), the sandbox (fail closed: no start
  * where the script's process could reach the network), the model list and
- * the caps that the run enforces as it works.
+ * the limits that the owner or the script set.
  */
 import type { GoWindow } from "./allowance.ts";
-import { buildPlan, expectedAgents, type ResumeNote, type RunPlan, runModels } from "./plan.ts";
+import { buildPlan, expectedAgents, type ResumeNote, type RunPlan } from "./plan.ts";
 import { lowerCaps, type SwarmConfig } from "./config.ts";
 import { type GateContext, gateRefusal } from "./gate.ts";
 import type { JournalLookup } from "./journals.ts";
@@ -45,8 +45,6 @@ export interface StartDeps {
 	readonly now: () => number;
 	/** Builds the run and starts it; returns its id. */
 	readonly launch: (launch: Launch) => string;
-	/** The Go window guard across runs and sessions now (M4): the plan's line, and why no Go agent may start, if so. */
-	readonly goGuard?: (config: SwarmConfig, goWindow: GoWindow, now: number) => { readonly text: string; readonly refusal?: string };
 	/** Resolves once run `id` ended and its report left main's mail: a print or JSON session's command waits for it (review M4 round 3, M1). */
 	readonly settle?: (id: string) => Promise<void>;
 }
@@ -90,7 +88,7 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	const refusal = gateRefusal(ctx);
 	if (refusal) throw new Error(refusal);
 	if (!deps.served()) throw new Error("This session's subagents are not open, and swarm workers are subagents. Run /subagents to see why.");
-	// A script's meta.caps can only lower config's caps (M4).
+	// A script's meta.caps can set a limit for its run, never raise the owner's (M4).
 	const config = lowerCaps(deps.config(), request.script.caps);
 	const sandbox = deps.sandbox();
 	// Fail closed: no run where the script's process could reach the network (M2).
@@ -101,30 +99,15 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	const startedOn = startEntry(ctx);
 	const goWindow = await deps.goWindow(config, now);
 	const mainModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-	const guard = goGuardNow(deps, request.script, config, mainModel, goWindow, now);
 	const counted = request.agents !== undefined ? { expected: request.agents } : {};
 	const plan = buildPlan({ script: request.script, config, mainModel, goWindow, ...counted, ...(request.agentsFrom ? { expectedFrom: request.agentsFrom } : {}), now, windowPct: deps.windowPct, sandbox,
-		...(request.resume ? { resume: request.resume } : {}), ...(request.origin ? { origin: request.origin } : {}), args: request.args, ...(guard ? { goGuard: guard.text } : {}) });
+		...(request.resume ? { resume: request.resume } : {}), ...(request.origin ? { origin: request.origin } : {}), args: request.args });
 	if (signal?.aborted) throw new Error("The swarm call was aborted before its run started: no run started.");
 	const blocked = request.blocked?.();
 	if (blocked) throw new Error(blocked);
 	const expected = expectedAgents({ script: request.script, config, ...counted });
 	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), plan, ...(startedOn !== undefined ? { startedOn } : {}), ...(request.replay ? { replay: request.replay } : {}) });
 	return { id, plan };
-}
-
-/**
- * The Go window guard's view at the start (M4), for the plan; throws when the
- * guard refuses and every model of the run is a Go model, since no agent of
- * it could start. A run with other models starts, and its Go agents ask the
- * guard each time.
- */
-function goGuardNow(deps: StartDeps, script: ParsedScript, config: SwarmConfig, mainModel: string | undefined, goWindow: GoWindow, now: number): { text: string } | undefined {
-	const models = runModels({ script, config, mainModel });
-	if (!deps.goGuard || !models.some((model) => model.kind === "go")) return undefined;
-	const view = deps.goGuard(config, goWindow, now);
-	if (view.refusal && models.every((model) => model.kind === "go")) throw new Error(`No swarm started: ${view.refusal}. Go agents start again once the window has room; resume a stopped run then with /swarm resume <id>.`);
-	return { text: view.text };
 }
 
 /** The session's runs, as a resume reads them. */

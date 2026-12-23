@@ -247,6 +247,8 @@ interface Active { readonly cancel: () => void; readonly skip: () => void }
 export class TransientBackoff {
 	private readonly deps: TransientDeps;
 	private streaks = NO_STREAKS;
+	/** Seconds that the last reply's Retry-After header named: for a used-up plan, which no wait here clears, the owner says when it resets. */
+	hint: number | undefined;
 	private pending: Pending | undefined;
 	private active: Active | undefined;
 	private ready = false;
@@ -333,7 +335,7 @@ export class TransientBackoff {
 		this.ready = false;
 		this.evidence = undefined;
 		// Taken for every reply, so a hint from a quota error cannot reach a later limit.
-		const hint = takeRetryHint(ctx.signal);
+		const hint = this.hint = takeRetryHint(ctx.signal);
 		if (message.stopReason !== "error") {
 			if (message.stopReason !== "aborted") { this.streaks = NO_STREAKS; this.outage = undefined; this.localStreak = { attempts: 0, spentMs: 0 }; }
 			return undefined;

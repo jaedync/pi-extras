@@ -24,8 +24,20 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ### Changed
 
-- Swarm: a run may start 128 agents by default, up from 64 (`swarm.maxAgents`).
-  The Go unit cap, the cost cap and the window guard still limit its spend.
+- Swarm: a run has no limit on agents, turns, time or spend. Its agents work
+  until their tasks are done, 12 at once (`swarm.maxConcurrent`, now with no
+  maximum). Before, a worker was cut off after 12 turns or 10 minutes, and a run
+  after 64 agents, 60 minutes, half of a provider's 5-hour window or 90% of it.
+  `swarm.maxAgents`, `maxTurns`, `maxWallMinutes`, `workerMaxMinutes` and a
+  script's `meta.caps` still set limits, with no hard maximum of their own. The
+  tool tells the model to set one only when you asked for it.
+- Swarm: the settings `allowanceShare`, `windowRisePct`, `windowMaxPct` and
+  `fallbackCostUsd` are no longer read, and the plan warns when one is there. The
+  Go window guard is gone, with its files in
+  `~/.local/state/pi-extras/swarm/go-ledger/`: you can delete that folder.
+- Swarm: `subagents.maxRunMinutes` no longer cuts a worker short. A
+  `subagents.maxRunCost` that you set still holds for each worker.
+- Swarm: `/swarm-research` checks all claims of its angles, in place of 16.
 - Swarm: prompts, replies and voters' reasons have no length limit of their own.
   Before, a script failed when a prompt was longer than 30,000 characters, such
   as one that gives a worker the findings of a whole phase.
@@ -37,9 +49,20 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   server, a usage limit) goes back in line and later goes on in its own chat.
   Before, it failed. The run learns how many agents such a model takes at once
   and starts no more than that. When it answers nobody, one agent tries now and
-  then, or at the reset time that the provider names; agents on other models go
-  on. After about 10 minutes the run gives up on that model, and the report
-  names `/swarm resume` for the rest.
+  then, or at the reset time, however far away it is; agents on other models go
+  on. The run gives up on a model that names no reset only after 8 days at a
+  limit, or 6 hours when its server is down, and the report names `/swarm resume`
+  for the rest.
+- Swarm: a run has no limit on its `agent` and `vote` calls in all; before, it was
+  stopped after 10,000, votes included. A script may compute for 5 minutes with
+  no agent at work, in place of 15 seconds.
+- Swarm: a worker on a local server that is down goes back in line, and its run
+  says so. Before, it waited inside its own request, unseen, and kept its place.
+- Swarm: main gets a message when a model keeps a run's agents waiting for long,
+  with the reason and the time of the reset. It gets none when it runs on the
+  same provider plan itself.
+- Auto-update: a session with a live swarm does not update by itself until the
+  run ends, since a reload would end the run.
 - Swarm: a request that failed no longer uses up one of a worker's turns.
 - Swarm: a result that is still too long keeps its structure. The indents
   go first, then the reasons of voters, then the ends of other long strings,
@@ -82,6 +105,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   as if they were its reply.
 - Swarm: a run's journal gets what its live workers spent at least once a
   minute, so a crash keeps it. Before, a worker's spend came with its end.
+- Subagents: a used-up plan whose error names no reset takes it from the reply's
+  `Retry-After` header, up to a month ahead. "Resets in 2 weeks", "try again in 3
+  hours" and a reset given as a date are read too.
 - Subagents: the subagent host version is now 17: the first reload after the
   update interrupts running children, then resumes them.
 

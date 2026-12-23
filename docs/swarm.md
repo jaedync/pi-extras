@@ -24,18 +24,23 @@ refusal, and a child never gets the tool. The tool is registered once at load,
 and its description does not change, so the prompt cache holds. It also works
 from `codemode` scripts.
 
-With no person in the loop, these hold a run (the trust root):
+A run has no limit on agents, turns, time or spend: its agents work until
+their tasks are done, and the run ends when its script does (owner decision,
+2026-12-23). Whoever starts a swarm decides what it is worth. A limit holds a
+run only when you set it in the [settings](#settings) or its script sets it
+([Limits](#limits)).
 
-- the model allowlist (`swarm.models`);
-- the caps: agents, agents at once, wall time, turns and minutes for each
-  worker, each provider's allowance, the Go window guard across runs and
-  sessions, and each local model's limit across the machine;
+With no person in the loop, these hold what a run can reach (the trust root):
+
+- the model allowlist (`swarm.models`), and each local model's own limit
+  across the machine;
 - the sandbox of the script's process: no run starts where that process could
   reach the network, unless `swarm.allowReducedSandbox` is true;
 - read-only workers by default, and writers only in their own git worktrees.
 
-A model can start a run that you did not ask for. The caps limit what that run
-spends, and the sandbox and the read-only default limit what it can change.
+A model can start a run that you did not ask for. Its description says to start
+one only for work that you asked for, `/swarm stop <id>` ends it, and the
+sandbox and the read-only default limit what it can change.
 
 ### The tool
 
@@ -44,7 +49,7 @@ spends, and the sandbox and the read-only default limit what it can change.
 | `action` | `run` (default), `status`, `stop` or `resume`. |
 | `script` | The script, for `run`; for `resume`, an edited script. |
 | `args` | A JSON value that the script reads as `args`. A string that holds a JSON object or list is parsed. |
-| `agents` | The number of workers the model expects, for the plan. |
+| `agents` | The number of workers the model expects, for the plan. It is no limit. |
 | `id` | A run id, for `status`, `stop` and `resume`. |
 
 The call returns at once with the run id and the run's plan. The run's one
@@ -57,11 +62,9 @@ The plan is what the approval card showed before the owner removed the card.
 It is plain text with no terminal control codes, and it has these parts:
 
 - the name, the description, and the phases;
-- the agent estimate and the agent cap;
-- each model with its allowance estimate and its cap;
-- the Go window line: how full the OpenCode Go 5-hour window is, and the
-  percent past which no Go agent starts (only when the run uses Go);
-- the run caps, and a note when the script lowered them (`meta.caps`);
+- the agent estimate;
+- each model, with how full its provider's 5-hour window is when Pi knows it;
+- how many agents work at once, and each limit that you or the script set;
 - whether workers only read or some write, and whether they have the web;
 - the sandbox level, for example "process + namespaces + cgroup";
 - the args, cut to 300 characters;
@@ -85,7 +88,6 @@ export const meta = {
   description: "Find missing auth checks",
   phases: ["Audit", "Verify", "Synthesize"],
   web: false,                              // true gives workers the web tools
-  caps: { maxAgents: 30, goUnits: 0.5 },   // can only lower this run's caps
 };
 
 phase("Audit");
@@ -108,7 +110,7 @@ Pi reads the meta block as data and never runs it. It must be a plain literal.
 | `description` | One line for the plan and the report. |
 | `phases` | Phase titles in order; `phase("...")` calls add more. |
 | `web` | `true` gives workers the web tools. A URL can carry data out, so the plan says when web is on. |
-| `caps` | `maxAgents`, `maxConcurrent`, `maxWallMinutes` (whole numbers) and `goUnits` (Go allowance units). Each value can only lower the run's cap. Any other key is refused. |
+| `caps` | Limits for this run: `maxAgents`, `maxConcurrent`, `maxWallMinutes` (whole numbers) and `goUnits` (Go allowance units). None can raise a limit in your settings. Any other key is refused. |
 
 The script has these globals and nothing else:
 
@@ -156,9 +158,9 @@ reuse its journal.
 
 Limits of the bridge between the script and Pi:
 
-- 10,000 `agent` and `vote` calls in a run; calls past the agent cap resolve
-  `null` at once, and the report counts them;
-- 128 calls that wait on Pi at once;
+- 10,000 `agent` and `vote` calls that wait on Pi at once. More of them wait in
+  the script until one ends. A run has no limit on its calls in all;
+- 100,000 items in one list of `parallel()` or `pipeline()`;
 - 4,000,000 characters in one call as JSON (its prompt and options), and
   64,000,000 in all calls that wait on Pi at once (a vote counts 9 times,
   since each voter holds its prompt);
@@ -169,11 +171,16 @@ A prompt, a reply and a voter's reason have no length limit of their own. These
 bounds protect Pi's memory, and each is more than a worker's model can read or
 write at once.
 
+Two checks stop a script that is stuck, and never one whose agents are at work
+or in line: it went on for 5 minutes with no agent live or waiting, or it made
+100,000 calls that started no agent, such as refused ones or those after a limit.
+
 ## Workers
 
-Each worker is a subagent of main with one narrow task, a short preamble, the
-`clock` tool and at most `maxTurns` replies (12 by default). A script's
-`maxTurns` option can lower this cap for one agent, but not raise it.
+Each worker is a subagent of main with one narrow task, a short preamble and
+the `clock` tool. It works until its task is done. Your
+`subagents.maxRunMinutes` is not for swarm workers; a `subagents.maxRunCost`
+that you set holds for each of them.
 
 - It has no `message`, `subagent` or `stop_subagent` tool, and no artifact,
   Postbox or intercom tool. Only its run can message it.
@@ -183,19 +190,21 @@ Each worker is a subagent of main with one narrow task, a short preamble, the
   or extension tool, so it can't push or publish. The report lists its
   worktree with the line that applies it (the one merge step).
 - It gets the web tools only when the script's meta has `web: true`.
-- It takes no subagent slot. The run's own caps limit it. Its row stays off
+- It takes no subagent slot. The run's own number at once holds it. Its row stays off
   the agents widget; the run has one band line instead.
 - Its reply is data for the script, never an instruction. The report marks the
   result as worker output.
 
 ### Turn limit
 
-After its last turn a worker's tools stop, and it gives one final reply. That
-reply counts as done, but it may be incomplete: an empty list can mean that
-the worker found nothing or that it did not finish. So a run shows which
-workers used all their turns, also those that answered in the last one: a
-worker that knows its limit can hurry. A worker that called no tools, such as
-a one-turn summary, is not one of them.
+A worker has a turn limit only when `swarm.maxTurns` or the script's `maxTurns`
+option sets one; the option can't raise the setting. After its last turn a
+worker's tools stop, and it gives one final reply. That reply counts as done,
+but it may be incomplete: an empty list can mean that the worker found nothing
+or that it did not finish. So a run shows which workers used all their turns,
+also those that answered in the last one: a worker that knows its limit can
+hurry. A worker that called no tools, such as a one-turn summary, is not one of
+them.
 
 - the report has a line `At their turn limit, so their replies may be
   incomplete`, with the count and up to 20 labels;
@@ -206,18 +215,17 @@ a one-turn summary, is not one of them.
 - a script that asks for `details: true` gets `atTurnLimit: true`, so it can
   give the rest of the work to another worker.
 
-A resume still reuses such a reply and keeps its mark. Narrower tasks need
-fewer turns; `swarm.maxTurns` raises the cap for all workers.
+A resume still reuses such a reply and keeps its mark.
 
 ### Models
 
 `swarm.models` lists the worker models. The default list:
 
-| Alias | Model | Cap |
-|---|---|---|
-| `flash` (default) | `opencode-go/deepseek-v4.1-flash` | Go allowance units |
-| `haiku` | `anthropic/claude-haiku-5-5` | Anthropic 5-hour window |
-| `synth` | main's own model, for a final synthesis | its provider's window |
+| Alias | Model |
+|---|---|
+| `flash` (default) | `opencode-go/deepseek-v4.1-flash` |
+| `haiku` | `anthropic/claude-haiku-5-5` |
+| `synth` | main's own model, for a final synthesis |
 
 A local model is one that you add to `swarm.models` and also list in
 `swarm.localModels`. Pi-extras has no local model by default. This example
@@ -239,8 +247,7 @@ machine, from 09:00 to 17:00 in Chicago.
 A `swarm.localModels` entry can have only these keys:
 
 - `maxConcurrent`: the model's agents at once on the machine, across every run
-  and session. The default is 1. A value above 8 is cut to 8, and the plan
-  warns.
+  and session. The default is 1.
 - `hours`: `"HH:MM-HH:MM"`, when the model runs. An end before the start
   passes midnight (`"22:00-06:00"`). With no `hours`, the model runs at any
   hour.
@@ -266,44 +273,50 @@ Every other model is refused with the allowed list.
 costs ten times the Go allowance per token. Pi-extras adds no model entry for
 it.
 
-## Caps
+## Limits
 
-| Cap | Default | Hard limit | Setting |
-|---|---|---|---|
-| Agents in a run | 128 | 256 | `maxAgents` |
-| Agents at once | 12 | 32 | `maxConcurrent` |
-| Wall time | 60 min | 240 min | `maxWallMinutes` |
-| Turns for each worker | 12 | 100 | `maxTurns` |
-| Minutes for each worker | 10 | 60 | `workerMaxMinutes` |
-| Go units in a run | 50% of one 5-hour window | 100% | `allowanceShare` |
-| Go window across runs and sessions | 90% | 100% | `windowMaxPct` |
-| Other windowed providers | a rise of 50 points, or 90% | 100 | `windowRisePct`, `windowMaxPct` |
-| List dollars on a provider with no window reading | $2 | $100 | `fallbackCostUsd` |
-| Agents of each local model | 1 at once on the machine | 8 | `localModels.<model>.maxConcurrent` |
+12 agents work at once by default, and the others stand in line.
+`swarm.maxConcurrent` changes that number and has no maximum. Nothing else
+limits a run until you or its script sets it:
 
-A script's `meta.caps` can lower `maxAgents`, `maxConcurrent`,
-`maxWallMinutes` and the run's Go units (`goUnits`) for its own run. It can
-never raise a cap.
+| Limit | Setting | In a script's `meta.caps` |
+|---|---|---|
+| Agents at once | `maxConcurrent` | `maxConcurrent` |
+| Agents in a run | `maxAgents` | `maxAgents` |
+| Wall time | `maxWallMinutes` | `maxWallMinutes` |
+| Go allowance units in a run | | `goUnits` |
+| Turns for each worker | `maxTurns` | the `maxTurns` option of `agent()` |
+| Minutes for each worker | `workerMaxMinutes` | |
 
-### At a cap
+The settings are in the `swarm` section of `~/.pi/agent/pi-extras.json`. When
+both set a limit, the lower one counts. The tool's description tells the model
+to set one only when you asked for it, and the plan names each limit that a
+script set.
 
-At the first cap that a run crosses:
+Each cuts work short, so set one only when that is what you want. How full a
+provider's window is does not hold a run back: a swarm starts at 90% used too,
+and when the window is full, its agents wait for the reset
+([below](#when-a-provider-turns-agents-away)).
+
+### At a limit
+
+At the first limit on agents, wall time or Go units that a run crosses:
 
 1. No agent starts from then on.
 2. Live workers wrap up: their tools are blocked, a reply that streams may
-   finish, and each gives one final reply. At the agent cap, live workers
-   finish their tasks instead, because the agent cap counts starts.
+   finish, and each gives one final reply. At the agent limit, live workers
+   finish their tasks instead, because that limit counts starts.
 3. Agents in line, and later `agent()` calls, resolve `null` as not run.
 4. The script goes on to its end with what it has.
-5. The report says which cap, and when agents did not run, it names
+5. The report says which limit, and when agents did not run, it names
    `/swarm resume <id>` to run the rest later.
 
-The journal keeps the time a cap stopped the run (`cappedAt`).
+The journal keeps the time that a limit stopped the run (`cappedAt`).
 
 A live test on 2026-12-17 set `meta.caps.goUnits` to 0.005. The run stopped
 starting agents 15.6 s after its start, at 0.0056 units. One agent did not run.
 The 3 live workers each had one tool call blocked and gave one final reply.
-All of them ended within 5.1 s of the cap. The run used 0.0071 units in all.
+All of them ended within 5.1 s of the limit. The run used 0.0071 units in all.
 
 ### When a provider turns agents away
 
@@ -313,40 +326,57 @@ does not stop:
 
 1. The agent goes back in line, ahead of agents that never started. Later it
    goes on in its own chat, on its own model, so it keeps the work it did. It
-   counts once against the agent cap, also when the run is at that cap by then.
-   Its turns and its minutes start again each time, so then only the run's own
-   caps bound it. A request that failed uses up no turn.
+   counts once against a limit on agents. A request that failed uses up no turn.
 2. While other agents on that model get replies, the run takes their number as
    the number that the model has room for. The refused agent waits for room, and
-   at least 15 seconds, then 1, 2, 3 and 4 minutes after more refusals, or until
-   the reset time that the provider names. When each of the agents at work got
-   about 5 more replies, one more may start, to see whether there is more room.
-   With no new refusal, more follow, at most once a minute.
+   at least 15 seconds, then 1, 2, 3, 4, 10 and 15 minutes after more refusals,
+   or until the reset time that the provider names. When each of the agents at
+   work got about 5 more replies, one more may start, to see whether there is
+   more room. With no new refusal, more follow, at most once a minute.
 3. When the model gives nobody a reply after a refusal, one agent at a time
-   tries it, after 15 seconds, then 1, 2, 3 and 4 minutes, or at the reset time.
-   Those on that model that did not try yet go first. After its reply, each
-   further reply lets one more agent start. Agents on other models go on, also
-   those of the same provider, since a limit can be one model's own.
-4. When no agent is at work on such a model any more, the run gives up on it
-   after about 10 minutes, or later when each request takes minutes to fail, or
-   at once when the reset comes after the run's wall-time cap. Its agents
-   resolve `null`: those that had started count as failed, the others as not
-   run. The script goes on with what it has. When only one agent was refused,
-   only that one fails, and the next one tries. When two models share one limit
-   of their provider, agents on one of them can use it up, and the run then
-   gives up on the other.
-5. One agent also fails alone, and resolves `null`, when its reset comes after
-   the run's wall-time cap, or when its model answered other agents while it met
-   a server error 3 times with nobody else refused, or was refused for about 10
-   minutes.
+   tries it: at the reset time that the provider names, however far away that
+   is, or after the same waits, so about every 15 minutes. When the reset is more
+   than an hour away, one agent also tries once an hour before it, since a plan
+   can be free earlier. When the provider names no reset, the run takes it from
+   the usage windows that the Status Plus footer reads, if one is full. Those on that
+   model that did not try yet go first. After its reply, each further reply lets
+   one more agent start. Agents on other models go on, also those of the same
+   provider, since a limit can be one model's own.
+4. The run gives up on a model only when it answered nobody for a long time,
+   counted from the last reset time that was named: 8 days at a limit, which is
+   longer than a weekly window, and 6 hours when its server is down. After the
+   first 6 hours, one agent tries once an hour. Its agents resolve `null`: those
+   that had started count as failed, the others as not run. The script goes on with
+   what it has. When only one agent was refused, only that one fails, and the next
+   one tries. When two models share one limit of their provider, agents on one of
+   them can use it up, and the run then gives up on the other after the same time.
+5. One agent also fails alone, and resolves `null`, when a server error is its
+   own: its model answered other agents while it met one 3 times with nobody else
+   refused. The last agent of a model that answered others since its first server
+   error fails after an hour. A limit is never an agent's own trouble.
+
+A model on a local server is waited for in the same way: the agent goes back in
+line, and main hears of the delay.
 
 The line above the editor says how many agents such a model takes at once, or
-when the next try comes. The report names each model that turned agents away for
-good, with the provider's words, and `/swarm resume <id>`, which runs only the
-agents that did not finish.
+when the next try comes.
 
-The caps come first: a wall-time cap or a window guard still stops the whole
-run while agents wait.
+Main gets a message when a model answers none of a run's agents: at once when
+the provider names a reset that is 5 minutes away or more, else after 10
+minutes. It says how many agents wait, until when and why, and how many go on
+with other models. Another one comes only when the wait gets longer than that.
+Main gets none when its own model is on the same provider plan, since it could
+not answer either. The run goes on by itself, also when nobody reads the
+message.
+
+The report says how long each model kept its agents waiting. It also names each
+model that turned agents away for good, with the provider's words, and
+`/swarm resume <id>`, which runs only the agents that did not finish.
+
+A swarm waits only while its Pi runs. While a run is live, pi-extras does not
+update the session by itself, since a reload would end the run. A limit on wall
+time (`maxWallMinutes`) still ends a run while its agents wait, and an agent
+whose reset comes after that time fails at once.
 
 An agent's own errors, such as a model that does not exist or a bad login, fail
 that agent at once, as before. With `subagents.fallbackModels` set, a refused
@@ -367,70 +397,24 @@ list-dollar limit from the Go model list (or the built-in table) times 0.6
 times 0.2. On the Go plan this is 12 units. `swarm.goWindowUnits` sets a
 measured size instead.
 
-### The Go window guard
-
-The per-run Go cap does not see other runs. The guard does: a run starts no Go
-agent when the OpenCode Go 5-hour window would pass `swarm.windowMaxPct` (90%
-by default), counted across every run in every Pi session on the machine.
-
-What the window holds now is the higher of two counts:
-
-- OpenCode's own reading, plus the swarm units that the machine's ledger has
-  since that reading. The reading comes from the usage endpoint
-  (`https://opencode.ai/docs/console/go/#usage`): Status Plus polls it into
-  the process's limit store, and the usage tool keeps its last reading in
-  `~/.pi/agent/usage-dollars/window-readings.json` for every process. The
-  newest reading before its reset wins.
-- The swarm units of every run on the machine in the last 5 hours.
-
-A new Go agent then adds one agent's estimate for each live swarm agent on the
-machine, and one for itself (12 turns of about 0.0008 units, times the
-highest peak factor of the run's Go models at that time). When the sum would pass the limit, the run stops starting agents, as
-at a spend cap. No person is asked, and nothing holds the run open. The report
-says when the window resets, and `/swarm resume <id>` then runs the rest.
-A run whose models are all Go models does not start at all while the guard
-refuses; the tool returns why.
-
-The ledger is the folder `$XDG_STATE_HOME/pi-extras/swarm/go-ledger/`
-(`~/.local/state/pi-extras/swarm/go-ledger/` by default). Each run writes one
-file, by the minute, through a temporary file and a rename. A run of a Pi that
-is gone holds back nothing. A file leaves the folder 5 hours and 10 minutes
-after its last write.
-
-Limits of the guard:
-
-- OpenCode's 5-hour window starts at first use and lasts five hours, so a
-  reading holds until its reset. Go use outside swarms (a main session, a
-  subagent) shows only in the next reading.
-- OpenCode reports whole percents, so the guard can read up to 1 point low.
-- The ledger is for one machine. Runs on other machines show only in
-  OpenCode's reading.
-- Two Pi sessions that check at the same moment can each start one agent.
-- A ledger folder that can't be read stops the run, with why.
-
 ### Peak hours
 
 OpenCode counts each DeepSeek token twice on weekdays from 01:00 to 04:00 and
 from 06:00 to 10:00 UTC. The Go model list gives these rules
 (`cost.multipliers`); for DeepSeek models, a list without them falls back to
 the same rules. The plan warns when the run starts in peak hours (and says
-until when), or when peak hours start inside the run's wall-time cap. The
+until when), or when peak hours start within the hour. The
 warning is in the plan's warnings, so it is also in the tool result and the
 journal.
 
-### Other providers and local models
+### Local models
 
-- Anthropic and other windowed providers: no agent starts after the provider's
-  5-hour window rose 50 points during the run, or reached 90%. The readings
-  come from Status Plus. A provider with no reading when its first agent asks
-  to start gets a list-dollar cap instead (`swarm.fallbackCostUsd`).
 - A local model (`swarm.localModels`) is free. It runs at most its
   `maxConcurrent` at once on the machine, across every run and session, and
   only in its `hours`. Each local model has its own line of slots. Outside
   its hours, its agents are refused.
 - Pi checks the hours when an agent starts. An agent that is live when the
-  hours close finishes its task, for at most `workerMaxMinutes` (10 by
-  default).
+  hours close finishes its task.
 - A run that lowers a model's `maxConcurrent` lowers it at once for each
   run on the machine: each check uses the lowest limit that a waiting or
   live agent of that model declared. Agents that are live already finish.
@@ -438,10 +422,10 @@ journal.
 ## Print and JSON sessions
 
 A print (`pi -p`) or JSON session waits while a swarm run of its own is live,
-so the model gets the run's report before Pi exits. The wait lasts up to the
-run's wall-time cap (60 minutes by default) and its 5-minute grace. If a
-`pi -p` call must return at once, do not start a swarm in it. An RPC session
-does not end on its own, so it gets the report as a message.
+so the model gets the run's report before Pi exits. That lasts as long as the
+run, also while the run waits for a provider's reset. If a `pi -p` call must
+return at once, do not start a swarm in it. An RPC session does not end on its
+own, so it gets the report as a message.
 
 This also applies to `/swarm run`, `/swarm resume` and `/swarm-research`. In a
 print or JSON session, such a command returns only after the run ended, its
@@ -457,11 +441,10 @@ swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕████
 ```
 
 The line names the provider and the models that the live agents run on, the
-most used first, and what all agents used so far: list dollars and tokens. From
-80% of the run's Go cap on, it also says how close the run is. In a narrow
-terminal it leaves out the provider, then the models. The view and
-`/swarm <id>` show the Go use as a share of one 5-hour window, and the share at
-which the run stops.
+most used first, and what all agents used so far: list dollars and tokens. In a
+run with a `goUnits` limit it also says from 80% of that on how close the run
+is. In a narrow terminal it leaves out the provider, then the models. The view
+and `/swarm <id>` show the Go use as a share of one 5-hour window.
 
 `/swarm` opens the swarm view: runs, then phases, then agents. Enter on an agent
 opens its whole chat, as main's transcript shows it: its task, its thinking, its
@@ -486,7 +469,7 @@ verified, refuted and unverified tally.
 | f | Filter agents by state |
 | p | Pause or resume new starts; live agents go on |
 | x | Stop the selected agent; `x x` stops the whole run |
-| r | Restart a live agent; it counts against the agent cap |
+| r | Restart a live agent; it counts against a limit on agents |
 | s | Save the run's script |
 
 Commands:
@@ -506,8 +489,8 @@ Commands:
 
 The report leads with how the run ended, then the agents (each failed or
 stopped agent with its model and reason), the agents that ended at their turn
-limit, the Go units against the cap, the list cost and tokens, each provider's
-window at the start and the end, the phases, the writers' worktrees and the
+limit, how long a model kept its agents waiting, the Go units, the list cost and
+tokens, each provider's window at the start and the end, the phases, the writers' worktrees and the
 journal path. With more than one provider, the list cost is split by provider,
 such as `List cost: $0.92, 3.2M tokens (anthropic $0.76, opencode-go $0.16).`
 The Status Plus footer adds each part to the row of that provider.
@@ -559,7 +542,7 @@ marked failed, and the report goes without it.
 ## Resume
 
 `/swarm resume <id>` (or the tool's `action: "resume"`) runs a stopped,
-interrupted or capped run of this session again, at once, as a new run with
+interrupted or limited run of this session again, at once, as a new run with
 its own id. The earlier journal stays.
 
 The journal keeps a key for each call: its place in the script (counted inside
@@ -569,7 +552,7 @@ The rules of Claude Code apply:
 
 - A done call with the same key gets its saved result and starts no worker.
 - A call that failed, stopped, did not run or never ended runs again. So does
-  a done call whose reply a run cap, a time budget or a window cut short. A
+  a done call whose reply a limit on the run or on the worker's minutes cut short. A
   reply at the worker's own turn limit is kept.
 - The first call whose key differs, and every call after it, run again.
 - A reused writer keeps its worktree; a writer whose worktree is gone runs
@@ -592,9 +575,9 @@ script wins over yours of the same name. Saved names show in the `/` list as
 
 `/swarm-research <question>` starts a bundled script with web on. One flash
 worker plans up to 4 search angles. One flash worker researches each angle and
-returns claims, each with a URL and a quote. Three flash voters check each
-claim against its cited pages (at most 16 claims). `synth` writes a short
-answer from the claims that stayed.
+returns up to 6 claims, each with a URL and a quote. Three flash voters check
+each claim against its cited pages. `synth` writes a short answer from the
+claims that stayed. That is at most 78 agents.
 
 - A claim is verified only when at least 2 of its 3 voters confirm it.
 - A claim with more refutes than confirms is removed.
@@ -629,14 +612,15 @@ dropped.
 | `models` | the two models above |
 | `aliases` | `flash`, `haiku` |
 | `defaultModel` | `"flash"` |
-| `maxAgents`, `maxConcurrent`, `maxWallMinutes` | 128, 12, 60 |
-| `maxTurns`, `workerMaxMinutes` | 12, 10 |
-| `allowanceShare` | 0.5 |
+| `maxConcurrent` | 12 |
+| `maxAgents`, `maxWallMinutes`, `maxTurns`, `workerMaxMinutes` | none: no limit |
 | `goWindowUnits` | derived from the Go model list |
-| `windowRisePct`, `windowMaxPct` | 50, 90 (`windowMaxPct` also sets the Go window guard) |
 | `localModels` | `{}` (no local model) |
-| `fallbackCostUsd` | 2 |
 | `allowReducedSandbox` | `false` |
+
+From 0.52.0 on, `allowanceShare`, `windowRisePct`, `windowMaxPct` and
+`fallbackCostUsd` are no longer read: they stopped a run at a share of a
+provider's window or at a list cost. The plan warns when one is there.
 
 ## Files
 
@@ -647,4 +631,3 @@ dropped.
 | `~/.pi/agent/swarms/<name>.js` | Your saved scripts |
 | `<project>/.pi/swarms/<name>.js` | A project's scripts (trusted projects only) |
 | `~/.local/state/pi-extras/swarm/local-slots/<model>/` | The machine's slots of each local model |
-| `~/.local/state/pi-extras/swarm/go-ledger/` | The machine's Go ledger |

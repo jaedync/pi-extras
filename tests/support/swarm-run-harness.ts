@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as tick, setTimeout as sleep } from "node:timers/promises";
 import { type AgentRecord, NO_USAGE } from "../../lib/subagents/types.ts";
-import { parseSwarmConfig, type SwarmConfig } from "../../lib/swarm/config.ts";
+import { lowerCaps, parseSwarmConfig, type SwarmConfig } from "../../lib/swarm/config.ts";
 import { LOCAL_RETRY_MS, SwarmRun, type RunDeps, type Timers } from "../../lib/swarm/run.ts";
 import { parseScript } from "../../lib/swarm/script.ts";
 import { teamHarness } from "./team-harness.ts";
@@ -23,7 +23,7 @@ export async function until(check: () => boolean, what: string): Promise<void> {
 }
 
 /** Timers the test fires by hand, by their delay. */
-export function manualTimers(): Timers & { fire(ms: number): number; has(ms: number): boolean } {
+export function manualTimers(): Timers & { fire(ms: number): number; has(ms: number): boolean; delays(): number[] } {
 	const pending = new Map<number, { fn: () => void; ms: number }>();
 	let next = 0;
 	return {
@@ -36,6 +36,7 @@ export function manualTimers(): Timers & { fire(ms: number): number; has(ms: num
 			return due.length;
 		},
 		has: (ms) => [...pending.values()].some((timer) => timer.ms === ms),
+		delays: () => [...pending.values()].map(({ ms }) => ms),
 	};
 }
 
@@ -58,7 +59,7 @@ export function setup(source: string, options: SetupOptions = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "swarm-run-"));
 	const delivered: Array<{ record: AgentRecord; text: string }> = [];
 	const timers = manualTimers();
-	const config: SwarmConfig = parseSwarmConfig(options.config ?? {});
+	const config: SwarmConfig = lowerCaps(parseSwarmConfig(options.config ?? {}), parsed.script.caps);
 	const run = new SwarmRun({
 		id: "swarm-test", script: parsed.script, args: options.args, config, mainModel: "anthropic/claude-opus-5-5",
 		team: () => h.team, goWindow: { units: options.goUnits ?? 12, source: "default", multiplier: 1 }, windowPct: options.windowPct ?? (() => undefined),

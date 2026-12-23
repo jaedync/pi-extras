@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
-import { estimateUnits, goWindow, PEAK_RULES, windowPct } from "../lib/swarm/allowance.ts";
+import { goWindow, PEAK_RULES, windowPct } from "../lib/swarm/allowance.ts";
 
 const FLASH = "opencode-go/deepseek-v4.1-flash";
 const config = parseSwarmConfig({});
@@ -20,11 +20,6 @@ test("peak hours double the price factor", () => {
 	const peak = [{ when: { utc_days: { in: ["wed"] }, any: [{ all: [{ utc_hours: { gte: "19:00" } }, { utc_hours: { lt: "21:00" } }] }] }, factor: 2 }];
 	const catalog = { readAtMs: NOW, models: { "deepseek-v4.1-flash": { monthly: { go: 100 }, multipliers: peak } } };
 	assert.equal(goWindow(config, FLASH, { catalog, plan: "go", caps: {}, now: NOW }).multiplier, 2);
-});
-
-test("the plan's estimate is about 0.0008 units a turn", () => {
-	assert.ok(Math.abs(estimateUnits(20, 12) - 0.192) < 1e-9);
-	assert.ok(Math.abs(estimateUnits(20, 12, 2) - 0.384) < 1e-9);
 });
 
 test("the 5-hour window percent comes from the limit store, if fresh", () => {

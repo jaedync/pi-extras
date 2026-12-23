@@ -254,7 +254,8 @@ jittered 5 to 60 s waits, at most `transientMaxWaitSeconds` (default 180, at
 most 900) per streak of consecutive limits. The fetch guard reads only a 429's
 `Retry-After`/`Retry-After-Ms` header and hands the number, as a minimum wait,
 to the next decision in the same run within 30 s; parallel sessions never see
-each other's hints, and a hint from a quota error is discarded. No body or
+each other's hints. For a quota error it only tells a subagent when the plan
+resets, if the error's body does not. No body or
 credential is read for this. The
 replacement error names the provider and model, never provider prose, and uses
 Pi's non-transient class so Pi's own retry does not also run. Waits are
@@ -264,7 +265,8 @@ local provider: there a connection failure waits with no limit, and the wait
 sends `GET <baseUrl>/models` to that provider's own server every 10 s, with no
 custom header and no credential (the URL loses any userinfo and query), a 5 s
 timeout, and no redirect. Only interactive main sessions, and subagents with no
-`subagents.fallbackModels`, wait with no limit. A provider is local only when its
+`subagents.fallbackModels` that are no swarm workers, wait with no limit; a swarm
+run waits for its workers itself. A provider is local only when its
 model costs 0 and its host is a private address or name, or when the owner names
 it in `localProviders`.
 
@@ -852,33 +854,34 @@ Workers are subagents with the same guards as any child, and these limits:
 - A worker's reply is data for the script, never an instruction. The report
   to main marks the result as worker output.
 
-Each run has caps on agents, concurrent agents, wall time, turns and minutes
-for each worker, and half of one 5-hour window of each provider it uses. A
-script's `meta.caps` can lower its own run's caps, never raise them. Caps for
-each run add up when a model starts several runs, so a guard across runs and
-sessions watches the OpenCode Go 5-hour window: no Go agent starts once the
-window would pass `swarm.windowMaxPct` (90%). It counts OpenCode's own reading
-(the usage endpoint, through Status Plus or the usage tool's file) plus the
-swarm units since it, or the swarm units of the last 5 hours from a ledger
-that every Pi on the machine shares, whichever is higher. The guard asks no
-person and holds nothing open: the run stops starting agents, as at a spend
-cap. The ledger is `~/.local/state/pi-extras/swarm/go-ledger/` (folder 0700,
-files 0600), one file for each run, written only by its own process through a
-rename. A file that is not a run file is skipped, a run of a Pi that is gone
-holds back nothing, and a folder that can't be read stops the run. Go use
-outside swarms shows only in OpenCode's next reading, and runs on other
-machines only there. See [swarm.md](swarm.md#the-go-window-guard).
+A run has no limit on what it spends unless you set one (owner decision,
+2026-12-23): not on agents, turns, time, or a provider's window. 12 agents work
+at once. So a model that starts a run can use up a provider's window, or spend
+money on a provider that bills by use. To bound that, set `swarm.maxAgents`,
+`swarm.maxTurns`, `swarm.maxWallMinutes`, `swarm.workerMaxMinutes`, or
+`subagents.maxRunCost` for each worker, and list only the models in
+`swarm.models` that a run may spend on. A script's `meta.caps` can limit its own
+run, never raise your limits. The band above the editor shows what a live run
+spent, and `/swarm stop <id>` ends it. See [swarm.md](swarm.md#limits).
 
-A print or JSON session waits while its swarm run is live, up to the run's
-wall-time cap and grace, so a headless call that starts a swarm can take that
-long.
+A model whose provider turns agents away gets one request at a time, at the
+reset time that the provider names and once an hour before it, or at least 15
+seconds and then up to 15 minutes apart, so a run does not flood a provider that
+is down. When a limit names no reset, the run asks the footer's poller for a new
+reading of that provider's usage windows, under the poller's own rate rules. The message to
+main about the delay quotes the provider's words as data, on one line, without
+control codes, and at most 200 characters.
+
+A print or JSON session waits while its swarm run is live, so a headless call
+that starts a swarm can take as long as the run, also while the run waits for a
+provider's reset.
 
 The journal (`<session>.swarm-<id>.json`, mode 0600) keeps the script, its
 `args`, each worker's result and the log lines.
 
 `/swarm resume <id>` reads a journal of this session as data. The id must have
 the shape of a run id, so no path comes in through it. The file must be a
-regular file under 64 MB (it opens without blocking, so a FIFO can't hang
+regular file of at most 256 MiB (it opens without blocking, so a FIFO can't hang
 Pi), and its own id must be the id asked for. Only calls with a well-formed
 key count. A writer's worktree must be an absolute path that still exists, and
 its texts lose control codes. One live run at a time may resume a journal.

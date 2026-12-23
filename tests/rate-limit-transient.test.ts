@@ -119,7 +119,8 @@ test("Retry-After parsing accepts seconds, milliseconds and HTTP dates within a 
 	assert.equal(parseRetryAfter(new Headers({ "retry-after-ms": "1500", "retry-after": "9" }), now), 1.5);
 	assert.equal(parseRetryAfter(new Headers({ "retry-after": "Wed, 30 Sep 2026 02:00:30 GMT" }), now), 30);
 	assert.equal(parseRetryAfter(new Headers({ "retry-after": "Wed, 30 Sep 2026 01:59:00 GMT" }), now), 0);
-	for (const value of ["-1", "soon", "", "90000", "1e3"]) assert.equal(parseRetryAfter(new Headers({ "retry-after": value }), now), undefined, value);
+	for (const value of ["-1", "soon", "", "2700000", "1e3"]) assert.equal(parseRetryAfter(new Headers({ "retry-after": value }), now), undefined, value);
+	assert.equal(parseRetryAfter(new Headers({ "retry-after": "432000" }), now), 432_000, "a weekly limit is days away");
 	assert.equal(parseRetryAfter(new Headers(), now), undefined);
 });
 

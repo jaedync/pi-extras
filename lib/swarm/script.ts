@@ -23,14 +23,14 @@ export interface ParsedScript {
 	readonly estimate: { readonly agents: number; readonly open: boolean };
 	/** meta.web: workers get the web tools only when it is true (M2). */
 	readonly web: boolean;
-	/** meta.caps: lower caps for this run than config gives (M4); never higher. */
+	/** meta.caps: limits for this run (M4), never above the owner's. */
 	readonly caps?: ScriptCaps;
 	/** The script with its meta block blanked, line numbers kept. */
 	readonly body: string;
 	readonly source: string;
 }
 
-/** Caps a script may lower for its own run (M4): config.ts lowerCaps takes the lower of each. */
+/** Limits a script may set for its own run (M4): config.ts lowerCaps takes the lower of each. */
 export interface ScriptCaps {
 	readonly maxAgents?: number;
 	readonly maxConcurrent?: number;
@@ -40,7 +40,7 @@ export interface ScriptCaps {
 }
 
 const INT_CAPS = ["maxAgents", "maxConcurrent", "maxWallMinutes"] as const;
-const CAPS_HELP = "meta.caps may hold maxAgents, maxConcurrent and maxWallMinutes (whole numbers of 1 or more) and goUnits (a number above 0); each can only lower the run's cap.";
+const CAPS_HELP = "meta.caps may hold maxAgents, maxConcurrent and maxWallMinutes (whole numbers of 1 or more) and goUnits (a number above 0); each sets a limit for this run, and none raises the owner's.";
 
 /** meta.caps as data, or why it can't be used. */
 function checkCaps(value: unknown): { ok: true; caps: ScriptCaps } | { ok: false; error: string } {

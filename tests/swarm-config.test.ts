@@ -3,35 +3,19 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HARD_MAX, SWARM_DEFAULTS, loadSwarmConfig, parseSwarmConfig, lowerCaps } from "../lib/swarm/config.ts";
+import { SWARM_DEFAULTS, loadSwarmConfig, parseSwarmConfig, lowerCaps } from "../lib/swarm/config.ts";
 
-test("swarm config defaults to two public worker models, no local model, and the caps", () => {
+test("swarm config defaults to two public worker models, no local model, and twelve agents at once", () => {
 	const config = parseSwarmConfig({});
 	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash", "anthropic/claude-haiku-5-5"]);
 	assert.deepEqual(config.aliases, { flash: "opencode-go/deepseek-v4.1-flash", haiku: "anthropic/claude-haiku-5-5" });
 	assert.deepEqual(config.localModels, {});
-	assert.equal(config.maxAgents, 128);
 	assert.equal(config.maxConcurrent, 12);
-	assert.equal(config.maxWallMinutes, 60);
-	assert.equal(config.allowanceShare, 0.5);
-	assert.equal(config.maxTurns, 12);
 	assert.deepEqual(config, SWARM_DEFAULTS);
 });
 
-test("swarm config keeps valid values and clamps them to the hard maxes", () => {
-	const config = parseSwarmConfig({ maxAgents: 999, maxConcurrent: 2, maxWallMinutes: 5, allowanceShare: 0.25, maxTurns: 4, workerMaxMinutes: 3 });
-	assert.equal(config.maxAgents, HARD_MAX.agents);
-	assert.equal(config.maxConcurrent, 2);
-	assert.equal(config.maxWallMinutes, 5);
-	assert.equal(config.allowanceShare, 0.25);
-	assert.equal(config.maxTurns, 4);
-	assert.equal(config.workerMaxMinutes, 3);
-	assert.equal(parseSwarmConfig({ maxConcurrent: 1000 }).maxConcurrent, HARD_MAX.concurrent);
-	assert.equal(parseSwarmConfig({ allowanceShare: 3 }).allowanceShare, 1);
-});
-
 test("swarm config drops invalid values for the defaults", () => {
-	const config = parseSwarmConfig({ maxAgents: 0, maxConcurrent: "8", maxWallMinutes: -1, allowanceShare: 0, maxTurns: 1.5, models: "flash", aliases: [1] });
+	const config = parseSwarmConfig({ maxAgents: 0, maxConcurrent: "8", maxWallMinutes: -1, maxTurns: 1.5, workerMaxMinutes: null, models: "flash", aliases: [1] });
 	assert.deepEqual(config, SWARM_DEFAULTS);
 });
 
@@ -60,13 +44,13 @@ test("swarm.localModels names the local models, each with its limit on the machi
 		localModels: { [MINE]: { maxConcurrent: 99, hours: "08:30-18:00", timeZone: "America/Chicago" }, "night/model": { maxConcurrent: 2, hours: "22:00-06:00", timeZone: "UTC" }, "any/model": {} },
 	});
 	assert.deepEqual(config.localModels, {
-		[MINE]: { maxConcurrent: HARD_MAX.local, hours: { start: 510, end: 1080 }, timeZone: "America/Chicago" },
+		[MINE]: { maxConcurrent: 99, hours: { start: 510, end: 1080 }, timeZone: "America/Chicago" },
 		"night/model": { maxConcurrent: 2, hours: { start: 1320, end: 360 }, timeZone: "UTC" },
 		"any/model": { maxConcurrent: 1, timeZone: "UTC" },
 	});
 	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash", MINE, "night/model", "any/model"]);
 	assert.equal(config.aliases.local, MINE);
-	assert.deepEqual(config.warnings, ["swarm.localModels: local/my-model has maxConcurrent 99, above the hard limit of 8; 8 is used."], "a clamped limit is told (review local, 2)");
+	assert.deepEqual(config.warnings, []);
 });
 
 test("a local model entry that can't be read leaves the worker models and stays a local model that never runs, so no agent runs on it at the wrong time (review local, 1 and 2)", () => {
@@ -99,13 +83,8 @@ test("no code default names a local provider or model (owner, 2026-12-17)", () =
 	assert.doesNotMatch(source, /fw01|qwen|America\/Chicago/);
 });
 
-test("the fallback list-dollar cap and the reduced sandbox switch parse with their bounds (M2)", () => {
-	assert.equal(SWARM_DEFAULTS.fallbackCostUsd, 2);
+test("only the JSON value true turns the reduced sandbox on (M2)", () => {
 	assert.equal(SWARM_DEFAULTS.allowReducedSandbox, false);
-	assert.equal(parseSwarmConfig({ fallbackCostUsd: 0.5 }).fallbackCostUsd, 0.5);
-	assert.equal(parseSwarmConfig({ fallbackCostUsd: 1e9 }).fallbackCostUsd, HARD_MAX.fallbackCostUsd);
-	assert.equal(parseSwarmConfig({ fallbackCostUsd: 0 }).fallbackCostUsd, 2);
-	assert.equal(parseSwarmConfig({ fallbackCostUsd: "3" }).fallbackCostUsd, 2);
 	assert.equal(parseSwarmConfig({ allowReducedSandbox: true }).allowReducedSandbox, true);
 	assert.equal(parseSwarmConfig({ allowReducedSandbox: "true" }).allowReducedSandbox, false, "only the JSON value true turns it on");
 });

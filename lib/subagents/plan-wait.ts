@@ -76,10 +76,11 @@ export function decidePlanWait(record: Pick<AgentRecord, "runs" | "planWait">, l
  * their clocks stop too, since they can do nothing until it goes on.
  */
 export function blockedOnWait(records: readonly AgentRecord[], waiting: (record: AgentRecord) => boolean = waits): Set<string> {
-	const byName = new Map(records.map((record) => [record.name, record]));
 	const held = new Set<string>();
-	for (const record of records) {
-		if (!waiting(record)) continue;
+	const waiters = records.filter(waiting);
+	if (waiters.length === 0) return held;
+	const byName = new Map(records.map((record) => [record.name, record]));
+	for (const record of waiters) {
 		for (let current = record; current.blocking && current.parent !== MAIN;) {
 			const parent = byName.get(current.parent);
 			if (!parent || held.has(parent.name)) break;

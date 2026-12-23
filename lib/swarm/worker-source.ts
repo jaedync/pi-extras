@@ -12,9 +12,10 @@
  * the time now. Log and phase text is cut and counted before it is sent.
  */
 
-/** Calls the script may make in all, and have in flight at once (review round 3, H1). */
-export const MAX_CALLS = 10_000;
-export const MAX_IN_FLIGHT = 128;
+/** Calls that may wait on Pi at once, and with MAX_LIVE_JSON what bounds Pi's memory: agents in line for a model that turns them away must not keep back a call to another model. */
+export const MAX_IN_FLIGHT = 10_000;
+/** The longest list of parallel() and pipeline(). */
+export const MAX_LIST = 100_000;
 /**
  * The largest call and result as JSON: about a million tokens, more than a
  * worker's model reads, so no script meets it with a prompt that could run.
@@ -39,8 +40,8 @@ const PRELUDE = String.raw`"use strict";
 	const mapProto = mapCtor.prototype, mapGetFn = mapProto.get, mapSetFn = mapProto.set, mapDeleteFn = mapProto.delete;
 	const mapGet = (map, key) => apply(mapGetFn, map, [key]), mapSet = (map, key, value) => apply(mapSetFn, map, [key, value]), mapDelete = (map, key) => apply(mapDeleteFn, map, [key]);
 	const then = (promise, onValue, onError) => apply(promiseThen, promise, [onValue, onError]);
-	const MAX_CALLS = ${MAX_CALLS}, MAX_IN_FLIGHT = ${MAX_IN_FLIGHT}, MAX_CALL_JSON = ${MAX_CALL_JSON}, MAX_LIVE_JSON = ${MAX_LIVE_JSON}, MAX_VOTERS = ${MAX_VOTERS}, MAX_JSON = ${MAX_RESULT_JSON};
-	let seq = 0, calls = 0, live = 0, liveJson = 0, head = 0, tail = 0;
+	const MAX_IN_FLIGHT = ${MAX_IN_FLIGHT}, MAX_CALL_JSON = ${MAX_CALL_JSON}, MAX_LIVE_JSON = ${MAX_LIVE_JSON}, MAX_VOTERS = ${MAX_VOTERS}, MAX_JSON = ${MAX_RESULT_JSON};
+	let seq = 0, live = 0, liveJson = 0, head = 0, tail = 0;
 	const text = (value) => (typeof value === "string" ? value : stringify(value) ?? RealString(value));
 	// send is the worker realm's function, so what it throws (a stack overflow inside it) is that realm's object: it never reaches the script (review round 3, C1).
 	const post = (kind, id, json) => { try { send(kind, id, json); return true; } catch (ignored) { return false; } };
@@ -67,8 +68,6 @@ const PRELUDE = String.raw`"use strict";
 		let json;
 		try { json = stringify(payload); } catch (error) { reject(new TypeError(kind + "(): its arguments must be plain JSON data: " + (error && error.message))); return; }
 		if (json.length > MAX_CALL_JSON) { reject(new RangeError(kind + "(): its arguments are larger than " + MAX_CALL_JSON + " characters as JSON.")); return; }
-		// The call past the limit goes to Pi, which stops the run; later calls stay here.
-		if (++calls > MAX_CALLS + 1) { reject(new RangeError(kind + "(): the script made more than " + MAX_CALLS + " agent and vote calls.")); return; }
 		const id = ++seq;
 		mapSet(pending, id, { kind, json, size: json.length * (kind === "vote" ? MAX_VOTERS : 1), resolve, reject });
 		mapSet(waiting, tail++, id);
@@ -97,7 +96,7 @@ const PRELUDE = String.raw`"use strict";
 	};
 	const fanOut = () => { const at = site(); return (index) => (at === undefined ? undefined : at + "." + index + "/"); };
 	const blocked = (what) => function () { throw new Error(what + " is not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp or seed in args."); };
-	const MAX_ITEMS = 4096, MAX_LOGS = ${MAX_LOGS}, MAX_PHASES = ${MAX_PHASES}, MAX_ERROR = 10000;
+	const MAX_ITEMS = ${MAX_LIST}, MAX_LOGS = ${MAX_LOGS}, MAX_PHASES = ${MAX_PHASES}, MAX_ERROR = 10000;
 	let logs = 0, phases = 0;
 	// Cut here, before the host parses it: a flood of long lines must not load Pi's main thread.
 	const cut = (value, max) => (typeof value !== "string" ? "" : value.length > max ? apply(slice, value, [0, max]) : value);
