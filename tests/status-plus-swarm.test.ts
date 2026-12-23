@@ -91,7 +91,7 @@ test("a session with no file counts the runs in memory only: the journals there 
 	assert.deepEqual(costs(h.stats(main, [live], { getSessionFile: () => undefined })), { anthropic: 0.5, "opencode-go": 0.02 });
 });
 
-test("a journal from before 0.51.4 counts where the branch names its run: the tool's result, or its report", () => {
+test("a journal from before 0.52.0 counts where the branch names its run: the tool's result, or its report", () => {
 	const h = home();
 	const old = { startedOn: undefined };
 	h.journal("tool-0a1b", [agent(0.01)], old);
@@ -151,6 +151,16 @@ test("a parent session that can't be read leaves the footer its other totals", {
 	assert.deepEqual(costs(h.stats(main, [], { getParentSession: () => h.dir })), { anthropic: 0.5, "opencode-go": 0.02 });
 });
 
+test("a parent whose header was read once still leads to its own parent when it can't be read any more", { skip: process.getuid?.() === 0 }, () => {
+	const h = home();
+	const parent = join(h.dir, "parent.jsonl");
+	writeFileSync(parent, `${JSON.stringify({ type: "session", id: "parent", parentSession: join(h.dir, "grand.jsonl") })}\n`);
+	writeFileSync(join(h.dir, "grand.swarm-audit-0a1b.json"), JSON.stringify({ id: "audit-0a1b", startedAt: T, startedOn: null, agents: [agent(0.02)] }));
+	assert.deepEqual(costs(h.stats([], [], { getParentSession: () => parent })), { "opencode-go": 0.02 });
+	chmodSync(parent, 0o000);
+	assert.deepEqual(costs(h.stats([], [], { getParentSession: () => parent })), { "opencode-go": 0.02 });
+});
+
 test("a worker that went on with another model counts on the row of each provider that answered it", () => {
 	const h = home();
 	const share = (provider: string, model: string, cost: number) => ({ provider, model, usage: spent(cost), turns: 1, airtimeMs: 2_000 });
@@ -167,6 +177,12 @@ test("a worker that went on with another model counts on the row of each provide
 	assert.deepEqual(costs(h.stats([], [live])), { "opencode-go": 0.01, anthropic: 1 });
 	h.journal("audit-0a1b", [{ ...moved, shares: [null, { provider: 5 }] }], { startedOn: null });
 	assert.deepEqual(costs(h.stats([])), { "opencode-go": 1.01 }, "shares that can't be read leave the worker's own total");
+	h.journal("audit-0a1b", [{ ...moved, shares: [shares[0], null] }], { startedOn: null });
+	assert.deepEqual(costs(h.stats([])), { "opencode-go": 1.01 }, "one of them too: its spend would be missing");
+	const refused = { provider: "anthropic", model: "claude-haiku-4-5", usage: NONE, turns: 1, airtimeMs: 0 };
+	h.journal("audit-0a1b", [agent(0.01, { shares: [share("opencode-go", "deepseek-v4.1-flash", 0.01), refused] })], { startedOn: null });
+	const failed = h.stats([]);
+	assert.deepEqual([costs(failed), failed.turns], [{ "opencode-go": 0.01 }, 2], "a request that used nothing is a turn, with no row");
 });
 
 test("many large journals are read over a few walks, not in one block", () => {

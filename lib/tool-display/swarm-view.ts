@@ -35,6 +35,7 @@ export interface SwarmAgentView {
 	readonly startedAt?: number;
 	readonly endedAt?: number;
 	readonly wrapped?: boolean;
+	readonly atTurnLimit?: number;
 	readonly replay?: "reused" | "rerun" | "changed" | "new";
 	readonly restarts?: number;
 }
@@ -265,7 +266,7 @@ export function agentItem(agent: SwarmAgentView, runStart: number): ListItem {
 	const startMs = agent.startedAt !== undefined ? Math.max(0, agent.startedAt - runStart) : undefined;
 	const endMs = startMs !== undefined && agent.endedAt !== undefined && agent.state !== "live" ? Math.max(startMs, agent.endedAt - runStart) : undefined;
 	const word = AGENT_WORD[agent.state]
-		?? (agent.wrapped ? { text: "cut short", color: "warning" } : agent.replay === "reused" ? { text: "reused", color: "dim" }
+		?? (agent.wrapped ? { text: "cut short", color: "warning" } : agent.atTurnLimit !== undefined ? { text: "at turn limit", color: "warning" } : agent.replay === "reused" ? { text: "reused", color: "dim" }
 			: agent.restarts ? { text: `restarted ×${agent.restarts}`, color: "muted" } : undefined);
 	const task = flat(agent.label);
 	return {

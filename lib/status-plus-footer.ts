@@ -538,7 +538,7 @@ function rowCells(row: FooterRow, paint: Painter, now: number, variant: RowVaria
 	return {
 		tag: truncateVisible(providerTag(paint, row.id), TAG_MAX, ELLIPSIS),
 		cost: paint.fg("dim", `$${formatMoney(row.cost)}`),
-		// No time was measured, as for a swarm run of before 0.51.4: the cell stays empty.
+		// No time was measured, as for a swarm run of before 0.52.0: the cell stays empty.
 		airtime: rowKeeps(variant, "airtime") && row.airtimeMs > 0 ? paint.fg("dim", formatDuration(row.airtimeMs, true)) : "",
 		tokens: rowKeeps(variant, "tokens")
 			? paint.fg("dim", `${formatTokens(row.tokens.input)} in${fieldSeparator(compact)}${formatTokens(row.tokens.output)} out`)

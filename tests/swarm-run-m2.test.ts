@@ -75,7 +75,7 @@ test("the report lists each failed or stopped agent with its label, model and re
 		await done;
 		const text = s.delivered[0]?.text ?? "";
 		assert.match(text, /Agents: 3 ran \(1 done, 1 failed, 1 stopped\), 0 not run/);
-		assert.match(text, /Failed or stopped agents:\n- alpha \(flash\): .*the provider said 500 and more lines\n- beta \(haiku\): stopped: the user stopped it/);
+		assert.match(text, /Failed or stopped agents:\n- "alpha" \(flash\): .*the provider said 500 and more lines\n- "beta" \(haiku\): stopped: the user stopped it/);
 		assert.equal(s.run.agents[1]?.state, "stopped");
 	} finally { await s.cleanup(); }
 });
@@ -116,7 +116,7 @@ test("stopping a queued agent keeps it from starting; the others run", async () 
 		s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
 		await done;
 		assert.equal(s.workers().length, 1, "the stopped agent never started");
-		assert.match(s.delivered[0]?.text ?? "", /- agent 2 \(flash\): stopped before it started: the user stopped it/);
+		assert.match(s.delivered[0]?.text ?? "", /- "agent 2" \(flash\): stopped before it started: the user stopped it/);
 	} finally { await s.cleanup(); }
 });
 
@@ -214,6 +214,23 @@ test("what a live worker spends reaches the journal within a minute, so a crash 
 		s.h.lastCall(name).finish("done");
 		await done;
 		assert.equal(s.timers.has(SPEND_MS), false, "the run's last write leaves none waiting");
+	} finally { await s.cleanup(); }
+});
+
+test("an agent's end is written after 2 seconds though a write of its spend waits, and that one write serves both", async () => {
+	const s = setup("return await parallel([() => agent('a'), () => agent('b')])");
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 2, "both workers");
+		const [first, second] = s.running().map((record) => record.name);
+		s.h.hooks.get(first ?? "")?.update({ usage: usage(0.5), turns: 1 });
+		s.h.lastCall(first ?? "").finish("one");
+		await until(() => s.timers.has(JOURNAL_MS), "the write");
+		assert.equal(s.timers.has(SPEND_MS), true, "the earlier due time stays");
+		s.timers.fire(JOURNAL_MS);
+		assert.equal(s.timers.has(SPEND_MS), false);
+		s.h.lastCall(second ?? "").finish("two");
+		await done;
 	} finally { await s.cleanup(); }
 });
 

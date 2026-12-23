@@ -26,7 +26,7 @@ test("a pipeline of three workers returns one report to main, and no worker mail
 		assert.deepEqual(s.h.main, []);
 		const [report] = s.delivered;
 		assert.match(report?.text ?? "", /^Swarm test-run finished in/);
-		assert.match(report?.text ?? "", /Agents: 3 ran \(3 done, 0 failed\), 0 not run; cap 64\./);
+		assert.match(report?.text ?? "", /Agents: 3 ran \(3 done, 0 failed\), 0 not run; cap 128\./);
 		assert.match(report?.text ?? "", /Phases: Audit 3\./);
 		assert.match(report?.text ?? "", /clean: Audit a\.ts/);
 		assert.equal(report?.record.state, "idle");
@@ -422,7 +422,7 @@ test("a reply that misses its schema twice fails with fixed words: its keys neve
 		s.h.lastCall(name).finish(forged);
 		await done;
 		const text = s.delivered[0]?.text ?? "";
-		assert.match(text, /- count \(flash\): its reply did not match its schema/);
+		assert.match(text, /- "count" \(flash\): its reply did not match its schema/);
 		assert.doesNotMatch(text, /NOTE TO MAIN/);
 		assert.doesNotMatch(text, /\x1b/);
 		assert.equal(s.run.agents[0]?.reason, "its reply did not match its schema");

@@ -112,7 +112,7 @@ test("/swarm-research <question> starts the bundled script at once with web on",
 		assert.match(plan, /^Swarm swarm-research: /);
 		assert.match(plan, /Script: bundled \/swarm-research/);
 		assert.match(plan, /Web: on: workers may search and fetch web pages/);
-		assert.match(plan, /Agents: at most 54 \(what the script can start\), cap 64/);
+		assert.match(plan, /Agents: at most 54 \(what the script can start\), cap 128/);
 		await until(() => s.workers().length === 1, "the plan worker");
 		assert.match(s.workers()[0]?.task ?? "", /Which flag turns the guard on\?/);
 		await s.swarm.registry.stopAll("the test ended", 50);

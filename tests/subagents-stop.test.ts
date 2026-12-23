@@ -151,13 +151,14 @@ test("a second stop during a stop, as a budget stop gives, reports the parent on
 
 test("the usage of the request a stop aborts reaches the record", async () => {
 	let hooks!: ChildHooks;
+	const share = { provider: "p", model: "m", usage: { input: 180_000, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.92 }, turns: 2, airtimeMs: 900 };
 	const team = new Team({ maxConcurrent: 4, maxDepth: 1, replyTimeoutMs: 1000, deliverToMain: () => undefined, warn: () => undefined,
 		launcher: { async launch(_record: AgentRecord, childHooks: ChildHooks): Promise<ChildHandle> {
 			hooks = childHooks;
 			let done!: () => void;
 			return { prompt: () => new Promise<void>((resolve) => { done = resolve; }), steer: () => undefined,
 				// As Pi does: the aborted reply ends with the usage its request already ran up (message_end).
-				abort: async () => { await sleep(5); hooks.update({ usage: { input: 180_000, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.92 }, turns: 2, airtimeMs: 900, contextTokens: 9 }); done(); },
+				abort: async () => { await sleep(5); hooks.update({ usage: { input: 180_000, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.92 }, turns: 2, airtimeMs: 900, shares: [share], contextTokens: 9 }); done(); },
 				lastText: () => undefined, messages: () => [], takeQueued: () => [], dispose: async () => undefined };
 		} } });
 	assert.ok(team.spawn({ name: "big", task: "t", parent: "main", model: "m", readOnly: false, fork: false, blocking: false }).ok); await flush();
@@ -165,6 +166,7 @@ test("the usage of the request a stop aborts reaches the record", async () => {
 	const stopped = await team.stop("big");
 	assert.equal(stopped!.usage.cost, 0.92);
 	assert.deepEqual([stopped!.turns, stopped!.airtimeMs, stopped!.contextTokens], [2, 900, undefined], "and its replies and model time; nothing else");
+	assert.deepEqual(stopped!.shares, [share]);
 	assert.equal(stopped!.state, "stopped");
 });
 

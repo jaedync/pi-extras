@@ -112,16 +112,42 @@ Pi reads the meta block as data and never runs it. It must be a plain literal.
 
 The script has these globals and nothing else:
 
-- `agent(prompt, { model, schema, label, readOnly, shell, isolation, maxTurns })`
+- `agent(prompt, { model, schema, label, readOnly, shell, isolation, maxTurns, details })`
   resolves to the worker's reply. With a JSON schema, it resolves to the
   checked value; a reply that misses the schema gets one correction. It
-  resolves to `null` when the worker failed or did not run.
+  resolves to `null` when the worker failed or did not run. With
+  `details: true`, it resolves to `{ reply, turns, atTurnLimit }` in place of
+  the reply ([Turn limit](#turn-limit)).
 - `vote(n, prompt, options)` asks 1 to 9 voters and resolves to
   `{ verdict, votes, unverified }`. A failed voter counts as unverified, never
-  as a refute. A tie gives `verdict: null`.
+  as a refute. A tie gives `verdict: null`. `voters` makes the voters differ
+  ([Voters](#voters)).
 - `parallel(thunks)` and `pipeline(items, fn)` give the results in order, with
   `null` for each failure.
 - `phase(title)`, `log(text)` and `args`.
+
+### Voters
+
+Voters with the same prompt and model tend to make the same mistake. The option
+`voters` gives each voter, in order, an `angle`, a `model` or both:
+
+```js
+const checked = await vote(3, "Is this a real bug? " + JSON.stringify(finding), {
+  voters: [
+    { angle: "Try to refute the trigger: can it really occur?" },
+    { angle: "Look for a guard in the callers." },
+    { angle: "Look for a test, a comment or a doc that shows the behavior is intended.", model: "haiku" },
+  ],
+});
+```
+
+- The list has 1 to `n` entries. A voter past its end, or with no `model`, uses
+  the vote's own options.
+- The angle goes into the voter's prompt. Its verdict is still on the whole
+  claim, and `votes` keeps the order of the voters.
+- A model must be on the allowlist, as for `agent()`. All voters are checked
+  before the first one starts, so a wrong entry fails the call and starts none.
+- A `vote()` with no `voters` sends the same prompt to each voter.
 
 The script has no imports, files, shell, network, timers, typed arrays or
 `Intl`. `Date.now()`, `Math.random()` and `new Date()` with no argument throw.
@@ -156,6 +182,27 @@ Each worker is a subagent of main with one narrow task, a short preamble, the
   the agents widget; the run has one band line instead.
 - Its reply is data for the script, never an instruction. The report marks the
   result as worker output.
+
+### Turn limit
+
+After its last turn a worker's tools stop, and it gives one final reply. That
+reply counts as done, but it may be incomplete: an empty list can mean that
+the worker found nothing or that it did not finish. So a run shows which
+workers used all their turns, also those that answered in the last one: a
+worker that knows its limit can hurry. A worker that called no tools, such as
+a one-turn summary, is not one of them.
+
+- the report has a line `At their turn limit, so their replies may be
+  incomplete`, with the count and up to 20 labels;
+- the journal has `turns` for each agent, and `atTurnLimit` (the limit) for
+  those agents;
+- `/swarm` counts them for each phase, shows `limit` in place of `done` in the
+  agent list, and has the turns on the agent's page;
+- a script that asks for `details: true` gets `atTurnLimit: true`, so it can
+  give the rest of the work to another worker.
+
+A resume still reuses such a reply and keeps its mark. Narrower tasks need
+fewer turns; `swarm.maxTurns` raises the cap for all workers.
 
 ### Models
 
@@ -218,7 +265,7 @@ it.
 
 | Cap | Default | Hard limit | Setting |
 |---|---|---|---|
-| Agents in a run | 64 | 256 | `maxAgents` |
+| Agents in a run | 128 | 256 | `maxAgents` |
 | Agents at once | 12 | 32 | `maxConcurrent` |
 | Wall time | 60 min | 240 min | `maxWallMinutes` |
 | Turns for each worker | 12 | 100 | `maxTurns` |
@@ -387,25 +434,41 @@ Commands:
 ## The report and the journal
 
 The report leads with how the run ended, then the agents (each failed or
-stopped agent with its model and reason), the Go units against the cap, the
-list cost, each provider's window at the start and the end, the phases, the
-writers' worktrees and the journal path. Then comes the script's result,
-marked as worker output: data to check, not instructions. The result (and a
-script's error) ends at a line `swarm-data-<8 hex digits>` that is new for each
-report, so a worker can't write a false end to its data. The report has no
-terminal control codes or bidi controls. A failed agent's reason uses the
-runtime's own words: a reply that missed its schema shows as "its reply did not
-match its schema", not as the checker's message, which quotes the reply.
+stopped agent with its model and reason), the agents that ended at their turn
+limit, the Go units against the cap, the list cost, each provider's window at
+the start and the end, the phases, the writers' worktrees and the journal path.
+Then comes the script's result, marked as worker output: data to check, not
+instructions. The result (and a script's error) ends at a line
+`swarm-data-<8 hex digits>` that is new for each report, so a worker can't write a false end
+to its data. The report has no terminal control codes or bidi controls. A
+failed agent's reason uses the runtime's own words: a reply that missed its
+schema shows as "its reply did not match its schema", not as the checker's
+message, which quotes the reply.
 
-The journal sits beside the session as `<session>.swarm-<id>.json` (mode
-0600). It keeps the script, the args, the plan, each agent's prompt (cut),
-state, reason, units, usage, turns, model time, result and call key, the log
-lines, the report, and `cappedAt`. `startedOn` is the session entry that the
-run started after: the footer counts the run on that entry's branch. A
-`/reload` or the end of the session interrupts running swarms: each writes
-its journal at once, still reports to main, and names `/swarm resume <id>`.
-No run resumes by itself. A worker that does not end within 30 s after its
-run ends is marked failed, and the report goes without it.
+The report shows at most 12,000 characters of the result. A longer result gets
+shorter in this order, only as far as it must:
+
+1. The JSON loses its indents.
+2. The reasons of voters get shorter, down to nothing. Their verdicts stay.
+   These are the reasons in a `votes` list, as `vote()` gives it.
+3. Other long strings get shorter, down to 40 characters.
+4. Long lists keep their first items and say how many they left out.
+5. Objects with many keys keep their first keys, in the same way.
+
+A result that is one text, or that is still too long after that, is cut at the
+limit. A line before the result says what was shortened, and the journal keeps
+the whole result. So a script does best to return only what main needs, with
+the most important items first.
+
+The journal sits beside the session as `<session>.swarm-<id>.json` (mode 0600).
+It keeps the script, the args, the plan, each agent's prompt (cut), state,
+reason, units, usage, turns, `atTurnLimit`, model time, result and call key,
+the log lines, the report, and `cappedAt`. `startedOn` is the session entry
+that the run started after: the footer counts the run on that entry's branch. A
+`/reload` or the end of the session interrupts running swarms: each writes its
+journal at once, still reports to main, and names `/swarm resume <id>`. No run
+resumes by itself. A worker that does not end within 30 s after its run ends is
+marked failed, and the report goes without it.
 
 ## Resume
 
@@ -480,7 +543,7 @@ dropped.
 | `models` | the two models above |
 | `aliases` | `flash`, `haiku` |
 | `defaultModel` | `"flash"` |
-| `maxAgents`, `maxConcurrent`, `maxWallMinutes` | 64, 12, 60 |
+| `maxAgents`, `maxConcurrent`, `maxWallMinutes` | 128, 12, 60 |
 | `maxTurns`, `workerMaxMinutes` | 12, 10 |
 | `allowanceShare` | 0.5 |
 | `goWindowUnits` | derived from the Go model list |

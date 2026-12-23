@@ -21,11 +21,21 @@ export interface AgentPlan {
 	/** A writer in a git worktree of its own. */
 	readonly worktree: boolean;
 	readonly maxTurns: number;
+	/** The call resolves to WorkerDetails in place of the reply. */
+	readonly details: boolean;
+}
+
+/** What agent() resolves to with details: true; a worker that failed or was not run still gives null. */
+export interface WorkerDetails {
+	readonly reply: unknown;
+	readonly turns: number;
+	/** It used tools and all its turns, so its reply may be incomplete. */
+	readonly atTurnLimit: boolean;
 }
 
 export type PlanResult = { ok: true; plan: AgentPlan } | { ok: false; error: string };
 
-const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "readOnly", "shell", "isolation", "maxTurns"]);
+const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "readOnly", "shell", "isolation", "maxTurns", "details"]);
 export const MAX_LABEL_CHARS = 60;
 export const MAX_PROMPT_CHARS = 30_000;
 
@@ -49,10 +59,11 @@ export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig
 type Shape = { ok: true; plan: Omit<AgentPlan, "model" | "schema"> } | { ok: false; error: string };
 
 function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
-	const { label, readOnly, shell, isolation, maxTurns } = options;
+	const { label, readOnly, shell, isolation, maxTurns, details } = options;
 	if (label !== undefined && (typeof label !== "string" || label.length > MAX_LABEL_CHARS)) return { ok: false, error: `agent(): label must be a string of at most ${MAX_LABEL_CHARS} characters.` };
 	if (readOnly !== undefined && typeof readOnly !== "boolean") return { ok: false, error: "agent(): readOnly must be true or false." };
 	if (shell !== undefined && typeof shell !== "boolean") return { ok: false, error: "agent(): shell must be true or false." };
+	if (details !== undefined && typeof details !== "boolean") return { ok: false, error: "agent(): details must be true or false." };
 	if (isolation !== undefined && isolation !== "worktree" && isolation !== "shared") return { ok: false, error: 'agent(): isolation must be "worktree" or "shared".' };
 	const turns = maxTurns === undefined ? config.maxTurns : maxTurns;
 	if (typeof turns !== "number" || !Number.isInteger(turns) || turns < 1 || turns > HARD_MAX.turns) return { ok: false, error: `agent(): maxTurns must be a whole number from 1 to ${HARD_MAX.turns}.` };
@@ -60,7 +71,7 @@ function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
 	if (writer && isolation !== "worktree") return { ok: false, error: 'agent(): a worker that writes needs isolation: "worktree"; workers are read-only by default.' };
 	if (writer && shell === true) return { ok: false, error: "agent(): shell is the read-only sandbox's bash; a writer in its worktree has its own shell." };
 	// The owner's swarm.maxTurns is a cap that the script can lower, never raise: the Go guard holds back that many turns for each live agent (review M4 round 1, M1).
-	return { ok: true, plan: { ...(label ? { label } : {}), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", maxTurns: Math.min(turns, config.maxTurns) } };
+	return { ok: true, plan: { ...(label ? { label } : {}), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", maxTurns: Math.min(turns, config.maxTurns), details: details === true } };
 }
 
 /** The worker's task: the prompt, and with a schema, the reply's required shape. */
@@ -87,9 +98,10 @@ export const VERDICT_SCHEMA: Schema = {
 	properties: { verdict: { type: "boolean" }, reason: { type: "string", maxLength: 2_000 } },
 };
 
-/** A voter's task: judge the claim on its own, and say true only when the evidence confirms it. */
-export function voteTask(prompt: string): string {
-	return `${prompt.trim()}\n\nJudge this on your own evidence. verdict is true only when you confirmed it; false when you found it wrong. Give the evidence in reason.`;
+/** A voter's task: judge the claim on its own, from its angle when it has one, and say true only when the evidence confirms it. */
+export function voteTask(prompt: string, angle?: string): string {
+	const from = angle === undefined ? "" : `Start from this angle: ${angle.trim()}\nYour verdict is still on the whole claim.\n\n`;
+	return `${prompt.trim()}\n\n${from}Judge this on your own evidence. verdict is true only when you confirmed it; false when you found it wrong. Give the evidence in reason.`;
 }
 
 export interface Vote { readonly verdict: boolean; readonly reason: string }
@@ -119,18 +131,52 @@ export interface VoteDeps {
 	readonly log: (text: string) => void;
 }
 
-/** vote(n, prompt, options): n voters with the verdict schema; a wrong option fails the call once, not each voter as an unverified vote. */
-export async function runVote(n: number, prompt: string, options: Record<string, unknown>, deps: VoteDeps): Promise<VoteResult> {
+/** What one voter has of its own; the vote's options hold for the rest. */
+export interface Voter { readonly angle?: string; readonly model?: string }
+
+const VOTE_KEYS: readonly string[] = [...[...KEYS].filter((key) => key !== "schema" && key !== "details"), "voters"];
+const VOTER_KEYS: ReadonlySet<string> = new Set(["angle", "model"]);
+
+/** One entry of voters, checked; `at` counts from 1. */
+function voterOf(value: unknown, at: number): Voter {
+	if (!isRecord(value)) throw new Error(`vote(): voter ${at} must be an object with angle, model or both.`);
+	const unknown = Object.keys(value).find((key) => !VOTER_KEYS.has(key));
+	if (unknown) throw new Error(`vote(): voter ${at} has an unknown key ${unknown}. Keys: ${[...VOTER_KEYS].join(", ")}.`);
+	const { angle, model } = value;
+	if (angle !== undefined && (typeof angle !== "string" || !angle.trim())) throw new Error(`vote(): voter ${at}'s angle must be a non-empty string.`);
+	if (model !== undefined && typeof model !== "string") throw new Error(`vote(): voter ${at}'s model must be a string.`);
+	return { ...(angle !== undefined ? { angle } : {}), ...(model !== undefined ? { model } : {}) };
+}
+
+interface Ballot { readonly task: string; readonly options: Record<string, unknown> }
+
+/** Each voter's task and agent() options, all checked: a voter with nothing of its own asks what it asked before voters, so its journal key holds. */
+function ballotsOf(n: number, prompt: string, options: Record<string, unknown>, deps: VoteDeps): Ballot[] {
 	// The script's process checks n too, but Pi trusts no line from it (review M3 round 1, H1).
 	if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 9) throw new Error("vote(): n must be a whole number from 1 to 9.");
-	const { label, ...rest } = options;
+	const { label, voters = [{}], ...rest } = options;
+	if ("details" in rest) throw new Error("vote(): details is an option of agent() only.");
+	const unknown = Object.keys(rest).find((key) => !KEYS.has(key));
+	if (unknown) throw new Error(`vote(): unknown option ${unknown}. Options: ${VOTE_KEYS.join(", ")}.`);
+	if (!Array.isArray(voters) || voters.length < 1 || voters.length > n) throw new Error(`vote(): voters must be a list of 1 to ${n} objects, one for each voter in order.`);
+	const own = voters.map((voter, index) => voterOf(voter, index + 1));
 	const base = typeof label === "string" ? label : "vote";
-	const checked = planAgent(voteTask(prompt), { ...rest, schema: VERDICT_SCHEMA, label: base.slice(0, MAX_LABEL_CHARS) }, deps.config, deps.mainModel);
-	if (!checked.ok) {
-		deps.log(`vote() refused: ${checked.error}`);
-		throw new Error(checked.error.replace(/^agent\(/, "vote("));
+	return Array.from({ length: n }, (_, index) => {
+		const { angle, model } = own[index] ?? {};
+		const ballot = { task: voteTask(prompt, angle), options: { ...rest, ...(model !== undefined ? { model } : {}), schema: VERDICT_SCHEMA, label: `${base} ${index + 1}/${n}`.slice(0, MAX_LABEL_CHARS) } };
+		const checked = planAgent(ballot.task, ballot.options, deps.config, deps.mainModel);
+		if (!checked.ok) throw new Error(checked.error.replace(/^agent\(/, "vote("));
+		return ballot;
+	});
+}
+
+/** vote(n, prompt, options): n voters with the verdict schema; a wrong option fails the call once, not each voter as an unverified vote. */
+export async function runVote(n: number, prompt: string, options: Record<string, unknown>, deps: VoteDeps): Promise<VoteResult> {
+	let ballots: Ballot[];
+	try { ballots = ballotsOf(n, prompt, options, deps); } catch (error) {
+		deps.log(`vote() refused: ${error instanceof Error ? error.message : String(error)}`);
+		throw error;
 	}
-	const ballots = Array.from({ length: n }, (_, index) => deps.agent(voteTask(prompt), { ...rest, schema: VERDICT_SCHEMA, label: `${base} ${index + 1}/${n}`.slice(0, MAX_LABEL_CHARS) }, index + 1)
-		.then((value) => value, (error: unknown) => { deps.log(`a voter failed: ${error instanceof Error ? error.message : String(error)}`); return null; }));
-	return tally(await Promise.all(ballots));
+	return tally(await Promise.all(ballots.map((ballot, index) => deps.agent(ballot.task, ballot.options, index + 1)
+		.then((value) => value, (error: unknown) => { deps.log(`a voter failed: ${error instanceof Error ? error.message : String(error)}`); return null; }))));
 }

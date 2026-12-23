@@ -296,7 +296,7 @@ test("a real run: the view pauses it, stops one agent, and follows it to its end
 		for (const entry of [s.run.agents[0], s.run.agents[2]]) s.h.lastCall(entry?.name ?? "").finish("ok");
 		await done;
 		assert.match(lines(), /■ +worker 2 +flash +stopped/);
-		assert.match(s.delivered[0]?.text ?? "", /- worker 2 \(flash\): stopped: the user stopped it/);
+		assert.match(s.delivered[0]?.text ?? "", /- "worker 2" \(flash\): stopped: the user stopped it/);
 		assert.equal(view.moving(), false, "an ended run asks for no more redraws");
 	} finally { await s.cleanup(); }
 });

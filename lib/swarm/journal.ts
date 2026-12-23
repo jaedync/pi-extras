@@ -22,8 +22,8 @@ export const JOURNAL_MS = 2_000;
 export const SPEND_MS = 60_000;
 
 export class JournalWriter {
-	private timer: unknown;
-	private wait = 0;
+	/** The writes that wait, by their delay: the first to come serves them all. */
+	private readonly waits = new Map<number, unknown>();
 	private closed = false;
 	private readonly file: string | undefined;
 	private readonly timers: Timers;
@@ -37,34 +37,27 @@ export class JournalWriter {
 		this.warn = warn;
 	}
 
-	/** Writes once `ms` pass, unless a write with no longer wait is already set. */
+	/** Writes once `ms` pass, unless a write comes before that. */
 	later(ms = JOURNAL_MS): void {
-		if (!this.file || this.closed || (this.timer !== undefined && this.wait <= ms)) return;
-		if (this.timer !== undefined) this.timers.clear(this.timer);
-		this.wait = ms;
-		this.timer = this.timers.set(() => {
-			this.timer = undefined;
-			this.write();
-		}, ms);
+		if (!this.file || this.closed || this.waits.has(ms)) return;
+		this.waits.set(ms, this.timers.set(() => this.write(), ms));
 	}
 
 	/** Writes at once, in place of a write that waits (M3: a run that Pi interrupts as it ends). */
 	now(): void {
-		if (!this.file || this.closed) return;
-		if (this.timer !== undefined) this.timers.clear(this.timer);
-		this.timer = undefined;
+		if (this.closed) return;
 		this.write();
 	}
 
 	/** The last write, at the run's end: nothing waits after it. */
 	close(): void {
 		this.closed = true;
-		if (this.timer !== undefined) this.timers.clear(this.timer);
-		this.timer = undefined;
 		this.write();
 	}
 
 	private write(): void {
+		for (const handle of this.waits.values()) this.timers.clear(handle);
+		this.waits.clear();
 		if (this.file) saveJournal(this.file, this.build(), this.warn);
 	}
 }

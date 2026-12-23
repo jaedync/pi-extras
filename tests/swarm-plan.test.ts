@@ -29,10 +29,10 @@ test("the plan shows phases, agents, each model with its cap, and the run caps",
 	assert.match(text, /^Swarm audit-subagents: Find unchecked errors\n/);
 	assert.doesNotMatch(text, /Args:/, "a run with no args shows no args line");
 	assert.match(text, /Phases: Audit → Synthesize/);
-	assert.match(text, /Agents: about 20 \(the model's estimate; the script shows 2 agent calls inside a fan-out\), cap 64/);
+	assert.match(text, /Agents: about 20 \(the model's estimate; the script shows 2 agent calls inside a fan-out\), cap 128/);
 	assert.match(text, /synth \(anthropic\/claude-opus-5-5\): anthropic 5-hour window 22% now; no agent starts after it rises 50 points or reaches 90%/);
 	assert.match(text, /flash \(opencode-go\/deepseek-v4\.1-flash\): Go allowance up to about 0\.19 units; cap 6\.00 units \(50% of a 12\.0-unit 5-hour window, from the model list\)/);
-	assert.match(text, /Caps: 64 agents, 12 at once, 60 min; each agent at most 12 turns and 10 min/);
+	assert.match(text, /Caps: 128 agents, 12 at once, 60 min; each agent at most 12 turns and 10 min/);
 	assert.doesNotMatch(text, /Warning/);
 	assert.match(text, /Files: read-only/);
 });
@@ -51,7 +51,7 @@ test("the plan warns about peak hours, a closed local window and models off the 
 	assert.ok(parsed.ok);
 	const local = parseSwarmConfig({ models: ["opencode-go/deepseek-v4.1-flash", "local/my-model"], aliases: { local: "local/my-model" }, localModels: { "local/my-model": { maxConcurrent: 2, hours: "09:00-17:00", timeZone: "America/Chicago" } } });
 	const text = planText(buildPlan(input({ script: parsed.script, config: local, goWindow: { units: 12, source: "default", multiplier: 2 }, now: Date.UTC(2026, 11, 16, 3) })));
-	assert.match(text, /Agents: 2, cap 64/);
+	assert.match(text, /Agents: 2, cap 128/);
 	assert.match(text, /local \(local\/my-model\): free, at most 2 at a time on this machine across all runs and sessions, 09:00 to 17:00 America\/Chicago \(closed now: local agents are refused\)/);
 	const open = planText(buildPlan(input({ script: parsed.script, config: local, now: Date.UTC(2026, 11, 16, 18) })));
 	assert.match(open, /local \(local\/my-model\): .*\(open now\)/);
@@ -123,12 +123,12 @@ test("a script's meta.caps lowers the run's caps, and the plan says so (M4)", ()
 });
 
 test("the plan names only the caps that meta.caps really lowered (M4)", () => {
-	const higher = parseScript('export const meta = { name: "big", caps: { maxAgents: 100 } }\nreturn agent("a")');
+	const higher = parseScript('export const meta = { name: "big", caps: { maxAgents: 200 } }\nreturn agent("a")');
 	assert.ok(higher.ok);
 	assert.doesNotMatch(planText(buildPlan(input({ script: higher.script, config: lowerCaps(parseSwarmConfig({}), higher.script.caps) }))), /lowered/);
-	const some = parseScript('export const meta = { name: "some", caps: { maxAgents: 100, maxConcurrent: 2 } }\nreturn agent("a")');
+	const some = parseScript('export const meta = { name: "some", caps: { maxAgents: 200, maxConcurrent: 2 } }\nreturn agent("a")');
 	assert.ok(some.ok);
-	assert.match(planText(buildPlan(input({ script: some.script, config: lowerCaps(parseSwarmConfig({}), some.script.caps) }))), /Caps: 64 agents, 2 at once, .*; lowered by the script's meta\.caps \(maxConcurrent\)/);
+	assert.match(planText(buildPlan(input({ script: some.script, config: lowerCaps(parseSwarmConfig({}), some.script.caps) }))), /Caps: 128 agents, 2 at once, .*; lowered by the script's meta\.caps \(maxConcurrent\)/);
 	const empty = parseScript('export const meta = { name: "none", caps: {} }\nreturn agent("a")');
 	assert.ok(empty.ok);
 	assert.equal(empty.script.caps, undefined);

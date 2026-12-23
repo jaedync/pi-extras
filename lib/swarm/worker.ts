@@ -34,7 +34,25 @@ export interface WorkerRun {
 	readonly live: () => void;
 }
 
-export interface WorkerEnd { readonly record: AgentRecord; readonly problem?: string; readonly value: unknown }
+export interface WorkerEnd {
+	readonly record: AgentRecord;
+	readonly problem?: string;
+	readonly value: unknown;
+	/** The budget that ended its first run, when a correction then started another, which clears the record's. */
+	readonly firstEnd?: string;
+	/** A run of it used tools and ended at its turn limit, so what it replied then may be incomplete. */
+	readonly atTurnLimit?: boolean;
+}
+
+/** The team's words for a run that ended at its own turn limit (subagents/team.ts countTurn); tests/swarm-run.test.ts pins them. */
+const turnLimitReason = (maxTurns: number | undefined): string | undefined => (maxTurns === undefined ? undefined : `at its ${maxTurns}-turn limit`);
+
+/**
+ * Whether the run that `record` ended, which made `before` tool calls before it, used all its turns for its work. It counts also when nothing cut
+ * it: a worker that knows its limit can hurry its answer into the last turn. A run with no tool call, as a one-turn summary, had all it needed.
+ */
+const usedAllTurns = (record: AgentRecord, before: number): boolean =>
+	record.maxTurns !== undefined && record.budgetEnd === turnLimitReason(record.maxTurns) && record.toolCalls > before;
 
 /** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. */
 export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
@@ -50,16 +68,21 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 	run.live();
 	let record = await team.whenDone(entry.name);
 	let checked = resultOf(record.report, plan);
+	let first: { firstEnd?: string } = {};
+	let atTurnLimit = usedAllTurns(record, 0);
 	if (!checked.ok && plan.schema && record.state === "idle" && !run.stopped()) {
 		const sent = await team.send(MAIN, entry.name, correction(checked.error), { swarmRuntime: true });
 		if (sent.ok) {
+			first = record.budgetEnd ? { firstEnd: record.budgetEnd } : {};
+			const before = record.toolCalls;
 			record = await team.whenDone(entry.name);
+			atTurnLimit ||= usedAllTurns(record, before);
 			checked = resultOf(record.report, plan);
 		}
 	}
-	if (checked.ok) return { record, value: checked.value };
+	if (checked.ok) return { record, value: checked.value, atTurnLimit, ...first };
 	// The checker's words quote the reply (its keys, its JSON), and the reason goes into main's report as a fact; the worker got them in its correction (review M4 round 2, M1).
-	return { record, problem: plan.schema && record.report?.trim() ? SCHEMA_MISS : checked.error, value: null };
+	return { record, problem: plan.schema && record.report?.trim() ? SCHEMA_MISS : checked.error, value: null, atTurnLimit, ...first };
 }
 
 /** Why an agent whose reply missed its schema failed, in the runtime's own words. */
@@ -101,18 +124,19 @@ export async function drainAgents(inFlight: ReadonlySet<Promise<unknown>>, timer
 	markUnended(agents, `it did not end within ${ms / 1000} s after its run ended`);
 }
 
-/** The team's words for a run that ended at its own turn limit (subagents/team.ts countTurn); tests/swarm-run.test.ts pins them. */
-const turnLimitReason = (maxTurns: number | undefined): string | undefined => (maxTurns === undefined ? undefined : `at its ${maxTurns}-turn limit`);
-
 /** An ended worker's record into its entry. */
 export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): void {
-	const { record, problem } = end;
+	const { record } = end;
+	const problem = end.problem !== undefined && end.atTurnLimit ? `${end.problem}; it ended ${turnLimitReason(record.maxTurns)}` : end.problem;
 	const ended = record.state === "idle" && problem === undefined;
 	entry.state = ended ? "done" : record.state === "stopped" ? "stopped" : "failed";
 	entry.endedAt = record.endedAt ?? now;
 	// The team cut it at a time budget or a window: its reply may be short, so a resume runs it again (review M3 round 2, M1). Its own
 	// turn limit is the budget the script gave it, and the preamble asks for the result in the last reply; the hash covers maxTurns (round 3, M1).
-	if (ended && record.budgetEnd && record.budgetEnd !== turnLimitReason(record.maxTurns)) entry.wrapped = true;
+	const limit = turnLimitReason(record.maxTurns);
+	const ends = [end.firstEnd, record.budgetEnd].filter((why) => why !== undefined);
+	if (ended && ends.some((why) => why !== limit)) entry.wrapped = true;
+	if (end.atTurnLimit) entry.atTurnLimit = record.maxTurns;
 	if (entry.state === "stopped") entry.reason = `stopped: ${record.stopReason ?? "its run stopped it"}`;
 	// A worker that failed says why itself; "no reply" is only what that left behind.
 	else if (!ended) entry.reason = (record.state !== "idle" ? record.error : undefined) ?? problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;

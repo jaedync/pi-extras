@@ -543,7 +543,7 @@ journal beside the session file; after a crash, the last minute of its live
 workers can be missing. A run counts on the branch that started it, so after
 `/undo` a run of the removed branch no longer counts. A fork counts the runs
 whose start it copied. A resumed run adds only what it ran again. A journal
-from before 0.51.4 does not say where its run started: such a run counts on a
+from before 0.52.0 does not say where its run started: such a run counts on a
 branch that has its `swarm` call or its report, and adds no turns and no
 model time.
 
@@ -3349,7 +3349,7 @@ What holds a run is its limits, not a person:
   (`opencode-go/deepseek-v4.1-flash`, the default), `haiku`
   (`anthropic/claude-haiku-5-5`), the models that you add, and `synth`
   (main's model); `deepseek-v4.1-flash-fast` is always refused;
-- the caps for each run: 64 agents, 12 at once, 60 minutes, 12 turns and
+- the caps for each run: 128 agents, 12 at once, 60 minutes, 12 turns and
   10 minutes for each worker, and half of one 5-hour window of each provider
   it uses (Go in allowance units from each DeepSeek response);
 - the Go window guard: no Go agent starts once the OpenCode Go 5-hour window,
@@ -3379,7 +3379,10 @@ return await agent("Write one ranked report from: " + JSON.stringify(findings), 
 The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log` and
 `args`, and no imports, files, shell, network, timers, clock or randomness.
 `meta.web: true` gives workers the web tools, and `meta.caps` can lower the
-run's caps. Each running swarm has a band line above the editor:
+run's caps. `vote` can give each voter its own angle or model. The report names
+the workers that used all their turns, since their replies may be incomplete, and
+shortens a long result to fit 12,000 characters. Each running swarm has a band
+line above the editor:
 
 ```
 swarm audit-routes  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s

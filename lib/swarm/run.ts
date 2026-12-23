@@ -10,7 +10,7 @@
 import type { HostTeam } from "../subagents/contract.ts";
 import type { AgentRecord } from "../subagents/types.ts";
 import type { GoWindow } from "./allowance.ts";
-import { type AgentPlan, planAgent, runVote } from "./calls.ts";
+import { type AgentPlan, planAgent, runVote, type WorkerDetails } from "./calls.ts";
 import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
 import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
 import { RunControls } from "./controls.ts";
@@ -282,7 +282,10 @@ export class SwarmRun {
 			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.controls.restartRefusal(entry) ?? this.caps.restart(this.deps.now(), entry.kind), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
 		});
 		settleEntry(entry, end, this.deps.now());
-		return end.value;
+		// The last words of a worker that failed or was stopped are no reply.
+		if (entry.state !== "done") return null;
+		if (!plan.details) return end.value;
+		return { reply: end.value, turns: entry.turns ?? 0, atTurnLimit: entry.atTurnLimit !== undefined } satisfies WorkerDetails;
 	}
 
 	private liveTeam(): HostTeam {

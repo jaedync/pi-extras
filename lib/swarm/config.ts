@@ -74,7 +74,7 @@ export const SWARM_DEFAULTS: SwarmConfig = {
 	models: [FLASH, HAIKU],
 	aliases: DEFAULT_ALIASES,
 	defaultModel: "flash",
-	maxAgents: 64,
+	maxAgents: 128,
 	maxConcurrent: 12,
 	maxWallMinutes: 60,
 	allowanceShare: 0.5,

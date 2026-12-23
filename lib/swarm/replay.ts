@@ -20,13 +20,14 @@ import { type CallKey, MAX_SEQ_CHARS } from "./keys.ts";
 import { plainText } from "./text.ts";
 import type { AgentEntry, AgentState, RunState } from "./report.ts";
 
-/** A writer's worktree and the line that applies it, which a reuse carries into the new run's report. */
-export interface SavedWriter {
+/** What a reuse carries into the new run's report: a writer's worktree and the line that applies it, and the turn limit a reply ended at. */
+export interface SavedFacts {
 	readonly worktree?: string;
 	readonly apply?: string;
+	readonly atTurnLimit?: number;
 }
 
-export interface SavedCall extends SavedWriter {
+export interface SavedCall extends SavedFacts {
 	readonly key: CallKey;
 	readonly state: AgentState;
 	readonly result: unknown;
@@ -35,7 +36,7 @@ export interface SavedCall extends SavedWriter {
 }
 
 export type Decision =
-	| ({ readonly reuse: true; readonly value: unknown } & SavedWriter)
+	| ({ readonly reuse: true; readonly value: unknown } & SavedFacts)
 	/** rerun: it failed, stopped or never ended there; changed: its key differs; after-change: an earlier key differed; new: the earlier run has no call there. */
 	| { readonly reuse: false; readonly why: "rerun" | "changed" | "after-change" | "new" };
 
@@ -89,7 +90,7 @@ export class Replay {
 		}
 		if (!complete(saved)) return this.live("rerun");
 		this.tally.reused++;
-		return { reuse: true, value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}) };
+		return { reuse: true, value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}), ...(saved.atTurnLimit !== undefined ? { atTurnLimit: saved.atTurnLimit } : {}) };
 	}
 
 	private live(why: "rerun" | "changed" | "after-change" | "new"): Decision {
@@ -101,12 +102,13 @@ export class Replay {
 }
 
 /** An entry the journal answered: done at once, with no worker and no spend. A writer keeps its worktree, so the report still lists its changes. */
-export function reusedEntry(entry: AgentEntry, saved: { readonly value: unknown } & SavedWriter, now: number): void {
+export function reusedEntry(entry: AgentEntry, saved: { readonly value: unknown } & SavedFacts, now: number): void {
 	entry.replay = "reused";
 	entry.state = "done";
 	entry.result = saved.value;
 	if (saved.worktree !== undefined) entry.worktree = saved.worktree;
 	if (saved.apply !== undefined) entry.apply = saved.apply;
+	if (saved.atTurnLimit !== undefined) entry.atTurnLimit = saved.atTurnLimit;
 	entry.startedAt = now;
 	entry.endedAt = now;
 }
@@ -150,7 +152,7 @@ function savedCall(value: unknown): SavedCall | undefined {
 	const path = text(value.worktree);
 	const worktree = path !== undefined && isAbsolute(path) && !/[\r\n]/.test(path) ? path : undefined;
 	const apply = worktree === undefined ? undefined : text(value.apply);
-	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(value.wrapped === true ? { wrapped: true } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
+	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(value.wrapped === true ? { wrapped: true } : {}), ...(Number.isInteger(value.atTurnLimit) && (value.atTurnLimit as number) > 0 ? { atTurnLimit: value.atTurnLimit as number } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
 }
 
 export type ReadResult = { ok: true; journal: ResumeJournal } | { ok: false; error: string };

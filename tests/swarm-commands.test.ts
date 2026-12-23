@@ -46,7 +46,7 @@ test("/swarm resume <id> starts at once, says in its plan what it reuses, and ru
 		assert.match(text(s.delivered[0]), new RegExp(`To go on, run /swarm resume ${id}`));
 		await s.commands.get("swarm")?.handler(`resume ${id}`, s.ctx);
 		assert.match(s.plans().at(-1) ?? "", /^Swarm audit\n/);
-		assert.match(s.plans().at(-1) ?? "", new RegExp(`Agents: about 4 \\(as many as ${id} asked for\\), cap 64`));
+		assert.match(s.plans().at(-1) ?? "", new RegExp(`Agents: about 4 \\(as many as ${id} asked for\\), cap 128`));
 		assert.match(s.plans().at(-1) ?? "", new RegExp(`Resume: of ${id} \\(stopped\\): up to 2 saved agent results are reused where their calls are the same; 2 that stopped or failed run again`));
 		assert.match(s.notes.at(-1) ?? "", /^Swarm audit-[0-9a-f]{4} started\. .*\nSwarm audit\nResume: of /s, "the person sees the plan in the notice");
 		const report = await finishResume(s);

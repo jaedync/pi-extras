@@ -2,7 +2,32 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
-## 0.51.4 - 2026-12-22
+## 0.52.0 - 2026-12-22
+
+### Added
+
+- Swarm: a run shows which workers used all their turns, since such a reply
+  may be incomplete: an empty list can mean that the worker found nothing or
+  that it did not finish. The report names them, the journal has `turns` and
+  `atTurnLimit`, and `/swarm` marks them in the phase, in the agent list and
+  on the agent's page. A resume still reuses such a reply.
+- Swarm: `agent(prompt, { details: true })` resolves to `{ reply, turns,
+  atTurnLimit }`, so a script can give the rest of the work to another worker.
+- Swarm: `vote(n, prompt, { voters: [{ angle, model }] })` gives each voter an
+  angle, a model or both, so the voters do not all make the same mistake. A
+  `vote()` with no `voters` works as before.
+
+### Changed
+
+- Swarm: a run may start 128 agents by default, up from 64 (`swarm.maxAgents`).
+  The Go unit cap, the cost cap and the window guard still limit its spend.
+- Swarm: a result that is too long for the report keeps its structure. Before,
+  it was cut at 12,000 characters, in the middle of the JSON. Now the indents
+  go first, then the reasons of voters, then the ends of other long strings,
+  and only then the last items of long lists and the last keys of wide objects.
+  The report says what was shortened, and the journal has the whole result.
+- Swarm: the report puts agent labels in quotes, since a script can take them
+  from a worker's words.
 
 ### Fixed
 
@@ -21,6 +46,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Subagents: an OpenCode Go child no longer writes the whole team index to
   disk with each reply. Such changes wait for the write that comes at most
   every 5 seconds, as other counts do.
+- Swarm: `agent()` resolves to `null` for a worker that failed or was stopped,
+  as documented. Before, a script without a schema got the worker's last words
+  as if they were its reply.
 - Swarm: a run's journal gets what its live workers spent at least once a
   minute, so a crash keeps it. Before, a worker's spend came with its end.
 - Subagents: the subagent host version is now 17: the first reload after the

@@ -18,7 +18,7 @@ export interface SpendShare {
 	readonly model: string;
 	readonly provider: string;
 	readonly usage: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly cost: number };
-	/** Its replies and the time the model took for them; a journal from before 0.51.4 has neither. */
+	/** Its replies and the time the model took for them; a journal from before 0.52.0 has neither. */
 	readonly turns?: number;
 	readonly airtimeMs?: number;
 }
@@ -33,7 +33,7 @@ export interface WorkerSpend extends SpendShare {
 export interface SwarmRunSpend {
 	readonly id: string;
 	readonly startedAt: number;
-	/** The session entry the run started after; null before the first. A journal from before 0.51.4 does not say. */
+	/** The session entry the run started after; null before the first. A journal from before 0.52.0 does not say. */
 	readonly startedOn?: string | null | undefined;
 	readonly journalFile?: string | undefined;
 	readonly agents: readonly WorkerSpend[];

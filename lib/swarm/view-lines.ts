@@ -132,12 +132,13 @@ export function phaseLines(run: ViewRun, selected: number, paint: ViewPaint, wid
 		const entries = run.agents.filter((entry) => phaseOf(entry) === phase);
 		const state = phaseState(run, phase, entries, index);
 		const step = phase === NO_PHASE ? "" : `${run.phases.indexOf(phase) + 1}/${run.phases.length}`;
-		const line = (compact: boolean) => {
-			const facts = [countsText(paint, entries), tallyText(run, phase, paint, compact)].filter(Boolean).join("   ");
+		const line = (compact: boolean, limits: boolean) => {
+			const cut = !limits ? 0 : entries.filter((entry) => entry.atTurnLimit !== undefined).length;
+			const facts = [countsText(paint, entries), cut > 0 ? paint.fg("warning", `${cut} at turn limit`) : "", tallyText(run, phase, paint, compact)].filter(Boolean).join("   ");
 			return `${index === selected ? paint.fg("accent", MARK) : " "} ${paint.bold(paint.fg("text", pad(phase, titleWidth)))}  ${paint.fg("dim", pad(step, 5))} ${facts}`;
 		};
 		const room = Math.max(1, width - visibleWidth(state.word) - 2);
-		const left = visibleWidth(line(false)) <= room ? line(false) : line(true);
+		const left = [line(false, true), line(true, true)].find((text) => visibleWidth(text) <= room) ?? line(true, false);
 		const cut = truncateToWidth(left, room, "…");
 		const start = lines.length;
 		lines.push(`${cut}${" ".repeat(Math.max(2, width - visibleWidth(cut) - visibleWidth(state.word)))}${paint.fg(state.color, state.word)}`);
@@ -176,9 +177,11 @@ function columns(width: number): { model: boolean; tokens: boolean; spend: boole
 function agentRow(entry: AgentEntry, selected: boolean, paint: ViewPaint, width: number, now: number, rates: RunRates | undefined): string {
 	const show = columns(width);
 	const state = cellState(entry);
+	// Done, but out of turns: its reply may be incomplete.
+	const cut = state === "done" && entry.atTurnLimit !== undefined;
 	const right = [
 		...(show.model ? [paint.fg("muted", pad(entry.modelLabel ?? entry.model, 7))] : []),
-		paint.fg(state === "live" ? "accent" : "muted", pad(STATE_WORD[state], 7)),
+		paint.fg(cut ? "warning" : state === "live" ? "accent" : "muted", pad(cut ? "limit" : STATE_WORD[state], 7)),
 		paint.fg("muted", padLeft(elapsed(entry, now), 7)),
 		...(show.tokens ? [paint.fg("muted", padLeft(`${tokens(entry.usage.output)} out`, 9))] : []),
 		...(show.spend ? [paint.fg("muted", padLeft(spendText(entry), 9))] : []),
@@ -337,11 +340,19 @@ export function detailLines(entry: AgentEntry, messages: readonly unknown[], pai
 	return { lines, items: lines.map(() => undefined) };
 }
 
+/** An agent's replies so far, and whether its turn limit ended it; a reused one took none in this run. */
+function turnsText(entry: AgentEntry): string[] {
+	const turns = entry.turns ? `${entry.turns} turn${entry.turns === 1 ? "" : "s"}` : undefined;
+	const limit = entry.atTurnLimit === undefined ? undefined : `ended at its ${entry.atTurnLimit}-turn limit`;
+	const text = [turns, limit].filter((part) => part !== undefined).join(", ");
+	return text ? [text] : [];
+}
+
 /** The facts line of one agent, for the view's head: the model's full reference only when it fits. */
 export function detailFacts(entry: AgentEntry, paint: ViewPaint, now: number, width = Number.POSITIVE_INFINITY): string[] {
 	const state = cellState(entry);
 	const usage = `${tokens(entry.usage.input + entry.usage.cacheRead)} in, ${tokens(entry.usage.output)} out`;
-	const facts = (model: string) => [STATE_WORD[state], model, elapsed(entry, now), usage, spendText(entry), `${entry.toolCalls} tool calls`, ...(entry.restarts ? [`restarted ${entry.restarts}×`] : [])];
+	const facts = (model: string) => [STATE_WORD[state], model, elapsed(entry, now), usage, spendText(entry), `${entry.toolCalls} tool calls`, ...turnsText(entry), ...(entry.restarts ? [`restarted ${entry.restarts}×`] : [])];
 	const full = entry.modelLabel && entry.modelLabel !== entry.model ? `${entry.modelLabel} (${entry.model})` : entry.model;
 	const parts = visibleWidth(facts(full).join(" · ")) + 1 <= width ? facts(full) : facts(entry.modelLabel ?? entry.model);
 	const line = parts.map((part, index) => paint.fg(index === 0 && state === "live" ? "accent" : "muted", part)).join(paint.fg("dim", " · "));
