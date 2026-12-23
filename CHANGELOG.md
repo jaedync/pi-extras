@@ -2,6 +2,45 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Added
+
+- Kagi Search: all agents on the machine now share one line, over every Pi
+  session and every swarm: about 30 requests a minute, after a first few at
+  once. A search waits for its turn and no longer fails when many ask at the
+  same time. The one that has waited longest goes next, and a search of your
+  own session goes ahead of those of agents. The row says `waiting for its turn`.
+- `subagents.hidePaths`: more files and folders that swarm workers and
+  `readOnlyShell` subagents never read.
+
+### Changed
+
+- Swarm: workers have the web tools by default. `web: false` in the script's
+  meta takes them away. An interrupted run of an earlier version still resumes
+  with its results.
+- Swarm workers and `readOnlyShell` subagents can no longer read your logins,
+  keys and shell histories (`~/.ssh`, `~/.config/gh`, Pi's `auth.json` and
+  other known places), with a read tool or in their shell, and their shell
+  gets no environment variable that looks like a login. Before, what such an
+  agent read there would have gone to its model's provider. Other subagents
+  keep their access, since their work can need `ssh` or `gh`.
+- Swarm: the plan says what workers can read, and that its sandbox line is
+  about the script.
+- Kagi Search: when Kagi limits the rate, every agent pauses for the time that
+  it names (a minute when it names none, longer when it refuses again), and
+  then goes on. After a check or a dead login, searches stop on the machine for
+  a while, or until the token file has another login. Before, one agent stopped
+  until Pi restarted, and the others went on.
+
+### Fixed
+
+- Swarm: the speed and the number of live agents keep the most room they have
+  had in a run, so the line above the editor and the tool's row no longer move
+  when a number gets shorter or the run writes nothing for a moment.
+- Kagi Search: the limit of 30 requests a minute held for each agent alone, so
+  a swarm could send many times that.
+
 ## 0.52.0 - 2026-12-23
 
 ### Added

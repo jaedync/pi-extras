@@ -339,7 +339,9 @@ that no set and no session uses is removed after 1 hour.
   `false` keeps a working child on its session until its run ends, also when
   that session is not current), and `hideSessions` (default `true`; `false`
 lets children read other agents' sessions and main's session, and runs a
-child's bash without the sandbox that hides them), and `codemode` (default
+child's bash without the sandbox that hides them), and `hidePaths` (default
+none; more files and folders, absolute or from `~/`, that swarm workers and
+`readOnlyShell` children never read), and `codemode` (default
 `"off"`: children get no `codemode` tool; `"on"` or `"only"` gives each child
 Pi's codemode with that `codemode.mode`; or `{ "default": "off", "models":
 { "opencode-go/deepseek-v4.1-flash": "only" } }` to choose by exact
@@ -3046,6 +3048,16 @@ instead of running unconfined. A read-only child without a shell can't start
 one with `readOnlyShell`. Such a child can't set a `check`, as a read-only
 child can't.
 
+**Hidden logins.** A `readOnlyShell` child and a swarm worker can't read your
+logins, keys and shell histories: `~/.ssh`, `~/.gnupg`, `~/.aws`,
+`~/.config/gh`, `~/.secrets`, `~/.netrc`, `~/.npmrc`, Pi's `auth.json` and
+`models.json`, the logins of other agent programs, browser profiles and more
+(the list is in `lib/subagents/secrets.ts`; `hidePaths` adds to it). Their read
+tools refuse these paths, also through a link, and in their shell the files are
+empty and variables such as `GITHUB_TOKEN` are gone. A `.env` in the repository
+stays readable. Other children keep their access, since their work can need
+`ssh` or `gh`.
+
 **Hidden sessions.** A child can't read the sessions and reports of other
 agents, or main's session. Its `read`, `grep`, `find` and `ls` calls refuse
 `~/.pi/agent/sessions/subagents` and main's session file, and the error says
@@ -3391,7 +3403,7 @@ return await agent("Write one ranked report from: " + JSON.stringify(findings), 
 
 The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log` and
 `args`, and no imports, files, shell, network, timers, clock or randomness.
-`meta.web: true` gives workers the web tools. `vote` can give each voter its own
+Workers have the web tools; `meta.web: false` takes them away. `vote` can give each voter its own
 angle or model. The report has the whole result, unless that would take more
 than a third of main's free
 context. Each running swarm has a band
@@ -3507,12 +3519,26 @@ unofficial and can break when Kagi changes its pages. Use it in accordance with
 Kagi's terms and your subscription.
 
 Search results are bounded and treated as untrusted source text. A five-minute
-in-memory cache reduces repeated queries. Up to four searches run at the same
-time. Request starts are at least 150 ms apart, with at most 30 page requests a
-minute. So a batch of searches is fast, but a looping agent cannot hammer the
-account. A search
-that would have to wait past its deadline for that pace fails with a pacing
-error instead. The client uses a **cooperative I/O deadline**;
+in-memory cache reduces repeated queries.
+
+All agents on the machine share one line, whatever session, subagent or swarm
+they belong to: one request each two seconds, which is 30 a minute. After a
+quiet spell the first six or so start at once, so a batch of searches is fast.
+When more agents ask, their searches wait and do not fail; the one that has
+waited longest goes next, and a search of your own session goes ahead of those
+of agents. When a search waited more than 30 seconds, its result says so, so
+the agent can spend its next ones well. The line is a folder of empty files,
+`~/.local/state/pi-extras/kagi/` (under `$XDG_STATE_HOME` when that is set),
+with no query, result or credential in it.
+
+When Kagi answers "too many requests", every agent pauses for the time that it
+names, or for a minute, and longer each time that it refuses again. Then the
+searches go on. When the pause is longer than five minutes, a search fails at
+once and says when searches start again. After a challenge or a dead login they
+stop for at least ten minutes, or until the token file has another login.
+
+The client uses a **cooperative I/O deadline** of 20 seconds for each search,
+without its waits;
 **synchronous parsing cannot be interrupted** by that timer. There is a 2 MB
 response cap, but pathological HTML can still occupy the event loop.
 Without a configured token, the rest of the package loads normally; invoking

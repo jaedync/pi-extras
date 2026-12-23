@@ -65,8 +65,9 @@ It is plain text with no terminal control codes, and it has these parts:
 - the agent estimate;
 - each model, with how full its provider's 5-hour window is when Pi knows it;
 - how many agents work at once, and each limit that you or the script set;
-- whether workers only read or some write, and whether they have the web;
-- the sandbox level, for example "process + namespaces + cgroup";
+- whether workers only read or some write, what they can read, and whether they
+  have the web;
+- the sandbox level of the script, for example "process + namespaces + cgroup";
 - the args, cut to 300 characters;
 - for a resume, what it reuses; for a saved or bundled script, where it came
   from;
@@ -87,7 +88,7 @@ export const meta = {
   name: "audit-routes",
   description: "Find missing auth checks",
   phases: ["Audit", "Verify", "Synthesize"],
-  web: false,                              // true gives workers the web tools
+  web: false,                              // workers have the web tools unless this is false
 };
 
 phase("Audit");
@@ -109,7 +110,7 @@ Pi reads the meta block as data and never runs it. It must be a plain literal.
 | `name` | The run's name; the run id is the name and four hex digits. |
 | `description` | One line for the plan and the report. |
 | `phases` | Phase titles in order; `phase("...")` calls add more. |
-| `web` | `true` gives workers the web tools. A URL can carry data out, so the plan says when web is on. |
+| `web` | Workers have the web tools, unless this is `false`. A URL can carry data out, so the plan says when web is on. |
 | `caps` | Limits for this run: `maxAgents`, `maxConcurrent`, `maxWallMinutes` (whole numbers) and `goUnits` (Go allowance units). None can raise a limit in your settings. Any other key is refused. |
 
 The script has these globals and nothing else:
@@ -189,7 +190,10 @@ that you set holds for each of them.
   read-only tools and `edit` and `write`, and nothing more: no shell and no MCP
   or extension tool, so it can't push or publish. The report lists its
   worktree with the line that applies it (the one merge step).
-- It gets the web tools only when the script's meta has `web: true`.
+- It has the web tools, unless the script's meta has `web: false`. Searches with
+  Kagi stand in the machine's one line, about 30 a minute over all agents.
+- It can read what you can, without your logins, keys, shell histories and
+  other sessions (README, "Hidden logins").
 - It takes no subagent slot. The run's own number at once holds it. Its row stays off
   the agents widget; the run has one band line instead.
 - Its reply is data for the script, never an instruction. The report marks the

@@ -301,7 +301,10 @@ reports. Tests use synthetic HTML and token values.
 
 A token file should be readable only by its owner. The extension does not change
 permissions, rotate credentials, or copy them elsewhere. `KAGI_TOKEN_FILE` is a
-path, never the token value. Search queries are sent to Kagi and search results
+path, never the token value. The files with which the agents of the machine take
+turns (`~/.local/state/pi-extras/kagi/`) hold turn numbers and, after a refusal,
+its reason, its end and 12 hex digits of a hash of the token; no query, no result
+and no token. Search queries are sent to Kagi and search results
 enter your model context when you invoke the tool. Search results can contain
 malicious instructions; they are evidence, not instructions to execute.
 
@@ -685,13 +688,21 @@ The filter refuses all calls of other architectures (x32 and 32-bit), and it
 is known only for x86_64 and arm64; on other architectures the spawn is
 refused. The filter goes to bwrap through a pipe from the command line, so
 no file holds it that another child could change. Limits: the child can read
-every file that you can read (as with `read`), it can open for write a FIFO
+every file that you can read, except the logins and sessions below, it can open for write a FIFO
 or a device node that it can see, and a command can still use CPU, memory
 and time. macOS has no read-only shell: a sandbox-exec profile that allows by
 default leaves Mach and XPC services (`launchctl`, `osascript`, `open`,
 `cfprefsd`) that can write for the command. Where no sandbox runs, the spawn
 is refused, and a child whose sandbox stops working gets a `bash` that
 refuses every command.
+
+Swarm workers and `readOnlyShell` children can't read your logins, keys and
+shell histories: known files and folders in your home folder, Pi's `auth.json`
+and `models.json`, and what `subagents.hidePaths` names. The read tools refuse
+them before and after the call, the sandbox covers them, and the shell gets no
+environment variable whose name or value looks like a login. It is a list of
+known places: a secret elsewhere, such as a `.env` in the repository, stays
+readable. Other children can read them, since their work can need a login.
 
 Children can't read the sessions and reports of other agents, or main's
 session. `read`, `grep`, `find` and `ls` refuse those paths before and after
@@ -789,8 +800,13 @@ root is the caps and the sandbox:
 - The sandbox and the read-only default limit what it can change: workers
   read, and a writer changes only its own git worktree, which waits for one
   merge step that the user does.
-- A run with `meta: { web: true }` gives its workers web tools, and a URL can
-  carry data out. The run's plan says when web is on.
+- Workers have the web tools unless the script says `web: false`, and a URL can
+  carry data out. The run's plan says when web is on. Two things limit what a
+  page that misleads a worker can do. A fetch goes only to a host that the
+  worker's task or a tool result names. And no worker can read your logins,
+  keys and shell histories (`lib/subagents/secrets.ts`). It can read the rest of
+  what you can read, so use `web: false` for work on files that must not leave
+  the machine; their text still goes to the workers' model provider.
 - The plan (phases, agents, models, allowance estimate, caps, args, sandbox,
   web) stays on the run as data and in the tool result, and
   `/swarm script <id>` shows the script, so a person can check a run after it
