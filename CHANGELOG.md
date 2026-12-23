@@ -2,7 +2,7 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
-## 0.52.0 - 2026-12-22
+## 0.52.0 - 2026-12-23
 
 ### Added
 

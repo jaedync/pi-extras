@@ -368,10 +368,12 @@ test("main's model with a swarm.localModels entry that can't be read never runs 
 });
 
 test("an agent that did not try a silent model takes the turn of one that did, though it came later; the wait of both counts as one", async () => {
-	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 1, open: () => true }) });
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 1, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 1, open: () => true }) });
 	let now = 0;
 	const scheduler = new Scheduler<string>(caps, { now: () => now, onStop: () => undefined, retry: () => undefined });
 	const model = "opencode-go/deepseek-v4.1-flash";
+	let free = (_text: string): void => undefined;
+	const other = new Promise<string>((resolve) => { free = resolve; });
 	const slot = (agent: number) => ({ kind: "window" as const, provider: "opencode-go", model, agent });
 	const started: number[] = [];
 	const refused = (agent: number) => (job: number) => {
@@ -380,11 +382,12 @@ test("an agent that did not try a silent model takes the turn of one that did, t
 		return Promise.resolve(String(last));
 	};
 	assert.deepEqual(await scheduler.submit(slot(1), refused(1)), { status: "done", value: "true" });
-	scheduler.hold(true);
+	void scheduler.submit({ kind: "window", provider: "anthropic", model: "anthropic/claude-haiku-4-5", agent: 9 }, () => other);
 	const again = scheduler.submit({ ...slot(1), again: true, last: true }, refused(1));
 	now = 30 * 60_000;
 	const fresh = scheduler.submit(slot(2), refused(2));
-	scheduler.hold(false);
+	assert.deepEqual(started, [1], "another model's agent has the only slot");
+	free("fine");
 	await fresh;
 	assert.deepEqual(started, [1, 2]);
 	assert.deepEqual(caps.holds.refusing().map(({ state, nextTry }) => [state, nextTry]), [["held", now + 60_000]], "the second wait of the same silence");
@@ -392,4 +395,47 @@ test("an agent that did not try a silent model takes the turn of one that did, t
 	scheduler.pump();
 	await again;
 	assert.deepEqual(started, [1, 2, 1]);
+});
+
+test("a paused run counts no time in line: a refusing model gets its ten minutes again after a long pause", async () => {
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 1, open: () => true }) });
+	let now = 0;
+	const scheduler = new Scheduler<string>(caps, { now: () => now, onStop: () => undefined, retry: () => undefined });
+	const verdicts: boolean[] = [];
+	const refused = (agent: number) => (job: number) => {
+		verdicts.push(caps.holds.refused("p/m", { job, agent }, { why: "503", kind: "overloaded" }, now).goesOn);
+		return Promise.resolve("");
+	};
+	const slot = (agent: number) => ({ kind: "window" as const, provider: "p", model: "p/m", agent });
+	const again = (agent: number) => scheduler.submit({ ...slot(agent), again: true, last: true }, refused(agent));
+	for (const [agent, wait] of [[1, 15_000], [2, 60_000]] as const) { await (agent === 1 ? scheduler.submit(slot(1), refused(1)) : again(1)); now += wait; }
+	scheduler.hold(true);
+	const waiting = [again(1), again(2)];
+	now += 30 * 60_000;
+	scheduler.hold(false);
+	await waiting[0];
+	assert.deepEqual(verdicts, [true, true, true]);
+});
+
+test("a local agent whose turn another one takes gives its machine claim back", async () => {
+	const held = new Set<number>();
+	let taken = false;
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 1, open: () => true }),
+		machine: { ask: (job) => { if (taken) return false; held.add(job); return true; }, release: (job) => { held.delete(job); } } });
+	let now = 0;
+	const scheduler = new Scheduler<string>(caps, { now: () => now, onStop: () => undefined, retry: () => undefined });
+	const slot = (agent: number) => ({ kind: "local" as const, provider: "local", model: "local/a", agent });
+	const started: number[] = [];
+	const fine = (agent: number) => () => { started.push(agent); return Promise.resolve("fine"); };
+	await scheduler.submit(slot(1), (job) => { caps.holds.refused("local/a", { job, agent: 1 }, { why: "503", kind: "overloaded" }, now); return Promise.resolve(""); });
+	taken = true;
+	now = 20_000;
+	const first = scheduler.submit({ ...slot(1), again: true, last: true }, fine(1));
+	const second = scheduler.submit(slot(2), fine(2));
+	assert.deepEqual(started, [], "another session holds the slot");
+	taken = false;
+	scheduler.pump();
+	await Promise.all([first, second]);
+	assert.deepEqual(started, [2, 1]);
+	assert.equal(held.size, 0);
 });

@@ -108,9 +108,12 @@ export class Scheduler<T> {
 	 * next pump claims again (review M2 round 1, M1).
 	 */
 	hold(on: boolean): void {
+		const resumes = this.held && !on;
 		this.held = on;
-		if (on) for (const job of this.line) this.caps.drop(job.id);
-		else this.pump();
+		if (on) { for (const job of this.line) this.caps.drop(job.id); return; }
+		// Nobody could try a refusing model meanwhile, so that time says nothing about it.
+		if (resumes) this.line = this.line.map((job) => ({ ...job, asked: this.host.now() }));
+		this.pump();
 	}
 
 	/** Starts what the caps allow, in order; after a cap, ends the line. */
@@ -121,6 +124,8 @@ export class Scheduler<T> {
 			const first = this.line[index];
 			if (!first) break;
 			const job = this.turnOf(first);
+			// A local agent that claimed a machine slot before another one took its turn would keep that one, and other sessions, from it.
+			if (job !== first) this.caps.drop(first.id);
 			const admission = this.caps.admit(job.slot, this.host.now(), job.id);
 			// Those left in line then are agents that go on, past the agent cap.
 			if (admission.verdict === "stopped") { this.drain(admission.reason); index = 0; continue; }

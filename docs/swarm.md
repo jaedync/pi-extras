@@ -324,9 +324,9 @@ does not stop:
    With no new refusal, more follow, at most once a minute.
 3. When the model gives nobody a reply after a refusal, one agent at a time
    tries it, after 15 seconds, then 1, 2, 3 and 4 minutes, or at the reset time.
-   Those on that model that did not try yet go first. After its reply, each further reply lets
-   one more agent start. Agents on other models go on, also those of the same
-   provider, since a limit can be one model's own.
+   Those on that model that did not try yet go first. After its reply, each
+   further reply lets one more agent start. Agents on other models go on, also
+   those of the same provider, since a limit can be one model's own.
 4. When no agent is at work on such a model any more, the run gives up on it
    after about 10 minutes, or later when each request takes minutes to fail, or
    at once when the reset comes after the run's wall-time cap. Its agents

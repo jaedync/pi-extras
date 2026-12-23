@@ -162,6 +162,28 @@ test("one agent in a long command does not keep the others of its model from try
 	} finally { await s.cleanup(); }
 });
 
+test("the band names no next try when no agent waits for one", async () => {
+	const s = clocked(EACH, { args: [1, 2], config: { maxConcurrent: 2 } });
+	const text = () => bandParts(s.run, s.time.now, 0).join(" ");
+	try {
+		const done = s.run.start();
+		await until(() => s.live().length === 2, "both workers");
+		const [busy, other] = s.live();
+		await s.refuse(other, new Error("503 Service Unavailable"));
+		s.pass(FIRST);
+		await until(() => s.live().length === 2, "its try");
+		await s.refuse(other, new Error("503 Service Unavailable"));
+		assert.match(text(), /turns agents away, next try in 1m/);
+		s.pass(MINUTE);
+		await until(() => s.live().length === 2, "its next try");
+		await s.refuse(other, new Error("429 usage limit reached; resets in 3 days"));
+		assert.deepEqual(states(s), ["live", "failed"]);
+		assert.doesNotMatch(text(), /turns agents away|at once now/);
+		s.call(busy).finish("fine");
+		await done;
+	} finally { await s.cleanup(); }
+});
+
 test("the band says that a model takes only so many agents as long as others wait for room", async () => {
 	const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 3 } });
 	try {

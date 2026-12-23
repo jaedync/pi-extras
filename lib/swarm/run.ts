@@ -214,7 +214,10 @@ export class SwarmRun {
 	/** The models that keep some agent waiting now, and those that the run gave up. */
 	refusing(): Refusing[] {
 		const asks = (model: string, ...states: string[]) => this.agents.some((agent) => agent.model === model && states.includes(agent.state));
-		return this.caps.holds.refusing().filter(({ model, state, room = 0 }) => state === "out" || (state === "limited" ? room < this.caps.limits.maxConcurrent && asks(model, "queued") : asks(model, "queued", "live")));
+		return this.caps.holds.refusing().filter(({ model, state, room = 0 }) => {
+			if (state === "out") return true;
+			return state === "trying" ? asks(model, "live") : asks(model, "queued") && (state === "held" || room < this.caps.limits.maxConcurrent);
+		});
 	}
 
 	/** The Go units the run used, its cap, and one 5-hour window. */
