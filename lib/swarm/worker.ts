@@ -27,7 +27,7 @@ export interface WorkerRun {
 	readonly runName: string;
 	/** The owner's swarm.workerMaxMinutes, when set. */
 	readonly maxMinutes?: number | undefined;
-	/** The script's meta web: workers get the web tools only then. */
+	/** Workers have the web tools: the script's meta does not say web: false. */
 	readonly web: boolean;
 	readonly now: () => number;
 	/** Whether the run stopped starting agents: no correction then. */

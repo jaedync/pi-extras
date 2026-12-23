@@ -7,6 +7,7 @@
 import type { SwarmRunSpend } from "../status-plus-swarm.ts";
 import { foreignSpec, type ForeignTool } from "./foreign.ts";
 import { BODY_INDENT } from "./row.ts";
+import type { Widths } from "../swarm/speed.ts";
 import { flat, isLive, swarmLead, swarmLines, swarmTitle, type SwarmRunView } from "./swarm-view.ts";
 import type { ToolSpec, View } from "./tool.ts";
 
@@ -15,6 +16,8 @@ export interface SwarmSource {
 	runOf(id: string): SwarmRunView | undefined;
 	/** Output tokens a second now (the swarm band's RunRates.rate()). */
 	rateOf?(id: string): number;
+	/** The most room its speed and live count have taken (RunRates.widths()); a swarm of an earlier version gives none. */
+	widthsOf?(id: string): Widths | undefined;
 	/** Every run this process started, for the footer's totals. */
 	runs?(): readonly SwarmRunSpend[];
 }
@@ -34,7 +37,7 @@ export function swarmSpec(tool: ForeignTool, source: SwarmSource): ToolSpec {
 		...fallback,
 		label: (view) => { const name = runOf(view)?.name; const clean = name ? flat(name) : ""; return clean ? `swarm ${clean}` : "swarm"; },
 		title: (view, width) => { const run = runOf(view); return run ? swarmTitle(run) : fallback.title(view, width); },
-		lead: (view) => { const run = runOf(view); return run ? swarmLead(run, source.rateOf?.(run.id) ?? 0) : []; },
+		lead: (view) => { const run = runOf(view); return run ? swarmLead(run, source.rateOf?.(run.id) ?? 0, source.widthsOf?.(run.id)) : []; },
 		ownClock: (view) => { const run = runOf(view); return run ? { elapsedMs: Math.max(0, (run.endedAt ?? view.now) - run.startedAt), live: isLive(run) } : undefined; },
 		// A run that failed keeps its figures in the rail: the lead ends with the word.
 		failure: (view) => { const run = runOf(view); return run ? swarmLead(run, 0) : undefined; },

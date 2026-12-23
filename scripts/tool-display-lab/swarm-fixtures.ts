@@ -15,9 +15,9 @@ export const PLAN: SwarmPlanView = {
 	agents: "about 52",
 	models: ["flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used", "opus (anthropic/claude-opus-5-5): 5-hour window 12% used"],
 	caps: "8 at once; no limit on agents, turns, time or spend",
-	files: "read-only",
-	web: "off: workers get no web tools",
-	sandbox: "process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)",
+	files: "read-only: workers can read what you can, without your logins, keys and other sessions; their shell has no network",
+	web: "on: workers may search and fetch web pages; a URL can carry data out (meta web: false turns it off)",
+	sandbox: "the script runs in process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)",
 	warnings: ["Go peak hours (8 to 11 AM Central): Go agents may queue."],
 };
 

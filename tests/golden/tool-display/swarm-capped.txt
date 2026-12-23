@@ -1,6 +1,6 @@
 ## done at 80 columns, NO_COLOR
 ● swarm audit-routes            32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
-    plan     about 52 agents · read-only · web off
+    plan     about 52 agents · read-only · web on
     models   flash · opus
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 23/24 1 failed  ✓ Verify 9/12 3 not run ✓4 ✗1 ?2
@@ -18,7 +18,7 @@
 
 ## done at 120 columns, NO_COLOR
 ● swarm audit-routes                                                    32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
-    plan     about 52 agents · read-only · web off
+    plan     about 52 agents · read-only · web on
     models   flash · opus
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 23/24 1 failed  ✓ Verify 9/12 3 not run ✓4 ✗1 ?2  ○ Synthesize
@@ -34,7 +34,7 @@
 
 ## done at 120 columns, theme slots
 ‹success›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                    ‹text›32/52‹dim›  ‹muted›$1.12 · 4.1M tok‹dim›  ‹warning›ended at a cap‹dim›   ‹mdHeading›1m36s‹›
-‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web off‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash · opus‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 23/24‹›‹error› 1 failed‹›‹dim›  ‹›‹muted›✓ Verify‹›‹dim› 9/12‹›‹warning› 3 not run‹› ‹success›✓4‹› ‹error›✗1‹› ‹warning›?2‹›‹dim›  ‹›‹dim›○ Synthesize‹›
@@ -50,13 +50,16 @@
 
 ## expanded at 80 columns, NO_COLOR
 ● swarm audit-routes            32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
-    plan     about 52 agents · read-only · web off
+    plan     about 52 agents · read-only · web on
     models   flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used
              opus (anthropic/claude-opus-5-5): 5-hour window 12% used
     caps     8 at once; no limit on agents, turns, time or spend
-    web      off: workers get no web tools
-    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no
-             network; cgroup of 512 MB and 64 tasks)
+    files    read-only: workers can read what you can, without your logins, keys
+             and other sessions; their shell has no network
+    web      on: workers may search and fetch web pages; a URL can carry data
+             out (meta web: false turns it off)
+    sandbox  the script runs in process + namespaces + cgroup (Node 26.13
+             permission model with no network; cgroup of 512 MB and 64 tasks)
     about    Check every route handler for a missing auth guard, then verify
              each finding with two voters.
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -86,19 +89,19 @@
     ● flash  scout reports/:id                                ━━╸───────   25.0s
     ● flash  scout webhooks                                   ━━╸───────   25.9s
     ● flash  scout settings                                   ━━╸───────   26.7s
-    ● flash  scout teams                                      ━━╸───────   27.6s
-    ● flash  scout teams/:id                                  ━━╸───────   28.4s
-    ● flash  verify auth/login finding                        ───━━━━───   39.0s
-(14 more lines)
+(17 more lines)
 
 ## expanded at 120 columns, NO_COLOR
 ● swarm audit-routes                                                    32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
-    plan     about 52 agents · read-only · web off
+    plan     about 52 agents · read-only · web on
     models   flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used
              opus (anthropic/claude-opus-5-5): 5-hour window 12% used
     caps     8 at once; no limit on agents, turns, time or spend
-    web      off: workers get no web tools
-    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)
+    files    read-only: workers can read what you can, without your logins, keys and other sessions; their shell has no
+             network
+    web      on: workers may search and fetch web pages; a URL can carry data out (meta web: false turns it off)
+    sandbox  the script runs in process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of
+             512 MB and 64 tasks)
     about    Check every route handler for a missing auth guard, then verify each finding with two voters.
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 23/24 1 failed  ✓ Verify 9/12 3 not run ✓4 ✗1 ?2  ○ Synthesize
@@ -129,19 +132,19 @@
     ● flash  scout teams                                                                    ━━━━━───────────────   27.6s
     ● flash  scout teams/:id                                                                ━━━━━───────────────   28.4s
     ● flash  verify auth/login finding                                                      ──────╺━━━━━━╸──────   39.0s
-    ● flash  verify auth/logout finding                                                     ───────━━━━━━━──────   38.3s
-    ● flash  verify users/:id finding                                                       ───────╺━━━━━━──────   37.6s
-    ● flash  verify users/:id/roles finding                                                 ────────━━━━━━╸─────   36.9s
-(10 more lines)
+(13 more lines)
 
 ## expanded at 120 columns, theme slots
 ‹success›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                    ‹text›32/52‹dim›  ‹muted›$1.12 · 4.1M tok‹dim›  ‹warning›ended at a cap‹dim›   ‹mdHeading›1m36s‹›
-‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web off‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used‹›
 ‹dim›             ‹›‹toolOutput›opus (anthropic/claude-opus-5-5): 5-hour window 12% used‹›
 ‹dim›    caps     ‹›‹toolOutput›8 at once; no limit on agents, turns, time or spend‹›
-‹dim›    web      ‹›‹toolOutput›off: workers get no web tools‹›
-‹dim›    sandbox  ‹›‹toolOutput›process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)‹›
+‹dim›    files    ‹›‹toolOutput›read-only: workers can read what you can, without your logins, keys and other sessions; their shell has no‹›
+‹dim›             ‹›‹toolOutput›network‹›
+‹dim›    web      ‹›‹toolOutput›on: workers may search and fetch web pages; a URL can carry data out (meta web: false turns it off)‹›
+‹dim›    sandbox  ‹›‹toolOutput›the script runs in process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of‹›
+‹dim›             ‹›‹toolOutput›512 MB and 64 tasks)‹›
 ‹dim›    about    ‹›‹toolOutput›Check every route handler for a missing auth guard, then verify each finding with two voters.‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 23/24‹›‹error› 1 failed‹›‹dim›  ‹›‹muted›✓ Verify‹›‹dim› 9/12‹›‹warning› 3 not run‹› ‹success›✓4‹› ‹error›✗1‹› ‹warning›?2‹›‹dim›  ‹›‹dim›○ Synthesize‹›
@@ -172,7 +175,4 @@
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout teams‹›                                                                    ‹muted›━━━━━‹›‹border›───────────────‹›   ‹muted›27.6s‹›
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›scout teams/:id‹›                                                                ‹muted›━━━━━‹›‹border›───────────────‹›   ‹muted›28.4s‹›
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify auth/login finding‹›                                                      ‹border›──────‹›‹muted›╺━━━━━━╸‹›‹border›──────‹›   ‹mdHeading›39.0s‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify auth/logout finding‹›                                                     ‹border›───────‹›‹muted›━━━━━━━‹›‹border›──────‹›   ‹muted›38.3s‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id finding‹›                                                       ‹border›───────‹›‹muted›╺━━━━━━‹›‹border›──────‹›   ‹muted›37.6s‹›
-    ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id/roles finding‹›                                                 ‹border›────────‹›‹muted›━━━━━━╸‹›‹border›─────‹›   ‹muted›36.9s‹›
-(10 more lines)
+(13 more lines)

@@ -34,7 +34,7 @@ export function canonicalJson(value: unknown): string {
 	return JSON.stringify(value, (_key, item: unknown) => (isPlain(item) ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item)) ?? "null";
 }
 
-/** What a call asks for: its prompt, its options as the script gave them, the model they resolved to, and whether workers get the web. */
+/** What a call asks for: its prompt, its options as the script gave them, the model they resolved to, and whether the script asked for the web in so many words. */
 export function callHash(prompt: string, options: Record<string, unknown>, model: string, web: boolean): string {
 	return createHash("sha256").update(canonicalJson({ prompt, options, model, web })).digest("hex").slice(0, 32);
 }

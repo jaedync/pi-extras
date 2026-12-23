@@ -66,6 +66,19 @@ test("a paused run says so, and a wide band line draws the last minute's tok/s (
 	assert.doesNotMatch(bandLine(fakeRun({ state: "done", endedAt: 1 }), 0, 0, plain, 160, history), /[▁▂▃▄▅▆▇]/, "an ended run draws none");
 });
 
+test("the speed and the live count keep the most room they have had, so the line after them stays where it is", () => {
+	const widths = { rate: 4, live: 2 };
+	const agents = (live: number) => [...USED.slice(0, 1), ...Array.from({ length: live - 1 }, () => ({ state: "live" })), ...Array.from({ length: 31 }, () => ({ state: "done" }))];
+	const line = (live: number, rate: number) => bandLine(fakeRun({ agents: agents(live) }), 134_000, rate, plain, 200, [0, 10, 40], widths);
+	const spend = [line(14, 1_300), line(9, 950), line(14, 7), line(9, 0)].map((text) => text.indexOf("$3.05"));
+	assert.equal(new Set(spend).size, 1, `the spend moved: ${spend.join(", ")}`);
+	assert.match(line(9, 950), / {3}9 live {3}950 tok\/s /);
+	assert.match(line(9, 0), / {5}0 tok\/s /, "a run that writes nothing now keeps the place");
+	const between = fakeRun({ agents: Array.from({ length: 31 }, () => ({ state: "done" })) });
+	assert.ok(bandParts(between, 0, 0, "full", widths).includes(" 0 live"), "so does a run between two phases");
+	assert.ok(!bandParts(fakeRun({ ...{ state: "done", endedAt: 1 }, agents: USED.slice(14) }), 0, 0, "full", widths).some((part) => /live|tok\/s/.test(part)), "an ended run gives it back");
+});
+
 const worker = (model: string, state: string, extra: object = {}) => ({ state, model, provider: model.split("/")[0], ...extra });
 const FLASH = "opencode-go/deepseek-v4.1-flash";
 

@@ -16,6 +16,7 @@ import type { BandTheme } from "../band/palette.ts";
 import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { listLines, type ItemState, type ListItem } from "./calls-view.ts";
 import { sanitize } from "./format.ts";
+import { liveText, NO_WIDTHS, speedText, type Widths } from "../swarm/speed.ts";
 import { nearCapText, spendText } from "../swarm/spend.ts";
 
 export type SwarmRunState = "running" | "stopping" | "done" | "failed" | "stopped";
@@ -104,7 +105,6 @@ const COMPACT_AT = 3;
 export const isLive = (run: Pick<SwarmRunView, "state">): boolean => run.state === "running" || run.state === "stopping";
 
 export const flat = (text: string) => sanitize(stripTerminalSequences(text)).replace(/\s+/g, " ").trim();
-const rateText = (rate: number) => (rate >= 1_000 ? `${(rate / 1_000).toFixed(1)}k` : String(Math.round(rate)));
 
 /** The band's title: what kind of row, then the run's name. */
 export function swarmTitle(run: Pick<SwarmRunView, "name">): Seg[] {
@@ -116,16 +116,18 @@ export function swarmTitle(run: Pick<SwarmRunView, "name">): Seg[] {
  * word when the run is paused or ended. The phase is on the phases line, so
  * the rail leaves the run's name room at 80 columns.
  */
-export function swarmLead(run: SwarmRunView, rate = 0): Seg[] {
+export function swarmLead(run: SwarmRunView, rate = 0, widths: Widths = NO_WIDTHS): Seg[] {
 	const { done, live } = run.counts();
 	const total = run.total();
+	const agents = liveText(live, !isLive(run), widths);
+	const speed = speedText(rate, live, !isLive(run), widths);
 	const spent = spendText(run.agents);
 	const near = nearCapText(run.goUse());
 	const parts: Seg[] = [
 		{ text: `${done}/${total}`, color: "text" },
-		...(live > 0 ? [{ text: `${live} live`, color: "accent" }] : []),
+		...(agents ? [{ text: agents, color: "accent" }] : []),
 		...(run.controls?.paused && run.state === "running" ? [{ text: "paused", color: "warning" }] : []),
-		...(live > 0 && rate > 0 ? [{ text: `${rateText(rate)} tok/s`, color: "muted" }] : []),
+		...(speed ? [{ text: speed, color: "muted" }] : []),
 		...(spent ? [{ text: spent, color: "muted" }] : []),
 		...(near && isLive(run) ? [{ text: near, color: "warning" }] : []),
 		...(run.state === "stopping" ? [{ text: "stopping", color: "warning" }] : []),
@@ -175,6 +177,9 @@ const compactModel = (model: string): string => flat(model).split(/ \(|: /, 1)[0
 /** `off: workers get no web tools` -> `web off`. */
 const webState = (web: string): string => flat(web).replace(/^(on|off):.*$/, "web $1");
 
+/** `read-only: workers can read what you can, …` -> `read-only`. */
+const filesState = (files: string): string => flat(files).replace(/^read-only:.*$/, "read-only");
+
 /** How many agents, with the word: `about 52, cap 60` -> `about 52 agents, cap 60`. */
 const agentCount = (agents: string): string => flat(agents).replace(/(\d+)( or more)?/, (count, n) => `${count} ${n === "1" ? "agent" : "agents"}`);
 
@@ -190,13 +195,14 @@ export function planLines(theme: BandTheme, plan: SwarmPlanView, options: SwarmL
 		: plan.models.length > 0 ? field(theme, "models", plan.models.map(compactModel).join(" · "), options) : [];
 	const lines = [
 		// The phases have lines of their own below; this one says how big the run is and what it may touch.
-		...field(theme, "plan", [agentCount(plan.agents), flat(plan.files), webState(plan.web)].filter(Boolean).join(" · "), options),
+		...field(theme, "plan", [agentCount(plan.agents), filesState(plan.files), webState(plan.web)].filter(Boolean).join(" · "), options),
 		...models,
 		// A resume says what it reuses even collapsed: the counts on the band are this run's.
 		...(plan.resume ? field(theme, "resume", flat(plan.resume), options) : []),
 	];
 	const more = options.expanded ? [
 		...field(theme, "caps", flat(plan.caps), options),
+		...field(theme, "files", flat(plan.files), options),
 		...field(theme, "web", flat(plan.web), options),
 		...field(theme, "sandbox", flat(plan.sandbox), options),
 		...(plan.args ? field(theme, "args", flat(plan.args), options) : []),

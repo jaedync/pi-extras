@@ -5,6 +5,7 @@
  * brightness).
  */
 import type { AgentEntry } from "./report.ts";
+import { NO_WIDTHS, widened, type Widths } from "./speed.ts";
 
 export const HISTORY_SECONDS = 60;
 const AGENT_WINDOW_MS = 10_000;
@@ -36,6 +37,7 @@ export class RunRates {
 	private last: Sample | undefined;
 	private readonly perSecond: number[] = [];
 	private readonly agents = new Map<number, Sample[]>();
+	private room: Widths = NO_WIDTHS;
 
 	/** One sample of the run's totals and its live agents' at `at`. */
 	sample(at: number, entries: readonly Pick<AgentEntry, "seq" | "state" | "usage">[]): void {
@@ -52,6 +54,12 @@ export class RunRates {
 			while (samples.length > 2 && (samples[1]?.at ?? at) <= at - AGENT_WINDOW_MS) samples.shift();
 			this.agents.set(entry.seq, samples);
 		}
+		this.room = widened(this.room, this.rate(), entries.filter((entry) => entry.state === "live").length);
+	}
+
+	/** The most room that the run's speed and live count have taken: a line keeps it, so what comes after them stays where it is. */
+	widths(): Widths {
+		return this.room;
 	}
 
 	/** Tokens a second for each of the last (up to) sixty seconds, oldest first. */

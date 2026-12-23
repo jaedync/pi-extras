@@ -71,7 +71,7 @@ test("a swarm worker never publishes or reaches other sessions, and a writer has
 	assert.match(writer, /You have no shell/);
 });
 
-test("a swarm worker gets no web tools unless its script's meta sets web: true (M2, M1 Found 3)", () => {
+test("a swarm worker gets no web tools when its script's meta sets web: false (M2, M1 Found 3)", () => {
 	const web = ["pull_link", "fetch_content", "get_search_content", "web_search", "kagi_search", "web_fetch"];
 	const names = ["read", "grep", "bash", "edit", "write", ...web, "tool_feedback"];
 	assert.deepEqual(swarmToolNames(names, true), ["read", "grep", "bash", "tool_feedback"], "a GET URL can carry data out");

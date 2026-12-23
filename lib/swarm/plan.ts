@@ -57,7 +57,7 @@ export interface RunPlan {
 	readonly caps: string;
 	/** Whether workers only read, or some write in worktrees. */
 	readonly files: string;
-	/** Whether workers get the web tools (meta web). */
+	/** Whether workers have the web tools (meta web). */
 	readonly web: string;
 	/** The script process's sandbox level and what each part is. */
 	readonly sandbox: string;
@@ -158,9 +158,9 @@ export function buildPlan(input: PlanInput): RunPlan {
 		agents: agentsText(input),
 		models: models.map((model) => plainText(modelLine(model, input))),
 		caps: capsText(config),
-		files: writes ? "some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step" : "read-only",
-		web: script.web ? "on: workers may search and fetch web pages (meta web: true); a URL can carry data out" : "off: workers get no web tools",
-		sandbox: `${input.sandbox.text} (${input.sandbox.detail})`,
+		files: writes ? "some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step" : "read-only: workers can read what you can, without your logins, keys and other sessions; their shell has no network",
+		web: script.web ? "on: workers may search and fetch web pages; a URL can carry data out (meta web: false turns it off)" : "off: workers get no web tools (meta web: false)",
+		sandbox: `the script runs in ${input.sandbox.text} (${input.sandbox.detail})`,
 		warnings: warnings.map(plainText),
 		...(args !== undefined ? { args: plainText(args) } : {}),
 		...(input.resume ? { resume: plainText(resumeText(input.resume)) } : {}), ...(input.origin ? { origin: plainText(input.origin) } : {}),

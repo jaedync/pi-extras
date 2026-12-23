@@ -82,6 +82,22 @@ test("run rates keep a minute of per-second rates and each live agent's own", ()
 	assert.equal(rates.history().length, 60);
 });
 
+test("a run's rates remember how wide its speed and its live count have been", () => {
+	const rates = new RunRates();
+	const entry = (seq: number, state: "live" | "done", output: number) => ({ seq, state, usage: usage(output) });
+	const live = (count: number, output: number) => Array.from({ length: count }, (_, seq) => entry(seq, "live", output / count));
+	assert.deepEqual(rates.widths(), { rate: 0, live: 0 }, "nothing shown yet, so nothing to keep");
+	rates.sample(0, live(12, 0));
+	assert.deepEqual(rates.widths(), { rate: 0, live: 2 });
+	rates.sample(1_000, live(12, 1_300));
+	assert.equal(rates.widths().rate, "1.3k".length);
+	for (let at = 2_000; at <= 20_000; at += 1_000) rates.sample(at, live(3, 1_300));
+	assert.equal(rates.rate(), 0);
+	assert.deepEqual(rates.widths(), { rate: 4, live: 2 }, "a slower run with fewer agents keeps the width");
+	rates.sample(21_000, live(3, 200_000));
+	assert.equal(rates.widths().rate, "19.9k".length, "and a faster one takes more");
+});
+
 test("the redraw gate asks at most once each 125 ms, and never loses the last request", () => {
 	let now = 0;
 	const pending: Array<{ fn: () => void; at: number }> = [];

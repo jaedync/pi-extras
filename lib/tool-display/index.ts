@@ -374,7 +374,7 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 		if (!renderers) {
 			const artifact = Object.hasOwn(ARTIFACT_SPECS, tool.name) ? ARTIFACT_SPECS[tool.name] : undefined;
 			renderers = (own ? toolRenderers(kit, own(tool.name))
-				: isSwarm ? toolRenderers(kit, swarmSpec(tool, { runOf: (id) => swarmSource()?.runOf(id), rateOf: (id) => swarmSource()?.rateOf?.(id) ?? 0 }))
+				: isSwarm ? toolRenderers(kit, swarmSpec(tool, { runOf: (id) => swarmSource()?.runOf(id), rateOf: (id) => swarmSource()?.rateOf?.(id) ?? 0, widthsOf: (id) => swarmSource()?.widthsOf?.(id) }))
 				: artifact ? toolRenderers(kit, artifact)
 				: tool.name === "codemode" ? codemodeRenderers(kit, tool)
 				: isAgyTool(tool.name) ? agyRenderers(kit, tool)

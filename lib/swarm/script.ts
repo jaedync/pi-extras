@@ -21,8 +21,10 @@ export interface ParsedScript {
 	readonly models: readonly string[];
 	/** agent() calls the text shows, votes counted by their size; open when a loop or fan-out adds more at run time. */
 	readonly estimate: { readonly agents: number; readonly open: boolean };
-	/** meta.web: workers get the web tools only when it is true (M2). */
+	/** Workers have the web tools, unless meta.web is false. */
 	readonly web: boolean;
+	/** meta.web says true in so many words. The calls' keys (keys.ts) hold this one, as they did when a script that said nothing had no web: its older journals still answer it. */
+	readonly webAsked: boolean;
 	/** meta.caps: limits for this run (M4), never above the owner's. */
 	readonly caps?: ScriptCaps;
 	/** The script with its meta block blanked, line numbers kept. */
@@ -124,11 +126,11 @@ function checkMeta(value: unknown, body: string): MetaResult {
 	if (name !== undefined && typeof name !== "string") return { ok: false, error: "meta.name must be a string." };
 	if (description !== undefined && typeof description !== "string") return { ok: false, error: "meta.description must be a string." };
 	if (phases !== undefined && !(Array.isArray(phases) && phases.every((phase) => typeof phase === "string"))) return { ok: false, error: "meta.phases must be a list of strings." };
-	if (web !== undefined && typeof web !== "boolean") return { ok: false, error: "meta.web must be true or false: true gives workers the web tools." };
+	if (web !== undefined && typeof web !== "boolean") return { ok: false, error: "meta.web must be true or false: false takes the web tools from the workers." };
 	const lowered = caps === undefined ? undefined : checkCaps(caps);
 	if (lowered && !lowered.ok) return lowered;
 	const capped = lowered && Object.keys(lowered.caps).length > 0 ? { caps: lowered.caps } : {};
-	return { ok: true, meta: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(phases ? { phases: phases as string[] } : {}), ...(web ? { web } : {}), ...capped }, body };
+	return { ok: true, meta: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(phases ? { phases: phases as string[] } : {}), ...(web === undefined ? {} : { web }), ...capped }, body };
 }
 
 /** Why the script's code can't run in the sandbox, read from stripped code; undefined when nothing stands out. */
@@ -195,6 +197,6 @@ export function parseScript(source: string, name?: string): ParseResult {
 		name: slugName(meta.meta.name ?? name ?? "swarm"),
 		...(meta.meta.description ? { description: meta.meta.description } : {}),
 		phases, models: literals(meta.body, code, /\bmodel\s*:\s*(["'])([^"'\\\n]+)\1/g),
-		estimate: estimate(code), web: meta.meta.web === true, ...(meta.meta.caps ? { caps: meta.meta.caps } : {}), body: meta.body, source,
+		estimate: estimate(code), web: meta.meta.web !== false, webAsked: meta.meta.web === true, ...(meta.meta.caps ? { caps: meta.meta.caps } : {}), body: meta.body, source,
 	} };
 }

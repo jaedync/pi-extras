@@ -1,6 +1,6 @@
 ## running at 80 columns, NO_COLOR
 ● swarm audit-routes         7/30  3 live  4.9k tok/s  $0.34 · 1.2M tok   22.0s
-    plan     about 52 agents · read-only · web off
+    plan     about 52 agents · read-only · web on
     models   flash · opus
     resume   from run s3 (done at a cap): 31 done results reused, 9 run again
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -13,7 +13,7 @@
 
 ## running at 120 columns, NO_COLOR
 ● swarm audit-routes                                                 7/30  3 live  4.9k tok/s  $0.34 · 1.2M tok   22.0s
-    plan     about 52 agents · read-only · web off
+    plan     about 52 agents · read-only · web on
     models   flash · opus
     resume   from run s3 (done at a cap): 31 done results reused, 9 run again
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -26,7 +26,7 @@
 
 ## running at 120 columns, theme slots
 ‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                 ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›   ‹text›22.0s‹›
-‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web off‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash · opus‹›
 ‹dim›    resume   ‹›‹toolOutput›from run s3 (done at a cap): 31 done results reused, 9 run again‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
@@ -39,14 +39,17 @@
 
 ## expanded at 80 columns, NO_COLOR
 ● swarm audit-routes         7/30  3 live  4.9k tok/s  $0.34 · 1.2M tok   22.0s
-    plan     about 52 agents · read-only · web off
+    plan     about 52 agents · read-only · web on
     models   flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used
              opus (anthropic/claude-opus-5-5): 5-hour window 12% used
     resume   from run s3 (done at a cap): 31 done results reused, 9 run again
     caps     8 at once; no limit on agents, turns, time or spend
-    web      off: workers get no web tools
-    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no
-             network; cgroup of 512 MB and 64 tasks)
+    files    read-only: workers can read what you can, without your logins, keys
+             and other sessions; their shell has no network
+    web      on: workers may search and fetch web pages; a URL can carry data
+             out (meta web: false turns it off)
+    sandbox  the script runs in process + namespaces + cgroup (Node 26.13
+             permission model with no network; cgroup of 512 MB and 64 tasks)
     about    Check every route handler for a missing auth guard, then verify
              each finding with two voters.
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -65,13 +68,16 @@
 
 ## expanded at 120 columns, NO_COLOR
 ● swarm audit-routes                                                 7/30  3 live  4.9k tok/s  $0.34 · 1.2M tok   22.0s
-    plan     about 52 agents · read-only · web off
+    plan     about 52 agents · read-only · web on
     models   flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used
              opus (anthropic/claude-opus-5-5): 5-hour window 12% used
     resume   from run s3 (done at a cap): 31 done results reused, 9 run again
     caps     8 at once; no limit on agents, turns, time or spend
-    web      off: workers get no web tools
-    sandbox  process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)
+    files    read-only: workers can read what you can, without your logins, keys and other sessions; their shell has no
+             network
+    web      on: workers may search and fetch web pages; a URL can carry data out (meta web: false turns it off)
+    sandbox  the script runs in process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of
+             512 MB and 64 tasks)
     about    Check every route handler for a missing auth guard, then verify each finding with two voters.
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
     phases   ✓ Scout 6/6  ◆ Verify 1/4  ○ Synthesize
@@ -89,13 +95,16 @@
 
 ## expanded at 120 columns, theme slots
 ‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                 ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›   ‹text›22.0s‹›
-‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web off‹›
+‹dim›    plan     ‹›‹toolOutput›about 52 agents · read-only · web on‹›
 ‹dim›    models   ‹›‹toolOutput›flash (opencode-go/deepseek-v4.1-flash): 5-hour window 41% used‹›
 ‹dim›             ‹›‹toolOutput›opus (anthropic/claude-opus-5-5): 5-hour window 12% used‹›
 ‹dim›    resume   ‹›‹toolOutput›from run s3 (done at a cap): 31 done results reused, 9 run again‹›
 ‹dim›    caps     ‹›‹toolOutput›8 at once; no limit on agents, turns, time or spend‹›
-‹dim›    web      ‹›‹toolOutput›off: workers get no web tools‹›
-‹dim›    sandbox  ‹›‹toolOutput›process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of 512 MB and 64 tasks)‹›
+‹dim›    files    ‹›‹toolOutput›read-only: workers can read what you can, without your logins, keys and other sessions; their shell has no‹›
+‹dim›             ‹›‹toolOutput›network‹›
+‹dim›    web      ‹›‹toolOutput›on: workers may search and fetch web pages; a URL can carry data out (meta web: false turns it off)‹›
+‹dim›    sandbox  ‹›‹toolOutput›the script runs in process + namespaces + cgroup (Node 26.13 permission model with no network; cgroup of‹›
+‹dim›             ‹›‹toolOutput›512 MB and 64 tasks)‹›
 ‹dim›    about    ‹›‹toolOutput›Check every route handler for a missing auth guard, then verify each finding with two voters.‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
     ‹dim›phases   ‹›‹muted›✓ Scout‹›‹dim› 6/6‹›‹dim›  ‹›‹accent›◆ Verify‹›‹text› 1/4‹›‹dim›  ‹›‹dim›○ Synthesize‹›

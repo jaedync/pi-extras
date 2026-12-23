@@ -32,7 +32,7 @@ function swarmRow(run: SwarmRunView, nowMs: number, expanded = false) {
 test("the plan shows from the start: size, files, web, model names collapsed, full details expanded, and every warning", () => {
 	const { run, now } = fixture("swarm-starting");
 	const shown = lines(run, now).join("\n");
-	assert.match(shown, /plan +about 52 agents · read-only · web off/);
+	assert.match(shown, /plan +about 52 agents · read-only · web on/);
 	assert.match(shown, /models +flash · opus\n/);
 	assert.match(shown, /⚠ Go peak hours/);
 	assert.match(shown, /phases +◆ Scout 0\/8 +○ Verify +○ Synthesize/);
@@ -40,8 +40,8 @@ test("the plan shows from the start: size, files, web, model names collapsed, fu
 	const expanded = lines(run, now, 120, true).join("\n");
 	for (const model of PLAN.models) assert.ok(expanded.includes(model), model);
 	assert.match(expanded, /caps +8 at once; no limit on agents, turns, time or spend/);
-	assert.match(expanded, /sandbox +process \+ namespaces/);
-	assert.match(expanded, /web +off: workers get no web tools/);
+	assert.match(expanded, /sandbox +the script runs in process \+ namespaces/);
+	assert.match(expanded, /web +on: workers may search and fetch web pages/);
 });
 
 test("collapsed, a model that the script names by provider and id shows that name alone", () => {
@@ -60,6 +60,10 @@ test("the band names the run and carries progress, live agents, rate and allowan
 	assert.ok(h.running(), "the row asks for frames while the run lives, though its call has returned");
 	const script = h.script;
 	assert.match(swarmLead(run).map((seg) => seg.text).join(""), /^30\/52  12 live  \$[\d.]+ · [\d.]+[kM] tok$/, "no rate known, no rate shown");
+	const lead = (rate: number) => swarmLead(run, rate, { rate: 4, live: 3 }).map((seg) => seg.text).join("");
+	assert.match(lead(950), /^30\/52 {3}12 live {3}950 tok\/s {2}\$/, "the speed and the live count keep the most room they have had");
+	assert.equal(lead(950).length, lead(1_300).length);
+	assert.equal(lead(0).length, lead(1_300).length);
 	const narrow = script.lines(80)[0]!;
 	assert.match(narrow, /swarm audit-routes/, "the name stays whole at 80 columns");
 });
@@ -121,7 +125,7 @@ test("collapsed swarm view compacts models onto one line, widens label gutter, a
 	assert.equal(collapsed.filter((line) => /flash|opus/.test(line) && !/scout/.test(line)).length, 1, "models fit on one line collapsed");
 	const expanded = lines(run, now, 80, true);
 	// Label gutter has at least 2 spaces after "sandbox".
-	assert.match(expanded.join("\n"), /sandbox  process/, expanded.join("\n"));
+	assert.match(expanded.join("\n"), /sandbox  the script runs in process/, expanded.join("\n"));
 	// No orphan single-word wrapped lines like lone "agent" or "85%".
 	assert.ok(!expanded.some((line) => /^\s+\S{1,6}$/.test(line)), `orphan wrap found:\n${expanded.join("\n")}`);
 });

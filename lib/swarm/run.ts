@@ -265,7 +265,7 @@ export class SwarmRun {
 			throw new Error(planned.error);
 		}
 		const { plan } = planned;
-		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, keyOptions(options, call.vote === true), plan.model.ref, this.deps.script.web) };
+		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, keyOptions(options, call.vote === true), plan.model.ref, this.deps.script.webAsked) };
 		const saved = this.deps.replay?.decide(key);
 		if (saved?.reuse) {
 			reusedEntry(this.entry(plan, call.vote === true, prompt, key), saved, this.deps.now());

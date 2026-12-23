@@ -6,6 +6,7 @@
  * and the same facts as text for the swarm tool's status and /swarm. A run
  * that ended stays on the band for a short time, then leaves it.
  */
+import { liveText, NO_WIDTHS, speedText, type Widths } from "./speed.ts";
 import { goShareText, nearCapText, spendText } from "./spend.ts";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -136,8 +137,6 @@ export function bar(done: number, total: number, cells = BAR_CELLS): string {
 	return `▕${"█".repeat(filled)}${"░".repeat(cells - filled)}▏`;
 }
 
-const rateText = (rate: number): string => (rate >= 1000 ? `${(rate / 1000).toFixed(1)}k` : String(Math.round(rate)));
-
 /** Models named on the band line; more of them are a count. */
 const MODELS_SHOWN = 2;
 type ModelNames = "full" | "short" | "none";
@@ -187,20 +186,20 @@ function refusingParts(run: BandRun, now: number): string[] {
 }
 
 /** The band line's parts, in order, as plain text. Reports real succeeded count (never inflating stopped/not-run into 100%). */
-export function bandParts(run: BandRun, now: number, rate: number, names: ModelNames = "full"): string[] {
+export function bandParts(run: BandRun, now: number, rate: number, names: ModelNames = "full", widths: Widths = NO_WIDTHS): string[] {
 	const b = breakdownOf(run);
 	const total = run.total();
+	const ended = run.endedAt !== undefined;
 	return [
 		`swarm ${run.name}`,
 		...[modelsText(run, names), phaseText(run)].filter((part): part is string => !!part),
 		`${bar(b.ok, total)} ${b.ok}/${total}`,
-		...(b.live > 0 ? [`${b.live} live`] : []),
+		...[liveText(b.live, ended, widths)].filter((part): part is string => !!part),
 		...(b.failed > 0 ? [`${b.failed} failed`] : []),
 		...(b.stopped > 0 ? [`${b.stopped} stopped`] : []),
 		...(run.controls?.paused && run.state === "running" ? ["paused"] : []),
 		...refusingParts(run, now),
-		...(b.live > 0 && rate > 0 ? [`${rateText(rate)} tok/s`] : []),
-		...[spendText(run.agents ?? []), run.state === "running" ? nearCapText(run.goUse()) : undefined].filter((part): part is string => !!part),
+		...[speedText(rate, b.live, ended, widths), spendText(run.agents ?? []), run.state === "running" ? nearCapText(run.goUse()) : undefined].filter((part): part is string => !!part),
 		formatElapsed((run.endedAt ?? now) - run.startedAt),
 		...[endText(run)].filter((part): part is string => !!part),
 	];
@@ -216,14 +215,14 @@ const FITS: readonly Extras[] = [
 	{ names: "none", spark: false, hint: false },
 ];
 
-export function bandLine(run: BandRun, now: number, rate: number, paint: Paint, width: number, history: readonly number[] = []): string {
-	const lines = FITS.map((extras) => () => lineWith(run, now, rate, paint, width, history, extras));
+export function bandLine(run: BandRun, now: number, rate: number, paint: Paint, width: number, history: readonly number[] = [], widths: Widths = NO_WIDTHS): string {
+	const lines = FITS.map((extras) => () => lineWith(run, now, rate, paint, width, history, extras, widths));
 	const fit = lines.find((line) => visibleWidth(line()) <= width) ?? lines.at(-1);
 	return truncateToWidth(fit?.() ?? "", width, "…");
 }
 
-function lineWith(run: BandRun, now: number, rate: number, paint: Paint, width: number, history: readonly number[], extras: Extras): string {
-	const [title, ...rest] = bandParts(run, now, rate, extras.names);
+function lineWith(run: BandRun, now: number, rate: number, paint: Paint, width: number, history: readonly number[], extras: Extras, widths: Widths): string {
+	const [title, ...rest] = bandParts(run, now, rate, extras.names, widths);
 	const ended = run.state !== "running";
 	const b = breakdownOf(run);
 	const total = run.total();
@@ -284,7 +283,10 @@ export function createSwarmBand(
 		gate.bind(() => tui?.requestRender());
 		const paint = bandPaint(theme, env);
 		return {
-			render: (width: number) => visible().map((run) => bandLine(run, now(), rates.get(run.id)?.rate() ?? 0, paint, width, rates.get(run.id)?.smoothed())),
+			render: (width: number) => visible().map((run) => {
+				const of = rates.get(run.id);
+				return bandLine(run, now(), of?.rate() ?? 0, paint, width, of?.smoothed(), of?.widths());
+			}),
 			invalidate: () => undefined,
 			handleMouse: (event: { type?: string; button?: string; y?: number }) => {
 				if (!onOpen || event.type !== "click" || event.button !== "left") return undefined;

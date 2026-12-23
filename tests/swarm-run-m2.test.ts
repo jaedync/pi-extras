@@ -9,6 +9,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalSlots } from "../lib/swarm/local-slots.ts";
+import { callHash } from "../lib/swarm/keys.ts";
 import { JOURNAL_MS, LOCAL_RETRY_MS } from "../lib/swarm/run.ts";
 import { SPEND_MS } from "../lib/swarm/journal.ts";
 import { planAgent } from "../lib/swarm/calls.ts";
@@ -18,17 +19,35 @@ import { setup, until } from "./support/swarm-run-harness.ts";
 
 const usage = (cost: number) => ({ input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost });
 
-test("workers get the web switch only when the script's meta sets web: true", async () => {
-	for (const web of [true, false]) {
-		const s = setup(`export const meta = { name: "w", web: ${web} }\nreturn await agent("Look")`);
+test("workers get the web switch unless the script's meta sets web: false", async () => {
+	for (const web of [undefined, true, false]) {
+		const s = setup(`export const meta = { name: "w"${web === undefined ? "" : `, web: ${web}`} }\nreturn await agent("Look")`);
 		try {
 			const done = s.run.start();
 			await until(() => s.running().length === 1, "the worker");
-			assert.equal(s.running()[0]?.swarmWeb, web ? true : undefined);
+			assert.equal(s.running()[0]?.swarmWeb, web === false ? undefined : true);
 			s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
 			await done;
 		} finally { await s.cleanup(); }
 	}
+});
+
+test("a script that says nothing of the web keeps the keys it had when that meant no web, so an older journal still answers it", async () => {
+	const keyOf = async (meta: string) => {
+		const s = setup(`${meta}return await agent("Look")`);
+		try {
+			const done = s.run.start();
+			await until(() => s.running().length === 1, "the worker");
+			s.h.lastCall(s.running()[0]?.name ?? "").finish("ok");
+			await done;
+			const entry = s.run.agents[0];
+			return { hash: entry?.key?.hash, old: callHash("Look", {}, entry?.model ?? "", false) };
+		} finally { await s.cleanup(); }
+	};
+	const silent = await keyOf("");
+	assert.equal(silent.hash, silent.old);
+	const asked = await keyOf("export const meta = { web: true }\n");
+	assert.notEqual(asked.hash, asked.old);
 });
 
 test("the report lists each failed or stopped agent with its label, model and reason", async () => {

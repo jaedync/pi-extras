@@ -10,7 +10,7 @@ export interface WorkerPreambleInput {
 	readonly maxTurns?: number;
 	readonly maxMinutes?: number;
 	readonly worktree?: { readonly path: string };
-	/** Its script set web: true, so it has the web tools. */
+	/** It has the web tools: its script did not set web: false. */
 	readonly swarmWeb?: boolean;
 }
 

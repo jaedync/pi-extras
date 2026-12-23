@@ -76,13 +76,14 @@ test("the plan warns about peak hours, a closed local window and models off the 
 
 test("the plan names the sandbox level and whether workers have the web (M2)", () => {
 	const text = planText(buildPlan(input()));
-	assert.match(text, /Sandbox: process \+ namespaces \+ cgroup \(Node 26.13 permission model with no network; user, network and process namespaces; cgroup of 512 MB and 64 tasks\)/);
-	assert.match(text, /Web: off: workers get no web tools/);
-	const web = parseScript('export const meta = { name: "research", web: true }\nreturn agent("Find the docs")');
-	assert.ok(web.ok);
-	assert.match(planText(buildPlan(input({ script: web.script }))), /Web: on: workers may search and fetch web pages \(meta web: true\); a URL can carry data out/);
+	assert.match(text, /Sandbox: the script runs in process \+ namespaces \+ cgroup \(Node 26.13 permission model with no network; user, network and process namespaces; cgroup of 512 MB and 64 tasks\)/);
+	assert.match(text, /Files: read-only: workers can read what you can, without your logins, keys and other sessions/);
+	assert.match(text, /Web: on: workers may search and fetch web pages; a URL can carry data out \(meta web: false turns it off\)/);
+	const local = parseScript('export const meta = { name: "audit", web: false }\nreturn agent("Read a.ts")');
+	assert.ok(local.ok);
+	assert.match(planText(buildPlan(input({ script: local.script }))), /Web: off: workers get no web tools \(meta web: false\)/);
 	const reduced = planText(buildPlan(input({ sandbox: sandboxLevel({ sh: "/bin/sh" }, "darwin", "24.4.0"), config: parseSwarmConfig({ allowReducedSandbox: true }) })));
-	assert.match(reduced, /Sandbox: process \(Node 24.4 permission model\)/);
+	assert.match(reduced, /Sandbox: the script runs in process \(Node 24.4 permission model\)/);
 	assert.match(reduced, /Warning: reduced sandbox \(swarm\.allowReducedSandbox\): no namespaces: .*; Node 24\.4's permission model does not cover the network/);
 	assert.doesNotMatch(text, /reduced sandbox/);
 });

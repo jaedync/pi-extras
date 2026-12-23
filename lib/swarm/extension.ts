@@ -124,7 +124,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch, settle,
 	};
 	const journal = (id: string, sessionFile: string | undefined) => loadJournal(sessionFile, access.agentDir(), id);
-	const rowSource = { runOf: (id: string) => registry.get(id), rateOf: (id: string) => band.rates(id)?.rate() ?? 0, runs: () => registry.list() };
+	const rowSource = { runOf: (id: string) => registry.get(id), rateOf: (id: string) => band.rates(id)?.rate() ?? 0, widthsOf: (id: string) => band.rates(id)?.widths(), runs: () => registry.list() };
 	shareSwarmSource(rowSource);
 	pi.registerTool(markRow(swarmTool({ ...start, registry, journal }), "swarm"));
 	let mainContext: MainContext | undefined;
