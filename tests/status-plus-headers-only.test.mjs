@@ -281,7 +281,10 @@ test("no source file names a removed usage endpoint or reads Claude Code's crede
 	walk(join(root, "lib"));
 	walk(join(root, "extensions"));
 	const banned = [/api\/oauth\/usage/, /backend-api\/wham/, /\.credentials\.json/, /claudeAiOauth/];
-	const found = files.flatMap((file) => banned.filter((pattern) => pattern.test(readFileSync(file, "utf8"))).map((pattern) => `${file.slice(root.length)}: ${pattern}`));
+	// The list of logins that swarm workers may not read names that file, and opens none of them.
+	const hides = join(root, "lib", "subagents", "secrets.ts");
+	assert.doesNotMatch(readFileSync(hides, "utf8"), /readFile|openSync|createReadStream/);
+	const found = files.filter((file) => file !== hides).flatMap((file) => banned.filter((pattern) => pattern.test(readFileSync(file, "utf8"))).map((pattern) => `${file.slice(root.length)}: ${pattern}`));
 	assert.deepEqual(found, []);
 	assert.equal(existsSync(join(root, "lib", "claude-code-login.ts")), false);
 });

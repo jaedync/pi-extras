@@ -263,8 +263,11 @@ interface LauncherInputs {
 function childLauncher(inputs: LauncherInputs): Launcher {
 	const { sdk, ctx, scope, live, team, tools } = inputs;
 	const agentDir = sdk.getAgentDir();
+	// Read now: a launch can end after a /reload, and `ctx` is stale then.
+	const { cwd } = ctx;
+	const sessions = scope.config.hideSessions ? hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) : undefined;
 	return createLauncher({
-		sdk, agentDir, cwd: ctx.cwd, generation: inputs.generation,
+		sdk, agentDir, cwd, generation: inputs.generation,
 		// Read at this start, a takeover's included: the module that serves the session launches with its own `ctx`'s decision.
 		...(scope.projectTrusted !== undefined ? { projectTrusted: scope.projectTrusted } : {}),
 		sessionDir: join(agentDir, "sessions", "subagents", ctx.sessionManager.getSessionId()),
@@ -277,8 +280,8 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		bashChanged: (name, paths, root) => team().bashChanged(name, paths, root),
 		codemode: (record) => codemodeFor(scope.config, record.model),
 		hidden: (record) => {
-			const sessions = scope.config.hideSessions ? hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team)(record) : undefined;
-			return hidesSecrets(record) ? withSecrets(sessions, secretPaths({ agentDir, cwd: record.worktree?.path ?? ctx.cwd, more: scope.config.hidePaths })) : sessions;
+			const hidden = sessions?.(record);
+			return hidesSecrets(record) ? withSecrets(hidden, secretPaths({ agentDir, cwd: record.worktree?.path ?? cwd, more: scope.config.hidePaths })) : hidden;
 		},
 		toolsFor: (record) => {
 			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
