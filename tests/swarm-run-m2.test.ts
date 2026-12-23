@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalSlots } from "../lib/swarm/local-slots.ts";
@@ -149,7 +149,7 @@ test("a restart stops a live agent and starts it again; it counts against the ag
 		const done = s.run.start();
 		await until(() => s.running().length === 1, "the worker");
 		const first = s.running()[0]?.name ?? "";
-		s.h.hooks.get(first)?.update({ usage: usage(0.01), allowance: 0.004 });
+		s.h.hooks.get(first)?.update({ usage: usage(0.01), allowance: 0.004, turns: 2, airtimeMs: 3_000 });
 		assert.equal(await s.run.controls.restartAgent(1), undefined);
 		await until(() => s.running().length === 1 && s.running()[0]?.name !== first, "the new worker");
 		assert.equal(s.h.team.get(first)?.state, "stopped");
@@ -158,13 +158,16 @@ test("a restart stops a live agent and starts it again; it counts against the ag
 		assert.equal(entry?.state, "live");
 		assert.match(await s.run.controls.restartAgent(1) ?? "", /agent cap of 2/, "a second restart would pass the cap");
 		const second = s.running()[0]?.name ?? "";
-		s.h.hooks.get(second)?.update({ usage: usage(0.02), allowance: 0.006 });
+		s.h.hooks.get(second)?.update({ usage: usage(0.02), allowance: 0.006, turns: 1, airtimeMs: 500 });
 		s.h.lastCall(second).finish("again");
 		await done;
 		assert.equal(s.run.agents.length, 1);
 		assert.equal(entry?.state, "done");
 		assert.ok(Math.abs((entry?.units ?? 0) - 0.01) < 1e-9, `both workers' units count: ${entry?.units}`);
 		assert.ok(Math.abs((entry?.usage.cost ?? 0) - 0.03) < 1e-9, "both workers' cost counts");
+		assert.deepEqual([entry?.turns, entry?.airtimeMs], [3, 3_500], "and their replies and model time");
+		const [saved] = JSON.parse(readFileSync(join(s.dir, "swarm-test.json"), "utf8")).agents;
+		assert.deepEqual([saved.turns, saved.airtimeMs], [3, 3_500]);
 		assert.match(s.delivered[0]?.text ?? "", /Result \(worker output[^)]*\):\nagain/);
 		assert.match(await s.run.controls.restartAgent(1) ?? "", /not live/);
 	} finally { await s.cleanup(); }

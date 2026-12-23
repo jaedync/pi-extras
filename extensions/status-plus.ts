@@ -33,6 +33,7 @@ import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRES
 import { limitKey } from "../lib/plan-billing.ts";
 import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, withPolledBalances, type LimitEntry, type PricedModel } from "../lib/status-plus-logic.ts";
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
+import { swarmSource } from "../lib/tool-row.ts";
 import { everyFrame } from "../lib/band/clock.ts";
 import { TWEEN_FRAME_MS, flashIntensity, incrementAt, isActive, retarget, valueAt, type Tween } from "../lib/status-plus-tween.ts";
 import { EMPTY_PROVIDER, cacheState, cacheTtl } from "../lib/status-plus-render.ts";
@@ -109,6 +110,8 @@ function transcriptSource(ctx: ExtensionContext): TranscriptSource {
 		getSessionFile: () => ctx.sessionManager.getSessionFile(),
 		// Where the subagents extension keeps this session's team (lib/subagents/host-state.ts).
 		getChildIndex: () => join(AGENT_DIR, "sessions", "subagents", ctx.sessionManager.getSessionId(), "index.json"),
+		getSwarmRuns: () => swarmSource()?.runs?.() ?? [],
+		getParentSession: () => ctx.sessionManager.getHeader?.()?.parentSession,
 		costOf: (message) => assistantMessageCost(ctx, message),
 		rateOf: (provider, model) => estimateRates(ctx, provider, model),
 	};
@@ -843,6 +846,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 
 	// A compaction is billed but ends no turn; show its charge now rather than on the next timer tick.
 	pi.on("session_compact", async (_event, ctx) => scheduleRefresh(ctx));
+	// After /undo or a move in /tree the branch is another one, and so is what it spent.
+	pi.on("session_tree", async (_event, ctx) => scheduleRefresh(ctx));
 
 	pi.on("turn_end", async (_event, ctx) => {
 		// Close a dangling interval (e.g. aborted request with no message_end).

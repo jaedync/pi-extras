@@ -197,6 +197,9 @@ export interface AgentRecord {
 	maxTurns?: number;
 	/** OpenCode Go allowance units its replies counted, over all its runs (child.ts reads them from the stream). */
 	allowance?: number;
+	/** Its replies over all its runs, and the time the model took for them (child.ts countReply). */
+	turns?: number;
+	airtimeMs?: number;
 }
 
 /** A run's waits for a ChatGPT plan reset (plan-wait.ts); the times are epoch milliseconds. */
@@ -317,7 +320,7 @@ export interface ChildHandle {
 }
 
 export interface ChildHooks {
-	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance">>): void;
+	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance" | "turns" | "airtimeMs">>): void;
 	/**
 	 * Called where the run's loop would ask the model again, with the turn's
 	 * tool results recorded and no tool running: true ends the run's prompt

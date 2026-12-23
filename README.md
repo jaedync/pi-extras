@@ -535,6 +535,17 @@ but that starts in that batch, can count on the branch of that batch. Each
 branch gives the same result. A run that waits for a free slot and starts
 after the batch ends counts on the branch that started the child.
 
+**Swarm spend.** The footer also adds what the workers of a
+[swarm](docs/swarm.md) spend, each on the row of its provider. A live run
+counts too: the footer counts again with each reply of main and every 30
+seconds. After a restart or `/reload`, a run counts from its journal beside
+the session file. A run counts on the branch that started it, so after
+`/undo` a run of the removed branch no longer counts. A fork counts the runs
+whose start it copied. A resumed run adds only what it ran again. A journal
+from before 0.51.4 does not say where its run started: such a run counts on a
+branch that has its `swarm` call or its report, and adds no turns and no
+model time.
+
 **A click on a status line.** Status Plus shows the status of each other
 extension (`ctx.ui.setStatus(key, text)`) on a line of its own below the grid.
 In fullscreen mode, a left click on one of these lines sends an event on Pi's

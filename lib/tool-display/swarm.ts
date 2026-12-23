@@ -4,6 +4,7 @@
  * through `runOf` (the swarm registry's get) on every frame, and its band
  * runs and times with the run, not with the call. swarm-view.ts draws it.
  */
+import type { SwarmRunSpend } from "../status-plus-swarm.ts";
 import { foreignSpec, type ForeignTool } from "./foreign.ts";
 import { BODY_INDENT } from "./row.ts";
 import { flat, isLive, swarmLead, swarmLines, swarmTitle, type SwarmRunView } from "./swarm-view.ts";
@@ -14,6 +15,8 @@ export interface SwarmSource {
 	runOf(id: string): SwarmRunView | undefined;
 	/** Output tokens a second now (the swarm band's RunRates.rate()). */
 	rateOf?(id: string): number;
+	/** Every run this process started, for the footer's totals. */
+	runs?(): readonly SwarmRunSpend[];
 }
 
 const runIdOf = (view: View): string | undefined => {

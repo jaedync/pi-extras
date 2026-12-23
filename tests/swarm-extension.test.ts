@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { journalPath, runId, swarmCommand } from "../lib/swarm/extension.ts";
 import { setup, until } from "./support/swarm-ext-harness.ts";
 import { GoLedger } from "../lib/swarm/go-ledger.ts";
+import { swarmSource } from "../lib/tool-row.ts";
 
 test("the tool is registered at load; a started run reports once through main's mail", async () => {
 	const s = setup();
@@ -200,4 +201,33 @@ test("main's headless wait counts a live swarm run as busy, and the subagents ex
 		const source = readFileSync(join(import.meta.dirname, "..", "extensions", "subagents.ts"), "utf8");
 		assert.match(source, /awaitChildren\(current\.team, current\.mail, swarm\.busy\)/);
 	} finally { await s.cleanup(); }
+});
+
+test("a run keeps where in the session it started, from the tool and from /swarm run, and shows itself to the footer", async () => {
+	const s = setup();
+	let leaf: string | null = "a1";
+	const ctx = { ...s.ctx, sessionManager: { ...s.ctx.sessionManager, getLeafId: () => leaf } };
+	const journal = (id: string) => JSON.parse(readFileSync(journalPath(join(s.dir, "main.jsonl"), s.dir, id), "utf8")) as { startedOn?: unknown };
+	try {
+		s.swarm.attach(ctx as never);
+		mkdirSync(join(s.dir, "swarms"), { recursive: true });
+		writeFileSync(join(s.dir, "swarms", "saved.js"), 'return await agent("two")');
+		const starting = s.tools[0]?.execute("c1", { script: 'return await agent("one")' }, undefined, undefined, ctx);
+		leaf = "a2";
+		await starting;
+		leaf = null;
+		await s.commands.get("swarm")?.handler("run saved", ctx);
+		await s.tools[0]?.execute("c2", { script: 'return await agent("three")' }, undefined, undefined, s.ctx);
+		await until(() => s.workers().length === 3, "three workers");
+		const runs = swarmSource()?.runs?.() ?? [];
+		assert.deepEqual(runs.map((run) => run.startedOn), ["a1", null, undefined], "the last from a Pi that does not say");
+		assert.deepEqual(runs.map((run) => run.journalFile), runs.map((run) => journalPath(join(s.dir, "main.jsonl"), s.dir, run.id)));
+		assert.equal(runs[0]?.agents.length, 1);
+		for (const record of s.workers()) s.h.lastCall(record.name).finish("ok");
+		await until(() => s.delivered.length === 3, "the reports");
+		assert.deepEqual(runs.map((run) => journal(run.id).startedOn), ["a1", null, undefined]);
+	} finally { await s.cleanup(); }
+	assert.equal(typeof swarmSource()?.runs, "function");
+	await s.swarm.close("quit");
+	assert.equal(swarmSource(), undefined);
 });

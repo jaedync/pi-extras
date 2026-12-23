@@ -538,7 +538,8 @@ function rowCells(row: FooterRow, paint: Painter, now: number, variant: RowVaria
 	return {
 		tag: truncateVisible(providerTag(paint, row.id), TAG_MAX, ELLIPSIS),
 		cost: paint.fg("dim", `$${formatMoney(row.cost)}`),
-		airtime: rowKeeps(variant, "airtime") ? paint.fg("dim", formatDuration(row.airtimeMs, true)) : "",
+		// No time was measured, as for a swarm run of before 0.51.4: the cell stays empty.
+		airtime: rowKeeps(variant, "airtime") && row.airtimeMs > 0 ? paint.fg("dim", formatDuration(row.airtimeMs, true)) : "",
 		tokens: rowKeeps(variant, "tokens")
 			? paint.fg("dim", `${formatTokens(row.tokens.input)} in${fieldSeparator(compact)}${formatTokens(row.tokens.output)} out`)
 			: "",
@@ -562,7 +563,7 @@ function rowLines(rows: FooterRow[], paint: Painter, now: number, variant: RowVa
 	const lead = (cell: RowCells): string => {
 		if (cell.external !== undefined) return cell.external;
 		let text = padStartVisible(cell.cost, costWidth);
-		if (rowKeeps(variant, "airtime")) text += `${fieldSep}${padStartVisible(cell.airtime, airWidth)}`;
+		if (airWidth > 0) text += cell.airtime ? `${fieldSep}${padStartVisible(cell.airtime, airWidth)}` : " ".repeat(visibleWidth(fieldSep) + airWidth);
 		if (rowKeeps(variant, "tokens")) text += `${joiner(paint)}${padEndVisible(cell.tokens, tokensWidth)}`;
 		return text;
 	};

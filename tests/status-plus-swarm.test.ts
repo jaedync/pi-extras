@@ -1,0 +1,164 @@
+/**
+ * What a session's swarm runs spent, in the footer's totals: from memory while
+ * a run is in this process, from its journal after that, on the provider that
+ * billed it, and only on the branch that started the run.
+ */
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { collect, type BranchEntry, type SessionStats, TranscriptCollector } from "../lib/status-plus-transcript.ts";
+import type { SwarmRunSpend } from "../lib/status-plus-swarm.ts";
+
+const T = 1_750_000_000_000;
+const iso = (at: number) => new Date(at).toISOString();
+const made: string[] = [];
+after(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
+
+const FLASH = { model: "opencode-go/deepseek-v4.1-flash", provider: "opencode-go" };
+const HAIKU = { model: "anthropic/claude-haiku-4-5", provider: "anthropic" };
+const NONE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+const spent = (cost: number) => ({ input: 100, output: 20, cacheRead: 300, cacheWrite: 4, cost });
+const agent = (cost: number, over: object = {}) => ({ seq: 1, ...FLASH, state: "done", usage: spent(cost), toolCalls: 3, turns: 2, airtimeMs: 5_000, ...over });
+
+const prompt = (id: string, at = T): BranchEntry => ({ type: "message", id, timestamp: iso(at), message: { role: "user", timestamp: at, content: id } as never });
+const reply = (id: string, at = T): BranchEntry => ({ type: "message", id, timestamp: iso(at + 1_000), message: { role: "assistant", provider: "anthropic", model: "claude-opus-5-5", timestamp: at, content: [], usage: { input: 10, output: 2, cost: { total: 0.5 } } } });
+const main = [prompt("p1"), reply("a1")];
+
+function home() {
+	const dir = mkdtempSync(join(tmpdir(), "status-plus-swarm-"));
+	made.push(dir);
+	const file = join(dir, "main.jsonl");
+	const journal = (id: string, agents: object[], over: object = {}, session = "main") => {
+		const path = join(dir, `${session}.swarm-${id}.json`);
+		writeFileSync(path, JSON.stringify({ version: 2, id, name: id.slice(0, -5), state: "done", startedAt: T, startedOn: "a1", agents, ...over }));
+		return path;
+	};
+	const source = (branch: BranchEntry[], live: SwarmRunSpend[] = [], over: object = {}) => ({
+		getBranch: () => branch, getSessionDir: () => dir, getSessionFile: (): string | undefined => file, getSwarmRuns: () => live, costOf: (m: { usage: { cost: { total: number } } }) => m.usage.cost.total, ...over,
+	});
+	const stats = (branch: BranchEntry[], live: SwarmRunSpend[] = [], over: object = {}) => collect(source(branch, live, over) as never);
+	return { dir, file, journal, source, stats };
+}
+const costs = (stats: SessionStats) => Object.fromEntries([...stats.providers].map(([id, provider]) => [id, Number(provider.cost.toFixed(6))]));
+
+test("a finished run counts from its journal, each worker on the provider that billed it", () => {
+	const h = home();
+	h.journal("audit-0a1b", [agent(0.02), agent(0.03, { seq: 2 }), agent(0.25, { seq: 3, ...HAIKU })]);
+	const stats = h.stats(main);
+	assert.deepEqual(costs(stats), { anthropic: 0.75, "opencode-go": 0.05 });
+	assert.deepEqual(stats.providers.get("opencode-go"), { cost: 0.05, airtimeMs: 10_000, inputTokens: 808, outputTokens: 40 });
+	assert.deepEqual([stats.prompts, stats.turns, stats.toolCalls], [1, 7, 9], "main's one reply, and two of each worker");
+	assert.deepEqual(stats.tokens, { input: 310, output: 62, cacheRead: 900, cacheWrite: 12 });
+	assert.equal(stats.lastApiEndMs, T + 1_000, "main's own cache clock");
+});
+
+test("a run counts on the branch that started it: gone after /undo, and back with the branch", () => {
+	const h = home();
+	h.journal("audit-0a1b", [agent(0.02)]);
+	h.journal("first-0a1b", [agent(0.1)], { startedOn: null });
+	const walks = new TranscriptCollector();
+	const walk = (branch: BranchEntry[]) => costs(walks.collect(h.source(branch) as never));
+	assert.deepEqual(walk(main), { anthropic: 0.5, "opencode-go": 0.12 });
+	assert.deepEqual(walk([prompt("p2")]), { "opencode-go": 0.1 }, "started before the first entry, a run is on every branch");
+	assert.deepEqual(walk(main), { anthropic: 0.5, "opencode-go": 0.12 });
+});
+
+test("a resumed run adds what it ran, not the results it reused", () => {
+	const h = home();
+	h.journal("audit-0a1b", [agent(0.02), agent(0.03, { seq: 2, state: "stopped" })], { state: "stopped" });
+	h.journal("audit-2c3d", [agent(0, { usage: NONE, toolCalls: 0, turns: undefined, airtimeMs: undefined, replay: "reused" }), agent(0.04, { seq: 2, replay: "rerun" })], { resumedFrom: "audit-0a1b" });
+	const stats = h.stats(main);
+	assert.deepEqual(costs(stats), { anthropic: 0.5, "opencode-go": 0.09 });
+	assert.deepEqual([stats.turns, stats.toolCalls], [7, 9]);
+});
+
+test("a run in this process counts from memory: before its first journal, and once when both are there", () => {
+	const h = home();
+	const live = (id: string, cost: number, over: object = {}): SwarmRunSpend => ({ id, startedAt: T, startedOn: "a1", journalFile: join(h.dir, `main.swarm-${id}.json`), agents: [agent(cost)], ...over });
+	assert.deepEqual(costs(h.stats(main, [live("audit-0a1b", 0.01)])), { anthropic: 0.5, "opencode-go": 0.01 });
+	h.journal("audit-0a1b", [agent(0.01)]);
+	assert.deepEqual(costs(h.stats(main, [live("audit-0a1b", 0.05)])), { anthropic: 0.5, "opencode-go": 0.05 }, "memory is ahead of the disk");
+	assert.deepEqual(costs(h.stats([prompt("p2")], [live("audit-0a1b", 0.05)])), {});
+	assert.deepEqual(costs(h.stats(main, [live("other-0a1b", 1, { journalFile: join(h.dir, "older.swarm-other-0a1b.json") })])), { anthropic: 0.5, "opencode-go": 0.01 }, "a run of the session this process had before");
+});
+
+test("a session with no file counts the runs in memory only: the journals there are of every such session", () => {
+	const h = home();
+	h.journal("audit-0a1b", [agent(1)], { startedOn: null });
+	const live = { id: "mine-0a1b", startedAt: T, startedOn: null, journalFile: join(h.dir, "swarms", "runs", "mine-0a1b.json"), agents: [agent(0.02)] };
+	assert.deepEqual(costs(h.stats(main, [live], { getSessionFile: () => undefined })), { anthropic: 0.5, "opencode-go": 0.02 });
+});
+
+test("a journal from before 0.51.4 counts where the branch names its run: the tool's result, or its report", () => {
+	const h = home();
+	const old = { startedOn: undefined };
+	h.journal("tool-0a1b", [agent(0.01)], old);
+	h.journal("script-0a1b", [agent(0.02)], { ...old, startedAt: T + 5 });
+	h.journal("lost-0a1b", [agent(0.4)], { ...old, startedAt: T + 9 });
+	const called: BranchEntry = { type: "message", id: "r1", timestamp: iso(T), message: { role: "toolResult", toolName: "swarm", details: { id: "tool-0a1b", plan: {} } } };
+	const report = (model: string, startedAt: number): BranchEntry => ({ type: "custom_message", customType: "subagent-report", id: `c${startedAt}`, timestamp: iso(T), details: { id: "sa-1", kind: "report", reports: [{ name: "swarm script", model, startedAt }] } });
+	assert.deepEqual(costs(h.stats(main)), { anthropic: 0.5 });
+	assert.deepEqual(costs(h.stats([...main, called])), { anthropic: 0.5, "opencode-go": 0.01 });
+	assert.deepEqual(costs(h.stats([...main, called, report("swarm", T + 5), report("openai/gpt-6.3", T + 9)])), { anthropic: 0.5, "opencode-go": 0.03 });
+	h.journal("new-0a1b", [agent(0.8)], { startedOn: "gone", startedAt: T + 7 });
+	assert.deepEqual(costs(h.stats([...main, report("swarm", T + 7)])), { anthropic: 0.5 }, "a run that knows its start counts there, wherever its report landed");
+});
+
+test("a worker counts once when its script also started a subagent", () => {
+	const h = home();
+	h.journal("audit-0a1b", [agent(0.02)]);
+	const team = join(h.dir, "team");
+	mkdirSync(team);
+	const child = (name: string, over: object) => {
+		const sessionFile = join(team, `${name}.jsonl`);
+		writeFileSync(sessionFile, [prompt(`${name}-p`, T + 500), { ...reply(`${name}-a`, T + 600), message: { ...reply(`${name}-a`, T + 600).message, provider: "opencode-go" } }].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+		return { name, parent: "main", createdAt: T + 1_400, state: "idle", sessionFile, ...over };
+	};
+	const index = join(team, "index.json");
+	writeFileSync(index, JSON.stringify({ version: 1, records: [child("audit-1", { swarm: "audit-0a1b" }), child("helper", {})] }));
+	const script = { ...reply("a1"), message: { ...reply("a1").message, content: [{ type: "toolCall", id: "s1", name: "codemode", arguments: { code: "await tools.swarm({}); await tools.subagent({})" } }] } } as unknown as BranchEntry;
+	const result = { type: "message", id: "r1", timestamp: iso(T + 2_000), message: { role: "toolResult", toolName: "codemode", toolCallId: "s1", nestedCalls: { calls: [{ id: "s1/1", name: "swarm" }, { id: "s1/2", name: "subagent" }] } } } as unknown as BranchEntry;
+	const stats = h.stats([prompt("p1"), script, result], [], { getChildIndex: () => index });
+	assert.deepEqual(costs(stats), { anthropic: 0.5, "opencode-go": 0.52 }, "the subagent's 0.50 and the worker's 0.02 from the journal");
+});
+
+test("a fork keeps the spend of the runs it copied the start of", () => {
+	const h = home();
+	const header = (file: string, parentSession?: string) => writeFileSync(join(h.dir, file), `${JSON.stringify({ type: "session", id: file, timestamp: iso(T), cwd: "/", ...(parentSession ? { parentSession } : {}) })}\n`);
+	header("oldest.jsonl");
+	header("main.jsonl", join(h.dir, "oldest.jsonl"));
+	h.journal("first-0a1b", [agent(0.01)], { startedOn: "p1" }, "oldest");
+	h.journal("audit-0a1b", [agent(0.02)]);
+	h.journal("later-0a1b", [agent(0.4)], { startedOn: "a9" });
+	const fork = { getSessionFile: () => join(h.dir, "fork.jsonl"), getParentSession: () => h.file };
+	assert.deepEqual(costs(h.stats(main, [], fork)), { anthropic: 0.5, "opencode-go": 0.03 });
+	header("oldest.jsonl", h.file);
+	assert.deepEqual(costs(h.stats(main, [], fork)), { anthropic: 0.5, "opencode-go": 0.03 }, "headers that name each other end the search");
+	assert.deepEqual(costs(h.stats(main, [], { ...fork, getParentSession: () => join(h.dir, "deleted.jsonl") })), { anthropic: 0.5 });
+});
+
+test("a worker whose provider recorded no cost is priced like any other reply", () => {
+	const h = home();
+	h.journal("audit-0a1b", [agent(0, { provider: "google-ai-ultra", model: "google-ai-ultra/gemini-4/neon" }), agent(0.02)]);
+	const asked: unknown[] = [];
+	const costOf = (m: { provider: string; model: string; usage: { input: number; cost: { total: number } } }) => { asked.push([m.provider, m.model, m.usage.input]); return m.usage.cost.total || 0.07; };
+	assert.deepEqual(costs(h.stats([], [], { costOf })), {});
+	h.journal("first-0a1b", [agent(0, { provider: "google-ai-ultra", model: "google-ai-ultra/gemini-4/neon" })], { startedOn: null });
+	assert.deepEqual(costs(h.stats([], [], { costOf })), { "google-ai-ultra": 0.07 });
+	assert.deepEqual(asked, [["google-ai-ultra", "gemini-4/neon", 100]]);
+});
+
+test("a journal that is broken, empty or another run's adds nothing", () => {
+	const h = home();
+	writeFileSync(join(h.dir, "main.swarm-cut-0a1b.json"), '{"version": 2, "id": "cut-0a1b", "agents": [');
+	writeFileSync(join(h.dir, "main.swarm-list-0a1b.json"), "[]");
+	writeFileSync(join(h.dir, "main.swarm-NOT AN ID.json"), JSON.stringify({ id: "x", startedOn: null, agents: [agent(9)] }));
+	h.journal("copy-0a1b", [agent(9)], { id: "audit-0a1b" });
+	h.journal("odd-0a1b", [null, "text", { usage: null }, agent(0.02, { usage: { input: "9", output: -4, cost: Number.NaN }, toolCalls: "many", turns: -1, airtimeMs: null }), agent(0.01)] as never);
+	const stats = h.stats(main);
+	assert.deepEqual(costs(stats), { anthropic: 0.5, "opencode-go": 0.01 });
+	assert.deepEqual([stats.turns, stats.toolCalls], [3, 3]);
+	assert.deepEqual(costs(h.stats(main, [], { getSessionFile: () => join(h.dir, "missing", "main.jsonl") })), { anthropic: 0.5 });
+});

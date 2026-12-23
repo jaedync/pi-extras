@@ -147,6 +147,8 @@ interface AssistantLike {
 	content?: unknown;
 	stopReason?: string;
 	errorMessage?: string;
+	/** When its request began. */
+	timestamp?: number;
 	usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
 }
 
@@ -160,6 +162,15 @@ export function addUsage(total: Usage, usage: AssistantLike["usage"]): Usage {
 		cost: total.cost + (usage.cost?.total ?? 0),
 	};
 }
+
+type ReplyTotals = Required<Pick<AgentRecord, "usage" | "turns" | "airtimeMs">>;
+
+/** `totals` and one more reply, which ended at `now`. */
+export const countReply = (totals: ReplyTotals, message: AssistantLike, now: number): ReplyTotals => ({
+	usage: addUsage(totals.usage, message.usage),
+	turns: totals.turns + 1,
+	airtimeMs: totals.airtimeMs + Math.max(0, now - (message.timestamp ?? now)),
+});
 
 /**
  * Whether a child may load the project settings and resources of `dir`, a
@@ -688,7 +699,7 @@ export function compactionDone(event: { readonly type: string; readonly result?:
 interface ChildContext { window(message: AssistantLike): number | undefined; readonly limits: CompactionLimits | undefined }
 
 function watchChild(session: AgentSession, hooks: ChildHooks, context: ChildContext, record: AgentRecord): () => void {
-	let usage: Usage = { ...record.usage };
+	let totals: ReplyTotals = { usage: { ...record.usage }, turns: record.turns ?? 0, airtimeMs: record.airtimeMs ?? 0 };
 	let toolCalls = record.toolCalls;
 	let compactions = record.compactions ?? 0;
 	const watch = activityWatch();
@@ -705,12 +716,12 @@ function watchChild(session: AgentSession, hooks: ChildHooks, context: ChildCont
 		else if (e.type === "tool_execution_start") hooks.toolCalled?.(e.toolName ?? "");
 		else if (e.type === "tool_execution_end") hooks.update({ toolCalls: ++toolCalls });
 		else if (e.type === "message_end" && e.message?.role === "assistant") {
-			usage = addUsage(usage, e.message.usage);
+			totals = countReply(totals, e.message, Date.now());
 			const u = e.message.usage;
 			const contextTokens = u ? (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.output ?? 0) : undefined;
 			const contextWindow = context.window(e.message);
 			const compactAt = compactionPoint(contextWindow, context.limits);
-			hooks.update({ usage, ...(contextTokens ? { contextTokens } : {}), ...(contextWindow ? { contextWindow } : {}), ...(compactAt ? { compactAt } : {}) });
+			hooks.update({ ...totals, ...(contextTokens ? { contextTokens } : {}), ...(contextWindow ? { contextWindow } : {}), ...(compactAt ? { compactAt } : {}) });
 		}
 	});
 }

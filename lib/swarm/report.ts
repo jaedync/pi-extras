@@ -47,6 +47,9 @@ export interface AgentEntry {
 	measured: boolean;
 	usage: Usage;
 	toolCalls: number;
+	/** Its replies, and the time the model took for them. */
+	turns?: number;
+	airtimeMs?: number;
 	startedAt?: number;
 	endedAt?: number;
 	/** A writer's worktree and the line that applies its changes. */
@@ -62,7 +65,7 @@ export interface AgentEntry {
 	replay?: "reused" | "rerun" | "changed" | "new";
 	/** Times a person restarted it (M2), and what its earlier workers used, which its usage and units include. */
 	restarts?: number;
-	prior?: { usage: Usage; units: number; toolCalls: number };
+	prior?: { usage: Usage; units: number; toolCalls: number; turns?: number; airtimeMs?: number };
 }
 
 export interface RunSummary {

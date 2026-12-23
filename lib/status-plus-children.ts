@@ -19,10 +19,10 @@ type Cause = { name?: string; from: number; to: number; here: boolean };
 /** A child's runs, when each later run started and its run before ended, and the call that started each. */
 type Plan = { name: string; entries: BranchEntry[]; runs: BranchEntry[][]; starts: Array<{ k: number; started: number; after: number }>; by: Array<Cause | undefined> };
 
-/** What a walk reads of a team index; the rest, tasks and reports, can be most of the file. */
+/** What a walk reads of a team index; the rest, tasks and reports, can be most of the file. A swarm's workers count with their run (status-plus-swarm.ts). */
 const teamRecords = (dir: string) => (value: unknown): TeamRecord[] => {
 	const records = object(value)?.records;
-	return Array.isArray(records) ? records.flatMap(r => typeof r?.name === "string" && typeof r.parent === "string" && typeof r.createdAt === "number"
+	return Array.isArray(records) ? records.flatMap(r => typeof r?.name === "string" && r.swarm === undefined && typeof r.parent === "string" && typeof r.createdAt === "number"
 		&& typeof r.sessionFile === "string" && r.sessionFile.endsWith(".jsonl")
 		// Child sessions are always in the index's folder; a moved session keeps old paths (subagents/restore.ts).
 		? [{ name: r.name, parent: r.parent, createdAt: r.createdAt, sessionFile: join(dir, basename(r.sessionFile)), ...(r.orphaned === true ? { orphaned: true } : {}),

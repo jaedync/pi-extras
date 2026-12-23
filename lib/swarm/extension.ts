@@ -104,6 +104,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, plan: input.plan, ...(input.replay ? { replay: input.replay } : {}),
 			windowPct: readPct, now: Date.now, expected: input.expected, warn, localSlots, goGate,
+			...(input.startedOn !== undefined ? { startedOn: input.startedOn } : {}),
 			deliver: ({ record, text }) => {
 				const host = access.host();
 				// The run wrote its journal, report included, before this (review M4). A closed session's mail drops it without a word (review M4 round 3, L5).
@@ -124,7 +125,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		sandbox: access.sandbox ?? (() => sandboxLevel(scriptIsolation())), windowPct: readPct, now: Date.now, launch, goGuard: guard.view, settle,
 	};
 	const journal = (id: string, sessionFile: string | undefined) => loadJournal(sessionFile, access.agentDir(), id);
-	const rowSource = { runOf: (id: string) => registry.get(id), rateOf: (id: string) => band.rates(id)?.rate() ?? 0 };
+	const rowSource = { runOf: (id: string) => registry.get(id), rateOf: (id: string) => band.rates(id)?.rate() ?? 0, runs: () => registry.list() };
 	shareSwarmSource(rowSource);
 	pi.registerTool(markRow(swarmTool({ ...start, registry, journal }), "swarm"));
 	// The session the extension last attached to: completions get no context of their own.

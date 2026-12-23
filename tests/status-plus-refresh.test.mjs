@@ -9,6 +9,7 @@ process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_OFFLINE = "1";
 const { default: statusPlus } = await import("../extensions/status-plus.ts");
 const { stripAnsi } = await import("../lib/ansi.ts");
+const { clearSwarmSource, shareSwarmSource } = await import("../lib/tool-row.ts");
 
 const START = 1_750_000_000_000;
 const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -26,11 +27,14 @@ function app(branch, models = [], find = () => undefined) {
 	const handlers = new Map();
 	let component;
 	const counts = { walks: 0 };
+	// A session keeps the entries that its branch leaves.
+	const entries = [...branch];
 	const ctx = {
 		mode: "tui", model: { id: "m", provider: "anthropic" },
 		modelRegistry: { getAll: () => models, find },
 		sessionManager: {
-			getBranch: () => { counts.walks++; return branch; },
+			getBranch: () => { counts.walks++; return [...branch]; },
+			getEntries: () => entries,
 			getLeafId: () => branch.at(-1)?.id ?? null,
 			getSessionDir: () => "/nonexistent-status-plus-test", getSessionFile: () => undefined, getCwd: () => "~", getSessionName: () => undefined,
 		},
@@ -83,6 +87,26 @@ test("a reply's cost shows once Pi has saved it, not only after its tools ran", 
 	await footer.emit("turn_end");
 	await settle();
 	assert.equal(footer.counts.walks, walks);
+});
+
+test("after /undo or a move in /tree, the footer shows the branch it moved to at once", async (t) => {
+	const branch = [reply("anthropic", 0.5), reply("anthropic", 0.25)];
+	const [kept, undone] = branch;
+	const worker = { model: "opencode-go/deepseek-v4.1-flash", provider: "opencode-go", toolCalls: 1, turns: 1, airtimeMs: 3_000, usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, cost: 0.02 } };
+	const source = { runOf: () => undefined, runs: () => [
+		{ id: "kept-0a1b", startedAt: START, startedOn: kept.id, agents: [worker] },
+		{ id: "gone-0a1b", startedAt: START, startedOn: undone.id, agents: [worker] },
+	] };
+	shareSwarmSource(source);
+	const footer = app(branch);
+	await footer.emit("session_start");
+	t.after(async () => { clearSwarmSource(source); await footer.emit("session_shutdown"); });
+	const rows = () => footer.lines().slice(2).map((line) => line.split(" · ")[0].replace(/\s+/g, " "));
+	assert.deepEqual(rows(), ["Ant $0.75", "Go $0.040"]);
+	branch.pop();
+	await footer.emit("session_tree", { oldLeafId: undone.id, newLeafId: kept.id });
+	await settle();
+	assert.deepEqual(rows(), ["Ant $0.50", "Go $0.020"]);
 });
 
 test("providers whose models cost nothing get a $0.00 row with their tokens and airtime", async (t) => {

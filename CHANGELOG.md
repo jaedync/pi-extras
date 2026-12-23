@@ -2,6 +2,26 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.51.4 - 2026-12-22
+
+### Fixed
+
+- Status Plus: the footer counts what swarm runs spend, each worker on the row
+  of the provider that billed it. A swarm counts however it started: with the
+  `swarm` tool, from a script, or with `/swarm run`, `/swarm resume` or
+  `/swarm-research`. A live run counts too, at most 30 seconds behind, and a
+  run from before a restart counts from its journal. A resume does not count
+  reused results again. After `/undo`, a run of the removed branch does not
+  count, and a fork keeps the runs that it copied the start of.
+- Status Plus: after `/undo` or a move in `/tree`, the footer shows the totals
+  of the new branch at once. Before, the old totals stayed until the next
+  message or for up to 30 seconds.
+- Status Plus: a provider's row leaves the time out when nobody measured it,
+  in place of `0.0s`.
+- Subagents: an OpenCode Go child no longer writes the whole team index to
+  disk with each reply. Such changes wait for the write that comes at most
+  every 5 seconds, as other counts do.
+
 ## 0.51.3 - 2026-12-22
 
 ### Changed

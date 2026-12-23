@@ -367,7 +367,7 @@ export class ChildIndex {
 	}
 
 	private stateSignature(records: readonly AgentRecord[]): string {
-		return JSON.stringify(records.map(({ activity: _activity, work: _work, lastActivityAt: _at, toolCalls: _calls, usage: _usage, contextTokens: _tokens, contextWindow: _window, compactAt: _point, ...state }) => state));
+		return JSON.stringify(records.map(({ activity: _activity, work: _work, lastActivityAt: _at, toolCalls: _calls, usage: _usage, turns: _turns, airtimeMs: _airtime, allowance: _allowance, contextTokens: _tokens, contextWindow: _window, compactAt: _point, ...state }) => state));
 	}
 
 	/**

@@ -5,12 +5,14 @@
  * from the branch on every update, so /undo, branch switches, resume, and
  * /reload stay consistent. Subagent children run in their own sessions, so
  * their usage is recovered from linked native sessions, artifact transcripts,
- * and inline/metadata totals. Parent context/cache state stays parent-only.
+ * and inline/metadata totals; a swarm's workers, from their run. Parent
+ * context/cache state stays parent-only.
  */
 import { ChildEvidenceCollector } from "./status-plus-children.ts";
 import { ChildMerge } from "./status-plus-merge.ts";
 import type { ProviderStats } from "./status-plus-render.ts";
 import { ScanMemory } from "./status-plus-scan.ts";
+import { addSwarms, type SwarmRunSpend } from "./status-plus-swarm.ts";
 import { EntryTotals } from "./status-plus-totals.ts";
 import type { StepUnit } from "./tool-count.ts";
 
@@ -57,6 +59,10 @@ export interface TranscriptSource {
 	getChildIndex?(): string | undefined;
 	/** Every session entry in append order, on all branches; bounds a script call whose result is off the branch. */
 	getEntries?(): BranchEntry[];
+	/** The swarm runs in this process (tool-row.ts swarmSource). */
+	getSwarmRuns?(): readonly SwarmRunSpend[];
+	/** The session this one was forked from. */
+	getParentSession?(): string | undefined;
 	/** Cost of an assistant message, recovering catalog pricing when zero was persisted. */
 	costOf(message: AssistantLike): number;
 	/** The rates `costOf` prices a model's zero-cost messages with, as text; a later walk counts again when they changed. */
@@ -118,6 +124,7 @@ export class TranscriptCollector {
 		this.scans.sweep();
 		if (children.partial) stats.partial = true;
 		if (resolved.length > 0) this.merge.add(stats, branch, resolved, source);
+		addSwarms(stats, branch, source);
 		return stats;
 	}
 }

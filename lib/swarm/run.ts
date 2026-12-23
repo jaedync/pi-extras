@@ -64,6 +64,8 @@ export interface RunDeps {
 	readonly plan?: RunPlan;
 	/** The machine's local slots, shared by every run and session (M2). */
 	readonly localSlots?: SlotsFor;
+	/** The session entry the run started after; null before the first. The footer counts the run on that entry's branch. */
+	readonly startedOn?: string | null;
 	/** A resumed run's earlier journal, which answers the calls whose keys match (M3). */
 	readonly replay?: Replay;
 	/** The Go window guard across runs and sessions (M4, go-guard.ts); at the run's end it holds back nothing, and its spend stays for 5 hours. */
@@ -196,6 +198,7 @@ export class SwarmRun {
 	get source(): string { return this.deps.script.source; }
 	get plan(): RunPlan | undefined { return this.deps.plan; }
 	get resumedFrom(): string | undefined { return this.deps.replay?.from; }
+	get startedOn(): string | null | undefined { return this.deps.startedOn; }
 
 	get journalFile(): string | undefined { return this.deps.journalFile; }
 	/** Script error text when the run failed without a stop reason, for the transcript row. */
@@ -393,7 +396,7 @@ export class SwarmRun {
 	}
 
 	private journalData(): unknown {
-		return { version: 2, ...this.summary(), script: this.deps.script.source, args: this.deps.args, logs: this.logs, ...(this.report ? { report: this.report } : {}) };
+		return { version: 2, ...this.summary(), ...(this.startedOn !== undefined ? { startedOn: this.startedOn } : {}), script: this.deps.script.source, args: this.deps.args, logs: this.logs, ...(this.report ? { report: this.report } : {}) };
 	}
 
 	private changed(): void {

@@ -220,6 +220,23 @@ test("flush writes a change that only waits for the 5-second throttle", async (t
 	assert.equal(JSON.parse(readFileSync(join(dir, "index.json"), "utf8")).records[0].activity, "two");
 });
 
+test("what a child adds with each reply waits for the throttle, and does not write the whole index each time", async (t) => {
+	const dir = scratch(t);
+	const io = new HeldWrites();
+	const index = new ChildIndex(dir, "parent-1", dir, io);
+	index.update([record()], failOnError);
+	await io.finishNext();
+	const usage = { ...NO_USAGE, output: 9, cost: 0.1 };
+	index.update([record({ usage, toolCalls: 2, turns: 1 })], failOnError);
+	index.update([record({ usage, airtimeMs: 900 })], failOnError);
+	index.update([record({ usage, allowance: 0.02 })], failOnError);
+	assert.equal(io.started, 1);
+	index.update([record({ usage, state: "failed" })], failOnError);
+	assert.equal(io.started, 2, "a new state is written at once");
+	await io.finishNext();
+	await index.flush();
+});
+
 test("the default writer puts the index on disk with no injected io", async (t) => {
 	const dir = scratch(t);
 	const index = new ChildIndex(dir, "parent-1", dir);

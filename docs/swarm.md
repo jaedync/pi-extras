@@ -399,12 +399,13 @@ match its schema", not as the checker's message, which quotes the reply.
 
 The journal sits beside the session as `<session>.swarm-<id>.json` (mode
 0600). It keeps the script, the args, the plan, each agent's prompt (cut),
-state, reason, units, usage, result and call key, the log lines, the report,
-and `cappedAt`. A `/reload` or the end of the session interrupts running
-swarms: each writes its journal at once, still reports to main, and names
-`/swarm resume <id>`. No run resumes by itself. A worker that does not end
-within 30 s after its run ends is marked failed, and the report goes without
-it.
+state, reason, units, usage, turns, model time, result and call key, the log
+lines, the report, and `cappedAt`. `startedOn` is the session entry that the
+run started after: the footer counts the run on that entry's branch. A
+`/reload` or the end of the session interrupts running swarms: each writes
+its journal at once, still reports to main, and names `/swarm resume <id>`.
+No run resumes by itself. A worker that does not end within 30 s after its
+run ends is marked failed, and the report goes without it.
 
 ## Resume
 

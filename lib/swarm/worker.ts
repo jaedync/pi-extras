@@ -83,7 +83,7 @@ export async function runWithRestarts(team: () => HostTeam, entry: AgentEntry, p
 		if (end.record.state !== "stopped") { restarts.log(`agent ${entry.seq} ended before its restart reached it; its result stays`); break; }
 		const refused = restarts.refuse();
 		if (refused) { restarts.log(`agent ${entry.seq} was not restarted: ${refused}`); break; }
-		entry.prior = { usage: entry.usage, units: entry.units, toolCalls: entry.toolCalls };
+		entry.prior = { usage: entry.usage, units: entry.units, toolCalls: entry.toolCalls, turns: entry.turns ?? 0, airtimeMs: entry.airtimeMs ?? 0 };
 		entry.restarts = (entry.restarts ?? 0) + 1;
 		end = await runWorker(team(), entry, prompt, plan, run);
 		restarts.ended(end.record);

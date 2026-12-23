@@ -48,7 +48,8 @@ const SWARM = Symbol.for("pi-extras.tool-row.swarm.v1");
 
 /**
  * The subagents extension shares the active swarm registry and rate tracker so
- * Tool Display draws live swarm tool rows in the transcript.
+ * Tool Display draws live swarm tool rows in the transcript, and Status Plus
+ * counts what the runs spend.
  */
 export function shareSwarmSource(source: SwarmSource): void {
 	(globalThis as Record<symbol, unknown>)[SWARM] = source;

@@ -97,6 +97,16 @@ test("row columns align with mixed cost and airtime widths", () => {
 	assert.ok(lines.some((l) => /Zen .*│ balance not exposed by OpenCode\s+│$/.test(l)), lines.join("\n"));
 });
 
+test("a row whose time nobody measured leaves it out, and its columns stay in line", () => {
+	const rows = model().rows.map((row) => (row.id === "opencode-go" ? { ...row, airtimeMs: 0 } : row));
+	const lines = renderFooter(model({ rows }), 150, paint).map(stripAnsi).slice(2);
+	const go = lines.find((line) => line.trim().startsWith("Go")) ?? "";
+	assert.match(go, /Go\s+\$0\.0012 +│ 6\.0k in · 700 out/);
+	for (const line of lines) assert.deepEqual(columns(line).slice(0, 2), columns(lines[0] ?? "").slice(0, 2), lines.join("\n"));
+	const alone = renderFooter(model({ rows: rows.filter((row) => row.id === "opencode-go") }), 150, paint).map(stripAnsi).at(-1) ?? "";
+	assert.match(alone, /Go  \$0\.0012 │ 6\.0k in/);
+});
+
 test("narrow terminal drops resets, then tokens, then airtime, and never exceeds the width", () => {
 	for (const width of [110, 100, 84, 76, 64, 60, 50]) {
 		const lines = renderFooter(model(), width, paint);

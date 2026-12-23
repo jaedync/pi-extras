@@ -716,7 +716,7 @@ export class Team implements HostTeam {
 				if (!record) return;
 				// The request a stop aborts still says what it used; the stop gave the child the number after that launch's.
 				const aborted = record.state === "stopped" && this.ending.has(name) && launch === (this.launches.get(name) ?? 0) - 1;
-				if (aborted && patch.usage) return this.patch(name, { usage: patch.usage });
+				if (aborted && patch.usage) return this.patch(name, { usage: patch.usage, turns: patch.turns ?? record.turns, airtimeMs: patch.airtimeMs ?? record.airtimeMs });
 				if (this.launches.get(name) !== launch || !LIVE_STATES.has(record.state)) return;
 				this.patch(name, { ...patch, ...this.wrapUps.shown(name, patch), lastActivityAt: this.now(), ...(this.answers.workedSince(name, patch.toolCalls) ? { answeredMain: undefined } : {}) });
 				if (patch.usage) {

@@ -26,6 +26,8 @@ export interface Launch {
 	readonly goWindow: GoWindow;
 	readonly expected: number;
 	readonly sessionFile: string | undefined;
+	/** The session entry the run starts after; null before the first (status-plus-swarm.ts). */
+	readonly startedOn?: string | null;
 	/** A resumed run's earlier journal (M3). */
 	readonly replay?: Replay;
 	/** What the run will do: the data the approval card used to show. */
@@ -51,7 +53,7 @@ export interface StartDeps {
 
 export interface StartContext extends GateContext {
 	readonly model?: { readonly provider: string; readonly id: string };
-	readonly sessionManager?: { getSessionFile?(): string | undefined };
+	readonly sessionManager?: { getSessionFile?(): string | undefined; getLeafId?(): string | null };
 }
 
 /** A script to start, with its args, the model's agent count, and for a resume its journal; `origin` says where a saved or bundled script came from. */
@@ -87,6 +89,8 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	const reduced = reducedSandboxRefusal(sandbox, config.allowReducedSandbox);
 	if (reduced) throw new Error(reduced);
 	const now = deps.now();
+	// Before the wait: main's session can go on meanwhile.
+	const startedOn = ctx.sessionManager?.getLeafId?.();
 	const goWindow = await deps.goWindow(config, now);
 	const mainModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 	const guard = goGuardNow(deps, request.script, config, mainModel, goWindow, now);
@@ -97,7 +101,7 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	const blocked = request.blocked?.();
 	if (blocked) throw new Error(blocked);
 	const expected = expectedAgents({ script: request.script, config, ...counted });
-	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), plan, ...(request.replay ? { replay: request.replay } : {}) });
+	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), plan, ...(startedOn !== undefined ? { startedOn } : {}), ...(request.replay ? { replay: request.replay } : {}) });
 	return { id, plan };
 }
 

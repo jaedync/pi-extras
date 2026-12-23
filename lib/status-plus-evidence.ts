@@ -14,6 +14,8 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync, typ
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 /** New transcript bytes one pass reads; a longer append is read on at the next walk. */
 const MAX_PASS_BYTES = 50 * 1024 * 1024;
+/** More than a session's header takes. */
+const MAX_HEADER_BYTES = 16 * 1024;
 /** Counted as kept: a projected transcript is a small part of its file. */
 const MAX_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 4096;
@@ -229,6 +231,12 @@ export function evidenceLines(path: string, budget?: EvidenceBudget, keep: (reco
 		}
 		return stale;
 	}
+}
+
+/** A session file's first record, which is its header; undefined for a file that is gone or has none yet. */
+export function evidenceHeader(path: string): unknown {
+	const stat = statSync(path, { throwIfNoEntry: false });
+	return stat?.isFile() ? parse(readRange(path, 0, Math.min(stat.size, MAX_HEADER_BYTES)), (record) => record).records[0] : undefined;
 }
 
 export function evidenceFiles(path: string): string[] {

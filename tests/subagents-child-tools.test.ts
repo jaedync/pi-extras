@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activityWatch, childExtensionPaths, childToolNames, compactionDone, streamingActivity } from "../lib/subagents/child.ts";
+import { activityWatch, childExtensionPaths, childToolNames, compactionDone, countReply, streamingActivity } from "../lib/subagents/child.ts";
 
 const info = (name: string, path: string) => ({ name, sourceInfo: { path } });
 
@@ -69,4 +69,13 @@ test("only a compaction that finished counts; an aborted or failed one does not"
 	assert.equal(compactionDone({ type: "compaction_end", result: undefined, aborted: false }), false, "a failed compaction has no result");
 	assert.equal(compactionDone({ type: "compaction_end", result, aborted: true }), false);
 	assert.equal(compactionDone({ type: "compaction_start" }), false);
+});
+
+test("each reply adds its usage, one turn and the time the model took", () => {
+	const none = { usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, turns: 0, airtimeMs: 0 };
+	const one = countReply(none, { role: "assistant", timestamp: 1_000, usage: { input: 5, output: 2, cost: { total: 0.1 } } }, 3_500);
+	assert.deepEqual(one, { usage: { input: 5, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.1 }, turns: 1, airtimeMs: 2_500 });
+	const two = countReply(one, { role: "assistant", usage: { input: 1, output: 1 } }, 9_000);
+	assert.deepEqual([two.turns, two.airtimeMs, two.usage.input], [2, 2_500, 6], "a reply that does not say when it began adds no time");
+	assert.equal(countReply(one, { role: "assistant", timestamp: 9_000 }, 8_000).airtimeMs, 2_500, "a clock that was set back takes nothing away");
 });
