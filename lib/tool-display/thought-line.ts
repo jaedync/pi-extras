@@ -3,9 +3,11 @@
  * the thought's words (thought-words.ts) written over the ones before them
  * (band/overwrite.ts). Each line is the start of a sentence: a longer one
  * fills the line and stays until the next begins. A line that is all there
- * stays a moment, and then the next sentence goes over it, or the newest when
- * the model is far ahead. So a slow model's words show as they come, and a
- * fast one's at a speed that can be read. What a tool call does
+ * stays a moment, and then the next sentence goes over it. The further the
+ * model is ahead, the longer the line stays, up to the time it takes to read;
+ * then the sentence that says most of those since goes over it. So a slow
+ * model's words show as they come, and of a fast one's some that can be read.
+ * What a tool call does
  * (call-words.ts) goes over the thought before it in the same way, and stays
  * until the next thought has words.
  */
@@ -18,6 +20,11 @@ import { nextFrom, stretchAt, wordsOf, LAG_CHARS, type Block, type ThoughtWords 
 /** A written line stays this long after its last word, and this long in all. */
 const REST_MS = 500;
 const STAY_MS = 1_000;
+/** Far behind, sentences are left out anyway, so a line stays until it could be read: so long a column, and this long at most. */
+const READ_MS_PER_COLUMN = 30;
+const READ_MAX_MS = 3_000;
+/** Characters behind at which a line stays for all of that. */
+const FAR_CHARS = 4 * LAG_CHARS;
 /** Columns a heading must leave to its sentences to stay in front of them. */
 const WORDS_MIN = 24;
 const MARK = " · ";
@@ -176,7 +183,20 @@ export class ThoughtLine {
 	private rested(now: number): boolean {
 		const { pass, ink } = this;
 		if (!pass || !ink) return true;
-		return pass.whole && isWritten(ink, pass.line) && now - lastWritten(ink) >= REST_MS && now - ink.startedAt >= STAY_MS;
+		return pass.whole && isWritten(ink, pass.line) && now - lastWritten(ink) >= REST_MS && now - ink.startedAt >= this.stay(pass);
+	}
+
+	/** How long the line stays in all. */
+	private stay(pass: Pass): number {
+		const far = Math.min(1, Math.max(0, (this.behind(pass) - LAG_CHARS) / (FAR_CHARS - LAG_CHARS)));
+		const read = Math.min(READ_MAX_MS, Math.max(STAY_MS, visibleWidth(pass.line.text) * READ_MS_PER_COLUMN));
+		return STAY_MS + far * (read - STAY_MS);
+	}
+
+	/** Characters of the thought that came after the line's; none when it is over or something else is next. */
+	private behind(pass: Pass): number {
+		if ("call" in pass || this.calls || this.ended || pass.thought !== this.thought) return 0;
+		return (this.words?.blocks ?? []).slice(pass.block).reduce((sum, block) => sum + block.text.length, -pass.to);
 	}
 
 	/** The pass with the words that have come since; one of an earlier thought or call is as it was. */
@@ -203,6 +223,12 @@ export class ThoughtLine {
 		return { call: this.callNumber, stale: false, from, to, line: { text: said, strong: 0 }, whole };
 	}
 
+	/** The columns that words get beside a heading; undefined when it leaves too few, or there is none. */
+	private beside(heading: string | undefined): number | undefined {
+		const left = heading === undefined ? 0 : leaves(heading, this.room);
+		return left >= WORDS_MIN ? left : undefined;
+	}
+
 	private passAt(block: Block, at: number, from: number, alone: boolean, ended: boolean): ThoughtPass {
 		const base = { thought: this.thought, block: at, from, alone };
 		const { heading } = block;
@@ -210,9 +236,9 @@ export class ThoughtLine {
 			const text = visibleWidth(heading) <= this.room ? heading : `${stripTerminalSequences(truncateToWidth(heading, this.room - 1, "")).trimEnd()}…`;
 			return { ...base, to: from, line: { text, strong: text.length }, whole: true };
 		}
-		const leads = heading !== undefined && leaves(heading, this.room) >= WORDS_MIN;
-		const { said, to, whole } = stretchAt(block.text, from, leads ? leaves(heading, this.room) : this.room, ended);
-		if (!leads) return { ...base, to, line: { text: said, strong: 0 }, whole };
+		const beside = this.beside(heading);
+		const { said, to, whole } = stretchAt(block.text, from, beside ?? this.room, ended);
+		if (heading === undefined || beside === undefined) return { ...base, to, line: { text: said, strong: 0 }, whole };
 		return { ...base, to, line: { text: said ? `${heading}${MARK}${said}` : heading, strong: heading.length }, whole: said ? whole : ended };
 	}
 
@@ -235,7 +261,7 @@ export class ThoughtLine {
 		if (!pass && block.heading !== undefined && leaves(block.heading, this.room) < WORDS_MIN) return this.passAt(block, at, 0, true, ended);
 		// The start of a block shows from its first word on.
 		const first = !pass || pass.alone;
-		const from = first && block.text.length <= LAG_CHARS ? 0 : nextFrom(block.text, first ? 0 : pass.to, ended) ?? (first ? 0 : undefined);
+		const from = first && block.text.length <= LAG_CHARS ? 0 : nextFrom(block.text, first ? 0 : pass.to, ended, this.beside(block.heading) ?? this.room) ?? (first ? 0 : undefined);
 		if (from === undefined) return undefined;
 		const next = this.passAt(block, at, from, false, ended);
 		return next.line.text ? next : undefined;

@@ -111,13 +111,34 @@ test("every stretch fits and moves on, whatever the text and the room", () => {
 	}
 });
 
-test("the next stretch goes on where the last one ended, and jumps to the newest sentence when far behind", () => {
+test("the next stretch goes on where the last one ended, and jumps to the newest of equal sentences when far behind", () => {
 	assert.equal(nextFrom(`${FIRST} ${SECOND}`, FIRST.length, false), FIRST.length + 1);
 	assert.equal(nextFrom(`${FIRST} The`, FIRST.length, false), undefined, "a few letters wait for the rest of the sentence's start");
 	assert.equal(nextFrom(`${FIRST} The new one`, FIRST.length, false), FIRST.length + 1);
 	assert.equal(nextFrom(FIRST, FIRST.length, false), undefined);
-	const far = `${FIRST} ${SECOND.repeat(1)} ${"It goes on for a while here. ".repeat(LAG_CHARS / 20)}Now the newest`;
-	assert.equal(far.slice(nextFrom(far, FIRST.length, false)), "Now the newest");
+	const far = `${FIRST} ${SECOND.repeat(1)} ${"It goes on for a while here. ".repeat(LAG_CHARS / 20)}It holds the newest of them all`;
+	assert.equal(far.slice(nextFrom(far, FIRST.length, false)), "It holds the newest of them all");
+	const begun = far.slice(0, far.indexOf("It holds") + 5);
+	assert.equal(begun.slice(nextFrom(begun, FIRST.length, false)), "It goes on for a while here. It ho", "one that has just begun says too little yet");
+});
+
+test("far behind, the next stretch is the sentence that says most of those left out", () => {
+	const bug = "The bug is in the cache key, which leaves out the width.";
+	const plain = "It goes on for a while here. ".repeat(6);
+	const far = `${FIRST} ${plain}${bug} ${plain}It holds the newest of them all`;
+	const at = nextFrom(far, FIRST.length, false)!;
+	assert.ok(far.slice(at).startsWith(bug), far.slice(at));
+	const after = nextFrom(far, at + bug.length, false)!;
+	assert.equal(far.slice(after), "It holds the newest of them all", "and then it goes on after it, never back");
+	assert.ok(!far.slice(nextFrom(far, FIRST.length, true)!).startsWith(bug), "a thought that ended goes to its end");
+});
+
+test("only the words the line has room for count", () => {
+	const plain = "It goes on for a while here. ".repeat(6);
+	const late = `The list has a row for each of the files in the folder, ${"and one more for each of the others, ".repeat(3)}and the bug is in the cache key.`;
+	const far = `${FIRST} ${late} ${plain}`;
+	assert.ok(far.slice(nextFrom(far, FIRST.length, false, 400)!).startsWith(late));
+	assert.ok(!far.slice(nextFrom(far, FIRST.length, false, 60)!).startsWith(late));
 });
 
 test("far behind with one sentence to go, it starts where that sentence does", () => {

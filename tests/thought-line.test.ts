@@ -83,6 +83,59 @@ test("a fast model skips sentences rather than speed up, and what shows is alway
 	assert.ok(shown.length >= 8, `several sentences are read on the way: ${shown.length}`);
 });
 
+/** Each line that was written in full, and how long after its first letter the next one began. */
+function lasted(frames: readonly Frame[], sentences: readonly string[]): Array<{ readonly text: string; readonly ms: number }> {
+	const starts = frames.filter((frame, index) => frame.text !== "" && (index === 0 || frames[index - 1]!.text === "" || (sentences.includes(frames[index - 1]!.text) && frames[index - 1]!.text !== frame.text)));
+	return starts.slice(0, -1).map((start, index) => {
+		const end = starts[index + 1]!.now;
+		return { text: frames.findLast((frame) => frame.now < end)!.text, ms: end - start.now };
+	});
+}
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVW";
+const wide = Array.from({ length: 1_200 }, (_, at) => `${LETTERS[at % 23]}${at} holds the width and the height of its row beside a list of the entries that changed since then.`);
+
+test("while the model is far ahead, a line stays as long as it takes to read", () => {
+	for (const rate of [400, 1_600, 8_000]) {
+		const read = lasted(stream(wide.join(" ").slice(0, rate * 14), rate, { room: 120, after: 0 }).frames, wide);
+		assert.ok(read.length >= 3, `${rate}/s: ${read.length}`);
+		for (const { ms, text } of read) assert.ok(ms >= 2_400 && ms <= 3_200, `${rate}/s: ${ms} ms for ${text}`);
+	}
+});
+
+test("a short line needs less time, also when the model is far ahead", () => {
+	const short = Array.from({ length: 900 }, (_, at) => `${LETTERS[at % 23]}${at} holds the width of its own row.`);
+	const read = lasted(stream(short.join(" ").slice(0, 8_000), 800, { room: 120, after: 0 }).frames, short);
+	assert.ok(read.length >= 5);
+	for (const { ms, text } of read) assert.ok(ms >= 900 && ms <= 1_500, `${ms} ms for ${text}`);
+});
+
+test("a line that keeps up shows every sentence in turn, whatever each says", () => {
+	const mixed = wide.slice(0, 20).map((sentence, at) => (at % 3 === 0 ? sentence.replace("holds", "is wrong and never holds") : sentence));
+	const read = lasted(stream(mixed.join(" "), 70, { room: 130, after: 0 }).frames, mixed);
+	assert.deepEqual(read.map(({ text }) => text), mixed.slice(0, read.length));
+	assert.ok(read.length >= 18);
+});
+
+test("a call, the end of the thought and the next thought do not wait for a line to be read", () => {
+	const far = wide.slice(0, 40).join(" ");
+	const over = (after: (line: ThoughtLine, now: number) => void): number => {
+		const line = new ThoughtLine();
+		line.note(far.slice(0, 200), false);
+		let now = 0;
+		for (; now < 600; now += FRAME) line.draw(120, now, colors);
+		line.note(far, false);
+		for (; now < 1_200; now += FRAME) line.draw(120, now, colors);
+		const before = plain(line.draw(120, now, colors));
+		after(line, now);
+		while (plain(line.draw(120, now, colors)).slice(0, 3) === before.slice(0, 3)) now += FRAME;
+		return now;
+	};
+	assert.ok(over(() => {}) >= 2_400, "it waits while the thought goes on");
+	assert.ok(over((line) => line.call(["Run the tests"], true)) <= 1_700);
+	assert.ok(over((line) => line.note(far, true)) <= 1_700);
+	assert.ok(over((line) => { line.note(far, true); line.note("The next reply thinks of something else.", false); }) <= 1_700);
+});
+
 test("each line of words stays a moment after its last one", () => {
 	const { frames } = stream(PROSE, 2_000);
 	let since = 0;

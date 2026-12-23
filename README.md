@@ -1939,8 +1939,14 @@ Thinking in folded mode:
   line ends with `…`, and the line stays as it is until the next sentence
   begins. New text writes over the old line from the left, and the old words
   fade ahead of it. The writing has a top speed (120 columns a second). When
-  the model is faster, the line shows a sentence for at least a second and
-  then goes to the newest one. With reduced motion, or in a narrow terminal,
+  the model is faster, the line leaves sentences out. The further it is
+  behind, the longer a sentence stays, up to the time it takes to read (three
+  seconds for a full line), and the next one is the sentence that says most of
+  those since: a finding, a change of mind or a decision goes before `Let me
+  check that`. This is a comparison of words on this computer and costs no
+  tokens. It knows English; in another language the newest sentence is next. A
+  thought that ended goes to its last sentence, and a tool call takes the line
+  at once. With reduced motion, or in a narrow terminal,
   whole sentences take turns instead. The `collapsed` style does not show the
   line.
 - When the model writes a tool call, the same line says what the call does,

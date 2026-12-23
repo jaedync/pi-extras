@@ -3,12 +3,13 @@
  * `wordsOf` keeps the thought as plain words, block by block; they only grow
  * at the end, so a place in them holds. `stretchAt` gives the words that go on
  * the line from a place, the start of one sentence as a rule, and `nextFrom`
- * the place after it: the next sentence while the line keeps up, else the
- * newest one.
+ * the place after it: the next sentence while the line keeps up, else the one
+ * that says most of those that came since (thought-worth.ts).
  */
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { clean, FENCE, JOIN, LINE_MARKER, plainWords, SENTENCE_END, SENTENCES, SHORT_SENTENCE, WHOLE } from "./live-lines.ts";
 import { headingOf } from "./reveal.ts";
+import { mostTelling } from "./thought-worth.ts";
 
 /** A summary block, or the thought up to its first heading. */
 export interface Block {
@@ -127,12 +128,12 @@ export function stretchAt(text: string, from: number, room: number, ended: boole
 	return { said, to, whole: ended || enough(said) };
 }
 
-/** Characters the line may be behind before it leaves some out: about two seconds of writing. */
+/** Characters the line may be behind before it leaves some out: about a second of writing. */
 export const LAG_CHARS = 120;
 /** Characters a new sentence has before it goes on the line; until then it may be a word that joins the one before. */
 const STARTS_CHARS = 8;
-/** Only the end of a long block is searched for its newest sentence. */
-const SEARCHED_CHARS = 1_200;
+/** Only the end of a long block is searched for the next sentence: what a fast model writes while a line is read. */
+const SEARCHED_CHARS = 4_000;
 
 /** Where each sentence starts and ends in the last part of `text`, from `from` on; one cut by the start of that part is left out. */
 function sentencesNear(text: string, from: number): Array<{ readonly start: number; readonly end: number; readonly whole: boolean }> {
@@ -144,10 +145,11 @@ function sentencesNear(text: string, from: number): Array<{ readonly start: numb
 /**
  * Where the stretch after one that ended at `to` starts: at the start of a
  * sentence. Undefined while the sentence before still goes on, or there is
- * too little of the next one. A thought that ended leaves out a last sentence
- * that was cut off.
+ * too little of the next one. Far behind, it is the sentence that says most in
+ * the `room` columns it gets. A thought that ended goes to its last sentence,
+ * without one that was cut off.
  */
-export function nextFrom(text: string, to: number, ended: boolean): number | undefined {
+export function nextFrom(text: string, to: number, ended: boolean, room = Number.POSITIVE_INFINITY): number | undefined {
 	if (to > 0 && !WHOLE.test(text.slice(Math.max(0, to - SHORT_SENTENCE), to))) return undefined;
 	const start = to + (/^\s*/.exec(text.slice(to))?.[0].length ?? 0);
 	const sentences = sentencesNear(text, start);
@@ -155,6 +157,7 @@ export function nextFrom(text: string, to: number, ended: boolean): number | und
 	const end = ended ? near.at(-1)?.end ?? start : text.length;
 	if (end - start < (ended ? SHORT_SENTENCE : STARTS_CHARS)) return undefined;
 	if (end - start <= LAG_CHARS) return start;
-	// The newest sentence; once nothing more comes, one that says enough alone.
-	return near.findLast((sentence) => sentence.start > start && (!ended || end - sentence.start >= SHORT_SENTENCE))?.start ?? start;
+	// Once nothing more comes, the newest sentence that says enough alone.
+	if (ended) return near.findLast((sentence) => sentence.start > start && end - sentence.start >= SHORT_SENTENCE)?.start ?? start;
+	return near[mostTelling(near.map((sentence) => text.slice(sentence.start, Math.min(sentence.end, sentence.start + room))))]?.start ?? start;
 }

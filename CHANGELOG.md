@@ -26,6 +26,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   go first, then the reasons of voters, then the ends of other long strings,
   and only then the last items of long lists and the last keys of wide objects.
   The report says what was shortened, and the journal has the whole result.
+- Folded mode: when the model thinks faster than the line can show, a sentence
+  stays until it can be read, for up to three seconds. Then comes the sentence
+  that says most of those since, such as a finding, a change of mind or a
+  decision, in place of the newest. While the line keeps up, nothing changes.
 - Swarm: the report puts agent labels in quotes, since a script can take them
   from a worker's words.
 
