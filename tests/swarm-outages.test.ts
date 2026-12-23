@@ -10,6 +10,7 @@ import { REPLIES_PER_RAISE, WAITS_MS } from "../lib/swarm/model-holds.ts";
 import { bandParts } from "../lib/swarm/band.ts";
 import { clocked, until } from "./support/swarm-run-harness.ts";
 
+const HAIKU = "anthropic/claude-haiku-4-5";
 const EACH = 'return await parallel(args.map((n) => () => agent("Audit " + n)))';
 const MINUTE = 60_000;
 const FIRST = WAITS_MS[0] ?? 0;
@@ -113,6 +114,32 @@ test("an agent that tried a silent model goes ahead of those that never started 
 		await s.finishAll();
 		await done;
 		allDone(s);
+	} finally { await s.cleanup(); }
+});
+
+test("a model that is down is given up in time while agents on another model keep every slot busy", async () => {
+	const down = "opencode-go/deepseek-v4.1-flash";
+	const script = 'return await parallel(args.map((n) => () => agent("Audit " + n, { model: n > 2 ? "haiku" : "flash" })))';
+	const s = clocked(script, { args: Array.from({ length: 32 }, (_, n) => n + 1), config: { maxConcurrent: 2 } });
+	const began = s.time.now;
+	const out = () => s.run.refusing().some(({ state }) => state === "out");
+	try {
+		const done = s.run.start();
+		while (!out() && s.time.now - began < 40 * MINUTE) {
+			await until(() => s.live().length === 2, "both slots busy");
+			for (const name of s.live()) {
+				if (s.h.team.get(name)?.model === down) await s.refuse(name, new Error("503 Service Unavailable"));
+			}
+			if (out()) break;
+			await until(() => s.live().length === 2, "another model's agents in every slot");
+			s.pass(90_000);
+			s.call(s.live()[0]).finish("fine");
+			await until(() => s.live().length === 2, "the next one");
+		}
+		assert.ok(s.time.now - began < 20 * MINUTE, `${(s.time.now - began) / MINUTE} minutes`);
+		await s.finishAll();
+		await done;
+		assert.deepEqual(states(s).filter((state) => state !== "done"), ["failed", "failed"]);
 	} finally { await s.cleanup(); }
 });
 
@@ -228,7 +255,6 @@ test("a limit of one model turns away only that model's agents, and the report s
 });
 
 test("a fallback model that works keeps the whole swarm at work while the first model stays used up", async () => {
-	const HAIKU = "anthropic/claude-haiku-4-5";
 	const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 4 }, team: {
 		fallbackModels: [HAIKU], prepareResume: (record) => ({ model: resumeModel(record, { allowed: [], fallbackModel: "anthropic/claude-opus-5-5" }) ?? "" }),
 	} });

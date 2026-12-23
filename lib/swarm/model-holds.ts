@@ -28,7 +28,7 @@ export const REPLIES_PER_RAISE = 5;
 export const RAISE_MS = 60_000;
 /** Refusals of one agent, while its model answers others and refuses nobody else, after which the trouble is its own. */
 const TIMES_ALONE = 3;
-/** A silent model that nobody tried for this long, though one could, had no agents: what it did before says little now. */
+/** Agents that ask for a model this long after its next try was due found it with none in line: what it did before says little now. */
 const STALE_MS = 60_000;
 
 const waitAfter = (refusals: number): number => WAITS_MS[Math.min(refusals, WAITS_MS.length) - 1] ?? 0;
@@ -70,7 +70,7 @@ export interface Refusing {
 	readonly model: string;
 	/** The provider's words, from the last refusal. */
 	readonly why: string;
-	/** `limited`: it has no room for more than those at work; `held`: all wait for `nextTry`; `trying`: one asks now; `out`: given up. */
+	/** `limited`: it has no room for more than those at work; `held`: all in line wait for `nextTry`; `trying`: one asks now; `out`: given up. */
 	readonly state: "limited" | "held" | "trying" | "out";
 	readonly nextTry?: number;
 	readonly room?: number;
@@ -95,7 +95,8 @@ function quietAfter(last: Quiet | undefined, tried: boolean, resetAt: number, no
 	const tries = (last?.tries ?? 0) + (tried ? 1 : 0);
 	// The other refusals of one burst are no tries: they move the next one only a little.
 	const wait = tried ? now + waitAfter(tries + 1) : Math.max(now + waitAfter(1), last?.nextTry ?? 0);
-	return { since: resetAt > wait ? resetAt : last?.since ?? now, tries, nextTry: Math.max(wait, resetAt), silent: last?.silent ?? false };
+	// A try under way goes on when another agent is refused: a request can take minutes to fail.
+	return { since: resetAt > wait ? resetAt : last?.since ?? now, tries, nextTry: Math.max(wait, resetAt), silent: last?.silent ?? false, ...(tried ? {} : { trying: last?.trying }) };
 }
 
 /** Whether the trouble is the agent's own, as its model answered others meanwhile: a server error three times with no other agent refused, or any refusal for ten minutes. */
@@ -127,10 +128,10 @@ export class ModelHolds {
 		return (from !== undefined && now < from) || (room !== undefined && live.size >= room) ? { wait: true } : undefined;
 	}
 
-	/** A job started on `model`: while nobody there gets a reply, it is the one that tries. */
-	started(model: string, asker: Asker, now: number): void {
+	/** A job started on `model`, where agents stand in line since `asked`: while nobody there gets a reply, it is the one that tries. */
+	started(model: string, asker: Asker, asked: number): void {
 		const last = this.of(model);
-		const stale = last.quiet !== undefined && now - last.quiet.nextTry > STALE_MS;
+		const stale = last.quiet !== undefined && asked - last.quiet.nextTry > STALE_MS;
 		const state: State = stale ? { ...last, quiet: undefined, inRow: new Set(), quick: true } : last;
 		const trouble = asker.agent === undefined ? undefined : state.agents.get(asker.agent);
 		this.states.set(model, {
@@ -186,7 +187,11 @@ export class ModelHolds {
 		const last = state.agents.get(agent) ?? { times: 0, since: now, answers: state.answers, refusals: state.refusals - 1 };
 		const times = last.times + 1;
 		const soonest = Math.max(now + waitAfter(1), resetAt), nextTry = Math.max(now + waitAfter(times), resetAt);
-		if (isOwn(state, { ...last, times }, kind, now) || nextTry >= this.deadline) return this.put(model, { ...state, agents: without(state.agents, agent) }, { goesOn: false });
+		if (isOwn(state, { ...last, times }, kind, now) || nextTry >= this.deadline) {
+			// Its reset, if that comes after the run's end, is no wait for the others.
+			const quiet = quietAfter(this.of(model).quiet, tried, 0, now);
+			return this.put(model, { ...state, quiet, agents: without(state.agents, agent) }, { goesOn: false });
+		}
 		return this.put(model, { ...state, agents: new Map([...state.agents, [agent, { ...last, times, soonest, nextTry }]]) }, { goesOn: true, ...(tried ? { last: true } : {}) });
 	}
 
@@ -209,7 +214,7 @@ export class ModelHolds {
 	refusing(): Refusing[] {
 		return [...this.states].flatMap(([model, { quiet, out, why, agents, live, room }]): Refusing[] => {
 			if (out) return [{ model, why, state: "out" }];
-			if (quiet?.silent) return [{ model, why, state: quiet.trying === undefined ? "held" : "trying", nextTry: quiet.nextTry }];
+			if (quiet && (quiet.silent || quiet.tries > 0)) return [{ model, why, state: quiet.trying === undefined ? "held" : "trying", nextTry: quiet.nextTry }];
 			if (room === undefined) return [];
 			if (live.size > 0) return agents.size > 0 || live.size >= room ? [{ model, why, state: "limited", room }] : [];
 			return agents.size === 0 ? [] : [{ model, why, state: "held", nextTry: Math.min(...[...agents.values()].map(({ soonest }) => soonest)) }];

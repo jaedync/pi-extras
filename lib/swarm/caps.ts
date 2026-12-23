@@ -109,7 +109,7 @@ export interface AgentSlot {
 	readonly agent?: number;
 	/** It started before and goes on, so the agent cap has counted it. */
 	readonly again?: boolean;
-	/** Others go before it: it was the last one that asked a silent model. */
+	/** It tried its model while that answered nobody: one that did not try yet goes first. */
 	readonly last?: boolean;
 }
 
@@ -221,12 +221,12 @@ export class RunCaps {
 		if (this.claiming.delete(job)) this.limits.machine?.release(job);
 	}
 
-	/** Call only after `admit` said start. */
-	start(id: number, slot: AgentSlot, now: number): void {
+	/** Call only after `admit` said start; `asked`: since when agents on its model stand in line. */
+	start(id: number, slot: AgentSlot, asked: number): void {
 		if (this.live.has(id)) throw new Error(`Agent ${id} has already started.`);
 		if (!slot.again) this.started++;
 		this.live.set(id, slot);
-		this.holds.started(heldAs(slot), { job: id, agent: slot.agent }, now);
+		this.holds.started(heldAs(slot), { job: id, agent: slot.agent }, asked);
 		this.claiming.delete(id);
 		if (slot.kind === "go") this.limits.goGate?.live(this.liveOf("go"));
 	}

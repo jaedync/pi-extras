@@ -366,3 +366,30 @@ test("main's model with a swarm.localModels entry that can't be read never runs 
 	for (const job of [1, 2, 3]) assert.deepEqual(caps.admit(slot, now, job), { verdict: "refuse", reason: "local/m never runs: its swarm.localModels entry has the hours \"9:00-17:00\"; give them as \"HH:MM-HH:MM\"" });
 	assert.equal(caps.startedCount, 0);
 });
+
+test("an agent that did not try a silent model takes the turn of one that did, though it came later; the wait of both counts as one", async () => {
+	const caps = new RunCaps({ maxAgents: 9, maxConcurrent: 9, deadline: Number.POSITIVE_INFINITY, windowRise: 50, windowMax: 90, local: () => ({ max: 1, open: () => true }) });
+	let now = 0;
+	const scheduler = new Scheduler<string>(caps, { now: () => now, onStop: () => undefined, retry: () => undefined });
+	const model = "opencode-go/deepseek-v4.1-flash";
+	const slot = (agent: number) => ({ kind: "window" as const, provider: "opencode-go", model, agent });
+	const started: number[] = [];
+	const refused = (agent: number) => (job: number) => {
+		started.push(agent);
+		const { last = false } = caps.holds.refused(model, { job, agent }, { why: "503", kind: "overloaded" }, now);
+		return Promise.resolve(String(last));
+	};
+	assert.deepEqual(await scheduler.submit(slot(1), refused(1)), { status: "done", value: "true" });
+	scheduler.hold(true);
+	const again = scheduler.submit({ ...slot(1), again: true, last: true }, refused(1));
+	now = 30 * 60_000;
+	const fresh = scheduler.submit(slot(2), refused(2));
+	scheduler.hold(false);
+	await fresh;
+	assert.deepEqual(started, [1, 2]);
+	assert.deepEqual(caps.holds.refusing().map(({ state, nextTry }) => [state, nextTry]), [["held", now + 60_000]], "the second wait of the same silence");
+	now += 60_000;
+	scheduler.pump();
+	await again;
+	assert.deepEqual(started, [1, 2, 1]);
+});

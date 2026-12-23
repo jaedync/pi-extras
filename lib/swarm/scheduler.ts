@@ -28,6 +28,8 @@ export type Launch<T> = (id: number) => Promise<T>;
 interface Waiting<T> {
 	readonly id: number;
 	readonly slot: AgentSlot;
+	/** When it came in line. */
+	readonly asked: number;
 	readonly launch: Launch<T>;
 	readonly resolve: (result: JobResult<T>) => void;
 	readonly reject: (error: unknown) => void;
@@ -61,7 +63,7 @@ export class Scheduler<T> {
 	submitJob(slot: AgentSlot, launch: Launch<T>): { id: number; result: Promise<JobResult<T>> } {
 		const id = ++this.nextId;
 		const result = new Promise<JobResult<T>>((resolve, reject) => {
-			this.line.splice(this.placeFor(slot), 0, { id, slot, launch, resolve, reject });
+			this.line.splice(this.placeFor(slot), 0, { id, slot, asked: this.host.now(), launch, resolve, reject });
 			this.pump();
 		});
 		return { id, result };
@@ -69,15 +71,18 @@ export class Scheduler<T> {
 
 	/** An agent that goes on is ahead of those that never started, so its work is not lost at a cap. */
 	private placeFor(slot: AgentSlot): number {
-		const fresh = slot.again && !slot.last ? this.line.findIndex((job) => !job.slot.again || job.slot.last) : -1;
+		const fresh = slot.again ? this.line.findIndex((job) => !job.slot.again) : -1;
 		return fresh < 0 ? this.line.length : fresh;
 	}
 
-	/** `model` answers again: agents that tried it meanwhile are ahead of fresh ones again, like others that go on; then starts what may start. */
+	/** Who takes the turn of `job`: when it was refused as the last one that tried its model, one there that did not try yet, since the trouble may be its own. */
+	private turnOf(job: Waiting<T>): Waiting<T> {
+		return (job.slot.last && this.line.find(({ slot }) => !slot.last && heldAs(slot) === heldAs(job.slot))) || job;
+	}
+
+	/** `model` answers again: those that tried it take their own turns again; then starts what may start. */
 	answers(model: string): void {
-		const tried = this.line.filter(({ slot }) => slot.last === true && heldAs(slot) === model);
-		this.line = this.line.filter((job) => !tried.includes(job));
-		for (const { slot: { last: _last, ...slot }, ...job } of tried) this.line.splice(this.placeFor(slot), 0, { ...job, slot });
+		this.line = this.line.map((job) => (heldAs(job.slot) === model ? { ...job, slot: { ...job.slot, last: false } } : job));
 		this.pump();
 	}
 
@@ -113,13 +118,14 @@ export class Scheduler<T> {
 		if (this.held) return this.recheck();
 		let retry = false;
 		for (let index = 0; index < this.line.length;) {
-			const job = this.line[index];
-			if (!job) break;
+			const first = this.line[index];
+			if (!first) break;
+			const job = this.turnOf(first);
 			const admission = this.caps.admit(job.slot, this.host.now(), job.id);
 			// Those left in line then are agents that go on, past the agent cap.
 			if (admission.verdict === "stopped") { this.drain(admission.reason); index = 0; continue; }
 			if (admission.verdict === "wait") { retry ||= admission.retry === true; index++; continue; }
-			this.line.splice(index, 1);
+			this.line.splice(this.line.indexOf(job), 1);
 			if (admission.verdict === "start") { this.begin(job); continue; }
 			// A local agent that claimed a machine slot while its hours were open, refused once they closed (property test, M2).
 			this.caps.drop(job.id);
@@ -141,7 +147,8 @@ export class Scheduler<T> {
 	}
 
 	private begin(job: Waiting<T>): void {
-		this.caps.start(job.id, job.slot, this.host.now());
+		const others = this.line.filter(({ slot }) => heldAs(slot) === heldAs(job.slot));
+		this.caps.start(job.id, job.slot, Math.min(job.asked, ...others.map(({ asked }) => asked)));
 		let launched: Promise<T>;
 		try { launched = job.launch(job.id); }
 		catch (error) {
