@@ -34,8 +34,8 @@ export interface ViewInputs {
 
 /**
  * Whether the agent reads only some places: a page can mislead it, and an
- * address can carry out what it read. By either field, so that a team from
- * before a /reload, which knows only `swarmWeb`, widens nothing.
+ * address can carry out what it read. A script can also name what its workers
+ * without the web read. The host takes no team that knows neither field (HOST_VERSION).
  */
 const isNarrow = (record: AgentRecord): boolean => record.swarm !== undefined && (record.swarmWeb === true || record.swarmRead !== undefined);
 

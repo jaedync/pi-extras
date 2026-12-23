@@ -3,22 +3,31 @@
  * does not exist: the result of a command that names one says so, because
  * "No such file" would become a finding about a file that is there.
  */
+import { homedir } from "node:os";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { withLine } from "./bash-guard.ts";
 import type { HiddenPaths } from "./hidden.ts";
 import { shownPath } from "./reach.ts";
-import { namedOutside } from "./reach-names.ts";
+import { namedPlaces, partsIn } from "./reach-names.ts";
 
 const MAX_SHOWN = 5;
 
-/** The line for a command that names existing places outside, or undefined. */
-export function outsideNote(command: unknown, hidden: HiddenPaths, cwd: string): string | undefined {
-	if (!hidden.only || typeof command !== "string") return undefined;
-	const paths = namedOutside(command, hidden.only, { cwd });
-	if (paths.length === 0) return undefined;
-	for (const path of paths) hidden.outside?.(path);
-	const shown = paths.slice(0, MAX_SHOWN).map((path) => shownPath(path)).join(", ");
-	return `${shown}${paths.length > MAX_SHOWN ? ` and ${paths.length - MAX_SHOWN} more` : ""} ${paths.length === 1 ? "is" : "are"} there, but outside the folders that this swarm's workers read, so your sandbox does not show ${paths.length === 1 ? "it" : "them"}. If your task needs ${paths.length === 1 ? "it" : "one"}, say so in your reply; don't call it missing.`;
+/** `cd ..` and `ls ..` name the folder above. */
+const FOLDER_ABOVE = /(?<=^|[\s;&|(])\.\.(?=$|[\s;&|)])/g;
+
+const listed = (paths: readonly string[], home: string): string => `${paths.slice(0, MAX_SHOWN).map((path) => shownPath(path, home)).join(", ")}${paths.length > MAX_SHOWN ? ` and ${paths.length - MAX_SHOWN} more` : ""}`;
+
+/** The lines for a command that names existing places outside, or a folder that its shell has only a part of; or undefined. */
+export function outsideNote(command: unknown, { only, outside: tell }: HiddenPaths, cwd: string, home = homedir()): string | undefined {
+	if (!only || typeof command !== "string") return undefined;
+	const { outside, partial } = namedPlaces(command.replace(FOLDER_ABOVE, "../."), only, { cwd, home });
+	for (const path of [...outside, ...partial]) tell?.(path);
+	const one = outside.length === 1;
+	const lines = [
+		...(outside.length > 0 ? [`${listed(outside, home)} ${one ? "is" : "are"} there, but outside the folders that this swarm's workers read, so your sandbox does not show ${one ? "it" : "them"}. If your task needs ${one ? "it" : "one"}, say so in your reply; don't call it missing.`] : []),
+		...(partial.length > 0 ? [`${listed(partial, home)} ${partial.length === 1 ? "is" : "are"} shown only in part: your sandbox has ${listed([...new Set(partial.flatMap((folder) => partsIn(only, folder)))], home)} of it, and leaves out what else is there. If your task needs more of it, say so in your reply.`] : []),
+	];
+	return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
 export function withOutsideNotes(definition: ToolDefinition, hidden: HiddenPaths, cwd: string): ToolDefinition {

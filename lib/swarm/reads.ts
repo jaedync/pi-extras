@@ -7,9 +7,10 @@
  */
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { isWide, reachOf, shownPath } from "../subagents/reach.ts";
-import { namedOutside } from "../subagents/reach-names.ts";
+import { basename, dirname, join, resolve } from "node:path";
+import { inReach, isWide, type Reach, reachOf, shownPath } from "../subagents/reach.ts";
+import { namedPlaces, partsIn } from "../subagents/reach-names.ts";
+import { realTarget } from "../subagents/worktree.ts";
 import type { ParsedScript } from "./script.ts";
 
 export interface Reading {
@@ -31,26 +32,61 @@ export interface ReadingInput {
 
 /** Undefined when the workers read what the user can, without the logins; throws why the run can't start. */
 export function readingOf({ script, args, cwd, home = homedir() }: ReadingInput): Reading | undefined {
-	if (!script.web && !script.read) return undefined;
+	const settled = settledReach({ script, cwd, home });
+	if (!settled) return undefined;
+	const { read, reach } = settled;
 	const show = (path: string) => shownPath(path, home);
 	const list = (paths: readonly string[]) => paths.map(show).join(", ");
 	const line = (paths: readonly string[]) => `read: ${JSON.stringify(paths.map((path) => (path === cwd ? "." : show(path))))}`;
-	const read = script.read?.map((path) => absolute(path, cwd, home));
 	if (!read && isWide(cwd, home)) throw new Error(`This session works in ${show(cwd)}, which is too wide for workers that have the web. Name in meta what they read, for example read: ["~/project"], or read: [] when they need none of the user's files. With web: false they read all of it, without the logins.`);
-	const reach = reachOf({ cwd, ...(read ? { read } : {}), home });
-	const outside = namedOutside(`${script.body}\n${args === undefined ? "" : JSON.stringify(args)}`, reach, { cwd, home });
-	if (!read && outside.length > 0) throw new Error(`The script names ${list(outside)}, outside what its workers read: ${list(reach.work)}. Add what they need to meta: ${line([cwd, ...outside])}. If they need none of it, write ${line([cwd])}.`);
+	const { needed, passing, partial } = named({ script, args, cwd, home }, reach);
+	if (!read && needed.length > 0) throw new Error(`The script names ${list(needed)}, outside what its workers read: ${list(reach.work)}. Add what they need to meta: ${line([cwd, ...needed])}. If they need none of it, write ${line([cwd])}.`);
 	const claimed = [...new Set(reach.claimed)];
 	const foreign = `Git data of ${list(reach.work)} is in ${list(claimed)}, and nothing there names it back`;
 	if (!read && claimed.length > 0) throw new Error(`${foreign}: a project from someone else could name any folder. If it is the user's own and the workers need its git history, add it to meta: ${line([cwd, ...claimed])}. If not, write ${line([cwd])}.`);
+	const missed = [...needed, ...passing], them = missed.length === 1 ? "it" : "them";
 	return {
 		...(read ? { read } : {}), shown: reach.work.map(show),
 		warnings: [
 			...(read?.includes(cwd) && isWide(cwd, home) ? [`this session works in ${show(cwd)}, so "." gives workers nothing to read: name a folder in it`] : []),
 			...(claimed.length > 0 ? [`${foreign}, so workers can't read it, and git may miss history there: add it to meta.read if they need it`] : []),
-			...(outside.length > 0 ? [`the script names ${list(outside)}, which its workers can't read: meta.read does not have ${outside.length === 1 ? "it" : "them"}`] : []),
+			...(missed.length > 0 ? [`the script names ${list(missed)}, which its workers can't read: add ${them} to meta.read if they need ${them}`] : []),
+			...partial.map((folder) => `the script names ${show(folder)}, of which its workers see only ${list(partsIn(reach, folder))}: add what else they need to meta.read`),
 		],
 	};
+}
+
+/** Whether the workers of a run that may start can read `path`. */
+export function readerOf({ script, cwd, home = homedir() }: Omit<ReadingInput, "args">): (path: string) => boolean {
+	const places = settledReach({ script, cwd, home })?.reach.now();
+	return (path) => !places || inReach(places, realTarget(path));
+}
+
+function settledReach({ script, cwd, home }: Required<Omit<ReadingInput, "args">>): { read: string[] | undefined; reach: Reach } | undefined {
+	if (!script.web && !script.read) return undefined;
+	const read = script.read?.map((path) => absolute(path, cwd, home));
+	return { read, reach: reachOf({ cwd, ...(read ? { read } : {}), home }) };
+}
+
+/** An arg that is a path and nothing else. */
+const WHOLE_PATH = /^(?:~|\.\.?)?\/[^\n]*$/;
+const strings = (value: unknown): string[] => (typeof value === "string" ? [value] : value !== null && typeof value === "object" ? Object.values(value).flatMap(strings) : []);
+const STATE = /^\/(?:var|run|boot)\//;
+/** Workers read the skills that their instructions list, and get told of any other. */
+const isSkill = (path: string): boolean => basename(path) === "SKILL.md" || existsSync(join(path, "SKILL.md"));
+
+/**
+ * The places outside that a run names: `needed`, in the script or as an arg,
+ * and `passing`, which can be mere words. That is a folder at the top of the
+ * disk, since `/run` and `/var` are routes and code too, a path of the running
+ * system, as in a deploy file, and one in a longer text of the args, such as a log.
+ */
+function named({ script, args, cwd, home }: Required<ReadingInput>, reach: Reach): { needed: string[]; passing: string[]; partial: readonly string[] } {
+	const files = strings(args).filter((text) => WHOLE_PATH.test(text)).map((path) => JSON.stringify(path));
+	const { outside, partial } = namedPlaces([script.body, ...files].join("\n"), reach, { cwd, home });
+	const texts = args === undefined ? [] : namedPlaces(JSON.stringify(args), reach, { cwd, home }).outside;
+	const needed = outside.filter((path) => dirname(path) !== "/" && !STATE.test(path) && !isSkill(path));
+	return { needed, partial, passing: [...new Set([...outside, ...texts])].filter((path) => !needed.includes(path) && !isSkill(path)) };
 }
 
 /** An entry of meta.read as an absolute path; throws why it can't be one. */

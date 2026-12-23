@@ -201,7 +201,7 @@ export class SwarmRun {
 	drain(why: string): boolean {
 		if (this.state !== "running" || this.draining) return false;
 		this.draining = true;
-		this.scheduler.stop(why);
+		this.scheduler.finish(why);
 		return true;
 	}
 
@@ -225,7 +225,8 @@ export class SwarmRun {
 
 	private async halt(why: string): Promise<void> {
 		this.halting = true;
-		this.stopReason ??= why;
+		// A drain that is cut short ended for the later reason.
+		this.stopReason = this.draining ? why : this.stopReason ?? why;
 		this.scheduler.stop(why);
 		stopWorkers(this.agents, this.deps.team(), this.stopSent);
 		await this.script?.stop(`stopped: ${why}`);

@@ -26,6 +26,7 @@ import { callId, type HostActivity } from "./contract.ts";
 import { type ChildSide, outsideList, skillPlaces } from "./child-view.ts";
 import type { Place } from "./reach.ts";
 import { withOutsideNotes } from "./reach-note.ts";
+import { onlyPublicRepos } from "./public-repos.ts";
 import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
 import { confine, type HidingSource, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
 import { withoutSecrets } from "./secrets.ts";
@@ -368,8 +369,8 @@ export function readGuard(hidden: HiddenPaths, cwd: string): InlineExtension {
 	return {
 		name: READ_GUARD_NAME,
 		factory(pi) {
-			pi.on("tool_call", (event) => {
-				const reason = hiddenReason(hidden, event.toolName, event.input, cwd);
+			pi.on("tool_call", async (event) => {
+				const reason = hiddenReason(hidden, event.toolName, event.input, cwd) ?? (hidden.only ? await onlyPublicRepos(event.toolName, event.input) : undefined);
 				return reason ? { block: true, reason } : undefined;
 			});
 			pi.on("tool_result", (event) => {

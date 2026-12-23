@@ -15,7 +15,7 @@ import { type GateContext, gateRefusal } from "./gate.ts";
 import type { JournalLookup } from "./journals.ts";
 import { existsSync } from "node:fs";
 import { Replay, type SavedCall } from "./replay.ts";
-import { readingOf } from "./reads.ts";
+import { readerOf, readingOf } from "./reads.ts";
 import { reducedSandboxRefusal, type SandboxLevel } from "./sandbox-level.ts";
 import { type ParsedScript, parseScript } from "./script.ts";
 
@@ -148,8 +148,32 @@ export function resumeBlocked(runs: RunsLike, id: string, parent?: string): stri
 /** A saved writer's result without its worktree is a claim about changes that are gone: the writer runs again. */
 const withWorktree = (call: SavedCall): SavedCall => (call.worktree === undefined || existsSync(call.worktree) ? call : { key: call.key, state: "not-run", result: null });
 
+/** An agent that asked for a place it could not read worked without it: it runs again once it can read one. */
+const withPlaces = (call: SavedCall, reads: (path: string) => boolean): SavedCall => (call.outside?.some(reads) ? { ...call, state: "not-run", result: null } : call);
+
+export interface ResumeInput {
+	/** The script in place of the journal's. */
+	readonly edited?: string | undefined;
+	/** Where main works. */
+	readonly cwd?: string | undefined;
+	readonly home?: string;
+}
+
+/** Which places the resumed run's workers read; throws why it can't start, with how to resume it all the same. */
+function resumedReader(id: string, script: ParsedScript, args: unknown, { edited, cwd, home }: ResumeInput): (path: string) => boolean {
+	if (cwd === undefined) return () => false;
+	const input = { script, args, cwd, ...(home === undefined ? {} : { home }) };
+	try { readingOf(input); }
+	catch (error) {
+		if (edited !== undefined || !(error instanceof Error)) throw error;
+		throw new Error(`${error.message} Then call the swarm tool with action resume, id ${id} and the edited script: finished agents keep their results.`, { cause: error });
+	}
+	return readerOf(input);
+}
+
 /** What a resume of run `id` starts: its journal's script (or an edited one) and args, and a replay of its results. Throws why it can't be resumed. */
-export function resumeRequest(id: string, lookup: JournalLookup, runs: () => RunsLike, edited?: string): StartRequest {
+export function resumeRequest(id: string, lookup: JournalLookup, runs: () => RunsLike, input: ResumeInput = {}): StartRequest {
+	const { edited } = input;
 	const parent = lookup.ok ? lookup.journal.resumedFrom : undefined;
 	const blocked = resumeBlocked(runs(), id, parent);
 	if (blocked) throw new Error(blocked);
@@ -157,7 +181,8 @@ export function resumeRequest(id: string, lookup: JournalLookup, runs: () => Run
 	const { journal } = lookup;
 	const parsed = parseScript(edited ?? journal.script, journal.name);
 	if (!parsed.ok) throw new Error(`The script of ${id} can't run: ${parsed.error}`);
-	const replay = new Replay(journal.id, journal.calls.map(withWorktree));
+	const reads = resumedReader(id, parsed.script, journal.args, input);
+	const replay = new Replay(journal.id, journal.calls.map((call) => withPlaces(withWorktree(call), reads)));
 	const resume: ResumeNote = { from: journal.id, state: journal.interrupted ? "interrupted" : journal.state, reusable: replay.reusable(), unfinished: replay.unfinished(), edited: edited !== undefined };
 	const agents = journal.calls.length > 0 ? { agents: journal.calls.length, agentsFrom: { text: `as many as ${journal.id} asked for` } } : {};
 	return { script: parsed.script, args: journal.args, ...agents, replay, resume, blocked: () => resumeBlocked(runs(), id, parent) };

@@ -10,7 +10,9 @@ import { readingOf } from "../lib/swarm/reads.ts";
 import { type AgentEntry, reportText, type RunSummary } from "../lib/swarm/report.ts";
 import { RESEARCH_SCRIPT } from "../lib/swarm/research-script.ts";
 import { parseScript, type ParsedScript } from "../lib/swarm/script.ts";
-import { type Launch, type StartDeps, startRun } from "../lib/swarm/start.ts";
+import type { JournalLookup } from "../lib/swarm/journals.ts";
+import type { SavedCall } from "../lib/swarm/replay.ts";
+import { type Launch, resumeRequest, type StartDeps, startRun } from "../lib/swarm/start.ts";
 import { sandboxLevel } from "../lib/swarm/sandbox-level.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "swarm-reads-")));
@@ -44,6 +46,33 @@ test("a script that names a folder they would not see does not start, and says w
 	const left = read(', read: ["."]', body);
 	assert.match(left?.warnings.join() ?? "", /names ~\/data\/a\.csv, ~\/dev\/other, which its workers can't read/);
 	assert.equal(read("", 'return agent("See https://example.com/data, /api/v1 and ~/no-such-folder; write to /tmp")')?.warnings.length, 0);
+});
+
+test("ordinary words and long texts in the args do not keep a run from its start", () => {
+	for (const body of ['return agent("Check the route POST /run and the folders /var, /srv, /mnt and /var/log")', "return agent('x'.split(/usr/).join() + (/var|let/.test('a')))"]) assert.doesNotThrow(() => read("", body), body);
+	const log = { log: `error at ${data}/a.csv line 3\n  in ${join(home, "dev", "other")}` };
+	assert.match(read("", undefined, { args: log })?.warnings.join() ?? "", /names ~\/data\/a\.csv, ~\/dev\/other, which its workers can't read/, "a text in the args can name a place by the way");
+	mkdirSync(join(home, "skills", "s"), { recursive: true });
+	writeFileSync(join(home, "skills", "s", "SKILL.md"), "x");
+	assert.equal(read("", 'return agent("Follow ~/skills/s/SKILL.md, from ~/skills/s")')?.warnings.length, 0, "a worker reads the skills that its instructions list");
+	assert.throws(() => read("", undefined, { args: { files: [`${data}/a.csv`] } }), /~\/data\/a\.csv/, "an arg that is a path is there to be read");
+});
+
+test("the plan says when workers see only a part of a folder that the script names", () => {
+	assert.match(read("", 'return agent("Compare all projects in ~/dev")')?.warnings.join() ?? "", /the script names ~\/dev, of which its workers see only ~\/dev\/repo[^]*meta\.read/);
+	assert.equal(read(', read: ["~/dev"]', 'return agent("Compare all projects in ~/dev")')?.warnings.length, 0);
+});
+
+test("a resume runs an agent again that could not read a place which it can read now, and reuses the others", () => {
+	const key = (n: number) => ({ seq: `${n}`, hash: `${n}`.repeat(32) });
+	const calls = [{ key: key(1), state: "done", result: "fine" }, { key: key(2), state: "done", result: "can't read it", outside: [join(data, "a.csv")] }] as SavedCall[];
+	const lookup = (meta: string): JournalLookup => ({ ok: true, file: "/j", journal: { id: "x-1", name: "x", state: "done", interrupted: false, args: undefined, calls, script: `export const meta = { name: "x"${meta} }\nreturn agent("Look at src")` } }) as unknown as JournalLookup;
+	const reused = (meta: string, edited?: string) => resumeRequest("x-1", lookup(meta), () => [], { cwd: repo, home, ...(edited ? { edited } : {}) }).resume?.reusable;
+	assert.equal(reused(', read: ["."]'), 2, "nothing changed for it");
+	assert.equal(reused(', read: ["."]', 'export const meta = { name: "x", read: [".", "~/data"] }\nreturn agent("Look at src")'), 1);
+	assert.equal(reused(", web: false"), 1, "it reads everything now");
+	const old = { ...lookup(""), journal: { ...(lookup("") as { journal: object }).journal, script: 'export const meta = { name: "x" }\nreturn agent("Look at ~/data")' } } as unknown as JournalLookup;
+	assert.throws(() => resumeRequest("x-1", old, () => [], { cwd: repo, home }), /Add what they need to meta[^]*action resume, id x-1 and the edited script/);
 });
 
 test("a session in the home folder must say what workers with the web read", () => {

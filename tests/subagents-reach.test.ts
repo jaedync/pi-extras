@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { covered, hiddenReason, type HiddenPaths, withReach, withSecrets } from "../lib/subagents/hidden.ts";
 import { inReach, isWide, reachOf, shownPath } from "../lib/subagents/reach.ts";
-import { namedOutside } from "../lib/subagents/reach-names.ts";
+import { outsideNote } from "../lib/subagents/reach-note.ts";
+import { namedPlaces } from "../lib/subagents/reach-names.ts";
 import { confine, readOnlyShellFor, readOnlyShellProblem } from "../lib/subagents/sandbox.ts";
 
 const top = realpathSync(mkdtempSync(join(tmpdir(), "reach-")));
@@ -141,13 +142,31 @@ test("a web tool that takes a local file is held to the same folders", () => {
 test("text that names a place outside gives that place, when it is there", () => {
 	const { home, repo } = place();
 	const reach = reachOf({ cwd: repo, home });
-	const names = (text: string) => namedOutside(text, reach, { cwd: repo, home });
+	const names = (text: string) => namedPlaces(text, reach, { cwd: repo, home }).outside;
 	const other = join(home, "dev", "other");
 	assert.deepEqual(names(`Read ${other}/b.ts, then ~/notes.`), [join(other, "b.ts"), join(home, "notes")]);
 	assert.deepEqual(names(`"Work in:\\n~/notes/private.md\\n"`), [join(home, "notes", "private.md")], "after an escaped line end");
 	assert.deepEqual(names(`cat ../other/b.ts ~/notes/*.md`), [join(other, "b.ts"), join(home, "notes")]);
 	assert.deepEqual(names(`see src/a.ts, ${repo}/src/a.ts, https://example.com${other}, /api/x, </usr>, \${dir}/etc, 2>/dev/null, /tmp and ~`), []);
-	assert.deepEqual(names(`the repository in ${join(home, "dev")}`), [], "a folder that holds its own is only on the way to it");
+	assert.deepEqual(names(`the repository in ${join(home, "dev")}`), [], "a folder that holds its own is shown in part");
+	put(join(home, "My Files", "a b.txt"));
+	assert.deepEqual(names(`Read "~/My Files/a b.txt" and '$HOME/notes', then \${HOME}/dev/other`), [join(home, "notes"), join(home, "dev", "other"), join(home, "My Files", "a b.txt")]);
+});
+
+test("a folder that holds what it may read is named as shown in part", () => {
+	const { home, repo } = place();
+	const reach = reachOf({ cwd: repo, home });
+	const partial = (text: string) => namedPlaces(text, reach, { cwd: repo, home }).partial;
+	assert.deepEqual(partial(`Compare all projects in ~/dev, not ${repo} or ~/dev/other or /tmp`), [join(home, "dev")]);
+	assert.deepEqual(partial(`ls ${home}`), [home]);
+	assert.deepEqual(partial("the root / and .. and ..."), []);
+	const asked: string[] = [];
+	const hidden = withReach(undefined, reach, (path) => asked.push(path));
+	const note = (command: string) => outsideNote(command, hidden, repo, home) ?? "";
+	for (const command of ["ls ~/dev", "ls $HOME/dev", "cd .. && ls", "ls ..", "(cd ..; ls)"]) assert.match(note(command), /^~\/dev is shown only in part: your sandbox has ~\/dev\/repo of it/, command);
+	assert.match(note("ls ~/dev; cat ~/notes/private.md"), /~\/notes\/private\.md is there, but outside[^]*~\/dev is shown only in part/);
+	assert.equal(note("ls src; echo ...; git log a..b; cat ../repo/src/a.ts"), "");
+	assert.deepEqual([...new Set(asked)], [join(home, "dev"), join(home, "notes", "private.md")]);
 });
 
 test("a path is shown from the home folder", () => {

@@ -33,6 +33,8 @@ export interface SavedCall extends SavedFacts {
 	readonly result: unknown;
 	/** A cap or a stop told it to wrap up: its result may be cut short, so it runs again. */
 	readonly wrapped?: boolean;
+	/** Existing places that it asked for and could not read. */
+	readonly outside?: readonly string[];
 }
 
 export type Decision =
@@ -152,7 +154,7 @@ function savedCall(value: unknown): SavedCall | undefined {
 	const path = text(value.worktree);
 	const worktree = path !== undefined && isAbsolute(path) && !/[\r\n]/.test(path) ? path : undefined;
 	const apply = worktree === undefined ? undefined : text(value.apply);
-	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(value.wrapped === true ? { wrapped: true } : {}), ...(Number.isInteger(value.atTurnLimit) && (value.atTurnLimit as number) > 0 ? { atTurnLimit: value.atTurnLimit as number } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
+	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(value.wrapped === true ? { wrapped: true } : {}), ...(Array.isArray(value.outside) ? { outside: value.outside.filter((place): place is string => typeof place === "string" && isAbsolute(place)) } : {}), ...(Number.isInteger(value.atTurnLimit) && (value.atTurnLimit as number) > 0 ? { atTurnLimit: value.atTurnLimit as number } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
 }
 
 export type ReadResult = { ok: true; journal: ResumeJournal } | { ok: false; error: string };

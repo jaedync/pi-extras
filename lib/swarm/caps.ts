@@ -100,7 +100,9 @@ export class RunCaps {
 	private readonly live = new Map<number, AgentSlot>();
 	private goUsed = 0;
 	private agentCapped = false;
-	/** Nothing starts any more, also no agent that the agent cap has counted. */
+	/** Asked to finish: agents that started go on to their end, and no other starts. */
+	private finishing = false;
+	/** Nothing starts any more, also no agent that started before. */
 	private final = false;
 	/** Local jobs with a claim on a machine slot that have not started: at most the local limit, so a run does not fill the machine's line. */
 	private readonly claiming = new Map<number, string | undefined>();
@@ -137,7 +139,7 @@ export class RunCaps {
 
 	/** Whether an agent on `slot` may start now; `job` names a local agent's machine claim. */
 	admit(slot: AgentSlot, now: number, job = 0): Admission {
-		const reason = slot.again ? this.stopsAgain(now) ?? (this.agentCapped ? undefined : this.crossed(now, false)) : this.stopReason ?? this.crossed(now, true);
+		const reason = slot.again ? this.stopsAgain(now) ?? (this.agentCapped || this.finishing ? undefined : this.crossed(now, false)) : this.stopReason ?? this.crossed(now, true);
 		if (reason) return { verdict: "stopped", reason };
 		const closed = slot.kind === "local" ? localRefusal(this.limits.local(slot.model), slot.model, now) : undefined;
 		if (closed) return { verdict: "refuse", reason: closed };
@@ -213,9 +215,15 @@ export class RunCaps {
 		return this.stopReason ?? this.crossed(now, false);
 	}
 
-	/** Why an agent that started before can't go on now, if so. The agent cap has counted it, so that cap alone does not keep it back. */
+	/** Why an agent that started before can't go on now, if so. The agent cap has counted it, and a run that was asked to finish waits for it, so neither keeps it back. */
 	stopsAgain(now: number): string | undefined {
-		return this.agentCapped && !this.final ? this.overSpend(now) : this.stopReason;
+		return (this.agentCapped || this.finishing) && !this.final ? this.overSpend(now) : this.stopReason;
+	}
+
+	/** Starts no more agents, for `reason`; those that started go on. */
+	finish(reason: string): void {
+		this.stopReason ??= reason;
+		this.finishing = true;
 	}
 
 	/** Stops the run for `reason` (a stop the user asked for, a failed script); the first reason stays. */

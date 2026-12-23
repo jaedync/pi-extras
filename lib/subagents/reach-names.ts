@@ -19,20 +19,37 @@ const SCRATCH: readonly string[] = ["/tmp", "/var/tmp"];
 /** At most this many different paths of a text are looked up, and this many given. */
 const MAX_LOOKS = 5_000, MAX_NAMED = 20;
 
+/** A quoted path with a space in it. */
+const QUOTED = /(["'`])((?:~|\.\.)?\/[^"'`\n]* [^"'`\n]*)\1/g;
+const HOME_VARIABLE = /\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g;
+
 export interface NamesInput { readonly cwd: string; readonly home?: string }
 
-/** The existing places outside `reach` that `text` names, as absolute paths, each once. */
-export function namedOutside(text: string, reach: Reach, { cwd, home = homedir() }: NamesInput): string[] {
-	const places = reach.now();
-	const written = new Set((text.replace(ESCAPED, "  ").match(PATH) ?? []).map((path) => path.replace(/[.!]+$/, "")));
-	const paths = new Set([...written].slice(0, MAX_LOOKS).map((path) => (path.startsWith("~") ? join(home, path.slice(1)) : resolve(cwd, path))));
-	const found: string[] = [];
-	for (const path of paths) {
-		if (found.length >= MAX_NAMED) break;
-		const target = realTarget(path);
-		// A folder that holds what it may read is only on the way there.
-		if (inReach(places, target) || !existsSync(path) || isWide(path, home) || [...SCRATCH, tmpdir()].includes(path) || reach.work.some((work) => within(target, realTarget(work)))) continue;
-		found.push(path);
-	}
-	return found;
+/** Places that a text names, as absolute paths that exist, each once. */
+export interface NamedPlaces {
+	/** Outside the reach. */
+	readonly outside: readonly string[];
+	/** Folders that hold a place in the reach, so an agent sees that part of them alone. */
+	readonly partial: readonly string[];
 }
+
+/** What `text` names that `reach` does not hold whole. */
+export function namedPlaces(text: string, reach: Reach, { cwd, home = homedir() }: NamesInput): NamedPlaces {
+	const places = reach.now();
+	const plain = text.replace(ESCAPED, "  ").replace(HOME_VARIABLE, "~");
+	const written = new Set([...(plain.match(PATH) ?? []).map((path) => path.replace(/[.!]+$/, "")), ...[...plain.matchAll(QUOTED)].map(([, , path = ""]) => path)]);
+	const paths = new Set([...written].slice(0, MAX_LOOKS).map((path) => (path.startsWith("~") ? join(home, path.slice(1)) : resolve(cwd, path))));
+	const scratch = [...SCRATCH, tmpdir()];
+	const outside: string[] = [], partial: string[] = [];
+	for (const path of paths) {
+		if (outside.length + partial.length >= MAX_NAMED) break;
+		const target = realTarget(path);
+		if (inReach(places, target) || scratch.includes(path) || !existsSync(path)) continue;
+		if (partsIn(reach, path).length > 0) partial.push(path);
+		else if (!isWide(path, home)) outside.push(path);
+	}
+	return { outside, partial };
+}
+
+/** The places to work in that lie in `folder`. */
+export const partsIn = (reach: Reach, folder: string): string[] => reach.work.filter((work) => within(realTarget(folder), realTarget(work)));

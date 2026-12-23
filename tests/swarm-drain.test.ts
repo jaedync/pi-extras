@@ -9,7 +9,7 @@ import { swarmTool, type SwarmToolDeps } from "../lib/swarm/tool.ts";
 import { runLines } from "../lib/swarm/view-lines.ts";
 import type { SwarmRun } from "../lib/swarm/run.ts";
 import { swarmLead } from "../lib/tool-display/swarm-view.ts";
-import { setup, until } from "./support/swarm-run-harness.ts";
+import { clocked, setup, until } from "./support/swarm-run-harness.ts";
 
 const plain = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as never;
 /** The run in the tool's row, then in the run list of /swarm. */
@@ -75,6 +75,54 @@ test("a stop ends the live workers and still gives the finished results", async 
 		assert.match(text, /found one/);
 		assert.doesNotMatch(text, /The script returned nothing/);
 	} finally { await s.cleanup(); }
+});
+
+test("a drained worker that its provider turns away for a moment goes on, and no other agent starts", async () => {
+	const s = clocked("return await parallel([1, 2, 3].map((n) => () => agent('task ' + n, { label: 't' + n })))", { config: { maxConcurrent: 1 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "one worker");
+		const name = s.live()[0];
+		s.replies(name, 3);
+		s.run.drain("the user asked it to finish");
+		await s.refuse(name, new Error('529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'));
+		assert.equal(s.run.agents[0]?.state, "queued", "it waits for its model");
+		for (let look = 0; look < 40 && s.live().length === 0; look++) { s.pass(60_000); await s.settled(); }
+		await s.finishAll("found it after all");
+		await done;
+		assert.match(s.delivered[0]?.text ?? "", /Agents: 1 ran \(1 done, 0 failed\), 2 not run/);
+		assert.match(s.delivered[0]?.text ?? "", /found it after all/);
+	} finally { await s.cleanup(); }
+});
+
+test("a script that trips over the agents that did not run still gives what the others found", async () => {
+	const s = setup("const out = await pipeline([1, 2, 3], (n) => agent('task ' + n, { label: 't' + n }))\nreturn (await agent('Sum up')).trim()", { config: { maxConcurrent: 1 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "one worker");
+		s.run.drain("the user asked it to finish");
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("found one");
+		await done;
+		const text = s.delivered[0]?.text ?? "";
+		assert.match(text, /^Swarm test-run ended after [^\n]*it stopped starting agents: the user asked it to finish; its script then stopped with an error/);
+		assert.match(text, /Results of the 1 agent that finished[^]*found one/);
+		assert.match(text, /Error \(from the script/);
+		assert.doesNotMatch(text, /Do not start over/);
+	} finally { await s.cleanup(); }
+});
+
+test("a stop or a reload after a drain is said as what it is", async () => {
+	for (const how of ["stop", "interrupt"] as const) {
+		const s = setup("return await agent('a')");
+		try {
+			const done = s.run.start();
+			await until(() => s.running().length === 1, "the worker");
+			s.run.drain("main's model asked it to finish");
+			await (how === "stop" ? s.run.stop("the user stopped it") : s.run.interrupt("Pi reloaded"));
+			await done;
+			assert.match(s.delivered[0]?.text ?? "", how === "stop" ? /^Swarm test-run was stopped after [^\n]*: the user stopped it/ : /^Swarm test-run was interrupted after [^\n]*: Pi reloaded/);
+		} finally { await s.cleanup(); }
+	}
 });
 
 const agent = (seq: number, extra: Partial<AgentEntry> = {}): AgentEntry => ({ seq, label: `a${seq}`, phase: "Find", model: "m", kind: "other", provider: "p", vote: false, state: "done", units: 0, measured: false,

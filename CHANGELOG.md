@@ -33,6 +33,7 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   toolchains, their skills and the pages they saved, and no other folder, since a
   web page can mislead a worker and a URL can carry out what it read. A run whose script
   names a folder elsewhere does not start, and the error has the `read` line to add.
+  They fetch only GitHub repositories that anyone can see.
 - Swarm: 16 agents work at once by default, up from 12. Set
   `swarm.maxConcurrent` in `pi-extras.json` to a higher or lower number; a
   script's `meta.caps.maxConcurrent` lowers it for one run.

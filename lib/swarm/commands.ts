@@ -67,7 +67,7 @@ async function resumeCommand(deps: CommandDeps, id: string | undefined, ctx: Sta
 	if (commandRefusal(ctx)) return;
 	if (!id) return ctx.ui.notify("Usage: /swarm resume <id>. It starts a stopped or interrupted run of this session again; finished agents give their saved results.", "info");
 	let request: StartRequest;
-	try { request = resumeRequest(id, deps.journal(id, sessionFileOf(ctx)), () => deps.registry.list()); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
+	try { request = resumeRequest(id, deps.journal(id, sessionFileOf(ctx)), () => deps.registry.list(), { cwd: ctx.cwd }); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
 	return startFromCommand(deps.start, request, ctx);
 }
 

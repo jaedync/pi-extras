@@ -816,7 +816,10 @@ root is the caps and the sandbox:
   (`lib/subagents/reach.ts`). A project can't widen this with its own files: git
   data elsewhere counts only when it names the project back
   (`lib/subagents/reach-git.ts`), and a link out of the project is not followed,
-  except to a dependency folder of the same name, such as `node_modules`. Its shell starts from an empty root that holds
+  except to a dependency folder of the same name, such as `node_modules`. A
+  GitHub repository is looked up without a login first, and one that is not
+  public is not fetched, since pi-web-access clones with the user's `gh` login
+  (`lib/subagents/public-repos.ts`). Its shell starts from an empty root that holds
   only those places, mounted read-only.
 - What is in those places can still go out through a URL, a `.env` in the
   repository too. The script that main writes chooses `read`, and the plan shows

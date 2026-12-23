@@ -145,6 +145,12 @@ export class Scheduler<T> {
 		if (reason) this.drain(reason);
 	}
 
+	/** Starts no more agents, for `reason`; one that its provider turned away still goes on. */
+	finish(reason: string): void {
+		this.caps.finish(reason);
+		this.drain(this.caps.stopped ?? reason);
+	}
+
 	/** Stops the run for `reason`: nothing starts after this. */
 	stop(reason: string): void {
 		this.caps.stop(reason);

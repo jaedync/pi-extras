@@ -219,8 +219,11 @@ repository. `"."` keeps the repository: `read: [".", "~/data"]`. In a session
 above many projects, name the one that the work is about:
 `read: ["~/dev/app"]`. `read: []` gives none.
 
-- A run does not start when it has no `read` and its script or args name a
-  folder or file that exists outside these places. The error has the line to add.
+- A run does not start when it has no `read` and its script, or an arg that is a
+  path, names a folder or file that exists outside these places. The error has
+  the line to add. For what can be mere words (`/run`, `/var/log`, a path in a
+  longer text of the args) and for a folder that workers see only in part, the
+  plan has a warning instead.
 - Git data outside the repository counts only when the folder there names the
   repository back, as it does for a linked worktree and a submodule. A project
   from someone else can come with a `.git` that names any folder. So a clone
@@ -228,8 +231,12 @@ above many projects, name the one that the work is about:
   needs that folder in `read`, and the start says so.
 - A session in your home folder needs `read`, since `"."` would be all of it.
 - A worker that asks for another place gets an error that names the places it
-  can read. The report lists what workers asked for, so that you can add it and
-  resume.
+  can read, and its shell says when a folder is shown only in part. The report
+  lists what workers asked for. Add it to `read` and resume: the agents that
+  asked for it run again, and the others keep their results.
+- Of GitHub, workers fetch only repositories that anyone can see, since the web
+  tool clones with your `gh` login.
+- Git in the shell has your global ignore list, not your `~/.gitconfig`.
 
 ### Turn limit
 
