@@ -202,7 +202,16 @@ export class SwarmRun {
 		if (this.state !== "running" || this.draining) return false;
 		this.draining = true;
 		this.scheduler.finish(why);
+		// A hold on new starts would keep a worker that its provider turned away from ever going on.
+		this.controls.resume();
 		return true;
+	}
+
+	/** Agents that wait for a provider that turned them away, and how long until the next try. */
+	waiting(): { agents: number; nextTryIn: number } | undefined {
+		const tries = this.refusing().map(({ nextTry }) => nextTry).filter((at) => at !== undefined);
+		const agents = this.agents.filter(({ state }) => state === "queued").length;
+		return agents === 0 || tries.length === 0 ? undefined : { agents, nextTryIn: Math.max(0, Math.min(...tries) - this.deps.now()) };
 	}
 
 	/** Stops the run now: no agent starts, live workers stop, the script ends. */

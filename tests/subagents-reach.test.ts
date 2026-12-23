@@ -153,6 +153,17 @@ test("text that names a place outside gives that place, when it is there", () =>
 	assert.deepEqual(names(`Read "~/My Files/a b.txt" and '$HOME/notes', then \${HOME}/dev/other`), [join(home, "notes"), join(home, "dev", "other"), join(home, "My Files", "a b.txt")]);
 });
 
+test("a text made to be slow to search takes no time", () => {
+	const { home, repo } = place();
+	const reach = reachOf({ cwd: repo, home });
+	const spaces = " ".repeat(100_000), folders = "/..".repeat(60_000), names = "/a".repeat(60_000);
+	for (const text of [`"/${spaces}'`, `"/${spaces}`, `'~/${"a ".repeat(60_000)}`, `..${folders}`, `~${names}`, `"/ '/ `.repeat(20_000), "\"".repeat(100_000)]) {
+		const began = performance.now();
+		namedPlaces(text, reach, { cwd: repo, home });
+		assert.ok(performance.now() - began < 1_000, `${text.slice(0, 12)}: ${performance.now() - began} ms`);
+	}
+});
+
 test("a folder that holds what it may read is named as shown in part", () => {
 	const { home, repo } = place();
 	const reach = reachOf({ cwd: repo, home });
@@ -166,7 +177,8 @@ test("a folder that holds what it may read is named as shown in part", () => {
 	for (const command of ["ls ~/dev", "ls $HOME/dev", "cd .. && ls", "ls ..", "(cd ..; ls)"]) assert.match(note(command), /^~\/dev is shown only in part: your sandbox has ~\/dev\/repo of it/, command);
 	assert.match(note("ls ~/dev; cat ~/notes/private.md"), /~\/notes\/private\.md is there, but outside[^]*~\/dev is shown only in part/);
 	assert.equal(note("ls src; echo ...; git log a..b; cat ../repo/src/a.ts"), "");
-	assert.deepEqual([...new Set(asked)], [join(home, "dev"), join(home, "notes", "private.md")]);
+	for (const command of ["ls ~", "ls -a ~/", "cd ~ && ls", "ls $HOME"]) assert.match(note(command), /^~ is shown only in part/, command);
+	assert.deepEqual([...new Set(asked)], [join(home, "dev"), join(home, "notes", "private.md")], "the report asks nobody to open the whole home folder");
 });
 
 test("a path is shown from the home folder", () => {

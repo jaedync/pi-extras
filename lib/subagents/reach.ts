@@ -95,10 +95,10 @@ function besides(folder: string): GitData {
 
 /** The repository that `cwd` is in, also through a link, or `cwd` itself; nothing when that would be the home folder. */
 function workplace(cwd: string, home: string): string[] {
-	const place = [workTree(cwd), workTree(realTarget(cwd)), cwd].find((folder) => folder !== undefined && !isWide(folder, home));
+	// A link in one repository can lead into another, which is then the one that git works in.
+	const place = [workTree(cwd), workTree(realTarget(cwd)), cwd].find((folder) => folder !== undefined && !isWide(folder, home) && within(realTarget(folder), realTarget(cwd)));
 	if (place === undefined) return [];
-	// A link into a repository is a second name for a part of it.
-	return within(realTarget(place), realTarget(cwd)) && !within(place, cwd) ? [place, cwd] : [place];
+	return within(place, cwd) ? [place] : [place, cwd];
 }
 
 /** What the web tools save for an agent to read: long pages, PDF texts, cloned repositories. */

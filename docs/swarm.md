@@ -39,8 +39,9 @@ With no person in the loop, these hold what a run can reach (the trust root):
 - read-only workers by default, and writers only in their own git worktrees.
 
 A model can start a run that you did not ask for. Its description says to start
-one only for work that you asked for, `/swarm stop <id>` ends it, `/swarm drain <id>` lets it finish what is at work, and the
-sandbox and the read-only default limit what it can change.
+one only for work that you asked for, `/swarm stop <id>` ends it,
+`/swarm drain <id>` lets it finish what is at work, and the sandbox and the
+read-only default limit what it can change.
 
 ### The tool
 
@@ -557,6 +558,11 @@ When the script itself fails, the first line after the outcome says how many
 done results are saved, and that action `resume` with the run's id and an edited
 script reuses them. So one mistake late in a script does not cost the agents
 that ran before it.
+
+A drain also ends a pause. A worker that its provider turned away goes on as soon
+as the provider takes it again, which can be days for a usage limit: the answer
+to `drain` says how many wait and when the next try is, and `stop` ends the run
+now with what the finished agents found.
 
 A run that was stopped, drained or ended at a limit before its script returned a
 result gives the results of the agents that finished, by phase. Votes are only

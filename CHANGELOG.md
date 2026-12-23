@@ -15,7 +15,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   read, such as `read: [".", "~/data"]`; `"."` is this session's repository. The
   report lists the places that workers asked for and could not read.
 - Swarm: `drain`, in the tool and as `/swarm drain <id>`, starts no more agents,
-  lets those at work finish, and then reports.
+  lets those at work finish, and then reports. The answer says how many wait for
+  a provider that turns them away, and when the next try is.
 - Swarm: after five workers, `/swarm`, `status` and the report say what one
   takes in time, cost and Go share, and what the calls still open would take.
   Main gets a note when a run grows past its plan by half. The run goes on.

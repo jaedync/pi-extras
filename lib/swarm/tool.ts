@@ -7,6 +7,7 @@
  * call returns the run id and its plan at once, and the run's one report
  * reaches main as a message when it ends.
  */
+import { drainText } from "./end-words.ts";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { statusText } from "./band.ts";
@@ -131,7 +132,7 @@ function drain(deps: SwarmToolDeps, id: string | undefined) {
 	const run = deps.registry.get(id);
 	if (!run) throw new Error(`No swarm run ${id} in this session.`);
 	const drained = run.drain("main's model asked it to finish");
-	return text(drained ? `Swarm ${id} starts no more agents. Those at work finish their tasks; then its report comes as a message.` : `Swarm ${id} starts no agents any more already (${run.state}).`, { id, drained });
+	return text(drained ? drainText(run, "action stop") : `Swarm ${id} starts no agents any more already (${run.state}).`, { id, drained });
 }
 
 export function swarmTool(deps: SwarmToolDeps): ToolDefinition {

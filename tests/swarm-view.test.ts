@@ -151,6 +151,18 @@ test("enter goes in, esc and left come back; f filters; the detail shows prompt,
 	assert.equal(closed(), 1, "esc at the top closes the view");
 });
 
+test("p lets go a held run that reached a limit meanwhile, since a worker that its provider turned away waits for that", () => {
+	const run = fakeRun({ state: "stopping" });
+	run.paused = true;
+	const { press, view } = open([run]);
+	assert.ok(view.keys().some((key) => key.key === "p" && key.label === "resume"), "the footer offers it");
+	press("p");
+	assert.equal(run.paused, false);
+	assert.ok(!view.keys().some((key) => key.key === "p"), "a run that starts nobody can't be held");
+	press("p");
+	assert.equal(run.paused, false);
+});
+
 test("p holds new starts, x stops the selected agent, r restarts it, x x stops the run", async () => {
 	const run = fakeRun();
 	const { press, lines } = open([run]);

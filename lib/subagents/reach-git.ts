@@ -18,9 +18,11 @@ export interface GitData {
 }
 
 const NONE: GitData = { dirs: [], claimed: [] };
-/** What git reads of a git folder that has the project in it, as a bare repository with its work trees has. */
-const GIT_FILES: readonly string[] = ["HEAD", "config", "packed-refs", "shallow"];
-const GIT_FOLDERS: readonly string[] = ["objects", "refs"];
+/** What git reads of a git folder that has another name than git gives one, such as a bare repository with its work trees in it. */
+const GIT_FILES: readonly string[] = ["HEAD", "config", "packed-refs", "shallow", "info/exclude"];
+const GIT_FOLDERS: readonly string[] = ["objects", "refs", "reftable"];
+/** `.git`, `project.git` and what lies in one, such as a submodule's. */
+const OWN_NAME = /\.git(?:\/|$)/;
 /** Where git keeps the settings of a work tree; a sparse checkout moves them to the second. */
 const CONFIGS: readonly string[] = ["config", "config.worktree"];
 /** At most this many stores that a repository borrows from are looked up. */
@@ -57,9 +59,9 @@ function namesSubmodule(dir: string, top: string): boolean {
 	});
 }
 
-/** The git data in `dir`. When the project is in it, only what git reads there: the rest can be anything, such as the user's other projects. */
+/** The git data in `dir`. Of a folder with any name only what git reads there: an archive can leave a git folder's parts in one of the user's. */
 function partsOf(dir: string, top: string, entry: string | undefined): string[] {
-	if (!within(dir, top)) return [dir];
+	if (OWN_NAME.test(dir) && !within(dir, top)) return [dir];
 	return [...GIT_FILES.map((name) => join(dir, name)).filter(isFile), ...GIT_FOLDERS.map((name) => join(dir, name)).filter(isFolder), ...(entry ? [entry] : [])];
 }
 

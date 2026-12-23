@@ -147,6 +147,14 @@ test("a git folder around the project opens its git entries, and nothing else th
 	rmSync(join(home, "dev", "objects"), { recursive: true });
 	symlinkSync(dirname(note), join(home, "dev", "objects"));
 	assert.ok(!sees(inDev, home, note), "nor what a link there leads to");
+	// The same beside the project, in a folder of the user's.
+	const documents = join(home, "Documents"), beside = join(home, "beside");
+	loose(documents);
+	put(join(documents, "tax.txt"));
+	put(join(beside, "a.txt"));
+	put(join(beside, ".git"), `gitdir: ${join(documents, "worktrees", "a")}\n`);
+	put(join(documents, "worktrees", "a", "gitdir"), `${join(beside, ".git")}\n`);
+	assert.ok(!sees(beside, home, join(documents, "tax.txt")));
 	// The layout that this is for: a bare repository with its work trees in it.
 	const bare = join(home, "dev", "bare");
 	git(home, "clone", "-q", "--bare", evil, bare);
@@ -154,7 +162,7 @@ test("a git folder around the project opens its git entries, and nothing else th
 	put(join(bare, "notes.md"));
 	const tree = join(bare, "main");
 	assert.equal(start(tree, home), "");
-	for (const part of ["HEAD", "objects", "refs", "config", "packed-refs", "worktrees/main/HEAD"]) assert.ok(sees(tree, home, join(bare, part)), part);
+	for (const part of ["HEAD", "objects", "refs", "config", "packed-refs", "info/exclude", "worktrees/main/HEAD"]) assert.ok(sees(tree, home, join(bare, part)), part);
 	assert.ok(!sees(tree, home, join(bare, "notes.md")));
 });
 

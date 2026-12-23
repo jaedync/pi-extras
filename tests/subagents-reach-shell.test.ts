@@ -104,6 +104,27 @@ test("git in the shell keeps the user's ignore list and works in another owner's
 	assert.match(worker({ home, cwd: repo, env: { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } }).shell("git log --oneline"), /first/);
 });
 
+test("the ignore list counts when a file that ~/.gitconfig includes names it", { skip }, () => {
+	const { home, repo } = place();
+	put(join(home, "ignored-names"), "*.swp\n");
+	put(join(home, ".gitconfig"), "[include]\n\tpath = .gitconfig.local\n");
+	put(join(home, ".gitconfig.local"), "[core]\n\texcludesFile = ~/ignored-names\n");
+	put(join(repo, "a.swp"), "x");
+	assert.equal(worker({ home, cwd: repo }).shell("git status --short"), "");
+});
+
+test("a session in a link inside one repository to a folder of another reads the one it is in", { skip }, () => {
+	const { home, repo } = place();
+	const other = join(home, "dev", "other");
+	put(join(other, "src", "c.txt"), "in the other");
+	git(other, "init", "-q");
+	symlinkSync(join(other, "src"), join(repo, "linked"));
+	const { shell, tool } = worker({ home, cwd: join(repo, "linked") });
+	assert.equal(tool(join(other, "src", "c.txt")), undefined);
+	assert.equal(shell("cat c.txt"), "in the other");
+	assert.ok(tool(join(repo, "a.txt")), "and not the one that only links to it");
+});
+
 test("a session in a link to a folder of a repository reads that repository", { skip }, () => {
 	const { home, repo } = place();
 	put(join(repo, "src", "b.txt"), "source");

@@ -12,6 +12,7 @@ import { swarmLead } from "../lib/tool-display/swarm-view.ts";
 import { clocked, setup, until } from "./support/swarm-run-harness.ts";
 
 const plain = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as never;
+const OVERLOADED = '529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
 /** The run in the tool's row, then in the run list of /swarm. */
 const words = (run: SwarmRun): string => `${swarmLead(run).map(({ text }) => text).join("")}\n${runLines([run], 0, plain, 120, Date.now(), () => undefined).lines[0]?.trimEnd()}`;
 const SIX = "phase('Find')\nconst out = await pipeline([1, 2, 3, 4, 5, 6], (n) => agent('task ' + n, { label: 'task ' + n }))\nreturn await agent('Sum up ' + JSON.stringify(out))";
@@ -85,13 +86,44 @@ test("a drained worker that its provider turns away for a moment goes on, and no
 		const name = s.live()[0];
 		s.replies(name, 3);
 		s.run.drain("the user asked it to finish");
-		await s.refuse(name, new Error('529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'));
+		await s.refuse(name, new Error(OVERLOADED));
 		assert.equal(s.run.agents[0]?.state, "queued", "it waits for its model");
 		for (let look = 0; look < 40 && s.live().length === 0; look++) { s.pass(60_000); await s.settled(); }
 		await s.finishAll("found it after all");
 		await done;
 		assert.match(s.delivered[0]?.text ?? "", /Agents: 1 ran \(1 done, 0 failed\), 2 not run/);
 		assert.match(s.delivered[0]?.text ?? "", /found it after all/);
+	} finally { await s.cleanup(); }
+});
+
+test("a drain of a paused run ends it, also when a worker is turned away then", async () => {
+	const s = clocked("return await parallel([1, 2].map((n) => () => agent('task ' + n)))", { config: { maxConcurrent: 1 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "one worker");
+		s.run.controls.pause();
+		assert.equal(s.run.drain("the user asked it to finish"), true);
+		assert.equal(s.run.controls.paused, false, "a hold on new starts has nothing left to hold");
+		await s.settled();
+		assert.equal(s.run.agents[1]?.state, "not-run", "and it starts nobody");
+		await s.refuse(s.live()[0], new Error(OVERLOADED));
+		for (let look = 0; look < 40 && s.live().length === 0; look++) { s.pass(60_000); await s.settled(); }
+		await s.finishAll();
+		await done;
+		assert.equal(s.run.agents[0]?.state, "done");
+	} finally { await s.cleanup(); }
+});
+
+test("a drain says how many agents wait for their provider, and what a stop does", async () => {
+	const s = clocked("return await parallel([1, 2].map((n) => () => agent('task ' + n)))");
+	try {
+		void s.run.start();
+		await until(() => s.live().length === 2, "both workers");
+		for (const name of s.live()) await s.refuse(name, new Error("429 usage limit reached; resets in 5 days"));
+		const registry = { get: () => s.run, list: () => [s.run] } as unknown as SwarmRegistry;
+		const tool = swarmTool({ registry } as unknown as SwarmToolDeps);
+		const said = ((await tool.execute("c", { action: "drain", id: s.run.id } as never, undefined, undefined, {} as never)).content[0] as { text: string }).text;
+		assert.match(said, /Those at work finish their tasks[^]*2 of them wait for a provider that turns them away, next try in \d[^]*stop ends the run now[^]*finished agents found/);
 	} finally { await s.cleanup(); }
 });
 
@@ -151,7 +183,7 @@ test("a script's own result comes first, and an interrupted run, which goes on l
 
 test("the swarm tool and /swarm drain a run by its id", async () => {
 	const asked: string[] = [];
-	const run = { id: "x-1", state: "running", drain(why: string) { asked.push(why); return asked.length === 1; } };
+	const run = { id: "x-1", state: "running", waiting: () => undefined, drain(why: string) { asked.push(why); return asked.length === 1; } };
 	const registry = { get: (id: string) => (id === "x-1" ? run : undefined), list: () => [run] } as unknown as SwarmRegistry;
 	const tool = swarmTool({ registry } as unknown as SwarmToolDeps);
 	const call = async (params: object) => ((await tool.execute("c", params as never, undefined, undefined, {} as never)).content[0] as { text: string }).text;

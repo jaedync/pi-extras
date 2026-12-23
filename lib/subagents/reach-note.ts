@@ -7,21 +7,22 @@ import { homedir } from "node:os";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { withLine } from "./bash-guard.ts";
 import type { HiddenPaths } from "./hidden.ts";
-import { shownPath } from "./reach.ts";
+import { isWide, shownPath } from "./reach.ts";
 import { namedPlaces, partsIn } from "./reach-names.ts";
 
 const MAX_SHOWN = 5;
 
-/** `cd ..` and `ls ..` name the folder above. */
-const FOLDER_ABOVE = /(?<=^|[\s;&|(])\.\.(?=$|[\s;&|)])/g;
+/** `ls ..` and `ls ~` name a folder. In a sentence they are mere signs, so only a command is read so. */
+const BARE_FOLDER = /(?<=^|[\s;&|(])(\.\.|~|\$HOME)\/?(?=$|[\s;&|)])/g;
 
 const listed = (paths: readonly string[], home: string): string => `${paths.slice(0, MAX_SHOWN).map((path) => shownPath(path, home)).join(", ")}${paths.length > MAX_SHOWN ? ` and ${paths.length - MAX_SHOWN} more` : ""}`;
 
 /** The lines for a command that names existing places outside, or a folder that its shell has only a part of; or undefined. */
 export function outsideNote(command: unknown, { only, outside: tell }: HiddenPaths, cwd: string, home = homedir()): string | undefined {
 	if (!only || typeof command !== "string") return undefined;
-	const { outside, partial } = namedPlaces(command.replace(FOLDER_ABOVE, "../."), only, { cwd, home });
-	for (const path of [...outside, ...partial]) tell?.(path);
+	const { outside, partial } = namedPlaces(command.replace(BARE_FOLDER, "$1/."), only, { cwd, home });
+	// The report suggests these for `read`, which is no place for the whole home folder.
+	for (const path of [...outside, ...partial.filter((folder) => !isWide(folder, home))]) tell?.(path);
 	const one = outside.length === 1;
 	const lines = [
 		...(outside.length > 0 ? [`${listed(outside, home)} ${one ? "is" : "are"} there, but outside the folders that this swarm's workers read, so your sandbox does not show ${one ? "it" : "them"}. If your task needs ${one ? "it" : "one"}, say so in your reply; don't call it missing.`] : []),

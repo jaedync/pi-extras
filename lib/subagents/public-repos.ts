@@ -16,16 +16,20 @@ export type RepoCheck = (tool: string, input: unknown) => Promise<string | undef
 
 const anonymous: Look = async (url) => (await fetch(url, { method: "HEAD", credentials: "omit", signal: AbortSignal.timeout(LOOK_TIMEOUT_MS) })).status;
 
-function segmentOf(text: string): string {
-	return /%(?![0-9a-f]{2})/i.test(text) ? text : decodeURIComponent(text);
-}
+/** GitHub's names for people and repositories have no other characters. */
+const NAME = /^[A-Za-z0-9._-]+$/;
+const plain = (segment: string): string => segment.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 
-/** `owner/name` of the repository that `address` is in. */
+/** `owner/name` of the repository that `address` is in, read as loosely as the loosest tool: pull_link takes `<github.com/owner/name>` too. */
 function repositoryOf(address: unknown): string | undefined {
-	if (typeof address !== "string" || !URL.canParse(address)) return undefined;
-	const { hostname, pathname } = new URL(address);
-	const [owner, name] = pathname.split("/").filter(Boolean).map(segmentOf);
-	return HOSTS.has(hostname.toLowerCase()) && owner && name ? `${owner}/${name.replace(/\.git$/, "")}` : undefined;
+	if (typeof address !== "string") return undefined;
+	const text = address.trim().replace(/^<|>$/g, "");
+	const url = /^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`;
+	if (!URL.canParse(url)) return undefined;
+	const { hostname, pathname } = new URL(url);
+	if (!HOSTS.has(hostname)) return undefined;
+	const [owner = "", name = ""] = pathname.split("/").filter(Boolean).map(plain);
+	return NAME.test(owner) && NAME.test(name) ? `${owner}/${name.replace(/\.git$/, "")}` : undefined;
 }
 
 export function publicRepos(look: Look = anonymous): RepoCheck {

@@ -5,6 +5,7 @@
  * once (M3; no approval card since the owner's decision of 2026-12-16), and
  * say its plan.
  */
+import { drainText } from "./end-words.ts";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 import { isHeadless } from "../subagents/headless.ts";
@@ -163,7 +164,7 @@ export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" 
 		if (!id) return ctx.ui.notify("Usage: /swarm drain <id>. It starts no more agents, lets those at work finish, and reports.", "info");
 		const run = registry.get(id);
 		if (!run) return ctx.ui.notify(`No swarm run ${id}.`, "warning");
-		return ctx.ui.notify(run.drain("the user asked it to finish") ? `Swarm ${id} starts no more agents. Its report comes when those at work are done.` : `Swarm ${id} starts no agents any more already.`, "info");
+		return ctx.ui.notify(run.drain("the user asked it to finish") ? drainText(run, `/swarm stop ${id}`) : `Swarm ${id} starts no agents any more already.`, "info");
 	}
 	if (verb === "log") {
 		const run = id ? registry.get(id) : undefined;

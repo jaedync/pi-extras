@@ -24,6 +24,18 @@ test("a repository that GitHub shows to anyone is fetched, one that it does not 
 	assert.match(await why("pull_link", { url: "https://github.com/me/secret/issues/1" }) ?? "", /me\/secret/);
 });
 
+test("an address counts in every form that a tool takes it in", async () => {
+	const { why } = github(() => 404);
+	for (const url of ["github.com/me/secret", "github.com/me/secret/blob/main/a.ts", "<https://github.com/me/secret>", " https://github.com/me/secret ", "https://x@github.com/me/secret", "HTTPS://WWW.GITHUB.COM:443//me//secret"])
+		for (const tool of ["pull_link", "fetch_content"]) assert.match(await why(tool, { url }) ?? "", /me\/secret/, `${tool} ${url}`);
+});
+
+test("an address that no one can decode is no repository, and not an error", async () => {
+	const { why, asked } = github(() => 404);
+	for (const url of ["https://example.com/caf%E9/menu", "https://github.com/caf%E9/menu", "https://github.com/me%2Fsecret/x", "https://github.com/a b/c", "https://github.com/me/.."]) assert.equal(await why("fetch_content", { url }), undefined, url);
+	assert.deepEqual(asked, []);
+});
+
 test("other tools, other hosts, and pages of GitHub that are no repository ask nothing", async () => {
 	const { why, asked } = github(() => 404);
 	for (const [tool, input] of [["read", { path: "github.com/me/secret" }], ["fetch_content", { url: "https://example.com/me/secret" }], ["fetch_content", { url: "https://github.com/me" }], ["fetch_content", { url: "not a url" }], ["fetch_content", {}], ["fetch_content", undefined]] as const) assert.equal(await why(tool, input), undefined, JSON.stringify(input));

@@ -55,6 +55,9 @@ export function colorless(theme: SheetTheme): SheetTheme {
 }
 
 
+/** Whether `p` does something: a run that starts nobody any more can still be let go, for a worker that waits to go on. */
+const canHold = (run: ViewRun): boolean => run.state === "running" || (run.state === "stopping" && run.controls.paused);
+
 export class SwarmView implements SheetSource {
 	private readonly stack: Level[] = [{ kind: "runs" }];
 	/** The selected item of each level, by a key that survives new items: run id, phase title, agent seq. */
@@ -230,7 +233,7 @@ export class SwarmView implements SheetSource {
 		const level = this.level;
 		const run = this.current();
 		const live = run?.state === "running" || run?.state === "stopping";
-		const pause = run?.state === "running" ? [{ key: "p", label: run.controls.paused ? "resume" : "pause" }] : [];
+		const pause = run && canHold(run) ? [{ key: "p", label: run.controls.paused ? "resume" : "pause" }] : [];
 		const stopRun = live ? [{ key: "x x", label: "stop run" }] : [];
 		const target = this.agent();
 		const entry = target ? target.run.agents[target.seq - 1] : undefined;
@@ -340,7 +343,7 @@ export class SwarmView implements SheetSource {
 
 	private togglePause(): boolean {
 		const run = this.current();
-		if (!run || run.state !== "running") { this.say("No running swarm here to pause."); return true; }
+		if (!run || !canHold(run)) { this.say("No running swarm here to pause."); return true; }
 		if (run.controls.paused) { run.controls.resume(); this.say(`Swarm ${run.name} starts agents again.`, "accent"); }
 		else { run.controls.pause(); this.say(`Swarm ${run.name} holds new starts; live agents go on.`, "warning"); }
 		return true;

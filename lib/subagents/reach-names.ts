@@ -19,8 +19,9 @@ const SCRATCH: readonly string[] = ["/tmp", "/var/tmp"];
 /** At most this many different paths of a text are looked up, and this many given. */
 const MAX_LOOKS = 5_000, MAX_NAMED = 20;
 
-/** A quoted path with a space in it. */
-const QUOTED = /(["'`])((?:~|\.\.)?\/[^"'`\n]* [^"'`\n]*)\1/g;
+/** What stands between two quotes, which can be a path with a space in it. Both patterns read a text once: a worker chooses its commands. */
+const QUOTED = /["'`]([^"'`\n]+)(?=["'`])/g;
+const SPACED_PATH = /^(?:~|\.\.)?\/.* /;
 const HOME_VARIABLE = /\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g;
 
 export interface NamesInput { readonly cwd: string; readonly home?: string }
@@ -37,8 +38,8 @@ export interface NamedPlaces {
 export function namedPlaces(text: string, reach: Reach, { cwd, home = homedir() }: NamesInput): NamedPlaces {
 	const places = reach.now();
 	const plain = text.replace(ESCAPED, "  ").replace(HOME_VARIABLE, "~");
-	const written = new Set([...(plain.match(PATH) ?? []).map((path) => path.replace(/[.!]+$/, "")), ...[...plain.matchAll(QUOTED)].map(([, , path = ""]) => path)]);
-	const paths = new Set([...written].slice(0, MAX_LOOKS).map((path) => (path.startsWith("~") ? join(home, path.slice(1)) : resolve(cwd, path))));
+	const written = new Set([...(plain.match(PATH) ?? []).map((path) => path.replace(/[.!]+$/, "")), ...[...plain.matchAll(QUOTED)].map(([, path = ""]) => path).filter((path) => SPACED_PATH.test(path))]);
+	const paths = new Set([...written].slice(0, MAX_LOOKS).map((path) => resolve(cwd, path.startsWith("~") ? join(home, path.slice(1)) : path)));
 	const scratch = [...SCRATCH, tmpdir()];
 	const outside: string[] = [], partial: string[] = [];
 	for (const path of paths) {
