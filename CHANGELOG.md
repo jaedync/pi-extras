@@ -36,7 +36,7 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Swarm: an agent that its provider turns away for a while (a rate limit, a busy
   server, a usage limit) goes back in line and later goes on in its own chat.
   Before, it failed. The run learns how many agents such a model takes at once
-  and starts no more than that. When none gets through, one agent tries now and
+  and starts no more than that. When it answers nobody, one agent tries now and
   then, or at the reset time that the provider names; agents on other models go
   on. After about 10 minutes the run gives up on that model, and the report
   names `/swarm resume` for the rest.

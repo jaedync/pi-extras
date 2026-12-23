@@ -213,8 +213,8 @@ export class SwarmRun {
 
 	/** The models that keep some agent waiting now, and those that the run gave up. */
 	refusing(): Refusing[] {
-		const asked = new Set(this.agents.filter(({ state }) => state === "queued" || state === "live").map((agent) => agent.model));
-		return this.caps.holds.refusing().filter(({ model, state }) => state === "out" || asked.has(model));
+		const asks = (model: string, ...states: string[]) => this.agents.some((agent) => agent.model === model && states.includes(agent.state));
+		return this.caps.holds.refusing().filter(({ model, state, room = 0 }) => state === "out" || (state === "limited" ? room < this.caps.limits.maxConcurrent && asks(model, "queued") : asks(model, "queued", "live")));
 	}
 
 	/** The Go units the run used, its cap, and one 5-hour window. */
@@ -339,9 +339,9 @@ export class SwarmRun {
 	/** The agent got a reply, from its own model or a fallback: agents that wait for that model may start again, all or one more. */
 	private answered(entry: AgentEntry): void {
 		delete entry.turnedAway;
-		const { freed, more } = this.caps.holds.answered(entry.model, entry.seq);
+		const { freed, more } = this.caps.holds.answered(entry.model, entry.seq, this.deps.now());
 		if (freed) this.log(`agents on ${entry.model} get replies again`);
-		if (freed || more) this.scheduler.pump();
+		if (more) this.scheduler.answers(entry.model);
 	}
 
 	private liveTeam(): HostTeam {
@@ -354,11 +354,11 @@ export class SwarmRun {
 	private workerChanged(record: AgentRecord): void {
 		const entry = this.agents.find((candidate) => candidate.name === record.name);
 		if (!entry) return;
-		const replies = entry.turns ?? 0, wrote = entry.usage.output;
+		const replies = entry.turns ?? 0;
 		this.meter.usage(entry, record, this.agents);
 		if (entry.turns !== replies) this.journal.later(SPEND_MS);
-		// A request that failed adds no turn, and one that a stop cut short may have no words.
-		if ((entry.turns ?? 0) > replies && entry.usage.output > wrote) this.answered(entry);
+		// A request that failed adds no turn; one that a stop cut short is no reply either.
+		if ((entry.turns ?? 0) > replies && record.state !== "stopped") this.answered(entry);
 		this.readingsChanged();
 	}
 

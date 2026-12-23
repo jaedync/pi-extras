@@ -158,6 +158,7 @@ export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): voi
 	const ends = [end.firstEnd, record.budgetEnd].filter((why) => why !== undefined);
 	if (ended && ends.some((why) => why !== limit)) entry.wrapped = true;
 	if (end.atTurnLimit) entry.atTurnLimit = record.maxTurns;
+	else delete entry.atTurnLimit;
 	if (entry.state === "stopped") entry.reason = `stopped: ${record.stopReason ?? "its run stopped it"}`;
 	// A worker that failed says why itself; "no reply" is only what that left behind.
 	else if (!ended) entry.reason = (record.state !== "idle" ? record.error : undefined) ?? problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;

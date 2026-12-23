@@ -720,3 +720,17 @@ test("a run that its provider refuses while it wraps up fails with that in a swa
 		assert.equal(record.error, state === "failed" ? message : undefined);
 	}
 });
+
+test("a request that failed is no turn of a worker's limit", async () => {
+	const h = teamHarness();
+	const worker = h.spawn("Audit it", { swarm: "audit-0001", maxTurns: 3 });
+	await tick();
+	const usage = (output: number) => ({ input: 1, output, cacheRead: 0, cacheWrite: 0, cost: 0 });
+	const wraps = () => /^wrapping up/.test(h.team.get(worker)?.activity ?? "");
+	for (const [turns, output] of [[1, 5], [1, 6], [1, 7], [1, 8], [2, 10]] as const) h.hooks.get(worker)?.update({ turns, usage: usage(output) });
+	assert.equal(wraps(), false, "two replies, and three requests that failed");
+	h.hooks.get(worker)?.update({ turns: 3, usage: usage(12) });
+	assert.equal(wraps(), true);
+	h.lastCall(worker).finish("done");
+	assert.equal((await h.team.whenDone(worker)).budgetEnd, "at its 3-turn limit");
+});

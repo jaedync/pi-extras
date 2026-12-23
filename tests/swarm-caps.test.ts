@@ -338,7 +338,7 @@ test("each local model has its own limit and hours: a full or closed model holds
 		local: (model) => limits[model ?? ""] ?? { max: 0, open: () => false }, machine: { ask: (job, model, max) => { asked.push([job, model, max]); return true; }, release: () => undefined } });
 	const slot = (model: string) => ({ kind: "local" as const, provider: "local", model });
 	assert.deepEqual(caps.admit(slot("local/a"), 0, 1), { verdict: "start" });
-	caps.start(1, slot("local/a"));
+	caps.start(1, slot("local/a"), 0);
 	assert.deepEqual(caps.admit(slot("local/a"), 0, 2), { verdict: "wait" }, "local/a is at its limit of 1");
 	assert.deepEqual(caps.admit(slot("local/b"), 0, 3), { verdict: "start" }, "local/b has its own limit");
 	assert.deepEqual(caps.admit(slot("local/night"), 0, 4), { verdict: "refuse", reason: "local/night runs only in its hours" });

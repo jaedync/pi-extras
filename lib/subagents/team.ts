@@ -743,7 +743,8 @@ export class Team implements HostTeam {
 				if (patch.usage) {
 					this.budgets.spent(name, patch.usage.cost);
 					this.checkWindow(name);
-					this.countTurn(name);
+					// A request that failed is no turn.
+					if ((patch.turns ?? 0) > (record.turns ?? 0)) this.countTurn(name);
 				}
 				this.forgetRead(name);
 			},

@@ -83,9 +83,9 @@ test("a worker at its turn limit wraps up: tools blocked, then its reply", async
 	const name = h.spawn("Audit d.ts", { ...SWARM, maxTurns: 2 });
 	await tick();
 	assert.equal(h.team.get(name)?.maxTurns, 2);
-	h.hooks.get(name)?.update({ usage: usage(5) });
+	h.hooks.get(name)?.update({ turns: 1, usage: usage(5) });
 	assert.ok(!h.team.get(name)?.activity?.startsWith("wrapping up"));
-	h.hooks.get(name)?.update({ usage: usage(10) });
+	h.hooks.get(name)?.update({ turns: 2, usage: usage(10) });
 	assert.equal(h.team.get(name)?.activity, "wrapping up: at its 2-turn limit");
 	assert.match(h.hooks.get(name)?.wrapUp?.() ?? "", /Do not call tools/);
 	h.lastCall(name).finish("Result so far.");

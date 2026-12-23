@@ -104,12 +104,12 @@ test("an agent that meets a server error each time, while others get replies, fa
 		const done = s.run.start();
 		await until(() => s.live().length === 3, "all workers");
 		const [bad, good, other] = s.live();
-		for (const wait of [FIRST, MINUTE, 0]) {
+		for (const last of [false, false, true]) {
 			await s.refuse(bad, BUSY);
-			if (wait === 0) break;
+			if (last) break;
 			assert.equal(s.run.agents[0]?.state, "queued");
+			s.pass(MINUTE);
 			s.replies(good, 2 * REPLIES_PER_RAISE);
-			s.pass(wait);
 			await until(() => s.live().length === 3, "its next request");
 		}
 		assert.equal(s.run.agents[0]?.state, "failed");
@@ -200,6 +200,27 @@ test("the reset time is read from the words that a worker's own guard leaves, an
 	for (const none of ["resets in 500ms", "503 Service Unavailable", "resets in a while", "The reset time is unknown."]) assert.equal(resetTimeIn(none, now), undefined, none);
 });
 
+test("a try that a person stops in the middle is no reply", async () => {
+	const s = clocked(EACH, { args: [1, 2], config: { maxConcurrent: 2 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.live().length === 2, "both workers");
+		for (const name of s.live()) await s.refuse(name, LIMIT);
+		s.pass(FIRST);
+		await until(() => s.live().length === 1, "the try");
+		const [name = ""] = s.live();
+		const stopped = s.h.team.stop(name);
+		s.h.hooks.get(name)?.update({ turns: 1, usage: { ...NO_USAGE, input: 10 } });
+		s.call(name).fail(new Error("aborted"));
+		await stopped;
+		await until(() => s.run.agents.some((agent) => agent.state === "stopped"), "its stop");
+		assert.equal(s.run.logs.some((line) => /get replies again/.test(JSON.stringify(line))), false);
+		await until(() => s.live().length === 1, "the other one tries");
+		await s.finishAll();
+		await done;
+	} finally { await s.cleanup(); }
+});
+
 test("an agent that makes progress between refusals does not fail for them", async () => {
 	const s = clocked(EACH, { args: [1, 2], config: { maxConcurrent: 2 } });
 	try {
@@ -209,8 +230,8 @@ test("an agent that makes progress between refusals does not fail for them", asy
 		for (let time = 1; time <= 6; time++) {
 			s.replies(name);
 			await s.refuse(name, BUSY);
+			s.pass(MINUTE);
 			s.replies(other, REPLIES_PER_RAISE);
-			s.pass(FIRST);
 			await until(() => s.live().length === 2, `going on ${time}`);
 		}
 		for (const each of [name, other]) s.call(each).finish("audited");
@@ -251,11 +272,11 @@ test("with more calls than the agent cap, an agent that was turned away keeps it
 		for (const which of ["second", "third"]) {
 			await until(() => s.live().length === 1 && s.live()[0] !== first, `the ${which}`);
 			s.call(s.live()[0]).finish(which);
+			await until(() => s.live()[0] === first, `the first goes on right after the ${which}`);
+			await s.refuse(first, BUSY);
+			s.pass(FIRST);
 		}
-		await until(() => s.live()[0] === first, "the first goes on, past the agent cap");
 		assert.match(s.run.stopReason ?? "", /cap of 3 agents/);
-		await s.refuse(first, BUSY);
-		s.pass(FIRST);
 		await until(() => s.live()[0] === first, "and again, now that the run is at its cap");
 		s.call(first).finish("first");
 		await done;

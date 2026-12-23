@@ -381,13 +381,19 @@ test("a worker that ends at its own turn limit keeps its result for a resume: th
 		const done = s.run.start();
 		await until(() => s.running().length === 1, "the worker");
 		const name = s.running()[0]?.name ?? "";
-		s.h.hooks.get(name)?.update({ usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.001 } });
+		s.h.hooks.get(name)?.update({ turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.001 } });
 		await until(() => /^wrapping up/.test(s.h.team.get(name)?.activity ?? ""), "the team's wrap-up");
 		s.h.lastCall(name).finish("half of it");
 		await done;
 		assert.equal(s.h.team.get(name)?.budgetEnd, "at its 1-turn limit", "the team's words, which settleEntry tells apart");
 		assert.deepEqual(s.run.agents.map((entry) => [entry.state, entry.wrapped === true]), [["done", false]]);
 	} finally { await s.cleanup(); }
+});
+
+test("an agent that goes on after its turn limit and ends well carries no mark of that limit", () => {
+	const entry = { seq: 1, state: "live", usage: {}, atTurnLimit: 12 } as unknown as AgentEntry;
+	settleEntry(entry, { record: { state: "idle", maxTurns: 12 } as unknown as AgentRecord, value: "r", atTurnLimit: false } as never, 5);
+	assert.deepEqual([entry.state, entry.atTurnLimit], ["done", undefined]);
 });
 
 test("settleEntry marks a reply that the team cut at a time budget or window, not one at the worker's own turn limit (review M3 rounds 2 and 3, M1)", () => {

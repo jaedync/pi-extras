@@ -314,25 +314,31 @@ does not stop:
 1. The agent goes back in line, ahead of agents that never started. Later it
    goes on in its own chat, on its own model, so it keeps the work it did. It
    counts once against the agent cap, also when the run is at that cap by then.
-   Its turns and its minutes start again, and a request that failed uses up no
-   turn.
+   Its turns and its minutes start again each time, so then only the run's own
+   caps bound it. A request that failed uses up no turn.
 2. While other agents on that model get replies, the run takes their number as
    the number that the model has room for. The refused agent waits for room, and
    at least 15 seconds, then 1, 2, 3 and 4 minutes after more refusals, or until
    the reset time that the provider names. When each of the agents at work got
    about 5 more replies, one more may start, to see whether there is more room.
-3. When no agent on that model gets through, one at a time tries it, after 15
-   seconds, then 1, 2, 3 and 4 minutes, or at the reset time. After the first
-   reply, each further reply lets one more agent start. Agents on other models
-   go on, also those of the same provider, since a limit can be one model's own.
-4. The run gives up on such a model after about 10 minutes, or later when each
-   request takes minutes to fail, or at once when the reset comes after the
-   run's wall-time cap. Its agents resolve `null`: those that had started count
-   as failed, the others as not run. The script goes on with what it has. When
-   only one agent was refused, only that one fails, and the next one tries.
+   With no new refusal, more follow, at most once a minute.
+3. When the model gives nobody a reply after a refusal, one agent at a time
+   tries it, after 15 seconds, then 1, 2, 3 and 4 minutes, or at the reset time.
+   Those that did not try yet go first. After its reply, each further reply lets
+   one more agent start. Agents on other models go on, also those of the same
+   provider, since a limit can be one model's own.
+4. When no agent is at work on such a model any more, the run gives up on it
+   after about 10 minutes, or later when each request takes minutes to fail, or
+   at once when the reset comes after the run's wall-time cap. Its agents
+   resolve `null`: those that had started count as failed, the others as not
+   run. The script goes on with what it has. When only one agent was refused,
+   only that one fails, and the next one tries. When two models share one limit
+   of their provider, agents on one of them can use it up, and the run then
+   gives up on the other.
 5. One agent also fails alone, and resolves `null`, when its reset comes after
-   the run's wall-time cap, or when it met a server error 3 times while its
-   model answered other agents and refused none of them.
+   the run's wall-time cap, or when its model answered other agents while it met
+   a server error 3 times with nobody else refused, or was refused for about 10
+   minutes.
 
 The line above the editor says how many agents such a model takes at once, or
 when the next try comes. The report names each model that turned agents away for

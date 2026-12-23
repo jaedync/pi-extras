@@ -55,7 +55,7 @@ test("a Go start that the gate refuses stops the run with the gate's words; othe
 test("a Go start that waits for a free place does not ask the gate", () => {
 	const { gate, calls } = fakeGate(() => "full");
 	const caps = new RunCaps(limits(gate, { maxConcurrent: 1 }));
-	caps.start(1, HAIKU);
+	caps.start(1, HAIKU, 0);
 	assert.deepEqual(caps.admit(GO, T0), { verdict: "wait" });
 	assert.equal(calls.refusal, 0);
 });
@@ -63,9 +63,9 @@ test("a Go start that waits for a free place does not ask the gate", () => {
 test("the gate hears the run's live Go agents at each start and end, and each Go unit", () => {
 	const { gate, calls } = fakeGate(() => undefined);
 	const caps = new RunCaps(limits(gate, { maxConcurrent: 5 }));
-	caps.start(1, GO);
-	caps.start(2, HAIKU);
-	caps.start(3, GO);
+	caps.start(1, GO, 0);
+	caps.start(2, HAIKU, 0);
+	caps.start(3, GO, 0);
 	caps.end(1);
 	caps.end(2);
 	caps.end(3);
@@ -152,7 +152,7 @@ test("a restart of a Go agent asks the guard too, and a refused restart leaves t
 	let why: string | undefined;
 	const { gate, calls } = fakeGate(() => why);
 	const caps = new RunCaps(limits(gate, { maxAgents: 10 }));
-	caps.start(1, GO);
+	caps.start(1, GO, 0);
 	assert.equal(caps.restart(T0, "go"), undefined);
 	why = "the OpenCode Go 5-hour window would pass 90%";
 	assert.equal(caps.restart(T0, "go"), `no Go agent starts now: ${why}`);

@@ -6,7 +6,7 @@
  * and `onStop` tells the run to wrap up the agents that are live. An agent
  * that started before and goes on stays in line at the agent cap.
  */
-import type { AgentSlot, RunCaps } from "./caps.ts";
+import { type AgentSlot, heldAs, type RunCaps } from "./caps.ts";
 
 /** done: the agent ran and its launch resolved. failed: its launch rejected. not-run: a cap or a refusal kept it from starting. */
 export type JobResult<T> =
@@ -34,7 +34,7 @@ interface Waiting<T> {
 }
 
 export class Scheduler<T> {
-	private readonly line: Waiting<T>[] = [];
+	private line: Waiting<T>[] = [];
 	private nextId = 0;
 	private told = false;
 	/** A pause: no agent starts, the line keeps its order, and live agents go on (M2). */
@@ -71,6 +71,14 @@ export class Scheduler<T> {
 	private placeFor(slot: AgentSlot): number {
 		const fresh = slot.again && !slot.last ? this.line.findIndex((job) => !job.slot.again || job.slot.last) : -1;
 		return fresh < 0 ? this.line.length : fresh;
+	}
+
+	/** `model` answers again: agents that tried it meanwhile are ahead of fresh ones again, like others that go on; then starts what may start. */
+	answers(model: string): void {
+		const tried = this.line.filter(({ slot }) => slot.last === true && heldAs(slot) === model);
+		this.line = this.line.filter((job) => !tried.includes(job));
+		for (const { slot: { last: _last, ...slot }, ...job } of tried) this.line.splice(this.placeFor(slot), 0, { ...job, slot });
+		this.pump();
 	}
 
 	/** Takes a waiting job out of line, not run for `reason`; false when it is not waiting. */
@@ -133,7 +141,7 @@ export class Scheduler<T> {
 	}
 
 	private begin(job: Waiting<T>): void {
-		this.caps.start(job.id, job.slot);
+		this.caps.start(job.id, job.slot, this.host.now());
 		let launched: Promise<T>;
 		try { launched = job.launch(job.id); }
 		catch (error) {

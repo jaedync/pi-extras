@@ -114,7 +114,7 @@ export interface AgentSlot {
 }
 
 /** What a refusal holds back: agents on one model. */
-const heldAs = (slot: AgentSlot): string => slot.model ?? slot.provider;
+export const heldAs = (slot: AgentSlot): string => slot.model ?? slot.provider;
 
 interface Window { start?: number; now?: number }
 
@@ -222,11 +222,11 @@ export class RunCaps {
 	}
 
 	/** Call only after `admit` said start. */
-	start(id: number, slot: AgentSlot): void {
+	start(id: number, slot: AgentSlot, now: number): void {
 		if (this.live.has(id)) throw new Error(`Agent ${id} has already started.`);
 		if (!slot.again) this.started++;
 		this.live.set(id, slot);
-		this.holds.started(heldAs(slot), { job: id, agent: slot.agent });
+		this.holds.started(heldAs(slot), { job: id, agent: slot.agent }, now);
 		this.claiming.delete(id);
 		if (slot.kind === "go") this.limits.goGate?.live(this.liveOf("go"));
 	}

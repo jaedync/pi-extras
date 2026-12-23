@@ -69,6 +69,7 @@ test("a provider that takes two agents at once gets two, and an agent that began
 		await until(() => s.live().length === 4, "four workers");
 		const [one, two, three, four] = s.live();
 		for (const name of [three, four]) await s.refuse(name, LIMIT);
+		s.replies(one);
 		s.pass(MINUTE);
 		await s.settled();
 		assert.deepEqual(s.live(), [one, two]);
@@ -76,9 +77,82 @@ test("a provider that takes two agents at once gets two, and an agent that began
 		s.call(one).finish("fine");
 		await until(() => s.live().length === 2, "the next");
 		assert.deepEqual(s.live(), [two, three]);
+		s.pass(MINUTE);
 		s.replies(two, 2 * REPLIES_PER_RAISE);
 		await until(() => s.live().length === 3, "one more, to see whether it takes three now");
 		assert.deepEqual(s.live(), [two, three, four]);
+		await s.finishAll();
+		await done;
+		allDone(s);
+	} finally { await s.cleanup(); }
+});
+
+test("an agent that tried a silent model goes ahead of those that never started once the model answers", async () => {
+	const s = clocked(EACH, { args: [1, 2, 3, 4, 5, 6], config: { maxConcurrent: 2 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.live().length === 2, "both workers");
+		const [one, two] = s.live();
+		s.replies(one, 3);
+		await s.refuse(two, new Error("503 Service Unavailable"));
+		await s.refuse(one, new Error("503 Service Unavailable"));
+		s.pass(FIRST);
+		await until(() => s.live().length === 1, "the first try");
+		const [first] = s.live();
+		assert.equal(first, two, "it was in line first");
+		await s.refuse(first, new Error("503 Service Unavailable"));
+		s.pass(MINUTE);
+		await until(() => s.live().length === 1, "the second try");
+		const [fresh] = s.live();
+		assert.ok(fresh !== one && fresh !== two, "another agent tries, not one of those that failed to get through");
+		s.replies(fresh);
+		await until(() => s.live().length === 2, "the next");
+		s.call(fresh).finish("fine");
+		await until(() => s.live().length === 2 && !s.live().includes(fresh ?? ""), "the one after it");
+		assert.deepEqual(new Set(s.live()), new Set([one, two]), "both had begun");
+		await s.finishAll();
+		await done;
+		allDone(s);
+	} finally { await s.cleanup(); }
+});
+
+test("one agent in a long command does not keep the others of its model from trying again", async () => {
+	const s = clocked(EACH, { args: [1, 2, 3, 4, 5, 6], config: { maxConcurrent: 3 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.live().length === 3, "three workers");
+		const [busy, ...others] = s.live();
+		for (const name of others) await s.refuse(name, new Error("503 Service Unavailable"));
+		assert.deepEqual(s.run.refusing().map(({ state, room }) => [state, room]), [["limited", 1]]);
+		s.pass(FIRST);
+		await until(() => s.live().length === 2, "a try");
+		s.replies(s.live().find((name) => name !== busy));
+		await until(() => s.live().length === 3, "the others, while the first still gets no reply");
+		assert.deepEqual(s.run.refusing(), [], "three at once is all that the run asks for");
+		await s.finishAll();
+		await done;
+		allDone(s);
+	} finally { await s.cleanup(); }
+});
+
+test("the band says that a model takes only so many agents as long as others wait for room", async () => {
+	const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 3 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.live().length === 3, "three workers");
+		const [one, two, three] = s.live();
+		const limited = () => /takes only 1 agent at once now/.test(bandParts(s.run, s.time.now, 0).join(" "));
+		for (const name of [two, three]) await s.refuse(name, new Error("429 too many concurrent requests: rate limit exceeded"));
+		s.call(one).finish("fine");
+		await until(() => s.live().length === 1 && s.live()[0] !== one, "the fourth");
+		assert.deepEqual([waiting(s), limited()], [2, true]);
+		s.call(s.live()[0]).finish("fine");
+		s.pass(FIRST);
+		await until(() => s.live()[0] === two, "the second goes on");
+		assert.deepEqual([waiting(s), limited()], [1, true], "the third waits for room, not for its own time");
+		s.call(two).finish("fine");
+		await until(() => s.live()[0] === three, "the third goes on");
+		assert.deepEqual([waiting(s), limited()], [0, false]);
 		await s.finishAll();
 		await done;
 		allDone(s);
