@@ -92,7 +92,11 @@ export class FileTurns implements Turns {
     }
   }
 
-  hold(): Hold | undefined { return this.own.hold() ?? this.filed(); }
+  /** The one that ends later: another process may have written its own after this one could not. */
+  hold(): Hold | undefined {
+    const [own, filed] = [this.own.hold(), this.filed()];
+    return own && filed ? (own.until > filed.until ? own : filed) : own ?? filed;
+  }
 
   setHold(hold: Hold): void {
     this.own.setHold();

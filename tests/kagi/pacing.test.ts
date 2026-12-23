@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -193,6 +193,17 @@ describe('when Kagi asks for fewer requests', () => {
     const results = await clock.run(Promise.all(agents.map((client, n) => client.search({ query: `q${n}` }))));
     expect(results.every(result => result.resultCount === 1)).toBe(true);
     expect(seen.length).toBeLessThan(20);
+  });
+
+  it('heeds the hold of another process after it could not write one itself', () => {
+    const dir = folder(); const mine = new FileTurns(dir);
+    writeFileSync(dir, '');
+    mine.setHold({ code: 'rate', id: 'id', until: 1_000, tries: 1 });
+    expect(mine.hold()).toMatchObject({ until: 1_000 });
+    rmSync(dir);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'hold.json'), JSON.stringify({ code: 'rate', id: 'id', until: 240_000, tries: 2 }));
+    expect(mine.hold()).toMatchObject({ until: 240_000 });
   });
 
   it('keeps the longer of two holds, whichever came last', () => {
