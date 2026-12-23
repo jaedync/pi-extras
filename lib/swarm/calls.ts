@@ -15,6 +15,8 @@ export interface AgentPlan {
 	readonly model: WorkerModel;
 	readonly schema?: Schema;
 	readonly label?: string;
+	/** The group it belongs to, for groups that run side by side; else the run's phase. */
+	readonly phase?: string;
 	readonly readOnly: boolean;
 	/** Read-only bash in the sandbox (subagents/sandbox.ts). */
 	readonly shell: boolean;
@@ -36,7 +38,7 @@ export interface WorkerDetails {
 
 export type PlanResult = { ok: true; plan: AgentPlan } | { ok: false; error: string };
 
-const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "readOnly", "shell", "isolation", "maxTurns", "details"]);
+const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "phase", "readOnly", "shell", "isolation", "maxTurns", "details"]);
 export const MAX_LABEL_CHARS = 60;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -58,8 +60,9 @@ export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig
 type Shape = { ok: true; plan: Omit<AgentPlan, "model" | "schema"> } | { ok: false; error: string };
 
 function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
-	const { label, readOnly, shell, isolation, maxTurns, details } = options;
+	const { label, phase, readOnly, shell, isolation, maxTurns, details } = options;
 	if (label !== undefined && (typeof label !== "string" || label.length > MAX_LABEL_CHARS)) return { ok: false, error: `agent(): label must be a string of at most ${MAX_LABEL_CHARS} characters.` };
+	if (phase !== undefined && (typeof phase !== "string" || !phase.trim())) return { ok: false, error: "agent(): phase must be a string: the title of the agent's group." };
 	if (readOnly !== undefined && typeof readOnly !== "boolean") return { ok: false, error: "agent(): readOnly must be true or false." };
 	if (shell !== undefined && typeof shell !== "boolean") return { ok: false, error: "agent(): shell must be true or false." };
 	if (details !== undefined && typeof details !== "boolean") return { ok: false, error: "agent(): details must be true or false." };
@@ -70,7 +73,7 @@ function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
 	if (writer && shell === true) return { ok: false, error: "agent(): shell is the read-only sandbox's bash; a writer in its worktree has its own shell." };
 	// The owner's swarm.maxTurns, when set, is a cap that the script can lower, never raise.
 	const turns = Math.min(maxTurns ?? Number.POSITIVE_INFINITY, config.maxTurns ?? Number.POSITIVE_INFINITY);
-	return { ok: true, plan: { ...(label ? { label } : {}), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", ...(Number.isFinite(turns) ? { maxTurns: turns } : {}), details: details === true } };
+	return { ok: true, plan: { ...(label ? { label } : {}), ...(phase === undefined ? {} : { phase }), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", ...(Number.isFinite(turns) ? { maxTurns: turns } : {}), details: details === true } };
 }
 
 /** The worker's task: the prompt, and with a schema, the reply's required shape. */
@@ -100,7 +103,7 @@ export const VERDICT_SCHEMA: Schema = {
 const KEYED_VERDICT_SCHEMA: Schema = { ...VERDICT_SCHEMA, properties: { verdict: { type: "boolean" }, reason: { type: "string", maxLength: 2_000 } } };
 
 /** The options that a call's key covers (keys.ts callHash). */
-export const keyOptions = (options: Record<string, unknown>, vote: boolean): Record<string, unknown> => (vote ? { ...options, schema: KEYED_VERDICT_SCHEMA } : options);
+export const keyOptions = ({ phase: _heading, ...options }: Record<string, unknown>, vote: boolean): Record<string, unknown> => (vote ? { ...options, schema: KEYED_VERDICT_SCHEMA } : options);
 
 /** A voter's task: judge the claim on its own, from its angle when it has one, and say true only when the evidence confirms it. */
 export function voteTask(prompt: string, angle?: string): string {

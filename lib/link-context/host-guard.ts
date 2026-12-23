@@ -12,12 +12,14 @@
  * it is a subdomain of. The model's own text never counts: not its messages,
  * not a subagent's mail or report, and not a tool result that only repeats the
  * arguments of its own call (a validation error, `echo`, a fetched page's
- * header). `hostGuardAllow` adds hosts the operator trusts. The refusal writes
+ * header). Official documentation sites always pass (documentation-sites.ts), and
+ * `hostGuardAllow` adds hosts the operator trusts. The refusal writes
  * the host defanged, so the refusal itself does not name it for the retry.
  */
 import { domainToASCII } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { loadConfig } from "./config.ts";
+import { DOCUMENTATION_SITES } from "./documentation-sites.ts";
 import { TOOL_NAME } from "./format.ts";
 import type { LinkConfig } from "./types.ts";
 import { sameFamily } from "../provider-family.ts";
@@ -234,7 +236,7 @@ export function refusal(hosts: readonly string[], invalid: boolean): string {
 	if (hosts.length === 0 && invalid) return "refused: a URL in this call is not a valid URL. Use a full http(s) URL from the task or from a tool result.";
 	const list = hosts.map(defang).join(", ");
 	return `refused: ${list} appears nowhere in this conversation (no user message, tool result or system prompt names it). `
-		+ "Is this a URL you made up? Use a URL from the task or from a tool result, or search first. Do not try this host again.";
+		+ "Is this a URL you made up? Use a URL from the task or from a tool result. If you know that the site exists, search for it first: it passes once a result names it.";
 }
 
 export function registerHostGuard(pi: ExtensionAPI, config: () => LinkConfig = loadConfig): void {
@@ -258,7 +260,7 @@ export function registerHostGuard(pi: ExtensionAPI, config: () => LinkConfig = l
 		if (hosts.length === 0 && !invalid) return undefined;
 		const named = cache.namedHosts(ctx);
 		if (nested?.session === ctx.sessionManager.getSessionId()) for (const host of nested.hosts) named.add(host);
-		const unnamed = hosts.filter((host) => !isAllowed(host, settings.hostGuardAllow) && !isNamed(host, named));
+		const unnamed = hosts.filter((host) => !isAllowed(host, DOCUMENTATION_SITES) && !isAllowed(host, settings.hostGuardAllow) && !isNamed(host, named));
 		// A URL that does not parse is refused too: the tool's own error would repeat it, and that echo is a tool result.
 		return unnamed.length || invalid ? { block: true, reason: refusal(unnamed, invalid) } : undefined;
 	});

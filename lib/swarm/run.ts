@@ -27,6 +27,7 @@ import type { SwarmConfig } from "./config.ts";
 import { JournalWriter, resultSaver, REAL_TIMERS, SPEND_MS, type Timers } from "./journal.ts";
 import { RunMeter } from "./meter.ts";
 import { Growth, GROWTH_MS, paceOf, paceText } from "./pace.ts";
+import { REFUSED_MS, RefusedCalls } from "./refused-calls.ts";
 import { type AgentEntry, agentCounts, addLog, addPhase, type RunState, type RunSummary, reportRecord, safeReport } from "./report.ts";
 import { runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
 import { type JobResult, Scheduler } from "./scheduler.ts";
@@ -126,6 +127,8 @@ export class SwarmRun {
 	draining = false;
 	private readonly growth: Growth;
 	private growthTimer: unknown;
+	private readonly refusedCalls: RefusedCalls;
+	private refusedTimer: unknown;
 	/** Live workers were told to wrap up. */
 	private wrapped = false;
 	/** The script ended: the scheduler's stop only ends its line, and is no cap. */
@@ -159,6 +162,7 @@ export class SwarmRun {
 		this.meter = new RunMeter({ caps: this.caps, goWindow: deps.goWindow, windowPct: deps.windowPct, now: deps.now });
 		this.delays = new RunDelays({ id: deps.id, now: deps.now, tell: deps.tell, mainProvider: deps.mainProvider });
 		this.growth = new Growth(deps.id, deps.planned);
+		this.refusedCalls = new RefusedCalls(deps.id);
 		this.journal = new JournalWriter(deps.journalFile, this.timers, () => this.journalData(), deps.warn);
 		this.controls = new RunControls({ agents: this.agents, scheduler: this.scheduler, caps: this.caps, team: deps.team, running: () => this.state === "running", changed: () => this.changed(), now: deps.now });
 	}
@@ -285,11 +289,22 @@ export class SwarmRun {
 		if (++this.idleCalls > MAX_IDLE_CALLS) void this.stop(`its script made more than ${MAX_IDLE_CALLS} calls that started no agent`);
 	}
 
+	/** A call that the script got wrong. Main hears of it now, not only from the report. */
+	private refused(error: string): void {
+		if (!this.refusedCalls.add(error) || this.refusedTimer !== undefined) return;
+		this.refusedTimer = this.timers.set(() => {
+			this.refusedTimer = undefined;
+			const note = this.refusedCalls.note();
+			if (note && this.state === "running") this.deps.tell?.(note);
+		}, REFUSED_MS);
+	}
+
 	private async agent(prompt: string, options: Record<string, unknown>, call: { vote?: boolean; seq?: string | undefined } = {}): Promise<unknown> {
 		const planned = planAgent(prompt, options, this.deps.config, this.deps.mainModel);
 		if (!planned.ok) {
 			this.idleCall();
 			this.log(`agent() refused: ${planned.error}`);
+			this.refused(planned.error);
 			throw new Error(planned.error);
 		}
 		const { plan } = planned;
@@ -347,15 +362,15 @@ export class SwarmRun {
 
 	private async vote(n: number, prompt: string, options: Record<string, unknown>, seq: string | undefined): Promise<unknown> {
 		const { config, mainModel } = this.deps;
-		const phase = this.phase;
+		const phase = typeof options.phase === "string" ? addPhase(this.phases, options.phase) : this.phase;
 		const voter = (task: string, ballot: Record<string, unknown>, index: number) => this.agent(task, ballot, { vote: true, seq: seq === undefined ? undefined : voterSeq(seq, index) });
-		const result = await runVote(n, prompt, options, { config, mainModel, agent: voter, log: (text) => this.log(text) }).catch((error: unknown) => { this.idleCall(); throw error; });
+		const result = await runVote(n, prompt, options, { config, mainModel, agent: voter, log: (text) => this.log(text) }).catch((error: unknown) => { this.idleCall(); this.refused(error instanceof Error ? error.message : String(error)); throw error; });
 		this.controls.voted(phase, result.verdict);
 		return result;
 	}
 
 	private entry(plan: AgentPlan, vote: boolean, prompt: string, key: CallKey | undefined): AgentEntry {
-		const entry = newEntry(this.agents.length + 1, plan, this.phase, vote, prompt, key);
+		const entry = newEntry(this.agents.length + 1, plan, (plan.phase === undefined ? undefined : addPhase(this.phases, plan.phase)) ?? this.phase, vote, prompt, key);
 		this.agents.push(entry);
 		if (this.growthTimer === undefined && this.growth.news(this.agents.length)) this.growthTimer = this.timers.set(() => this.tellGrowth(), GROWTH_MS);
 		this.changed();
@@ -532,7 +547,7 @@ export class SwarmRun {
 		await drainAgents(this.inFlight, this.timers, END_WAIT_MS, this.agents, this.deps.now);
 		this.endedAt = this.deps.now();
 		this.state = this.halting ? "stopped" : outcome.ok ? "done" : "failed";
-		for (const handle of [...this.handles, this.idleTimer, this.retryTimer, this.growthTimer]) if (handle !== undefined) this.timers.clear(handle);
+		for (const handle of [...this.handles, this.idleTimer, this.retryTimer, this.growthTimer, this.refusedTimer]) if (handle !== undefined) this.timers.clear(handle);
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		this.caps.limits.machine?.end?.();
 		const { summary, text } = safeReport(() => this.summary(), this.deps.resultRoom?.(), (error) => {

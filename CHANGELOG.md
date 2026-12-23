@@ -20,6 +20,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Swarm: after five workers, `/swarm`, `status` and the report say what one
   takes in time, cost and Go share, and what the calls still open would take.
   Main gets a note when a run grows past its plan by half. The run goes on.
+- Swarm: main gets a note when a script makes calls that can't run, such as one
+  with an unknown option. Before, only the run's log had it, and the run looked
+  healthy while a part of its work never began.
+- Swarm: `agent()` and `vote()` take `phase: "title"`, for groups of agents that
+  run side by side.
 - Swarm: the line above the editor shows how far the current phase is, such as
   `Verify 3/4, 12 of 33`.
 - `subagents.hidePaths`: more files and folders that swarm workers and
@@ -47,6 +52,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   keep their access, since their work can need `ssh` or `gh`.
 - Swarm: the plan says what workers can read, and that its sandbox line is
   about the script.
+- Host guard: official documentation sites, such as `developer.mozilla.org`,
+  `sqlite.org` and `rfc-editor.org`, always pass. For any other site that nothing
+  has named, the refusal says to search for it first.
 - Kagi Search: when Kagi limits the rate, every agent pauses for a minute (or
   for the time that Kagi names if that is longer, and longer when it refuses
   again), and then goes on. After a check or a dead login, searches stop on the machine for

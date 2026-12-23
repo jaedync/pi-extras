@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseConfig } from "../lib/link-context/config.ts";
 import { MESSAGE_TYPE, REPORT_TYPE } from "../lib/subagents/contract.ts";
+import { DOCUMENTATION_SITES } from "../lib/link-context/documentation-sites.ts";
 import { MODEL_WRITTEN_TYPES, NamedHostCache, defang, resultHosts, hostsIn, isNamed, namedHosts, registerHostGuard, requestedHosts, requestedTargets } from "../lib/link-context/host-guard.ts";
 
 const FABRICATED = "https://routify-file-proxy-sg.oss-ap-southeast-1.aliyuncs.com/proxy_temp_file/production/2026-10-22/trace_2101815e17926167089461936e0c00/x?Expires=1813720712&Signature=placeholder";
@@ -201,4 +202,22 @@ test("the cache scans each entry once and starts over for a new session", () => 
 	assert.equal(reads, 1);
 	cache.namedHosts(ctx("s2") as never);
 	assert.equal(reads, 2);
+});
+
+test("the official documentation sites pass without a mention, since only their owners can put a page there", () => {
+	const guard = install();
+	const ctx = context("opencode-go", [message("user", "Is this SQLite use right?")]);
+	const asks = (url: string) => guard.get("tool_call")!({ toolName: "fetch_content", input: { url } }, ctx) as { block?: boolean; reason?: string } | undefined;
+	for (const url of ["https://www.sqlite.org/wal.html", "https://sqlite.org/pragma.html", "https://developer.mozilla.org/en-US/docs/Web/API/Push_API", "https://modelcontextprotocol.io/specification/2025-03-26/basic/index", "https://www.rfc-editor.org/rfc/rfc8291", "https://rustsec.org/advisories/", "https://docs.python.org/3/"]) assert.equal(asks(url), undefined, url);
+	// A look-alike, a site with pages by anyone and a made-up address are asked about as before.
+	for (const url of ["https://sqlite.org.evil.example/wal.html", "https://notsqlite.org/", "https://someone.github.io/x", FABRICATED]) assert.equal(asks(url)?.block, true, url);
+	assert.match(asks("https://example.org/x")!.reason!, /search for it first[^]*passes once a result names it/);
+	assert.doesNotMatch(asks("https://example.org/x")!.reason!, /Do not try this host again/);
+});
+
+test("no built-in documentation site is one where anyone can publish", () => {
+	for (const host of DOCUMENTATION_SITES) {
+		assert.ok(!isNamed(`x.${host}`, new Set()), host);
+		assert.doesNotMatch(host, /github|gitlab|medium|blogspot|wordpress|pages\.dev|readthedocs\.io|npmjs|pypi|stackoverflow/, host);
+	}
 });

@@ -122,5 +122,5 @@ test("a voter's reason has no length limit, and a journal from before that still
 	const hash = (options: Record<string, unknown>) => callHash("Is it so?", options, "opencode-go/deepseek-v4.1-flash", false);
 	assert.equal(hash(keyOptions({ label: "v 1/3", schema: VERDICT_SCHEMA }, true)), hash({ label: "v 1/3", schema: before }));
 	const own = { schema: { type: "object" } };
-	assert.equal(keyOptions(own, false), own, "a call that is no vote keeps its own schema");
+	assert.deepEqual(keyOptions(own, false), own, "a call that is no vote keeps its own schema");
 });

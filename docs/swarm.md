@@ -117,7 +117,7 @@ Pi reads the meta block as data and never runs it. It must be a plain literal.
 
 The script has these globals and nothing else:
 
-- `agent(prompt, { model, schema, label, readOnly, shell, isolation, maxTurns, details })`
+- `agent(prompt, { model, schema, label, phase, readOnly, shell, isolation, maxTurns, details })`
   resolves to the worker's reply. With a JSON schema, it resolves to the
   checked value; a reply that misses the schema gets one correction. It
   resolves to `null` when the worker failed or did not run. With
@@ -129,7 +129,13 @@ The script has these globals and nothing else:
   ([Voters](#voters)).
 - `parallel(thunks)` and `pipeline(items, fn)` give the results in order, with
   `null` for each failure.
-- `phase(title)`, `log(text)` and `args`.
+- `phase(title)`, `log(text)` and `args`. A phase holds for the calls after it.
+  For groups that run side by side, the option `phase: "title"` puts one agent
+  or vote in its group.
+
+A call that can't run, such as one with an unknown option, starts no agent and
+gives `null`. The main session gets a note about each such mistake a second
+later, so that it can correct the script and resume.
 
 ### Voters
 
