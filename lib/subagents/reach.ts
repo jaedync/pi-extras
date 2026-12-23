@@ -14,6 +14,7 @@ import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { mediaHome } from "../link-context/media/home.ts";
+import { type GitSettings, gitSettings } from "./git-settings.ts";
 import { type GitData, gitDataOf } from "./reach-git.ts";
 import { realTarget, within } from "./worktree.ts";
 
@@ -24,11 +25,11 @@ const SYSTEM: readonly string[] = [
 ];
 /** Linux makes these for each sandbox, so a shell gets its own. */
 const KERNEL: readonly string[] = ["/proc", "/dev"];
-/** Toolchains in the home folder: programs and downloaded packages, no projects. */
+/** Toolchains in the home folder: programs and downloaded packages, no projects. Logins that lie in them are hidden all the same (secrets.ts). */
 const TOOLCHAINS: readonly string[] = [
-	".local/bin", ".local/lib", ".local/libexec", ".local/opt", ".local/share/uv", ".local/share/pnpm", ".local/share/mise", ".local/share/fnm", ".local/share/gem",
-	".cargo", ".rustup", ".nvm", ".fnm", ".volta", ".asdf", ".pyenv", ".rbenv", ".bun", ".deno", ".sdkman", ".ghcup", ".juliaup", ".julia", ".npm-global", "go/bin", "go/pkg",
-	".conda", ".mamba", "miniconda3", "miniforge3", "mambaforge", "anaconda3", ".m2/repository", ".gradle/caches", "Library/Python", "Library/pnpm",
+	".local/bin", ".local/lib", ".local/libexec", ".local/opt", ".local/share/uv", ".local/share/pipx", ".local/pipx", ".local/share/pnpm", ".local/share/mise", ".local/share/fnm", ".local/share/gem",
+	".cargo", ".rustup", ".nvm", ".fnm", ".volta", ".asdf", ".pyenv", ".rbenv", ".bun", ".deno", ".sdkman", ".ghcup", ".juliaup", ".julia/juliaup", ".julia/bin", ".julia/packages", ".julia/artifacts", ".julia/compiled", ".julia/registries", ".npm-global", "go/bin", "go/pkg",
+	".nix-profile", ".local/state/nix", ".conda", ".mamba", "miniconda3", "miniforge3", "mambaforge", "anaconda3", ".m2/repository", ".gradle/caches", "Library/Python", "Library/pnpm",
 ];
 /** Folders of dependencies, which a second work tree often links to instead of installing them again. */
 const DEPENDENCIES: readonly string[] = ["node_modules", ".venv", "venv"];
@@ -41,6 +42,8 @@ export interface Reach {
 	readonly work: readonly string[];
 	/** Git data elsewhere that only these folders' own files name, so that it is not one of the places (reach-git.ts). */
 	readonly claimed: readonly string[];
+	/** What git in its shell gets of the user's settings. */
+	readonly git: GitSettings;
 	/** Every place that it may read and that is there now. */
 	now(): readonly Place[];
 }
@@ -90,10 +93,12 @@ function besides(folder: string): GitData {
 	return { dirs: [...git.dirs, ...linkedDependencies(folder)], claimed: git.claimed };
 }
 
-/** The repository that `cwd` is in, or `cwd` itself; nothing when that would be the home folder. */
+/** The repository that `cwd` is in, also through a link, or `cwd` itself; nothing when that would be the home folder. */
 function workplace(cwd: string, home: string): string[] {
-	const top = workTree(cwd);
-	return [top, cwd].filter((folder) => folder !== undefined && !isWide(folder, home)).slice(0, 1) as string[];
+	const place = [workTree(cwd), workTree(realTarget(cwd)), cwd].find((folder) => folder !== undefined && !isWide(folder, home));
+	if (place === undefined) return [];
+	// A link into a repository is a second name for a part of it.
+	return within(realTarget(place), realTarget(cwd)) && !within(place, cwd) ? [place, cwd] : [place];
 }
 
 /** What the web tools save for an agent to read: long pages, PDF texts, cloned repositories. */
@@ -105,8 +110,8 @@ const LOOK_MS = 1_000;
 /** The places that an agent may read: its folders are looked up now, and which of all places are there while it works. */
 export function reachOf({ cwd, worktree, read = [cwd], home = homedir() }: ReachInput, now: () => number = Date.now): Reach {
 	const work = [...new Set([...read.flatMap((path) => (path === cwd ? workplace(cwd, home) : [path])), ...(worktree ? [worktree] : [])])];
-	const beside = work.map(besides);
-	const paths = [...work, ...beside.flatMap(({ dirs }) => dirs), ...SYSTEM, ...KERNEL, ...TOOLCHAINS.map((path) => join(home, path))];
+	const beside = work.map(besides), git = gitSettings(home);
+	const paths = [...work, ...git.files, ...beside.flatMap(({ dirs }) => dirs), ...SYSTEM, ...KERNEL, ...TOOLCHAINS.map((path) => join(home, path))];
 	const there = (all: readonly string[]): Place[] => all.filter((path) => existsSync(path)).map(placeOf);
 	let last: { at: number; places: readonly Place[] } | undefined;
 	const places = (): readonly Place[] => {
@@ -115,7 +120,7 @@ export function reachOf({ cwd, worktree, read = [cwd], home = homedir() }: Reach
 		// A page is read right after it was saved.
 		return [...last.places, ...there(savedPages())];
 	};
-	return { work, claimed: beside.flatMap(({ claimed }) => claimed).filter((path) => !inReach(places(), path)), now: places };
+	return { work, git, claimed: beside.flatMap(({ claimed }) => claimed).filter((path) => !inReach(places(), path)), now: places };
 }
 
 /** Whether the real path `target` is in one of the places. */
@@ -128,14 +133,23 @@ export const isLongOutput = (target: string): boolean => LONG_OUTPUT.test(basena
 const inside = (dir: string, path: string): boolean => path === dir || path.startsWith(`${dir}${sep}`);
 
 /**
- * bwrap arguments that show a shell only `places`, read-only, each under its
- * own path and under the one that names it. A path in a folder that is shown
- * is there with it. The kernel's folders and /tmp are the sandbox's own.
+ * bwrap arguments that show a shell only `places`, read-only. Each is there
+ * once, under its real path, and a name that leads to it is a link, as outside:
+ * so what covers a login in it (bwrapHiding) covers it by every name. A path
+ * in a folder that is shown is there with it. The kernel's folders and /tmp
+ * are the sandbox's own.
  */
 export function bwrapReach(places: readonly Place[]): string[] {
-	const mounts = places.flatMap(({ named, real }) => [{ from: real, to: real }, { from: real, to: named }])
-		.filter(({ to }) => !KERNEL.some((dir) => inside(dir, to)) && to !== "/tmp")
-		.sort((a, b) => a.to.length - b.to.length);
-	const outermost = mounts.filter(({ to }, index) => !mounts.some((other, at) => inside(other.to, to) && (other.to !== to || at < index)));
-	return outermost.flatMap(({ from, to }) => ["--ro-bind", from, to]);
+	const own = (path: string): boolean => path === "/tmp" || KERNEL.some((dir) => inside(dir, path));
+	const shown = places.filter(({ named, real }) => !own(named) && !own(real));
+	const mounts = outermost(shown.map(({ real }) => real));
+	const links = new Map(shown.filter(({ named, real }) => named !== real).map(({ named, real }) => [named, real]));
+	const names = outermost([...links.keys()]).filter((named) => !mounts.some((dir) => inside(dir, named)));
+	return [...mounts.flatMap((path) => ["--ro-bind", path, path]), ...names.flatMap((named) => ["--symlink", links.get(named) ?? named, named])];
 }
+
+/** `paths` without those that lie in another one, each once. */
+const outermost = (paths: readonly string[]): string[] => {
+	const all = [...new Set(paths)];
+	return all.filter((path) => !all.some((other) => other !== path && inside(other, path)));
+};

@@ -15,7 +15,7 @@ import type { BashSpawnContext } from "@earendil-works/pi-coding-agent";
 import type { Worktree } from "./types.ts";
 import { bwrapReach, inReach, type Reach } from "./reach.ts";
 import { unixSocketFilter } from "./seccomp.ts";
-import { commonGitDir, sourceCheckout, worktreeGitDir } from "./worktree.ts";
+import { commonGitDir, sourceCheckout, within, worktreeGitDir } from "./worktree.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const BWRAP = "bwrap";
@@ -199,9 +199,11 @@ export function readOnlyShellPrefix(hiding: Hiding, platform: NodeJS.Platform = 
 
 /** A shell that sees some places alone: the root is empty but for them, and read-only once they are there. */
 function onlyView({ dirs, files }: Hiding, only: Reach): string[] {
-	const places = only.now();
+	// A place in a hidden folder is hidden with it, as for the read tools.
+	const places = only.now().filter(({ real }) => !files.includes(real) && !dirs.some((dir) => within(dir, real)));
 	const seen = (paths: readonly string[]) => paths.filter((path) => inReach(places, path));
-	return [...READ_ONLY_BWRAP, ...bwrapReach(places), ...bwrapHiding({ dirs: seen(dirs), files: seen(files) }), "--remount-ro", "/"];
+	const git = Object.entries(only.git.env).flatMap(([name, value]) => ["--setenv", name, value]);
+	return [...READ_ONLY_BWRAP, ...git, ...bwrapReach(places), ...bwrapHiding({ dirs: seen(dirs), files: seen(files) }), "--remount-ro", "/"];
 }
 
 function readOnlyShellMissing(): string {

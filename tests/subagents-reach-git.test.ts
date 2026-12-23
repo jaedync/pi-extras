@@ -124,3 +124,75 @@ test("git works in the narrow shell of a work tree, and not through a borrowed l
 	appendFileSync(put(join(evil, ".git", "objects", "info", "alternates"), ""), `${dirname(note)}\n`);
 	assert.match(run(evil, `cat ${note}`), /No such file/);
 });
+
+test("a git folder around the project opens its git entries, and nothing else that lies there", () => {
+	const { home, note, evil } = place();
+	// What an archive leaves behind that was unpacked loosely: a git folder's parts in the folder above the project.
+	const loose = (above: string): string => {
+		const app = join(above, "app");
+		put(join(app, "a.txt"));
+		for (const part of ["objects", "refs"]) mkdirSync(join(above, part), { recursive: true });
+		put(join(above, "HEAD"), "ref: refs/heads/main\n");
+		put(join(above, "worktrees", "a", "HEAD"), "ref: refs/heads/main\n");
+		put(join(above, "worktrees", "a", "commondir"), "../..\n");
+		put(join(above, "worktrees", "a", "gitdir"), `${join(app, ".git")}\n`);
+		put(join(app, ".git"), `gitdir: ${join(above, "worktrees", "a")}\n`);
+		return app;
+	};
+	put(join(home, "config", "private.md"));
+	const app = loose(home);
+	for (const path of [note, join(evil, "a.txt"), join(home, "config", "private.md")]) assert.ok(!sees(app, home, path), `${path} is not git data`);
+	const inDev = loose(join(home, "dev"));
+	for (const path of [note, join(evil, "a.txt")]) assert.ok(!sees(inDev, home, path));
+	rmSync(join(home, "dev", "objects"), { recursive: true });
+	symlinkSync(dirname(note), join(home, "dev", "objects"));
+	assert.ok(!sees(inDev, home, note), "nor what a link there leads to");
+	// The layout that this is for: a bare repository with its work trees in it.
+	const bare = join(home, "dev", "bare");
+	git(home, "clone", "-q", "--bare", evil, bare);
+	git(bare, "worktree", "add", "-q", join(bare, "main"));
+	put(join(bare, "notes.md"));
+	const tree = join(bare, "main");
+	assert.equal(start(tree, home), "");
+	for (const part of ["HEAD", "objects", "refs", "config", "packed-refs", "worktrees/main/HEAD"]) assert.ok(sees(tree, home, join(bare, part)), part);
+	assert.ok(!sees(tree, home, join(bare, "notes.md")));
+});
+
+test("a list of borrowed objects that names itself is read once", () => {
+	const { home, evil } = place();
+	const objects = join(evil, ".git", "objects");
+	put(join(objects, "info", "alternates"), `${objects}\n`.repeat(60));
+	const began = performance.now();
+	reachOf({ cwd: evil, home });
+	assert.ok(performance.now() - began < 1_000, `${performance.now() - began} ms`);
+});
+
+test("a submodule with a sparse checkout and work trees that moved with their folder keep their history", () => {
+	const { home, secret: main } = place();
+	const outer = repository(join(home, "dev", "outer"));
+	git(outer, "submodule", "add", "-q", main, "inner");
+	const inner = join(outer, "inner");
+	git(inner, "sparse-checkout", "set", "docs");
+	assert.equal(start(inner, home), "");
+	assert.ok(sees(inner, home, join(outer, ".git", "modules", "inner", "HEAD")));
+	const tree = join(home, "dev", "trees", "z");
+	git(main, "worktree", "add", "-q", tree);
+	const moved = join(home, "disk");
+	renameSync(join(home, "dev"), moved);
+	symlinkSync(moved, join(home, "dev"));
+	assert.equal(start(tree, home), "", "the names from before still lead there");
+	assert.ok(sees(tree, home, join(moved, "secret", ".git", "HEAD")));
+});
+
+test("git works in the shell with the line that the start advises", { skip: process.platform !== "linux" }, () => {
+	const { home } = place();
+	const apart = join(home, "dev", "apart");
+	mkdirSync(join(home, "gits"));
+	git(home, "init", "-q", `--separate-git-dir=${join(home, "gits", "apart.git")}`, apart);
+	put(join(apart, "a.txt"));
+	git(apart, "add", ".");
+	git(apart, "commit", "-qm", "apart first");
+	const prefix = readOnlyShellPrefix({ dirs: [], files: [], only: reachOf({ cwd: apart, home, read: [apart, join(home, "gits", "apart.git")] }) }, "linux", apart);
+	assert.ok(prefix);
+	assert.match(execFileSync(prefix[0] ?? "", [...prefix.slice(1), "git", "log", "--oneline"], { cwd: apart, encoding: "utf8" }), /apart first/);
+});

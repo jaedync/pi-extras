@@ -6,9 +6,9 @@
  * outside counts only when it names the project back: that note is in the
  * other folder, where the project can't have put it.
  */
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { commonGitDir, realTarget, within, worktreeGitDir } from "./worktree.ts";
+import { commonGitDir, realTarget, within } from "./worktree.ts";
 
 export interface GitData {
 	/** Outside the project, and named back from there. */
@@ -18,34 +18,65 @@ export interface GitData {
 }
 
 const NONE: GitData = { dirs: [], claimed: [] };
-/** Git follows a chain of borrowed stores this far. */
-const MAX_LENDERS = 5;
+/** What git reads of a git folder that has the project in it, as a bare repository with its work trees has. */
+const GIT_FILES: readonly string[] = ["HEAD", "config", "packed-refs", "shallow"];
+const GIT_FOLDERS: readonly string[] = ["objects", "refs"];
+/** Where git keeps the settings of a work tree; a sparse checkout moves them to the second. */
+const CONFIGS: readonly string[] = ["config", "config.worktree"];
+/** At most this many stores that a repository borrows from are looked up. */
+const MAX_LENDERS = 50;
+
+const isFolder = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+const isFile = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
 /** Where the git data of the work tree at `top` is: its own `.git` folder, or where its `.git` file or link leads. */
 function gitDirOf(top: string): string | undefined {
 	const own = join(top, ".git");
-	const kind = lstatSync(own, { throwIfNoEntry: false });
-	if (!kind) return undefined;
-	if (kind.isDirectory()) return own;
+	if (!existsSync(own)) return undefined;
+	if (isFolder(own)) return own;
 	const common = commonGitDir(top);
 	return "dir" in common ? common.dir : undefined;
 }
 
+/** The folder in `dir/worktrees` that names the linked work tree at `top`. */
+function workTreeEntry(dir: string, top: string): string | undefined {
+	const all = join(dir, "worktrees");
+	if (!isFolder(all)) return undefined;
+	return readdirSync(all).map((name) => join(all, name)).find((entry) => {
+		const names = join(entry, "gitdir");
+		// By where it leads: the folder that holds both can have moved, with a link in its place.
+		return isFolder(entry) && isFile(names) && realTarget(dirname(resolve(entry, readFileSync(names, "utf8").trim()))) === top;
+	});
+}
+
 /** Whether the settings of the git folder `dir` say that `top` is its work tree, as those of a submodule do. */
 function namesSubmodule(dir: string, top: string): boolean {
-	const config = join(dir, "config");
-	const named = existsSync(config) ? /^\s*worktree\s*=\s*(.+?)\s*$/m.exec(readFileSync(config, "utf8"))?.[1] : undefined;
-	return named !== undefined && realTarget(resolve(dir, named)) === top;
+	return CONFIGS.map((name) => join(dir, name)).filter(isFile).some((config) => {
+		const named = /^\s*worktree\s*=\s*(.+?)\s*$/m.exec(readFileSync(config, "utf8"))?.[1];
+		return named !== undefined && realTarget(resolve(dir, named)) === top;
+	});
+}
+
+/** The git data in `dir`. When the project is in it, only what git reads there: the rest can be anything, such as the user's other projects. */
+function partsOf(dir: string, top: string, entry: string | undefined): string[] {
+	if (!within(dir, top)) return [dir];
+	return [...GIT_FILES.map((name) => join(dir, name)).filter(isFile), ...GIT_FOLDERS.map((name) => join(dir, name)).filter(isFolder), ...(entry ? [entry] : [])];
 }
 
 const isStore = (objects: string): boolean => basename(objects) === "objects" && existsSync(join(dirname(objects), "HEAD"));
 
-/** The object stores that the one at `objects` borrows from (`git clone --shared`), and those that these borrow from. */
-function lenders(objects: string, depth = MAX_LENDERS): string[] {
+/** The object stores that `objects` names as lenders (`git clone --shared`). */
+function lendersOf(objects: string): string[] {
 	const list = join(objects, "info", "alternates");
-	if (depth === 0 || !existsSync(list)) return [];
-	const named = readFileSync(list, "utf8").split("\n").filter((line) => line !== "" && !line.startsWith("#"));
-	return named.map((line) => realTarget(resolve(objects, line))).filter(isStore).flatMap((store) => [store, ...lenders(store, depth - 1)]);
+	if (!isFile(list)) return [];
+	const named = new Set(readFileSync(list, "utf8").split("\n").filter((line) => line !== "" && !line.startsWith("#")));
+	return [...named].slice(0, MAX_LENDERS).map((line) => realTarget(resolve(objects, line))).filter(isStore);
+}
+
+/** All stores that the one at `objects` borrows from, also through another one, each once. */
+function lenders(objects: string, found: readonly string[] = [], next: readonly string[] = [objects]): string[] {
+	const fresh = [...new Set(next.flatMap(lendersOf))].filter((store) => store !== objects && !found.includes(store)).slice(0, MAX_LENDERS - found.length);
+	return fresh.length === 0 ? [...found] : lenders(objects, [...found, ...fresh], fresh);
 }
 
 /** The git data outside the work tree `folder`: what is surely its own, and what its files only claim. */
@@ -54,7 +85,8 @@ export function gitDataOf(folder: string): GitData {
 	const dir = gitDirOf(top);
 	if (!dir) return NONE;
 	const inside = within(top, dir);
-	if (!inside && !("dir" in worktreeGitDir(top, dir)) && !namesSubmodule(dir, top)) return { dirs: [], claimed: [dir] };
-	const borrowed = [...new Set(lenders(join(dir, "objects")))].filter((store) => !within(top, store) && !within(dir, store));
-	return { dirs: inside ? [] : [dir], claimed: borrowed };
+	const entry = inside ? undefined : workTreeEntry(dir, top);
+	if (!inside && !entry && !namesSubmodule(dir, top)) return { dirs: [], claimed: [dir] };
+	const borrowed = lenders(join(dir, "objects")).filter((store) => !within(top, store) && !within(dir, store));
+	return { dirs: inside ? [] : partsOf(dir, top, entry), claimed: borrowed };
 }

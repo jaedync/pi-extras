@@ -20,14 +20,14 @@ import { errorCode, realTarget, within } from "./worktree.ts";
 /** Folders in the home folder, each with its copies: `.ssh.bak`. */
 const FOLDERS: readonly string[] = [
 	".ssh", ".gnupg", ".aws", ".azure", ".kube", ".secrets", ".password-store", ".config/gcloud", ".config/gh", ".config/op", ".config/sops", ".config/rclone",
-	".local/share/keyrings", ".mozilla", ".config/google-chrome", ".config/chromium", "Library/Keychains", "Library/Application Support/Google/Chrome",
+	".local/share/keyrings", ".local/share/uv/credentials", ".julia/servers", ".mozilla", ".config/google-chrome", ".config/chromium", "Library/Keychains", "Library/Application Support/Google/Chrome",
 ];
 /** Files in the home folder, each with its copies: `.npmrc.bak`, `.bash_history-123.tmp`. */
 const FILES: readonly string[] = [
 	".netrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".s3cfg", ".boto", ".vault-token", ".git-credentials", ".config/git/credentials", ".docker/config.json",
-	".cargo/credentials", ".gem/credentials", ".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface/token",
+	".cargo/credentials", ".gem/credentials", ".bundle/config", ".gradle/gradle.properties", ".m2/settings.xml", ".m2/settings-security.xml", ".composer/auth.json", ".config/composer/auth.json", ".terraform.d/credentials.tfrc.json", ".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface/token",
 	".claude/.credentials.json", ".claude.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json", ".pi/web-search.json", ".config/pi/web-search.json",
-	".bash_history", ".zsh_history", ".local/share/fish/fish_history", ".python_history", ".node_repl_history", ".psql_history", ".sqlite_history",
+	".bash_history", ".zsh_history", ".local/share/fish/fish_history", ".python_history", ".node_repl_history", ".julia/logs/repl_history.jl", ".psql_history", ".sqlite_history",
 ];
 /** Pi's own logins, with their copies; models.json and web-search.json can hold a provider's key. */
 const AGENT_FILES: readonly string[] = ["auth.json", "models.json", "web-search.json"];
