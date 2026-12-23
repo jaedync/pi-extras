@@ -191,8 +191,12 @@ export interface AgentRecord {
 	planWait?: PlanWaitState;
 	/** The swarm run it works for (lib/swarm): its report goes to that run, not to main's mail, and it takes no team slot. */
 	swarm?: string;
-	/** A swarm worker with the web tools: its script did not set `web: false` (child.ts `swarmToolNames`). */
+	/** A swarm worker with the web tools: its script did not set `web: false` (child.ts `swarmToolNames`). It reads only what its work needs (reach.ts). */
 	swarmWeb?: boolean;
+	/** The folders and files that its script names for it to read, absolute, in place of main's repository. */
+	swarmRead?: readonly string[];
+	/** Existing places outside those that it asked for, each once, at most MAX_OUTSIDE (child.ts). */
+	outside?: string[];
 	/** Model replies a run may make; at the last one its tools are blocked and it must reply (wrap-up.ts). */
 	maxTurns?: number;
 	/** OpenCode Go allowance units its replies counted, over all its runs (child.ts reads them from the stream). */
@@ -296,6 +300,8 @@ export interface SpawnRequest {
 	swarm?: string;
 	/** Web tools for a swarm worker (its script did not set `web: false`). */
 	swarmWeb?: boolean;
+	/** What a swarm worker reads in place of main's repository. */
+	swarmRead?: readonly string[];
 	/** Model replies a run may make before it must reply. */
 	maxTurns?: number;
 }
@@ -331,7 +337,7 @@ export interface ChildHandle {
 }
 
 export interface ChildHooks {
-	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance" | "turns" | "airtimeMs" | "shares">>): void;
+	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance" | "turns" | "airtimeMs" | "shares" | "outside">>): void;
 	/**
 	 * Called where the run's loop would ask the model again, with the turn's
 	 * tool results recorded and no tool running: true ends the run's prompt

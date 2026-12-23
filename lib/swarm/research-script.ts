@@ -15,6 +15,7 @@ export const RESEARCH_SCRIPT = String.raw`export const meta = {
 	description: "Research one question on the web: several angles on flash workers, each claim cross-checked by three voters, a cited report",
 	phases: ["plan", "search", "verify", "report"],
 	web: true,
+	read: ["."],
 };
 
 const MAX_ANGLES = 4, VOTERS = 3;

@@ -117,7 +117,7 @@ test("the description is fixed text that names the gate, the models and the limi
 	assert.doesNotMatch(SWARM_DESCRIPTION, /card|approv(e|al) (it|the run)/i);
 	assert.equal(gateRefusal({ sessionManager: {} }), undefined);
 	for (const needed of [/The run starts at once, with no approval prompt, in a sandbox/, /A subagent's call is refused/, /flash \(the default, opencode-go\/deepseek-v4\.1-flash\)/, /untrusted data/, /no limit on agents, turns, time or spend: 16 agents work at once/, /Set caps or maxTurns only when the user asked for that limit/,
-		/it may also set caps: \{ maxAgents, maxConcurrent, maxWallMinutes, goUnits \}, limits for this run\. Workers have the web tools; web: false in meta takes them away/, /stop it only when the user wants that/]) assert.match(SWARM_DESCRIPTION, needed);
+		/it may also set caps: \{ maxAgents, maxConcurrent, maxWallMinutes, goUnits \}, limits for this run\. Workers have the web tools, so of the user's files they read only this session's repository\. read in meta names other folders[^\n]*web: false takes the web away/, /stop it only when the user wants that/]) assert.match(SWARM_DESCRIPTION, needed);
 	assert.doesNotMatch(SWARM_DESCRIPTION, /deepseek-v4\.1-flash-fast/);
 });
 

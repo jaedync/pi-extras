@@ -290,6 +290,7 @@ export class Team implements HostTeam {
 			...(request.check ? { check: mergeCheck(request.check) } : {}),
 			...(request.swarm !== undefined ? { swarm: request.swarm } : {}),
 			...(request.swarm !== undefined && request.swarmWeb === true ? { swarmWeb: true } : {}),
+			...(request.swarm !== undefined && request.swarmRead ? { swarmRead: [...request.swarmRead] } : {}),
 			...(request.maxTurns !== undefined ? { maxTurns: request.maxTurns } : {}),
 		};
 		this.put(record);

@@ -18,6 +18,7 @@ import { operationalLine } from "../../operational-log.ts";
 import { isOffline } from "../../offline.ts";
 import { deadline } from "../http.ts";
 import { killGroup, track } from "./children.ts";
+import { mediaHome } from "./home.ts";
 
 export const BGUTIL_REPO = "Brainicism/bgutil-ytdlp-pot-provider";
 /** Used when GitHub's release API cannot be reached; plugin and script must share a version. */
@@ -52,10 +53,6 @@ export interface Toolchain {
 	/** Built bgutil `server/` directory, or undefined when it could not be built. */
 	readonly serverHome?: string;
 	readonly home: string;
-}
-
-export function mediaHome(env: Env = process.env, home = homedir()): string {
-	return env.PI_LINK_CONTEXT_HOME || join(env.XDG_CACHE_HOME || join(home, ".cache"), "pi-extras", "link-context");
 }
 
 export const HELPER = join(dirname(fileURLToPath(import.meta.url)), "helper.py");

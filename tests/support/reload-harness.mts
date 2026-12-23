@@ -117,7 +117,7 @@ export async function parent(packageRoot: string, where: { cwd?: string; trusted
 	const flags = mkdtempSync(join(scratch, "flags-"));
 	const answer = (context: any) => {
 		const said = JSON.stringify(context);
-		const name = said.match(/You are the subagent \\"([a-z0-9-]+)\\"/)?.[1];
+		const name = said.match(/You are the subagent \\"([a-z0-9-]+)\\"/)?.[1] ?? (said.includes("# You are a swarm worker") ? "worker" : undefined);
 		if (!name) return ai.fauxAssistantMessage("Main read it.");
 		const build = said.includes(SECOND_BUILD) ? 2 : 1;
 		const own = where.answer?.({ context, said, name, build, flags });

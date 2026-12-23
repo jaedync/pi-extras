@@ -12,6 +12,8 @@ export interface WorkerPreambleInput {
 	readonly worktree?: { readonly path: string };
 	/** It has the web tools: its script did not set web: false. */
 	readonly swarmWeb?: boolean;
+	/** What it reads of the user's files, when it may read no others. */
+	readonly reads?: readonly string[] | undefined;
 }
 
 export function swarmWorkerInstructions(input: WorkerPreambleInput): string {
@@ -25,6 +27,7 @@ export function swarmWorkerInstructions(input: WorkerPreambleInput): string {
 		"- When the task asks for JSON, reply with only that JSON value.",
 		...(input.swarmWeb ? [] : ["- You have no web tools: work from the files and the task."]),
 	];
+	if (input.reads) lines.push(`- Of the user's files you can read ${input.reads.length > 0 ? `only ${input.reads.join(", ")}` : "none"}; the system and its tools are there too. Another path is refused, or looks missing in bash. If your task needs one, say so in your reply, with its path; never report it as missing.`);
 	if (input.worktree) lines.push(`- Edit files only inside your worktree, ${input.worktree.path}, with the edit and write tools. You have no shell. Do not commit, push or publish.`);
 	else if (input.readOnlyShell) lines.push("- Read-only: your bash runs in a sandbox with read-only files, a private /tmp and no network. Do not try to change files.");
 	else if (input.readOnly) lines.push("- Read-only: you have only tools that read. Do not try to change files or state.");

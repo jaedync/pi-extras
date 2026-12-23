@@ -77,6 +77,8 @@ export interface RunDeps {
 	readonly startedOn?: string | null;
 	/** The characters of its result that main's context has room for when the run ends (report.ts resultRoom). */
 	readonly resultRoom?: () => number;
+	/** What the workers read in place of main's repository (reads.ts). */
+	readonly read?: readonly string[];
 	/** A resumed run's earlier journal, which answers the calls whose keys match (M3). */
 	readonly replay?: Replay;
 	/** When a used-up plan has room for the model again, for a refusal that does not say (allowance.ts limitReset). */
@@ -336,7 +338,7 @@ export class SwarmRun {
 	/** Runs one worker in the team and returns the script's value for it: its reply, its checked JSON, or null. */
 	private async work(entry: AgentEntry, prompt: string, plan: AgentPlan, job: number): Promise<unknown> {
 		const run = {
-			runId: this.id, runName: this.name, maxMinutes: this.deps.config.workerMaxMinutes, web: this.deps.script.web, now: this.deps.now,
+			runId: this.id, runName: this.name, maxMinutes: this.deps.config.workerMaxMinutes, web: this.deps.script.web, read: this.deps.read, now: this.deps.now,
 			stopped: () => this.caps.stopped !== undefined, live: () => this.changed(),
 		};
 		// A restart takes the same task in the same slot (M2).
@@ -422,6 +424,8 @@ export class SwarmRun {
 		this.byName.set(record.name, entry);
 		const replies = entry.turns ?? 0;
 		this.meter.usage(entry, record);
+		// Kept over a restart, whose worker starts with none.
+		if (record.outside) entry.outside = [...new Set([...(entry.outside ?? []), ...record.outside])];
 		if (entry.turns !== replies) this.journal.later(SPEND_MS);
 		// A request that failed adds no turn; one that a stop cut short is no reply either.
 		if ((entry.turns ?? 0) > replies && record.state !== "stopped") this.answered(entry);

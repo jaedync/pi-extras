@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "no
 import { delimiter, dirname, join, sep } from "node:path";
 import type { BashSpawnContext } from "@earendil-works/pi-coding-agent";
 import type { Worktree } from "./types.ts";
+import { bwrapReach, inReach, type Reach } from "./reach.ts";
 import { unixSocketFilter } from "./seccomp.ts";
 import { commonGitDir, sourceCheckout, worktreeGitDir } from "./worktree.ts";
 
@@ -61,6 +62,8 @@ export const NO_GIT_WRITES: GitWrites = { trees: [], files: [], readOnly: [] };
 export interface Hiding {
 	readonly dirs: readonly string[];
 	readonly files: readonly string[];
+	/** A read-only shell sees these places alone, and of the hidden ones those in them (reach.ts). */
+	readonly only?: Reach;
 }
 
 export const NO_HIDING: Hiding = { dirs: [], files: [] };
@@ -163,7 +166,7 @@ export function hidingPrefix(hiding: Hiding, platform: NodeJS.Platform = process
 }
 
 /** The bwrap arguments of a read-only shell, before the hidden paths; each command gets a fresh /tmp. */
-const READ_ONLY_BWRAP = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--unshare-ipc", "--proc", "/proc", "--tmpfs", "/tmp",
+const READ_ONLY_BWRAP = ["--dev", "/dev", "--unshare-pid", "--unshare-ipc", "--proc", "/proc", "--tmpfs", "/tmp",
 	// git status and diff refresh the index when they can take its lock; this tells them not to try.
 	"--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"];
 
@@ -190,7 +193,15 @@ export function readOnlyShellPrefix(hiding: Hiding, platform: NodeJS.Platform = 
 	if (platform !== "linux" || !onPath(BWRAP)) return undefined;
 	const filter = unixSocketFilter(arch);
 	if (!filter) return undefined;
-	return ["/bin/sh", "-c", `exec 4<&0; printf '${printfBytes(filter)}' | { exec "$0" "$@" 3<&0 0<&4 4<&-; }`, BWRAP, "--seccomp", "3", ...READ_ONLY_BWRAP, ...keptUnderTmp(cwd), ...bwrapHiding(hiding)];
+	const view = hiding.only ? onlyView(hiding, hiding.only) : ["--ro-bind", "/", "/", ...READ_ONLY_BWRAP, ...keptUnderTmp(cwd), ...bwrapHiding(hiding)];
+	return ["/bin/sh", "-c", `exec 4<&0; printf '${printfBytes(filter)}' | { exec "$0" "$@" 3<&0 0<&4 4<&-; }`, BWRAP, "--seccomp", "3", ...view];
+}
+
+/** A shell that sees some places alone: the root is empty but for them, and read-only once they are there. */
+function onlyView({ dirs, files }: Hiding, only: Reach): string[] {
+	const places = only.now();
+	const seen = (paths: readonly string[]) => paths.filter((path) => inReach(places, path));
+	return [...READ_ONLY_BWRAP, ...bwrapReach(places), ...bwrapHiding({ dirs: seen(dirs), files: seen(files) }), "--remount-ro", "/"];
 }
 
 function readOnlyShellMissing(): string {
@@ -262,13 +273,14 @@ export function hidingFor(hiding: HidingSource, onUnavailable?: (why: string) =>
  * `onUnavailable` hears why, once if a tool failed.
  */
 export function readOnlyShellFor(hiding: HidingSource, onUnavailable?: (why: string) => void, cwd?: string): Prefix | undefined {
-	const bare = readOnlyShellPrefix(NO_HIDING, process.platform, cwd && existsSync(cwd) ? realpathSync(cwd) : cwd);
+	const place = cwd && existsSync(cwd) ? realpathSync(cwd) : cwd;
+	const bare = readOnlyShellPrefix(NO_HIDING, process.platform, place);
 	if (!bare) {
 		onUnavailable?.(readOnlyShellMissing());
 		return undefined;
 	}
 	if (broken.has(READ_ONLY_KEY)) { onUnavailable?.(`${bare[0]} failed before.`); return undefined; }
-	return works(bare, onUnavailable, READ_ONLY_KEY) ? () => [...bare, ...bwrapHiding(hidingNow(hiding))] : undefined;
+	return works(bare, onUnavailable, READ_ONLY_KEY) ? () => readOnlyShellPrefix(hidingNow(hiding), process.platform, place) ?? bare : undefined;
 }
 
 /** Why a read-only shell can't run here, or undefined when it can; for the spawn, before a child starts. */

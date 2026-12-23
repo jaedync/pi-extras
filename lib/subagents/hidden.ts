@@ -4,6 +4,7 @@
  * (secrets.ts). An agent asked for an independent opinion must not read the
  * work of the agents beside it, and no child needs main's whole transcript.
  * Its own files, its subagents' and the reports it was given stay readable.
+ * A swarm worker with the web tools reads only what its work needs (reach.ts).
  *
  * Pi's read, grep, find and ls tools are checked before and after they run
  * (child.ts), so a symlink made between the two can't take a read past the
@@ -14,6 +15,7 @@ import { existsSync } from "node:fs";
 import { sep } from "node:path";
 import { PI_READ_TOOLS } from "./allowlist.ts";
 import type { HostTeam } from "./contract.ts";
+import { inReach, isLongOutput, type Reach, shownPath } from "./reach.ts";
 import type { Hiding } from "./sandbox.ts";
 import type { AgentRecord } from "./types.ts";
 import { realTarget, toolPlaces } from "./worktree.ts";
@@ -32,17 +34,28 @@ export interface HiddenPaths {
 	readable(path: string): boolean;
 	/** The user's logins, keys and histories as they are now, for an agent that has no use for them. */
 	secrets?(): Hiding;
+	/** The only places that the child may read beside its own files; unset, it may read all that is not hidden. */
+	readonly only?: Reach;
+	/** Hears of each existing place outside them that the child asked for. */
+	outside?(path: string): void;
 }
+
+const NOTHING: HiddenPaths = { dirs: [], files: [], readable: () => true };
 
 /** What `hidden` hides, and the user's logins. */
 export function withSecrets(hidden: HiddenPaths | undefined, secrets: () => Hiding): HiddenPaths {
-	return { ...(hidden ?? { dirs: [], files: [], readable: () => true }), secrets };
+	return { ...(hidden ?? NOTHING), secrets };
+}
+
+/** What `hidden` hides, and everything outside `only`. */
+export function withReach(hidden: HiddenPaths | undefined, only: Reach, outside?: (path: string) => void): HiddenPaths {
+	return { ...(hidden ?? NOTHING), only, ...(outside ? { outside } : {}) };
 }
 
 /** All of it, for a sandbox that covers it whole. */
 export function covered(hidden: HiddenPaths): Hiding {
 	const logins = hidden.secrets?.();
-	return { dirs: [...hidden.dirs, ...(logins?.dirs ?? [])], files: [...hidden.files, ...(logins?.files ?? [])] };
+	return { dirs: [...hidden.dirs, ...(logins?.dirs ?? [])], files: [...hidden.files, ...(logins?.files ?? [])], ...(hidden.only ? { only: hidden.only } : {}) };
 }
 
 /**
@@ -60,9 +73,19 @@ const loginsOf = (hidden: HiddenPaths): readonly string[] => {
 
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
 
+/** The local files that a call gives a tool in place of an address: pi-web-access's `fetch_content` reads a film from the disk. */
+function localFiles(input: unknown): string[] {
+	const { url, urls } = (input ?? {}) as { url?: unknown; urls?: unknown };
+	return [url, ...(Array.isArray(urls) ? urls : [])].filter((each): each is string => typeof each === "string" && /^(?:\/|\.\.?\/|~|file:)/.test(each));
+}
+
 /** Why the child may not run `tool` with `input` from `cwd`, or undefined when it may. */
 export function hiddenReason(hidden: HiddenPaths, tool: string, input: unknown, cwd: string): string | undefined {
-	if (!HIDDEN_READ_TOOLS.has(tool)) return undefined;
+	if (!HIDDEN_READ_TOOLS.has(tool)) {
+		if (!hidden.only) return undefined;
+		const logins = loginsOf(hidden);
+		return localFiles(input).flatMap((file) => toolPlaces(cwd, file).map((place) => hiddenPath(hidden, logins, place, file))).find((reason) => reason !== undefined);
+	}
 	const raw = (input as { path?: unknown } | undefined)?.path;
 	// A malformed path fails in the tool itself.
 	if (raw !== undefined && typeof raw !== "string") return undefined;
@@ -86,8 +109,17 @@ function hiddenPath(hidden: HiddenPaths, logins: readonly string[], place: strin
 	const target = realTarget(place);
 	if (hidden.secrets && [place, target].some((path) => PROGRAM.test(path))) return `${shown} is hidden from you: it shows the environment of other programs, which can hold logins.`;
 	if (logins.some((path) => within(target, path))) return `${shown} is hidden from you: it holds logins, keys or a history of commands. If your task needs it, say so in your reply.`;
-	if (!hidden.files.includes(target) && !hidden.dirs.some((dir) => within(target, dir) && !hidden.readable(target))) return undefined;
+	const session = hidden.dirs.some((dir) => within(target, dir));
+	if (!hidden.files.includes(target) && !(session && !hidden.readable(target))) return session ? undefined : outsideReach(hidden, place, target, shown);
 	return `${shown} is hidden from subagents: it holds other agents' sessions and reports, or main's session. Use your own files, your subagents' and the reports you were given; ask your parent for anything else.`;
+}
+
+/** Why a child that may read only some places may not read `target`, or undefined when it is in one. */
+function outsideReach({ only, outside }: HiddenPaths, place: string, target: string, shown: string): string | undefined {
+	if (!only || inReach(only.now(), target) || isLongOutput(target)) return undefined;
+	if (existsSync(place)) outside?.(place);
+	const may = only.work.length > 0 ? `They read ${only.work.map((path) => shownPath(path)).join(", ")}, the system and its tools` : "They read the system and its tools";
+	return `${shown} is outside the folders that this swarm's workers read. ${may}. If your task needs it, say so in your reply, with its path.`;
 }
 
 /** Why an `edit` or `write` of `path` from `cwd` is refused: a child may change no file it may not read. */

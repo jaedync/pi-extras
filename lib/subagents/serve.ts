@@ -20,8 +20,9 @@ import type { Route } from "./contract.ts";
 import type { AgentRecord, Launcher } from "./types.ts";
 import { swarmWorkerInstructions } from "../swarm/preamble.ts";
 import { childInstructions, conversationDigest, entriesUntil, rosterText } from "./format.ts";
-import { hiddenFrom, withSecrets } from "./hidden.ts";
-import { hidePathsProblem, hidesSecrets, loginsIn, workOf } from "./secrets.ts";
+import { childView } from "./child-view.ts";
+import { hiddenFrom } from "./hidden.ts";
+import { hidePathsProblem, loginsIn } from "./secrets.ts";
 import { readOnlyShellProblem } from "./sandbox.ts";
 import { liveWindowReading } from "./windows.ts";
 import { closingHost, parkHost } from "./host.ts";
@@ -268,7 +269,7 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 	const sessions = scope.config.hideSessions ? hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) : undefined;
 	const problem = hidePathsProblem(scope.config.hidePaths);
 	if (problem) inputs.warn(problem);
-	const logins = loginsIn({ agentDir, more: scope.config.hidePaths });
+	const view = childView({ cwd, sessions, logins: loginsIn({ agentDir, more: scope.config.hidePaths }), get: (name) => team().get(name) });
 	return createLauncher({
 		sdk, agentDir, cwd, generation: inputs.generation,
 		// Read at this start, a takeover's included: the module that serves the session launches with its own `ctx`'s decision.
@@ -282,19 +283,13 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		mayEdit: (name, root) => team().mayEdit(name, root),
 		bashChanged: (name, paths, root) => team().bashChanged(name, paths, root),
 		codemode: (record) => codemodeFor(scope.config, record.model),
-		hidden: (record) => {
-			const hidden = sessions?.(record);
-			const get = (name: string): AgentRecord | undefined => team().get(name);
-			if (!hidesSecrets(record, get)) return hidden;
-			const works = [cwd, ...workOf(record, get)];
-			return withSecrets(hidden, () => logins(works));
-		},
+		hidden: (record, side) => view.hidden(record, side),
 		toolsFor: (record) => {
 			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
 			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly, record.swarmWeb === true) : offered;
 			return { tools: names, extensionPaths: childExtensionPaths(live.allTools(), names), customTools: teamToolsFor(record, tools, scope.config.maxDepth, names) };
 		},
-		instructions: (record) => record.swarm !== undefined ? swarmWorkerInstructions(record) : childInstructions({
+		instructions: (record) => record.swarm !== undefined ? swarmWorkerInstructions({ ...record, reads: view.reads(record) }) : childInstructions({
 			name: record.name, parent: record.parent, readOnly: record.readOnly, ...(record.readOnlyShell ? { readOnlyShell: true } : {}), canSpawn: record.depth < scope.config.maxDepth,
 			...(record.worktree ? { worktree: record.worktree } : {}),
 			budget: { ...(record.maxMinutes !== undefined ? { minutes: record.maxMinutes } : {}), ...(record.maxCost !== undefined ? { cost: record.maxCost } : {}) },

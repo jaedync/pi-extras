@@ -12,6 +12,7 @@ import { writeTextAtomic } from "../json-file.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
 import type { AgentRecord, ModelShare, Usage } from "../subagents/types.ts";
 import { MAIN } from "../subagents/names.ts";
+import { shownPath } from "../subagents/reach.ts";
 import type { CallKey } from "./keys.ts";
 import type { ProviderKind } from "./models.ts";
 import { randomBytes } from "node:crypto";
@@ -95,6 +96,8 @@ export interface AgentEntry {
 	endedAt?: number;
 	/** Its provider's words when it turned the agent away last, with no reply since. */
 	turnedAway?: string;
+	/** Existing places outside what the run's workers read that it asked for. */
+	outside?: readonly string[];
 	/** A writer's worktree and the line that applies its changes. */
 	worktree?: string;
 	apply?: string;
@@ -203,6 +206,16 @@ function turnLimitLine(summary: RunSummary): string | undefined {
 	return `${whose} may be incomplete: ${cut.length} of ${count(summary.agents, "done")} done agents: ${names}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
+/** Places that agents asked for and could not read: main can add them to meta.read. The paths are the workers' words, so each is quoted. */
+function outsideLine(summary: RunSummary): string | undefined {
+	const agents = summary.agents.filter((agent) => agent.outside?.length);
+	if (agents.length === 0) return undefined;
+	const paths = [...new Set(agents.flatMap((agent) => agent.outside ?? []))];
+	const more = paths.length - MAX_FAILED_LINES;
+	const shown = paths.slice(0, MAX_FAILED_LINES).map((path) => JSON.stringify(oneLine(shownPath(path), 200))).join(", ");
+	return `${agents.length === 1 ? "An agent" : `${agents.length} agents`} asked for places outside what workers read: ${shown}${more > 0 ? `, and ${more} more` : ""}. If the work needed one, add it to read in meta.`;
+}
+
 function spendLines(summary: RunSummary): string[] {
 	const go = summary.agents.filter((agent) => agent.kind === "go");
 	const lines: string[] = [];
@@ -281,7 +294,7 @@ export function reportText(summary: RunSummary, room = RESULT_ROOM, save?: SaveR
 	const result = fitResult(typeof summary.result === "string" ? plainText(summary.result) : summary.result, room);
 	// Said here, not in the block below: worker output could claim the same.
 	const fitted = result.note === undefined ? undefined : `Result shortened to fit ${room} characters: ${result.note}.${wholeResult(summary, save)}`;
-	const facts = [savedLine(summary), agentsLine(summary), resumeLine(summary), ...failedLines(summary), ...refusingLines(summary), ...delayLines(summary.delays ?? []), turnLimitLine(summary), ...spendLines(summary), phaseLine(summary), ...writersLines(summary), summary.journal ? `Journal: ${summary.journal}` : undefined, fitted, resumeHint(summary)].filter((line): line is string => !!line);
+	const facts = [savedLine(summary), agentsLine(summary), resumeLine(summary), ...failedLines(summary), ...refusingLines(summary), ...delayLines(summary.delays ?? []), turnLimitLine(summary), outsideLine(summary), ...spendLines(summary), phaseLine(summary), ...writersLines(summary), summary.journal ? `Journal: ${summary.journal}` : undefined, fitted, resumeHint(summary)].filter((line): line is string => !!line);
 	// A script can throw a worker's words, so its error is marked as data too (review L2). Each block ends at a line that no worker can
 	// guess, and has no terminal codes: the report row draws it as it is (review M4 round 2, M1 and M2). The journal keeps the raw values.
 	const end = `swarm-data-${randomBytes(4).toString("hex")}`;

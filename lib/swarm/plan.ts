@@ -9,6 +9,7 @@
 import { type GoWindow, peakText, unitDecimals } from "./allowance.ts";
 import { localModelOf, type SwarmConfig } from "./config.ts";
 import { localHoursText, localOpen, resolveWorkerModel, type WorkerModel } from "./models.ts";
+import type { Reading } from "./reads.ts";
 import type { SandboxLevel } from "./sandbox-level.ts";
 import { type ParsedScript, stripCode } from "./script.ts";
 import { plainText } from "./text.ts";
@@ -40,6 +41,8 @@ export interface PlanInput {
 	readonly resume?: ResumeNote;
 	/** Where a saved or bundled script came from (M3). */
 	readonly origin?: string;
+	/** What the workers read, when they read only some places (reads.ts). */
+	readonly reading?: Reading;
 	/** The args the script reads, shown cut (review M3 round 1, M1). */
 	readonly args?: unknown;
 }
@@ -138,12 +141,19 @@ function capsText({ maxAgents, maxConcurrent, maxWallMinutes, maxTurns, workerMa
 	return `${maxConcurrent} at once; ${set.length > 0 ? set.join("; ") : "no limit on agents, turns, time or spend"}${by}`;
 }
 
+/** What the workers read, and whether some write. */
+function filesText(writes: boolean, reading: Reading | undefined): string {
+	const reads = reading === undefined ? "workers can read what you can, without your logins, keys and other sessions"
+		: `workers read ${[...(reading.shown.length > 0 ? reading.shown : ["none of your files"]), "the system and its tools"].join(", ")}${reading.shown.length > 0 ? ", and none of your other files" : ""} (read in meta names others)`;
+	return writes ? `some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step; ${reads}` : `read-only: ${reads}; their shell has no network`;
+}
+
 const WRITES = /\breadOnly\s*:\s*false\b/;
 
 export function buildPlan(input: PlanInput): RunPlan {
 	const { script, config } = input;
 	const { models, problems } = modelsOf(input);
-	const warnings = [...config.warnings.map((warning) => `pi-extras.json swarm: ${warning}`), ...problems.map((problem) => `${problem} That call fails.`)];
+	const warnings = [...config.warnings.map((warning) => `pi-extras.json swarm: ${warning}`), ...problems.map((problem) => `${problem} That call fails.`), ...(input.reading?.warnings ?? [])];
 	// Only a run that config let through without a network guard gets here with one open (start.ts).
 	if (!input.sandbox.network) warnings.push(`reduced sandbox (swarm.allowReducedSandbox): ${input.sandbox.gaps.join("; ")}`);
 	const go = models.some((model) => model.kind === "go");
@@ -158,7 +168,7 @@ export function buildPlan(input: PlanInput): RunPlan {
 		agents: agentsText(input),
 		models: models.map((model) => plainText(modelLine(model, input))),
 		caps: capsText(config),
-		files: writes ? "some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step" : "read-only: workers can read what you can, without your logins, keys and other sessions; their shell has no network",
+		files: plainText(filesText(writes, input.reading)),
 		web: script.web ? "on: workers may search and fetch web pages; a URL can carry data out (meta web: false turns it off)" : "off: workers get no web tools (meta web: false)",
 		sandbox: `the script runs in ${input.sandbox.text} (${input.sandbox.detail})`,
 		warnings: warnings.map(plainText),

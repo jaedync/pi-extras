@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, stat
 import { join } from "node:path";
 import { LINK_CHARS } from "./auto-message.ts";
 import { untrusted } from "./format.ts";
-import { mediaHome } from "./media/provision.ts";
+import { mediaHome } from "./media/home.ts";
 import type { Pulled } from "./types.ts";
 
 /** Results longer than this get a file: auto-pull's limit for one link, the shortest one that shows a result. */

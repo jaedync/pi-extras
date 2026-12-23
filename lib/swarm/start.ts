@@ -15,6 +15,7 @@ import { type GateContext, gateRefusal } from "./gate.ts";
 import type { JournalLookup } from "./journals.ts";
 import { existsSync } from "node:fs";
 import { Replay, type SavedCall } from "./replay.ts";
+import { readingOf } from "./reads.ts";
 import { reducedSandboxRefusal, type SandboxLevel } from "./sandbox-level.ts";
 import { type ParsedScript, parseScript } from "./script.ts";
 
@@ -32,6 +33,8 @@ export interface Launch {
 	readonly replay?: Replay;
 	/** What the run will do: the data the approval card used to show. */
 	readonly plan: RunPlan;
+	/** meta.read as absolute paths. */
+	readonly read?: readonly string[];
 }
 
 export interface StartDeps {
@@ -50,6 +53,8 @@ export interface StartDeps {
 }
 
 export interface StartContext extends GateContext {
+	/** Where main works; Pi always gives it. */
+	readonly cwd?: string;
 	readonly model?: { readonly provider: string; readonly id: string };
 	readonly sessionManager?: { getSessionFile?(): string | undefined; getLeafId?(): string | null; getEntry?(id: string): { readonly type: string; readonly parentId: string | null } | undefined };
 }
@@ -94,6 +99,7 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	// Fail closed: no run where the script's process could reach the network (M2).
 	const reduced = reducedSandboxRefusal(sandbox, config.allowReducedSandbox);
 	if (reduced) throw new Error(reduced);
+	const reading = ctx.cwd === undefined ? undefined : readingOf({ script: request.script, args: request.args, cwd: ctx.cwd });
 	const now = deps.now();
 	// Before the wait: main's session can go on meanwhile.
 	const startedOn = startEntry(ctx);
@@ -101,12 +107,12 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	const mainModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 	const counted = request.agents !== undefined ? { expected: request.agents } : {};
 	const plan = buildPlan({ script: request.script, config, mainModel, goWindow, ...counted, ...(request.agentsFrom ? { expectedFrom: request.agentsFrom } : {}), now, windowPct: deps.windowPct, sandbox,
-		...(request.resume ? { resume: request.resume } : {}), ...(request.origin ? { origin: request.origin } : {}), args: request.args });
+		...(request.resume ? { resume: request.resume } : {}), ...(request.origin ? { origin: request.origin } : {}), args: request.args, ...(reading ? { reading } : {}) });
 	if (signal?.aborted) throw new Error("The swarm call was aborted before its run started: no run started.");
 	const blocked = request.blocked?.();
 	if (blocked) throw new Error(blocked);
 	const expected = expectedAgents({ script: request.script, config, ...counted });
-	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), plan, ...(startedOn !== undefined ? { startedOn } : {}), ...(request.replay ? { replay: request.replay } : {}) });
+	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), plan, ...(reading?.read ? { read: reading.read } : {}), ...(startedOn !== undefined ? { startedOn } : {}), ...(request.replay ? { replay: request.replay } : {}) });
 	return { id, plan };
 }
 

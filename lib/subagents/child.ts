@@ -6,7 +6,7 @@
  */
 import type { AgentSession, InlineExtension, ModelRuntime, SettingsManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { addTimeoutGuidelines, applyDefaultTimeout, resolveDefaultSeconds } from "../../extensions/bash-default-timeout.ts";
 import { isBlockingPeer } from "../band/glyph.ts";
@@ -23,12 +23,15 @@ import { guardBash } from "./bash-guard.ts";
 import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
 import { callId, type HostActivity } from "./contract.ts";
+import type { ChildSide } from "./child-view.ts";
+import { type Place, placeOf } from "./reach.ts";
+import { withOutsideNotes } from "./reach-note.ts";
 import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
 import { confine, type HidingSource, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
 import { withoutSecrets } from "./secrets.ts";
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
-import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
+import { launchFiles, type ReadResources, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
 import { NO_USAGE, WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type ModelShare, type Usage } from "./types.ts";
 import { editTarget, outsideWorktree, realTarget, sourcePlace, workspaceError } from "./worktree.ts";
 import { childContextFiles } from "./child-context.ts";
@@ -235,8 +238,8 @@ export interface LauncherDeps {
 	mayEdit?(name: string, root: string): boolean;
 	/** After a bash call changed files in the work tree `root`: takes its lock, or returns a note for the call's result. */
 	bashChanged?(name: string, paths: readonly string[], root: string): string | undefined;
-	/** What this child may not read (hidden.ts); undefined hides nothing. */
-	hidden?(record: AgentRecord): HiddenPaths | undefined;
+	/** What this child may not read (child-view.ts); undefined hides nothing. */
+	hidden?(record: AgentRecord, side: ChildSide): HiddenPaths | undefined;
 	/** Whether this child gets Pi's `codemode` tool, and its `codemode.mode` (config.ts `codemodeFor`); unset is off. */
 	codemode?(record: AgentRecord): ChildCodemode;
 }
@@ -249,7 +252,10 @@ export interface LauncherDeps {
 export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, deps: LauncherDeps, hidden: HiddenPaths | undefined): ToolDefinition {
 	const warn = (message: string) => deps.warn?.(message);
 	const hiding = hidden ? () => covered(hidden) : undefined;
-	if (record.readOnlyShell) return readOnlyBash(sdk, cwd, settings, record, warn, hiding);
+	if (record.readOnlyShell) {
+		const shell = readOnlyBash(sdk, cwd, settings, record, warn, hiding);
+		return hidden ? withOutsideNotes(shell, hidden, cwd) : shell;
+	}
 	const sandbox = record.worktree
 		? sandboxFor(record.worktree, (why) => warn(`subagents: bash in worktrees runs without a sandbox, so it can write into your checkout. ${why}`),
 			(why) => warn(`subagents: ${record.name}'s sandbox keeps all git data read-only, so its commits will fail. ${why}`), hiding)
@@ -375,6 +381,23 @@ export function readGuard(hidden: HiddenPaths, cwd: string): InlineExtension {
 	};
 }
 
+/** Places outside its reach that a child's record keeps. */
+const MAX_OUTSIDE = 20;
+
+/** Gives `changed` the list each time a new place comes in. */
+function outsideList(before: readonly string[] = [], changed: (outside: string[]) => void): (path: string) => void {
+	let all = before;
+	return (path) => {
+		if (all.length >= MAX_OUTSIDE || all.includes(path)) return;
+		all = [...all, path];
+		changed([...all]);
+	};
+}
+
+/** The skills that the child's instructions list, each a folder with its SKILL.md or one file. */
+const skillPlaces = (loader: Partial<ReadResources>): Place[] =>
+	(loader.getSkills?.().skills ?? []).map(({ filePath }) => placeOf(basename(filePath) === "SKILL.md" ? dirname(filePath) : filePath));
+
 /** Blocks every tool call while the run wraps up at its budget (wrap-up.ts); `blocked` says why, and that is the call's result. */
 export function budgetGuard(blocked: () => string | undefined): InlineExtension {
 	return {
@@ -456,7 +479,8 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const guard = createChildRateLimitGuard({ configFile: join(agentDir, "pi-extras.json"), hostWaits: record.swarm !== undefined, onWarning: (code) => operationalError(join(agentDir, "rate-limit-recovery.log"), CHILD_GUARD_NAME, `transport protection: ${code}`) });
 			const settingsManager = childSettings(deps, cwd, record);
 			// An SDK tool wins over a built-in or extension tool of the same name.
-			const hidden = deps.hidden?.(record);
+			let skills: readonly Place[] = [];
+			const hidden = deps.hidden?.(record, { skills: () => skills, outside: outsideList(record.outside, (outside) => hooks.update({ outside })) });
 			const shell = wanted.has("bash") ? childBash(sdk, cwd, settingsManager, record, deps, hidden) : undefined;
 			// The session comes later; until it does, no call runs.
 			let alone = () => false;
@@ -468,6 +492,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden), command, options);
 			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }) });
 			await loader.reload();
+			skills = skillPlaces(loader);
 			const stamp = withFiles(settled, resourceFiles(loader), begun);
 			// A path fixed at spawn opens as a new session written there.
 			const sessionManager = record.sessionFile ? sdk.SessionManager.open(record.sessionFile, dirname(record.sessionFile), cwd)

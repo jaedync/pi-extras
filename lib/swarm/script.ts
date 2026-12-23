@@ -25,6 +25,8 @@ export interface ParsedScript {
 	readonly web: boolean;
 	/** meta.web says true in so many words. The calls' keys (keys.ts) hold this one, as they did when a script that said nothing had no web: its older journals still answer it. */
 	readonly webAsked: boolean;
+	/** meta.read: what the workers read in place of this session's repository, as the script wrote it (reads.ts). */
+	readonly read?: readonly string[];
 	/** meta.caps: limits for this run (M4), never above the owner's. */
 	readonly caps?: ScriptCaps;
 	/** The script with its meta block blanked, line numbers kept. */
@@ -60,6 +62,7 @@ function checkCaps(value: unknown): { ok: true; caps: ScriptCaps } | { ok: false
 export type ParseResult = { ok: true; script: ParsedScript } | { ok: false; error: string };
 
 export const MAX_SCRIPT_CHARS = 100_000;
+const MAX_READ = 50;
 const META = /^export\s+const\s+meta\s*=\s*/;
 const FILENAME = "swarm-script.js";
 
@@ -101,7 +104,7 @@ function closeOf(stripped: string, open: number): number {
 	return -1;
 }
 
-interface Meta { name?: string; description?: string; phases?: string[]; web?: boolean; caps?: ScriptCaps }
+interface Meta { name?: string; description?: string; phases?: string[]; web?: boolean; read?: readonly string[]; caps?: ScriptCaps }
 type MetaResult = { ok: true; meta: Meta; body: string } | { ok: false; error: string };
 
 /** The meta block, read as a plain literal, and the script without it. */
@@ -122,15 +125,16 @@ function readMeta(source: string, stripped: string): MetaResult {
 
 function checkMeta(value: unknown, body: string): MetaResult {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "meta must be a plain object literal." };
-	const { name, description, phases, web, caps } = value as Record<string, unknown>;
+	const { name, description, phases, web, read, caps } = value as Record<string, unknown>;
 	if (name !== undefined && typeof name !== "string") return { ok: false, error: "meta.name must be a string." };
 	if (description !== undefined && typeof description !== "string") return { ok: false, error: "meta.description must be a string." };
 	if (phases !== undefined && !(Array.isArray(phases) && phases.every((phase) => typeof phase === "string"))) return { ok: false, error: "meta.phases must be a list of strings." };
 	if (web !== undefined && typeof web !== "boolean") return { ok: false, error: "meta.web must be true or false: false takes the web tools from the workers." };
+	if (read !== undefined && !(Array.isArray(read) && read.length <= MAX_READ && read.every((path) => typeof path === "string" && path.trim() !== ""))) return { ok: false, error: `meta.read must be a list of at most ${MAX_READ} folders or files that the workers read, for example [".", "~/data"]; "." is this session's repository.` };
 	const lowered = caps === undefined ? undefined : checkCaps(caps);
 	if (lowered && !lowered.ok) return lowered;
 	const capped = lowered && Object.keys(lowered.caps).length > 0 ? { caps: lowered.caps } : {};
-	return { ok: true, meta: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(phases ? { phases: phases as string[] } : {}), ...(web === undefined ? {} : { web }), ...capped }, body };
+	return { ok: true, meta: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(phases ? { phases: phases as string[] } : {}), ...(web === undefined ? {} : { web }), ...(read === undefined ? {} : { read: read as string[] }), ...capped }, body };
 }
 
 /** Why the script's code can't run in the sandbox, read from stripped code; undefined when nothing stands out. */
@@ -197,6 +201,6 @@ export function parseScript(source: string, name?: string): ParseResult {
 		name: slugName(meta.meta.name ?? name ?? "swarm"),
 		...(meta.meta.description ? { description: meta.meta.description } : {}),
 		phases, models: literals(meta.body, code, /\bmodel\s*:\s*(["'])([^"'\\\n]+)\1/g),
-		estimate: estimate(code), web: meta.meta.web !== false, webAsked: meta.meta.web === true, ...(meta.meta.caps ? { caps: meta.meta.caps } : {}), body: meta.body, source,
+		estimate: estimate(code), web: meta.meta.web !== false, webAsked: meta.meta.web === true, ...(meta.meta.read ? { read: meta.meta.read } : {}), ...(meta.meta.caps ? { caps: meta.meta.caps } : {}), body: meta.body, source,
 	} };
 }

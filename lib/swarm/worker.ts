@@ -29,6 +29,8 @@ export interface WorkerRun {
 	readonly maxMinutes?: number | undefined;
 	/** Workers have the web tools: the script's meta does not say web: false. */
 	readonly web: boolean;
+	/** What they read in place of main's repository: the script's meta.read. */
+	readonly read?: readonly string[] | undefined;
 	readonly now: () => number;
 	/** Whether the run stopped starting agents: no correction then. */
 	readonly stopped: () => boolean;
@@ -71,7 +73,7 @@ function spawnWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: Ag
 	const spawned = team.spawn({
 		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
 		...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: run.runId, ...(plan.maxTurns === undefined ? {} : { maxTurns: plan.maxTurns }),
-		...(run.maxMinutes === undefined ? {} : { maxMinutes: run.maxMinutes }), name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}),
+		...(run.maxMinutes === undefined ? {} : { maxMinutes: run.maxMinutes }), name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}), ...(run.read ? { swarmRead: run.read } : {}),
 	});
 	if (!spawned.ok) throw new Error(`the team refused the worker: ${spawned.error}`);
 	return spawned.record.name;
