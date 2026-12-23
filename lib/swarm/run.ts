@@ -24,9 +24,8 @@ import { RunMeter } from "./meter.ts";
 import { type AgentEntry, agentCounts, addLog, addPhase, type RunState, type RunSummary, reportRecord, safeReport } from "./report.ts";
 import { MAX_CALLS, runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
 import { type JobResult, Scheduler } from "./scheduler.ts";
-import { type Refusing, REFUSALS } from "./provider-holds.ts";
+import type { Refusing } from "./model-holds.ts";
 import { refusalOf } from "./refusal.ts";
-import { providerOf } from "./models.ts";
 import type { RunPlan } from "./plan.ts";
 import type { ParsedScript } from "./script.ts";
 import { drainAgents, newEntry, runWithRestarts, settleEntry, stopWorkers, wrapUpWorkers } from "./worker.ts";
@@ -42,10 +41,6 @@ export const IDLE_MS = 15_000;
 export const END_WAIT_MS = 30_000;
 /** How often a local agent asks again for a machine slot that other sessions hold (M2). */
 export const LOCAL_RETRY_MS = 2_000;
-/** Refusals of one agent, while its provider answers others, after which it fails. */
-const TIMES_ALONE = 3;
-/** How often an agent was turned away since its own last reply, or since its start, and the replies its provider had given by then. */
-interface Refusals { readonly answers: number; readonly times: number }
 
 export interface RunDeps {
 	readonly id: string;
@@ -115,9 +110,8 @@ export class SwarmRun {
 	/** The script ended: the scheduler's stop only ends its line, and is no cap. */
 	private closing = false;
 	private calls = 0;
-	/** Agents that go back in line, and what each has been refused. */
+	/** Agents that go back in line. */
 	private readonly turnedAway = new Set<number>();
-	private readonly refusals = new Map<number, Refusals>();
 	private extraNotRun = 0;
 	private readonly journal: JournalWriter;
 	private report: string | undefined;
@@ -217,8 +211,11 @@ export class SwarmRun {
 	/** Script error text when the run failed without a stop reason, for the transcript row. */
 	get scriptError(): string | undefined { return this.error; }
 
-	/** The providers that turn agents away now, or did until the run gave them up. */
-	refusing(): Refusing[] { return this.caps.holds.refusing(); }
+	/** The models that keep some agent waiting now, and those that the run gave up. */
+	refusing(): Refusing[] {
+		const asked = new Set(this.agents.filter(({ state }) => state === "queued" || state === "live").map((agent) => agent.model));
+		return this.caps.holds.refusing().filter(({ model, state }) => state === "out" || asked.has(model));
+	}
 
 	/** The Go units the run used, its cap, and one 5-hour window. */
 	goUse(): GoShare { return { units: this.meter.units, cap: this.caps.limits.goUnits, window: this.deps.goWindow.units }; }
@@ -254,6 +251,7 @@ export class SwarmRun {
 		if (saved) replayedEntry(entry, saved.why, this.deps.replay?.from ?? "", (text) => this.log(text));
 		let result = await this.job(entry, prompt, plan);
 		while (this.turnedAway.delete(entry.seq)) result = await this.job(entry, prompt, plan, true);
+		this.caps.holds.left(entry.model, entry.seq);
 		// A person stopped it in line: its state says so already.
 		if (result.status !== "done" && entry.state !== "stopped") {
 			// One that worked before its provider turned it away did run.
@@ -270,7 +268,7 @@ export class SwarmRun {
 
 	/** One start of the agent, once its turn comes. */
 	private async job(entry: AgentEntry, prompt: string, plan: AgentPlan, again = false): Promise<JobResult<unknown>> {
-		const { id, result: job } = this.scheduler.submitJob({ kind: plan.model.kind, provider: plan.model.provider, model: plan.model.ref, ...(again ? { again } : {}) }, (id) => this.work(entry, prompt, plan, id));
+		const { id, result: job } = this.scheduler.submitJob({ kind: plan.model.kind, provider: plan.model.provider, model: plan.model.ref, agent: entry.seq, ...(again ? { again } : {}) }, (id) => this.work(entry, prompt, plan, id));
 		this.controls.queued(entry.seq, id);
 		this.track(job);
 		this.armIdle();
@@ -302,13 +300,12 @@ export class SwarmRun {
 			runId: this.id, runName: this.name, maxMinutes: this.deps.config.workerMaxMinutes, web: this.deps.script.web, now: this.deps.now,
 			stopped: () => this.caps.stopped !== undefined, live: () => this.changed(),
 		};
-		if (!this.refusals.has(entry.seq)) this.refusals.set(entry.seq, { answers: this.caps.holds.answers(entry.provider), times: 0 });
 		// A restart takes the same task in the same slot (M2).
 		const end = await runWithRestarts(() => this.liveTeam(), entry, prompt, plan, run, {
 			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.controls.restartRefusal(entry) ?? this.caps.restart(this.deps.now(), entry.kind), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
 		});
 		settleEntry(entry, end, this.deps.now());
-		if (entry.state === "done") this.answered(entry, end.record);
+		if (entry.state === "done") this.answered(entry);
 		else if (entry.state === "failed") this.backInLine(entry, end.record, job);
 		// The last words of a worker that failed or was stopped are no reply.
 		if (entry.state !== "done") return null;
@@ -316,38 +313,28 @@ export class SwarmRun {
 		return { reply: end.value, turns: entry.turns ?? 0, atTurnLimit: entry.atTurnLimit !== undefined } satisfies WorkerDetails;
 	}
 
-	/** The agent goes back in line for the provider that turned it away. When others got replies meanwhile and only it did not, the trouble is its own, and it fails. */
+	/** The agent goes back in line for the model that turned it away, unless it was refused too often or no try can come before the run's end. */
 	private backInLine(entry: AgentEntry, record: AgentRecord, job: number): void {
-		const refusal = refusalOf(record, this.deps.now());
-		if (!refusal) return;
-		const { holds } = this.caps;
-		const { provider, seq } = entry;
 		const now = this.deps.now();
-		const { answers, times } = this.refusals.get(seq) ?? { answers: holds.answers(provider), times: 0 };
-		this.refusals.set(seq, { answers, times: times + 1 });
-		if (times + 1 >= TIMES_ALONE && holds.answers(provider) > answers && holds.onlyRefuses(provider, seq)) {
-			holds.release(provider);
-			return;
-		}
-		const before = holds.refusing().length;
-		holds.refused(provider, { job, agent: seq }, refusal.why, now, refusal.resetAt);
-		if (holds.refusing().length > before) this.log(`${provider} turned ${REFUSALS} agents away in a row; its agents wait, and one tries again now and then`);
-		if (this.caps.stopsAgain(now) !== undefined || this.closing || this.halting) return;
-		this.turnedAway.add(seq);
+		const refusal = refusalOf(record, now);
+		if (!refusal) return;
+		entry.turnedAway = refusal.why;
+		const { goesOn, turned } = this.caps.holds.refused(entry.model, { job, agent: entry.seq }, refusal.why, now, refusal.resetAt);
+		if (turned === "held") this.log(`${entry.model} turned several agents away in a row; its agents wait, and one tries again now and then`);
+		if (turned === "out") this.log(`${entry.model} kept turning agents away; no more of its agents start`);
+		if (!goesOn || this.caps.stopsAgain(now) !== undefined || this.closing || this.halting) return;
+		this.turnedAway.add(entry.seq);
 		entry.state = "queued";
 		entry.reason = `its provider turned it away: ${refusal.why}`;
 		delete entry.endedAt;
 		this.changed();
 	}
 
-	/** The agent got a reply: when it came from its own provider and not from a fallback model's, agents that waited for that provider may start. */
-	private answered(entry: AgentEntry, record: AgentRecord): void {
-		const { holds } = this.caps;
-		if (providerOf(record.model) !== entry.provider) return;
-		const freed = holds.answered(entry.provider);
-		this.refusals.set(entry.seq, { answers: holds.answers(entry.provider), times: 0 });
-		if (!freed) return;
-		this.log(`${entry.provider} answers again`);
+	/** The agent got a reply, from its own model or a fallback: agents that waited for that model get work done now. */
+	private answered(entry: AgentEntry): void {
+		delete entry.turnedAway;
+		if (!this.caps.holds.answered(entry.model, entry.seq)) return;
+		this.log(`agents on ${entry.model} get replies again`);
 		this.scheduler.pump();
 	}
 
@@ -365,7 +352,7 @@ export class SwarmRun {
 		this.meter.usage(entry, record, this.agents);
 		if (entry.turns !== replies) this.journal.later(SPEND_MS);
 		// Not the turns: a request that failed counts as one too.
-		if (entry.usage.output > wrote) this.answered(entry, record);
+		if (entry.usage.output > wrote) this.answered(entry);
 		this.readingsChanged();
 	}
 
@@ -459,7 +446,7 @@ export class SwarmRun {
 			...(this.stopReason ? { stopReason: this.stopReason } : {}),
 			...(this.error ? { error: this.error } : {}), ...(this.result !== undefined ? { result: this.result } : {}),
 			agents: this.agents, phases: this.phases, maxAgents: config.maxAgents, ...(this.caps.limits.goUnits !== undefined ? { goCap: this.caps.limits.goUnits, goWindow: this.deps.goWindow.units } : {}),
-			windows, ...(this.refusing().length > 0 ? { refusing: this.refusing() } : {}), ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}), ...(this.extraNotRun > 0 ? { extraNotRun: this.extraNotRun } : {}),
+			windows, ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}), ...(this.extraNotRun > 0 ? { extraNotRun: this.extraNotRun } : {}),
 			...(this.caps.costCaps().length > 0 ? { costCaps: this.caps.costCaps() } : {}),
 			...(this.interrupted ? { interrupted: true } : {}), ...(this.deps.replay ? { resumedFrom: this.deps.replay.from } : {}), ...(this.deps.plan ? { plan: this.deps.plan } : {}), ...(this.caps.stoppedAt !== undefined ? { cappedAt: this.caps.stoppedAt } : {}),
 		};

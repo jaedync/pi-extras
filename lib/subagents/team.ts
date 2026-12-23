@@ -132,7 +132,7 @@ export class Team implements HostTeam {
 	private readonly resting = new Set<string>();
 	/** Replies of each run so far, for its `maxTurns`; a run that goes on (a fallback, a swap) keeps its count. */
 	private readonly turns = new Map<string, number>();
-	/** Long tasks of swarm workers, whole, until the worker answered or stopped, since a relaunch can send it again: its record keeps only the start, since each change writes every record. */
+	/** Long tasks of swarm workers, whole, until the worker ended with its work or stopped, since a relaunch can send it again: its record keeps only the start, since each change writes every record. */
 	private readonly longTasks = new Map<string, string>();
 	private readonly swaps = new TurnSwaps();
 	private readonly checks = new RunChecks({
@@ -178,7 +178,7 @@ export class Team implements HostTeam {
 			closed: () => this.closed, get: this.lookup, list: () => this.list(), patch: (name, patch) => this.patch(name, patch),
 			under: (name, ancestor) => this.under(name, ancestor), now: () => this.now(), known: () => this.knownNames(),
 			deliverToMain: (delivery) => options.deliverToMain(delivery),
-			...(options.prepareResume ? { prepareResume: (record: AgentRecord) => options.prepareResume!(record) } : {}),
+			...(options.prepareResume ? { prepareResume: (record: AgentRecord) => { const prepared = options.prepareResume!(record); return { ...prepared, thinking: this.thinkingOn(record, prepared.model) }; } } : {}),
 			resumeWith: (name, note, message) => { this.resumePrompts.set(name, { note, message }); },
 			goOn: (name) => { this.woken.set(name, this.budgets.used(name)); },
 			forgetAnswer: (name) => this.forgetAnswer(name), takeInbox: (name) => this.takeInbox(name),
@@ -693,6 +693,12 @@ export class Team implements HostTeam {
 		return task === undefined ? {} : { task };
 	}
 
+	/** `record`'s thinking level on `model`: one that was only its last model's usual one becomes the new model's; one the call chose stays. */
+	private thinkingOn(record: AgentRecord, model: string): AgentRecord["thinking"] {
+		const usual = this.options.defaultThinking;
+		return usual && record.thinking === usual(record.model) ? usual(model) : record.thinking;
+	}
+
 	/** Launch failures are not completed child runs and must not publish over a prior report. */
 	private resumeFailed(name: string, error: unknown): void {
 		const message = error instanceof Error ? error.message : String(error);
@@ -909,9 +915,7 @@ export class Team implements HostTeam {
 			return this.fail(name, held);
 		}
 		const { step } = plan;
-		// A level that was only the failed model's usual one becomes the fallback's usual one; one the call chose stays.
-		const usual = this.options.defaultThinking;
-		const thinking = usual && record.thinking === usual(record.model) ? usual(step.to) : record.thinking;
+		const thinking = this.thinkingOn(record, step.to);
 		this.swaps.take(name);
 		// Read before the state change below ends the clock; a launch that failed has none left to read.
 		this.continuing.set(name, this.continuing.get(name) ?? this.budgets.used(name));
@@ -1047,6 +1051,7 @@ export class Team implements HostTeam {
 
 	/** A run that wrote its report at its budget ends idle and resumable, owed no answer; mail it held is unread, so it waits in the inbox (wrap-up.ts). */
 	private endAtBudget(name: string, reason: string): void {
+		this.longTasks.delete(name);
 		this.sessions.get(name)?.takeQueued();
 		this.patch(name, { state: "idle", endedAt: this.now(), activity: null, report: this.sessions.runText(name), budgetEnd: reason, answeredMain: undefined, ...this.unreadLeft(name) });
 		this.finish(name);

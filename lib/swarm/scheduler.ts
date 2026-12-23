@@ -149,11 +149,12 @@ export class Scheduler<T> {
 
 	private drain(reason: string): void {
 		const line = this.line.splice(0);
-		const goesOn = (job: Waiting<T>): boolean => job.slot.again === true && this.caps.stopsAgain(this.host.now()) === undefined;
+		const ends = this.caps.stopsAgain(this.host.now());
+		const goesOn = (job: Waiting<T>): boolean => job.slot.again === true && ends === undefined;
 		this.line.push(...line.filter(goesOn));
 		for (const job of line.filter((each) => !goesOn(each))) {
 			this.caps.drop(job.id);
-			job.resolve({ status: "not-run", reason });
+			job.resolve({ status: "not-run", reason: job.slot.again ? ends ?? reason : reason });
 		}
 		if (this.told) return;
 		this.told = true;

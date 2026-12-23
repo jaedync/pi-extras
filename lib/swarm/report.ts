@@ -14,7 +14,6 @@ import type { AgentRecord, ModelShare, Usage } from "../subagents/types.ts";
 import { MAIN } from "../subagents/names.ts";
 import type { CallKey } from "./keys.ts";
 import type { ProviderKind } from "./models.ts";
-import type { Refusing } from "./provider-holds.ts";
 import { randomBytes } from "node:crypto";
 import { MAX_PHASE_CHARS, MAX_PHASES, oneLine as plainLine, plainText } from "./text.ts";
 import { unitDecimals } from "./allowance.ts";
@@ -46,7 +45,8 @@ export class ReportRoom {
 		// What main's count grew by may be what it read of them; a smaller count comes after a compaction.
 		const grew = typeof tokens === "number" && typeof this.tokens === "number" ? tokens - this.tokens : 0;
 		this.given = grew < 0 ? 0 : Math.max(0, this.given - grew * CHARS_PER_TOKEN);
-		this.tokens = tokens;
+		// Right after a compaction main has no count: the next one is still compared with the last.
+		if (typeof tokens === "number") this.tokens = tokens;
 		const taken = Math.ceil(this.given / CHARS_PER_TOKEN);
 		if (!usage) return Math.max(MIN_RESULT_ROOM, resultRoom(undefined) - this.given);
 		return resultRoom({ contextWindow: usage.contextWindow, tokens: (usage.tokens ?? usage.contextWindow / 2) + taken });
@@ -92,6 +92,8 @@ export interface AgentEntry {
 	shares?: readonly ModelShare[];
 	startedAt?: number;
 	endedAt?: number;
+	/** Its provider's words when it turned the agent away last, with no reply since. */
+	turnedAway?: string;
 	/** A writer's worktree and the line that applies its changes. */
 	worktree?: string;
 	apply?: string;
@@ -123,8 +125,6 @@ export interface RunSummary {
 	readonly agents: readonly AgentEntry[];
 	readonly phases: readonly string[];
 	readonly maxAgents: number;
-	/** Providers that turned agents away at the end of the run. */
-	readonly refusing?: readonly Refusing[];
 	readonly goCap?: number;
 	/** Go units in one 5-hour window. */
 	readonly goWindow?: number;
@@ -147,11 +147,12 @@ export interface RunSummary {
 const count = (agents: readonly AgentEntry[], state: AgentState): number => agents.filter((agent) => agent.state === state).length;
 const money = (usd: number): string => `$${usd < 0.01 && usd > 0 ? usd.toFixed(4) : usd.toFixed(2)}`;
 
-/** The providers that some agent never got a reply from. */
-const turnedAway = (summary: RunSummary): readonly Refusing[] => (summary.agents.some((agent) => agent.state === "not-run" || agent.state === "failed") ? summary.refusing ?? [] : []);
+/** The models that turned agents away until those ended without a result, each with its provider's last words. */
+const turnedAway = (summary: RunSummary): ReadonlyArray<readonly [model: string, why: string]> =>
+	[...new Map(summary.agents.flatMap(({ state, model, turnedAway: why }) => (why !== undefined && (state === "not-run" || state === "failed") ? [[model, why] as const] : [])))];
 
 /** Said outside the block of worker output: these are the provider's words, on one line. */
-const refusingLines = (summary: RunSummary): string[] => turnedAway(summary).map(({ provider, why }) => `${provider} said: ${oneLine(why, 200)}`);
+const refusingLines = (summary: RunSummary): string[] => turnedAway(summary).map(([model, why]) => `${model} said: ${oneLine(why, 200)}`);
 
 function outcome(summary: RunSummary): string {
 	const took = formatElapsed(summary.endedAt - summary.startedAt);
@@ -159,7 +160,7 @@ function outcome(summary: RunSummary): string {
 	if (summary.state === "stopped") return `was ${summary.interrupted ? "interrupted" : "stopped"} after ${took}: ${summary.stopReason ?? "stopped"}`;
 	if (summary.stopReason) return `ended after ${took}, after it stopped starting agents: ${summary.stopReason}`;
 	const away = turnedAway(summary);
-	return away.length === 0 ? `finished in ${took}` : `finished in ${took}, but not all of it: ${away.map(({ provider }) => provider).join(" and ")} kept turning agents away`;
+	return away.length === 0 ? `finished in ${took}` : `finished in ${took}, but not all of it: ${away.map(([model]) => model).join(" and ")} kept turning agents away`;
 }
 
 function agentsLine(summary: RunSummary): string {

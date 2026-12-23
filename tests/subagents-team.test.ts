@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { teamHarness } from "./support/team-harness.ts";
 import { setImmediate as tick } from "node:timers/promises";
 import { Team } from "../lib/subagents/team.ts";
 import type { AgentRecord, ChildHandle, ChildHooks, MainDelivery, SpawnRequest } from "../lib/subagents/types.ts";
@@ -679,4 +680,30 @@ test("a swarm worker that goes on after a compaction reads its whole task again,
 	await tick();
 	assert.doesNotMatch(h.lastCall(worker).text, /the start of \d+ characters/, "it answered: the whole task is gone, and the cut one is no task");
 	assert.match(h.lastCall(worker).text, /Correct it now\./);
+});
+
+test("a worker that goes back to its own model after a fallback gets that model's usual thinking level again", async () => {
+	const FLASH = "opencode-go/deepseek-v4.1-flash", HAIKU = "anthropic/claude-haiku-4-5";
+	const h = teamHarness({ fallbackModels: [HAIKU], defaultThinking: (model) => (model === HAIKU ? "high" : undefined), prepareResume: () => ({ model: FLASH }) });
+	const worker = h.spawn("Audit it", { swarm: "audit-0001", model: FLASH });
+	for (const [model, thinking] of [[FLASH, undefined], [HAIKU, "high"]] as const) {
+		await tick();
+		assert.deepEqual([h.team.get(worker)?.model, h.team.get(worker)?.thinking], [model, thinking]);
+		h.lastCall(worker).fail(new Error("503 Service Unavailable"));
+	}
+	await h.team.whenDone(worker);
+	assert.ok((await h.team.send("main", worker, "Go on.", { swarmRuntime: true })).ok);
+	await tick();
+	assert.deepEqual([h.team.get(worker)?.model, h.team.get(worker)?.thinking], [FLASH, undefined]);
+});
+
+test("a long task is let go once its worker ended at its turn limit", async () => {
+	const h = teamHarness();
+	const worker = h.spawn("x".repeat(5_000), { swarm: "audit-0001", maxTurns: 1 });
+	await tick();
+	h.hooks.get(worker)?.update({ turns: 1, usage: { input: 1, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0 } });
+	h.lastCall(worker).finish("the answer");
+	await h.team.whenDone(worker);
+	assert.match(h.team.get(worker)?.budgetEnd ?? "", /1-turn limit/);
+	assert.equal((h.team as unknown as { longTasks: Map<string, string> }).longTasks.size, 0);
 });

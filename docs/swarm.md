@@ -311,36 +311,39 @@ A provider can refuse an agent for a while: a rate limit, a busy server, or a
 plan whose usage limit is reached. Such an agent does not fail, and the run
 does not stop:
 
-1. The agent goes back in line. Later it goes on in its own chat, on its own
-   model, so it keeps the work it did. It counts once against the agent cap,
-   also when the run is at that cap by then. Its turns and its minutes start
-   again.
-2. After 3 refusals in a row with no reply between them, the run holds that
-   provider: its other agents wait in line. Agents of other providers go on.
-3. While a provider is held, one agent at a time tries it again: after 1 minute,
-   then 2, 3 and 4 minutes after the try before. The first reply ends the hold
-   for all of them. When the provider names a reset time that comes before the
-   run's wall-time cap, the next try waits for that time.
-4. When the fourth try is refused too, after about 10 minutes, or when the reset
-   comes after the run's wall-time cap, the run gives up on that provider. Its
-   agents resolve `null`: those that had started count as failed, the others as
-   not run. The script goes on with the agents of other providers, and with what
-   it has.
-5. An agent that is refused 3 times since its last reply, while its provider
-   answered other agents and refused none of them, fails alone, with the
-   provider's own words.
+1. The agent goes back in line and asks again after 15 seconds, then after 1,
+   2, 3 and 4 minutes, or at the reset time that the provider names if that is
+   later. It goes on in its own chat, on its own model, so it keeps the work it
+   did. A reply starts the waits from the beginning.
+2. It counts once against the agent cap, also when the run is at that cap by
+   then. Its turns and its minutes start again.
+3. When 3 agents are refused with no reply to any agent on that model between
+   them, the run holds the model: its agents wait in line, and one at a time
+   tries, after 1, 2, 3 and 4 minutes or at the reset time. The first reply ends
+   the hold for all of them. Agents on other models go on, also those of the
+   same provider, since a limit can be one model's own.
+4. The run gives up on a held model when the fourth try is refused too, after
+   about 10 minutes, or when the next try would come after the run's wall-time
+   cap. Its agents resolve `null`: those that had started count as failed, the
+   others as not run. The script goes on with what it has.
+5. One agent fails alone, and resolves `null`, when its last wait did not help,
+   after about 10 minutes, or when its reset comes after the run's wall-time
+   cap. It fails at its third refusal when its model answered other agents
+   meanwhile and refused none of them: then the trouble is its own.
 
-The line above the editor says which provider turns agents away and when the
-next try comes. The report has the provider's words and names
-`/swarm resume <id>`, which runs only the agents that did not finish.
+The line above the editor says which model turns agents away and when the next
+try comes. The report names the models whose agents ended this way, with the
+provider's words, and `/swarm resume <id>`, which runs only the agents that did
+not finish.
 
 The caps come first: a wall-time cap or a window guard still stops the whole
-run while a provider is held.
+run while a model is held.
 
 An agent's own errors, such as a model that does not exist or a bad login, fail
 that agent at once, as before. With `subagents.fallbackModels` set, a refused
-worker first goes on with the next model of that list. When that one is refused
-too, the agent goes back in line for its own model.
+worker first goes on with the next model of that list, and its replies there
+end a hold too. When that model is refused as well, the agent goes back in line
+for its own model; a reset time is not known then, so only the waits count.
 
 ### Go allowance units
 

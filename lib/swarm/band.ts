@@ -14,7 +14,7 @@ import { painter } from "../computer-use/paint.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
 import { noColor, sparkline } from "./hive.ts";
 import { RateBook, type RunRates } from "./rates.ts";
-import type { Refusing } from "./provider-holds.ts";
+import type { Refusing } from "./model-holds.ts";
 import { RedrawGate } from "./redraw.ts";
 import type { SwarmRegistry } from "./registry.ts";
 import type { SwarmRun } from "./run.ts";
@@ -175,11 +175,12 @@ function endText(run: BandRun): string | undefined {
 	return run.state === "stopping" ? "stopping: at a cap" : undefined;
 }
 
-/** `opencode-go turns agents away, next try in 1m20s`, for each provider that does. */
+/** `deepseek-v4.1-flash turns agents away, next try in 1m20s`, for each model that does. */
 function refusingParts(run: BandRun, now: number): string[] {
-	return (run.refusing?.() ?? []).map(({ provider, state, nextTry }) => {
-		if (state === "out" || run.endedAt !== undefined) return `${provider} turned agents away`;
-		return `${provider} turns agents away, ${state === "trying" ? "trying again" : `next try in ${formatElapsed(Math.max(0, (nextTry ?? now) - now))}`}`;
+	return (run.refusing?.() ?? []).map(({ model, state, nextTry }) => {
+		const name = model.slice(model.indexOf("/") + 1);
+		if (state === "out" || run.endedAt !== undefined) return `${name} turned agents away`;
+		return `${name} turns agents away, ${state === "trying" ? "trying again" : `next try in ${formatElapsed(Math.max(0, (nextTry ?? now) - now))}`}`;
 	});
 }
 

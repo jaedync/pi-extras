@@ -45,7 +45,7 @@ export interface RouteHost {
 	/** Every agent's name, for an error about one that is not there. */
 	known(): string;
 	deliverToMain(delivery: MainDelivery): void;
-	prepareResume?(record: AgentRecord): { model: string; note?: string; notice?: string };
+	prepareResume?(record: AgentRecord): { model: string; thinking?: AgentRecord["thinking"]; note?: string; notice?: string };
 	/** What the next launch of `name` is prompted with instead of its task: a note, then the message that resumes it. */
 	resumeWith(name: string, note: string, message: string): void;
 	/** The next launch of `name`, which waits on its subagents or an answer, goes on with the same run. */
@@ -272,7 +272,7 @@ export class Routing {
 	private relaunch(target: AgentRecord, why: Resume): SendResult | undefined {
 		const { host } = this;
 		const { name } = target;
-		let prepared: { model: string; note?: string; notice?: string } = { model: target.model };
+		let prepared: ReturnType<NonNullable<RouteHost["prepareResume"]>> = { model: target.model };
 		try { if (!why.automatic) prepared = host.prepareResume?.(target) ?? prepared; }
 		catch (error) { return why.stale ? undefined : { ok: false, error: (error as Error).message }; }
 		if (why.stale) void host.sessions.release(name);
@@ -280,7 +280,7 @@ export class Routing {
 		host.resumeWith(name, `${resumeWarning(target)}${prepared.note ? `${prepared.note}\n\n` : ""}`, [...host.takeInbox(name), why.body].join("\n\n"));
 		if (target.state !== "waiting") this.startedBy(name, why.peer);
 		else host.goOn(name);
-		host.patch(name, { state: "queued", model: prepared.model, resumedBy: { from: why.from, text: why.said }, startedAt: host.now(), error: undefined, stopReason: undefined, restoreError: undefined, launchError: undefined,
+		host.patch(name, { state: "queued", model: prepared.model, ...("thinking" in prepared ? { thinking: prepared.thinking } : {}), resumedBy: { from: why.from, text: why.said }, startedAt: host.now(), error: undefined, stopReason: undefined, restoreError: undefined, launchError: undefined,
 			...(!why.automatic ? { interruptionId: undefined, interruptedBy: undefined, interruptionAnnounced: undefined, autoResumeAttempts: 0 } : {}) });
 		host.enqueue(name);
 		return { ok: true, delivered: "resumed", ...(prepared.notice ? { notice: prepared.notice } : {}) };

@@ -182,6 +182,11 @@ test("reports that come close together share main's free room, until main's own 
 	const read = { tokens: 71_000, contextWindow: 200_000 };
 	assert.equal(next.left(read), resultRoom(read), "main read it: it is in its count now");
 	assert.equal(new ReportRoom().left(undefined), 200_000);
+	const compacted = new ReportRoom();
+	compacted.left({ tokens: 100_000, contextWindow: 200_000 });
+	compacted.took(90_000);
+	compacted.left({ tokens: null, contextWindow: 200_000 });
+	assert.equal(compacted.left(usage), resultRoom(usage), "a compaction, after which main has no count for a moment, took the reports with it");
 });
 
 test("a journal with long results is written less often: at most a million characters a second", () => {

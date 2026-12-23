@@ -12,7 +12,7 @@
  * since the run started, or the percent it reached. A local model is free,
  * runs up to its own limit on the machine, and only in its hours.
  */
-import { ProviderHolds } from "./provider-holds.ts";
+import { ModelHolds } from "./model-holds.ts";
 import { localModelOf, type SwarmConfig } from "./config.ts";
 import { localOpen, type ProviderKind } from "./models.ts";
 import { unitDecimals } from "./allowance.ts";
@@ -105,9 +105,14 @@ export interface AgentSlot {
 	readonly provider: string;
 	/** The model's reference: a local model's limit and hours are its own. */
 	readonly model?: string;
+	/** Its number in the run: a refused one has a wait of its own (model-holds.ts). */
+	readonly agent?: number;
 	/** It started before and goes on, so the agent cap has counted it. */
 	readonly again?: boolean;
 }
+
+/** What a refusal holds: agents on one model. */
+const heldAs = (slot: AgentSlot): string => slot.model ?? slot.provider;
 
 interface Window { start?: number; now?: number }
 
@@ -130,12 +135,12 @@ export class RunCaps {
 	private stopReason: string | undefined;
 	private stopAt: number | undefined;
 
-	/** Providers that turn agents away: only their own agents wait. */
-	readonly holds: ProviderHolds;
+	/** Models that turn agents away: only their own agents wait. */
+	readonly holds: ModelHolds;
 
 	constructor(limits: CapLimits) {
 		this.limits = limits;
-		this.holds = new ProviderHolds(limits.deadline);
+		this.holds = new ModelHolds(limits.deadline);
 	}
 
 	/** Why the run stopped, once it has. */
@@ -173,11 +178,11 @@ export class RunCaps {
 		const closed = slot.kind === "local" ? localRefusal(this.limits.local(slot.model), slot.model, now) : undefined;
 		if (closed) return { verdict: "refuse", reason: closed };
 		if (this.live.size >= this.limits.maxConcurrent) return { verdict: "wait" };
-		const held = this.holds.keeps(slot.provider, now);
+		const held = this.holds.keeps(heldAs(slot), slot.agent, now);
 		if (held) {
 			// Another session may need the machine slot that it claimed meanwhile.
 			this.drop(job);
-			return "refuse" in held ? { verdict: "refuse", reason: held.refuse } : { verdict: "wait", retry: true };
+			return held.refuse !== undefined ? { verdict: "refuse", reason: held.refuse } : { verdict: "wait", retry: true };
 		}
 		if (slot.kind === "go") return this.admitGo(now);
 		return slot.kind === "local" ? this.admitLocal(job, slot.model) : { verdict: "start" };
@@ -219,7 +224,7 @@ export class RunCaps {
 		if (this.live.has(id)) throw new Error(`Agent ${id} has already started.`);
 		if (!slot.again) this.started++;
 		this.live.set(id, slot);
-		this.holds.started(slot.provider, id);
+		this.holds.started(heldAs(slot), { job: id, agent: slot.agent });
 		this.claiming.delete(id);
 		if (slot.kind === "go") this.limits.goGate?.live(this.liveOf("go"));
 	}
@@ -227,7 +232,7 @@ export class RunCaps {
 	end(id: number): void {
 		const slot = this.live.get(id);
 		const kind = slot?.kind;
-		if (slot) this.holds.ended(slot.provider, id);
+		if (slot) this.holds.ended(heldAs(slot), id);
 		if (kind === "local") this.limits.machine?.release(id);
 		this.live.delete(id);
 		if (kind === "go") this.limits.goGate?.live(this.liveOf("go"));

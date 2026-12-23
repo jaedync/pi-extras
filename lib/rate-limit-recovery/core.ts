@@ -91,14 +91,14 @@ export function capturePlanLimit(model: ModelIdentity, observedAtMs: number, res
 }
 
 const RESET_AT = /\bExpected reset at (\d{4}-\d\d-\d\dT[\d:.]+Z)/;
-const RESETS_IN = /\bresets? in ((?:\d+ ?(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[ ,]*(?:and )?)+)/i;
+const RESETS_IN = /\bresets? (?:in|after) (?:~ ?|about |approximately )?((?:\d+(?:\.\d+)? ?(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[ ,]*(?:and )?)+)/i;
 const UNIT_MS: Readonly<Record<string, number>> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1_000 };
 
 /** The reset time that an error's words give: those of `failureMessage`, or a provider's "resets in 2h 10m". */
 export function resetTimeIn(text: string, now: number): number | undefined {
 	const at = Date.parse(RESET_AT.exec(text)?.[1] ?? "");
 	if (Number.isFinite(at)) return at;
-	const spans = [...(RESETS_IN.exec(text)?.[1] ?? "").matchAll(/(\d+) ?([dhms])/gi)];
+	const spans = [...(RESETS_IN.exec(text)?.[1] ?? "").matchAll(/(\d+(?:\.\d+)?) ?([dhms])/gi)];
 	if (spans.length === 0) return undefined;
 	return now + spans.reduce((sum, [, count, unit]) => sum + Number(count) * (UNIT_MS[(unit ?? "").toLowerCase()] ?? 0), 0);
 }
