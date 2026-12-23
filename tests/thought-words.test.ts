@@ -116,21 +116,40 @@ test("the next stretch goes on where the last one ended, and jumps to the newest
 	assert.equal(nextFrom(`${FIRST} The`, FIRST.length, false), undefined, "a few letters wait for the rest of the sentence's start");
 	assert.equal(nextFrom(`${FIRST} The new one`, FIRST.length, false), FIRST.length + 1);
 	assert.equal(nextFrom(FIRST, FIRST.length, false), undefined);
-	const far = `${FIRST} ${SECOND.repeat(1)} ${"It goes on for a while here. ".repeat(LAG_CHARS / 20)}It holds the newest of them all`;
-	assert.equal(far.slice(nextFrom(far, FIRST.length, false)), "It holds the newest of them all");
+	const far = `${FIRST} ${SECOND.repeat(1)} ${"It goes on for a while here. ".repeat(LAG_CHARS / 20)}It holds the newest of them all.`;
+	assert.equal(far.slice(nextFrom(far, FIRST.length, false)), "It holds the newest of them all.");
 	const begun = far.slice(0, far.indexOf("It holds") + 5);
-	assert.equal(begun.slice(nextFrom(begun, FIRST.length, false)), "It goes on for a while here. It ho", "one that has just begun says too little yet");
+	assert.equal(begun.slice(nextFrom(begun, FIRST.length, false)), "It goes on for a while here. It ho", "not one that has just begun");
 });
 
 test("far behind, the next stretch is the sentence that says most of those left out", () => {
 	const bug = "The bug is in the cache key, which leaves out the width.";
 	const plain = "It goes on for a while here. ".repeat(6);
-	const far = `${FIRST} ${plain}${bug} ${plain}It holds the newest of them all`;
+	const far = `${FIRST} ${plain}${bug} ${plain}It holds the newest of them all.`;
 	const at = nextFrom(far, FIRST.length, false)!;
 	assert.ok(far.slice(at).startsWith(bug), far.slice(at));
 	const after = nextFrom(far, at + bug.length, false)!;
-	assert.equal(far.slice(after), "It holds the newest of them all", "and then it goes on after it, never back");
+	assert.equal(far.slice(after), "It holds the newest of them all.", "and then it goes on after it, never back");
 	assert.ok(!far.slice(nextFrom(far, FIRST.length, true)!).startsWith(bug), "a thought that ended goes to its end");
+});
+
+test("far behind, a sentence that is all there goes before one that is still written", () => {
+	const plain = "It goes on for a while here. ".repeat(6);
+	const far = `${FIRST} ${plain}The bug is in the cache key, which`;
+	assert.ok(far.slice(nextFrom(far, FIRST.length, false)).startsWith("It goes on for a while here. The bug"));
+	const open = `${FIRST} ${"one two three four five ".repeat(20)}`;
+	assert.equal(nextFrom(open, FIRST.length, false), FIRST.length + 1, "unless none is");
+});
+
+test("what a fast model wrote while a line was read is all looked through", () => {
+	const bug = "The bug is in the cache key, which leaves out the width.";
+	const far = `${FIRST} ${bug} ${"It goes on for a while here. ".repeat(100)}`;
+	assert.ok(far.slice(nextFrom(far, FIRST.length, false)).startsWith(bug));
+});
+
+test("a sentence that ends in many brackets ends too", () => {
+	const closed = `${FIRST.slice(0, -1)} (and so on (and on)).${")".repeat(40)}`;
+	assert.equal(nextFrom(`${closed} ${SECOND}`, closed.length, false), closed.length + 1);
 });
 
 test("only the words the line has room for count", () => {

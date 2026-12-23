@@ -57,6 +57,32 @@ test("the most telling sentence wins, and of equals the newest", () => {
 	assert.equal(mostTelling([]), -1);
 });
 
-test("words in a language it does not know count as equal, so the newest wins", () => {
-	assert.equal(mostTelling(["先检查缓存的世代编号是否与内存中的编号一致并且记录下来。", "然后重新读取最后一页并且比较两个编号是否一致以及其他内容。"]), 1);
+test("in another language the newest sentence wins, however short the others are or what they look like", () => {
+	const others = [
+		["先检查缓存的世代编号是否与内存中的编号一致并且记录下来。", "然后重新读取最后一页。", "没有问题。"],
+		["Das Problem ist, dass die Höhe vorher anders war.", "Also liegt der Fehler in der Liste mit den Zeilen.", "Danach kommt der Test."],
+		["La altura se lee en height-cache.ts cada vez que cambia.", "Luego la lista se dibuja otra vez con las filas.", "Ahora la prueba."],
+	];
+	for (const sentences of others) assert.equal(mostTelling(sentences), sentences.length - 1, sentences[0]);
+});
+
+test("a curly apostrophe says the same as a straight one", () => {
+	for (const said of ["I'll move the check into the loader instead.", "It doesn't match the other half of the key.", "Let's check the loader for the same thing.", "That's why the list is drawn two times here."]) assert.equal(worth(said.replaceAll("'", "\u2019")), worth(said), said);
+	assert.ok(worth("I\u2019ll move the check into the loader for all of them.") > worth(PLAIN));
+});
+
+test("each kind of sentence counts for itself", () => {
+	const more = (said: string, than: string) => assert.ok(worth(said) > worth(than), `${said} > ${than}`);
+	more("The cause of the jump is one row that nobody counts.", "The place of the jump is one row that nobody counts.");
+	more("But the list has a row for each of the files.", PLAIN);
+	more("Next the list gets a row for each of the files.", "Later the list gets a row for each of the files.");
+	more("The list has a row for each of the files.", "The list has a row for each of the files?");
+	more("Wait, a row can also change its height.", "The row can still change its height then.");
+});
+
+test("a word that only looks like a sign is none", () => {
+	assert.equal(worth("Waiting for the tests to finish on this machine."), worth("Staying for the tests to finish on this machine."));
+	assert.ok(worth("Wait, let me check the loader once more for that.") <= worth(PLAIN));
+	assert.ok(worth("There is no problem here that is worth a change now.") <= worth(PLAIN));
+	assert.ok(worth("No bug here, and the list is as it was before.") <= worth(PLAIN));
 });

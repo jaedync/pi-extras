@@ -29,7 +29,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Folded mode: when the model thinks faster than the line can show, a sentence
   stays until it can be read, for up to three seconds. Then comes the sentence
   that says most of those since, such as a finding, a change of mind or a
-  decision, in place of the newest. While the line keeps up, nothing changes.
+  decision, in place of the newest. The line turns over whole for it, like a
+  card, so it looks different from words that are written as they stream.
 - Swarm: the report puts agent labels in quotes, since a script can take them
   from a worker's words.
 

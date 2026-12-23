@@ -5,14 +5,14 @@
  * fills the line and stays until the next begins. A line that is all there
  * stays a moment, and then the next sentence goes over it. The further the
  * model is ahead, the longer the line stays, up to the time it takes to read;
- * then the sentence that says most of those since goes over it. So a slow
- * model's words show as they come, and of a fast one's some that can be read.
- * What a tool call does
- * (call-words.ts) goes over the thought before it in the same way, and stays
- * until the next thought has words.
+ * then the sentence that says most of those since takes its place. That one was
+ * all there before its turn came, so the line turns over whole. So a slow
+ * model's words are written as they come, and of a fast one's some show that can
+ * be read. What a tool call does (call-words.ts) is written over the thought
+ * before it, and stays until the next thought has words.
  */
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { advance, begin, isWritten, lastWritten, paintOverwrite, settled, type Line, type Overwrite, type OverwriteColors } from "../band/overwrite.ts";
+import { advance, begin, isWritten, lastWritten, paintOverwrite, settled, turnOver, type Line, type Overwrite, type OverwriteColors } from "../band/overwrite.ts";
 import { goesOn, pageAfter, pageAt, type CallWords } from "./call-words.ts";
 import { fitted } from "./live-lines.ts";
 import { nextFrom, stretchAt, wordsOf, LAG_CHARS, type Block, type ThoughtWords } from "./thought-words.ts";
@@ -162,13 +162,26 @@ export class ThoughtLine {
 		const { words, called, room, readFrom } = this;
 		if (this.pass && (!readFrom || readFrom.words !== words || readFrom.called !== called || readFrom.room !== room)) this.pass = this.read(this.pass, false);
 		this.readFrom = { words, called, room };
-		if (this.pass && this.ink) this.ink = advance(this.ink, this.pass.line, this.pass.whole, now);
+		if (this.pass && this.ink) {
+			const { ink, pass } = this;
+			const past = ink.turnsFrom === undefined && pass.whole && !isWritten(ink, pass.line) && this.after(pass) > LAG_CHARS;
+			this.ink = advance(past ? turnOver(ink, now) : ink, pass.line, pass.whole, now);
+		}
 		if (!this.rested(now)) return;
 		const next = this.calls ? this.nextOfCall() : this.nextOfThought();
 		if (!next) return;
 		const kept = this.keeps(next);
+		const turns = this.waited(next);
 		this.pass = next;
-		this.ink = advance(begin(this.ink?.line ?? EMPTY, kept, now), next.line, next.whole, now);
+		this.ink = advance(begin(this.ink?.line ?? EMPTY, kept, now, turns), next.line, next.whole, now);
+	}
+
+	/** The model was far ahead, and this sentence all there before its turn came; a call's words never count as that. */
+	private waited(next: Pass): boolean {
+		if ("call" in next || next.alone || !next.whole) return false;
+		const { pass } = this;
+		const from = pass && !("call" in pass) && pass.thought === next.thought && pass.block === next.block ? pass.to : 0;
+		return (this.words?.blocks[next.block]?.text.length ?? 0) - from > LAG_CHARS;
 	}
 
 	/** So many characters stay where they are: a block's heading, or what two calls both begin with. */
@@ -193,9 +206,14 @@ export class ThoughtLine {
 		return STAY_MS + far * (read - STAY_MS);
 	}
 
-	/** Characters of the thought that came after the line's; none when it is over or something else is next. */
+	/** Characters that wait while the thought goes on; none when it is over or something else is next. */
 	private behind(pass: Pass): number {
-		if ("call" in pass || this.calls || this.ended || pass.thought !== this.thought) return 0;
+		return this.calls || this.ended ? 0 : this.after(pass);
+	}
+
+	/** Characters of the thought that came after the line's. */
+	private after(pass: Pass): number {
+		if ("call" in pass || pass.thought !== this.thought) return 0;
 		return (this.words?.blocks ?? []).slice(pass.block).reduce((sum, block) => sum + block.text.length, -pass.to);
 	}
 

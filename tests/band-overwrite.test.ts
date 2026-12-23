@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { advance, begin, FADED_MS, isWritten, overwriteColors, paintOverwrite, settled, WRITE_RATE, type Line, type Overwrite } from "../lib/band/overwrite.ts";
+import { advance, begin, FADED_MS, isWritten, overwriteColors, paintOverwrite, settled, turnOver, WRITE_RATE, type Line, type Overwrite } from "../lib/band/overwrite.ts";
 
 const RGB: Record<string, string> = { text: "240;240;240", muted: "150;150;150" };
 const GROUND = 20;
@@ -113,6 +113,69 @@ test("a heading keeps its place and weight while the words behind it change", ()
 	const painted = paintOverwrite(state, 60, colors);
 	assert.ok(painted.startsWith(`\x1b[1m\x1b[38;2;${RGB.text}m${lead}\x1b[39m\x1b[22m`), "the heading rests");
 	assert.ok(plain(state, 60).startsWith(`${lead} · and`));
+});
+
+/** The frames of a line that turns over, one each 20 ms. */
+function turned(old: Line, next: Line, kept = 0) {
+	const frames: Array<{ now: number; text: string; lights: number[] }> = [];
+	let state = begin(old, kept, 0, true);
+	for (let now = 0; now <= 2_000; now += 20) {
+		state = advance(state, next, true, now);
+		const drawn = cells(paintOverwrite(state, now, colors));
+		frames.push({ now, text: drawn.map((cell) => cell.char).join(""), lights: drawn.filter((cell) => cell.char !== " ").map((cell) => cell.light) });
+	}
+	return { frames, state };
+}
+
+test("a line that is ready turns over whole: the old words, an edge, then all the new words", () => {
+	const { frames, state } = turned(OLD, NEW);
+	const looks = frames.map((frame) => frame.text).filter((text, index, all) => text !== all[index - 1]);
+	assert.deepEqual(looks, [OLD.text, OLD.text.replace(/\S/g, "─"), NEW.text], "nothing in between, and nothing of the old words after");
+	const edge = frames.filter((frame) => frame.text.includes("─"));
+	assert.ok(edge.length >= 3, "a screen drawn each 60 ms shows the edge once");
+	for (const { lights } of frames) assert.equal(new Set(lights).size, 1, "all of the line has one light");
+	const first = frames.find((frame) => frame.text === NEW.text)!;
+	assert.ok(first.now <= 200, `the new words are there after ${first.now} ms`);
+	assert.ok(first.lights[0]! < 150 && Math.max(...frames.map((frame) => frame.lights[0]!)) > 200, "they come up from dark and shine");
+	assert.equal(frames.at(-1)!.lights[0], 150);
+	assert.ok(settled(state, 2_000));
+});
+
+test("what both lines begin with stays still while the rest turns over", () => {
+	const lead = "Checking the layout";
+	const { frames } = turned(line(`${lead} · the first words of it`, lead.length), line(`${lead} · and others after them`, lead.length), [...`${lead} · `].length);
+	for (const frame of frames) assert.ok(frame.text.startsWith(`${lead} · `), frame.text);
+	assert.ok(frames.some((frame) => frame.text === `${lead} · ─── ───── ───── ── ──`));
+});
+
+test("a line can turn over from where it is written to: what is written stays, and the old words never get brighter", () => {
+	const old = line("the previous sentence that was here, and all the words after it"), next = line("a new one goes over it, word by word, until it is all there");
+	let state = run(begin(old, 0, 0), next, 60, 180);
+	const wrote = next.text.slice(0, state.arrived.length);
+	const rest = (now: number) => cells(paintOverwrite(state, now, colors)).slice(wrote.length + 14).filter((cell) => cell.char !== " " && cell.char !== "─").map((cell) => cell.light);
+	const before = Math.max(...rest(180));
+	state = turnOver(state, 180);
+	const looks: string[] = [];
+	for (let now = 200; now <= 400; now += 20) {
+		state = advance(state, next, true, now);
+		const text = plain(state, now);
+		assert.ok(text.startsWith(wrote), text);
+		if (text !== next.text) assert.ok(Math.max(0, ...rest(now)) <= before, `at ${now}`);
+		looks.push(text === next.text ? "new" : text.includes("─") ? "edge" : "old");
+	}
+	assert.deepEqual(looks.filter((look, index) => look !== looks[index - 1]), ["old", "edge", "new"]);
+	const bare = turnOver(run(begin(line(""), 0, 0), next, 0, 60), 60);
+	assert.equal(plain(advance(bare, next, true, 80), 80), next.text, "with no old words ahead the rest is there at once");
+});
+
+test("with nothing to turn over, a line that is ready is there at once", () => {
+	assert.equal(turned(line(""), NEW).frames[0]!.text, NEW.text);
+});
+
+test("the edge of wide characters is as wide as they are", () => {
+	const old = line("先检查 ab");
+	const edge = turned(old, NEW).frames.find((frame) => frame.text.includes("─"))!;
+	assert.equal(edge.text, "────── ──");
 });
 
 test("wide characters and emoji never shift the old words or split", () => {

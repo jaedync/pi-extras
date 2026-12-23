@@ -45,10 +45,10 @@ function stream(text: string, rate: number, { room = 100, after = 4_000, line = 
 /** Columns from the left that hold the same in both. */
 const same = (a: string, b: string) => { let at = 0; while (at < a.length && a[at] === b[at]) at++; return at; };
 
-test("at any speed a frame changes only what the writing edge passed: the line is never swapped at once", () => {
+test("while the line keeps up, a frame changes only what the writing edge passed", () => {
 	const step = Math.ceil((FRAME * WRITE_RATE) / 1_000) + 1;
-	for (const rate of [20, 120, 800, 4_000, 20_000]) {
-		const { frames } = stream(PROSE, rate);
+	for (const rate of [20, 35, 50]) {
+		const { frames } = stream(PROSE, rate, { after: 0 });
 		frames.slice(1).forEach((frame, index) => {
 			const before = frames[index]!.text;
 			assert.ok(visibleWidth(frame.text) <= 100, `${rate}/s at ${frame.now}: fits`);
@@ -74,13 +74,64 @@ test("a slow model's words show as they come, over the sentence before", () => {
 });
 
 test("a fast model skips sentences rather than speed up, and what shows is always whole and lasts", () => {
-	const { frames } = stream(LONG.join(" "), 4_000);
+	const frames = stream(LONG.join(" "), 4_000).frames.filter((frame) => !frame.text.includes("─"));
 	const read = frames.filter((frame, index) => index + 1 < frames.length && frame.text !== "" && frames[index + 1]!.text[0] !== frame.text[0]);
 	assert.ok(read.length >= 2);
 	for (const frame of read) for (const part of frame.text.split(/(?<=\.) /)) assert.ok(LONG.includes(part), JSON.stringify(frame.text));
 	const slow = stream(PROSE, 200).frames;
 	const shown = [...new Set(slow.map((frame) => frame.text).filter((text) => LONG.includes(text)))];
 	assert.ok(shown.length >= 8, `several sentences are read on the way: ${shown.length}`);
+});
+
+test("words that stream are written in; a sentence that was ready turns over whole, so the two look different", () => {
+	const looks = (rate: number) => stream(wide.slice(0, 200).join(" ").slice(0, rate * 12), rate, { room: 130, after: 0 }).frames.map((frame) => frame.text);
+	assert.ok(!looks(60).some((text) => text.includes("─")), "nothing turns while the words are live");
+	const fast = looks(900).slice(looks(900).findIndex((text) => text.includes("─")));
+	assert.ok(fast.filter((text, index) => text.includes("─") && !fast[index - 1]?.includes("─")).length >= 3);
+	for (const text of fast) assert.ok(text.includes("─") || wide.includes(text), `half a line: ${text}`);
+});
+
+test("a sentence that is still open, or that waited only a moment, is written in", () => {
+	const shows = (first: string, then: string) => {
+		const line = new ThoughtLine();
+		line.note(first, false);
+		const seen = watch(line, 0, 1_800, 220);
+		line.note(then, false);
+		return [...seen, ...watch(line, 1_860, 900, 220)];
+	};
+	const open = `The container keeps its children ${"and all that belongs to them ".repeat(5)}`.trim();
+	assert.ok(open.length > 150 && !shows(SENTENCES[0]!, `${SENTENCES[0]} ${open}`).some((text) => text.includes("─")), "open");
+	assert.ok(!shows(SENTENCES[0]!, `${SENTENCES[0]} ${SENTENCES[3]}`).some((text) => text.includes("─")), "one short sentence behind");
+	assert.ok(shows(SENTENCES[0]!, `${SENTENCES[0]} ${wide.slice(0, 3).join(" ")}`).some((text) => text.includes("─")), "three behind");
+});
+
+test("once the model is far past a line that is still written, the rest of it turns over too", () => {
+	const whole = (rate: number) => stream(wide.join(" ").slice(0, rate * 3), rate, { room: 130, after: 0 }).frames.find((frame) => frame.text === wide[0])!.now;
+	const written = (wide[0]!.length * 1_000) / WRITE_RATE;
+	assert.ok(whole(1_000) <= written - 300, `${whole(1_000)} ms`);
+	assert.ok(whole(130) >= written - FRAME, `${whole(130)} ms`);
+	const over = stream(SENTENCES[0]!, 500, { after: 2_000 });
+	const { frames } = stream(wide.join(" ").slice(0, 3_000), 1_000, { room: 130, after: 0, line: over.line, from: over.now });
+	const first = frames.slice(0, frames.findIndex((frame) => frame.text === wide[0]));
+	assert.ok(first.some((frame) => frame.text.startsWith(wide[0]!.slice(0, 12)) && frame.text.includes("─")), "the old words behind the pen show their edge");
+});
+
+test("what came before a heading does not count as ahead", () => {
+	const line = new ThoughtLine();
+	const text = `**One**\n\n${wide.slice(0, 9).join(" ")}\n\n**Two**\n\n${SENTENCES[0]} ${SENTENCES[5]}`;
+	line.note(text, false);
+	const other = watch(line, 0, 2_000, 130).findIndex((shown) => shown.startsWith("Two · Then"));
+	assert.ok(other > 0 && other * FRAME <= 1_500, `went on after ${other * FRAME} ms`);
+});
+
+test("what a call does is always written in", () => {
+	const line = new ThoughtLine();
+	line.note(wide.slice(0, 20).join(" "), true);
+	for (let now = 0; now < 3_000; now += FRAME) line.draw(120, now, colors);
+	line.call(["Run the tests of the whole package and then the ones of the other package too"], true);
+	const seen = watch(line, 3_000, 2_000, 120);
+	assert.ok(!seen.some((text) => text.includes("─")));
+	assert.ok(seen.some((text) => /^Run the te/.test(text) && !text.includes("other package")));
 });
 
 /** Each line that was written in full, and how long after its first letter the next one began. */
@@ -100,6 +151,32 @@ test("while the model is far ahead, a line stays as long as it takes to read", (
 		assert.ok(read.length >= 3, `${rate}/s: ${read.length}`);
 		for (const { ms, text } of read) assert.ok(ms >= 2_400 && ms <= 3_200, `${rate}/s: ${ms} ms for ${text}`);
 	}
+});
+
+test("no line stays longer than three seconds, however wide it is", () => {
+	const long = wide.map((sentence) => `${sentence.slice(0, -1)}, and it says the same of each of the rows that come after this one in the list.`);
+	const read = lasted(stream(long.join(" ").slice(0, 14_000), 1_000, { room: 240, after: 0 }).frames, long);
+	assert.ok(read.length >= 3);
+	for (const { ms } of read) assert.ok(ms >= 2_800 && ms <= 3_200, `${ms} ms`);
+});
+
+test("text under later headings counts as ahead too", () => {
+	const line = new ThoughtLine();
+	const first = `**One**\n\n${wide[0]}`;
+	const later = `${first}\n\n**Two**\n\n${wide.slice(1, 9).join(" ")}`;
+	let now = 0;
+	for (; now < 600; now += FRAME) { line.note(first, false); line.draw(130, now, colors); }
+	line.note(later, false);
+	while (plain(line.draw(130, now, colors)).startsWith("One")) now += FRAME;
+	assert.ok(now >= 2_400, `went on after ${now} ms`);
+});
+
+test("the choice counts the words that fit beside the heading", () => {
+	const late = "The list has a row for each of the files that are in there, so I'll keep the key.";
+	const text = `**Checking the layout of it**\n\n${wide[0]} ${late} ${"It goes on for a while in here. ".repeat(12)}`;
+	const said = (room: number) => new Set(stream(text, 6_000, { room, after: 0 }).frames.concat(watchOn(text, room)).map((frame) => frame.text));
+	assert.ok([...said(150)].some((line) => line.includes("I'll keep the key")), "it fits, and counts");
+	assert.ok(![...said(90)].some((line) => line.includes("The list has a row")), "it does not, so the sentence is a plain one");
 });
 
 test("a short line needs less time, also when the model is far ahead", () => {
@@ -133,7 +210,7 @@ test("a call, the end of the thought and the next thought do not wait for a line
 	assert.ok(over(() => {}) >= 2_400, "it waits while the thought goes on");
 	assert.ok(over((line) => line.call(["Run the tests"], true)) <= 1_700);
 	assert.ok(over((line) => line.note(far, true)) <= 1_700);
-	assert.ok(over((line) => { line.note(far, true); line.note("The next reply thinks of something else.", false); }) <= 1_700);
+	assert.ok(over((line) => { line.note(far, true); line.note(wide.slice(40, 60).join(" "), false); }) <= 1_700);
 });
 
 test("each line of words stays a moment after its last one", () => {
@@ -281,6 +358,13 @@ test("a long fast thought costs little: a frame is well under a millisecond", ()
 	assert.ok(spent / frames < 3, `${(spent / frames).toFixed(3)} ms a frame`);
 	assert.ok(FADED_MS < 1_000);
 });
+
+/** `text` arrives at once and the thought goes on: what shows over the next seconds. */
+function watchOn(text: string, room: number): Frame[] {
+	const line = new ThoughtLine();
+	line.note(text, false);
+	return watch(line, 0, 12_000, room).map((shown, index) => ({ now: index * FRAME, text: shown, painted: shown, arrived: text }));
+}
 
 /** Draws `line` a frame at a time from `from` for `ms`, and gives what showed. */
 function watch(line: ThoughtLine, from: number, ms: number, room = 100): string[] {

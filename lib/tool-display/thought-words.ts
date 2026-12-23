@@ -132,6 +132,8 @@ export function stretchAt(text: string, from: number, room: number, ended: boole
 export const LAG_CHARS = 120;
 /** Characters a new sentence has before it goes on the line; until then it may be a word that joins the one before. */
 const STARTS_CHARS = 8;
+/** A sentence's end, with the brackets and quotes it closes, is found in so many characters. */
+const END_CHARS = 200;
 /** Only the end of a long block is searched for the next sentence: what a fast model writes while a line is read. */
 const SEARCHED_CHARS = 4_000;
 
@@ -146,11 +148,11 @@ function sentencesNear(text: string, from: number): Array<{ readonly start: numb
  * Where the stretch after one that ended at `to` starts: at the start of a
  * sentence. Undefined while the sentence before still goes on, or there is
  * too little of the next one. Far behind, it is the sentence that says most in
- * the `room` columns it gets. A thought that ended goes to its last sentence,
+ * the `room` columns it gets, of those that are all there. A thought that ended goes to its last sentence,
  * without one that was cut off.
  */
 export function nextFrom(text: string, to: number, ended: boolean, room = Number.POSITIVE_INFINITY): number | undefined {
-	if (to > 0 && !WHOLE.test(text.slice(Math.max(0, to - SHORT_SENTENCE), to))) return undefined;
+	if (to > 0 && !WHOLE.test(text.slice(Math.max(0, to - END_CHARS), to))) return undefined;
 	const start = to + (/^\s*/.exec(text.slice(to))?.[0].length ?? 0);
 	const sentences = sentencesNear(text, start);
 	const near = ended && sentences.some((sentence) => sentence.whole) ? sentences.filter((sentence) => sentence.whole) : ended && to > 0 ? [] : sentences;
@@ -159,5 +161,6 @@ export function nextFrom(text: string, to: number, ended: boolean, room = Number
 	if (end - start <= LAG_CHARS) return start;
 	// Once nothing more comes, the newest sentence that says enough alone.
 	if (ended) return near.findLast((sentence) => sentence.start > start && end - sentence.start >= SHORT_SENTENCE)?.start ?? start;
-	return near[mostTelling(near.map((sentence) => text.slice(sentence.start, Math.min(sentence.end, sentence.start + room))))]?.start ?? start;
+	const there = near.filter((sentence) => sentence.whole);
+	return there[mostTelling(there.map((sentence) => text.slice(sentence.start, Math.min(sentence.end, sentence.start + room))))]?.start ?? start;
 }

@@ -3,7 +3,9 @@
  * the left at a set speed, however fast they arrive: each comes up from dark,
  * shines, and cools to the line's gray. The old words get dimmer as the new
  * ones go on and go out just ahead of them, so both can be read meanwhile.
- * Columns, not characters, are what the two lines share.
+ * Columns, not characters, are what the two lines share. A line that was ready
+ * before its turn came is not written: it turns over, all of it at once, like a
+ * card seen from its edge. So live words and words that waited look different.
  */
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { fgSgr, mix, type ColorMode, type Rgb } from "./color.ts";
@@ -28,6 +30,13 @@ const RISE_FROM = 0.35;
 const OLD_DROP = 0.4;
 const OLD_DROP_MS = 300;
 const OLD_FADE = 0.35;
+/** A line that turns over: the old words go, then only its edge shows, for a frame at least. */
+const TURN_FADE_MS = 90;
+const TURN_MS = TURN_FADE_MS + 70;
+/** What is left of the old words' light as they go, and the light of the edge. */
+const TURN_DARK = 0.25;
+const EDGE_LIGHT = 0.45;
+const EDGE = "─";
 /** Empty columns ahead of the new words, then columns over which the old ones come back. */
 const GAP = 2;
 const SOFT = 10;
@@ -52,6 +61,8 @@ export interface Overwrite {
 	readonly at: number;
 	/** When all of a whole line was there. */
 	readonly doneAt?: number;
+	/** Since when the line turns over: what is not written yet comes at once. */
+	readonly turnsFrom?: number;
 }
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -81,9 +92,17 @@ function widthOf(cells: readonly Cell[]): number {
 	return last ? last.column + last.width : 0;
 }
 
-/** Starts to write over `under`; the first `kept` characters are the same in both lines and stay. */
-export function begin(under: Line, kept: number, now: number): Overwrite {
-	return { under, line: { text: "", strong: 0 }, arrived: Array.from({ length: kept }, () => Number.NEGATIVE_INFINITY), nextAt: now, startedAt: now, at: now };
+/** Starts to write over `under`, or to turn it over; the first `kept` characters are the same in both lines and stay. */
+export function begin(under: Line, kept: number, now: number, turns = false): Overwrite {
+	const state = { under, line: under, arrived: Array.from({ length: kept }, () => Number.NEGATIVE_INFINITY), nextAt: now, startedAt: now, at: now };
+	return turns ? turnOver(state, now) : state;
+}
+
+/** What is not written yet turns over at once: old words that are still there go first. */
+export function turnOver(state: Overwrite, now: number): Overwrite {
+	const head = widthOf(cellsOf(state.line).slice(0, state.arrived.length));
+	const covers = cellsOf(state.under).some((cell) => cell.column >= head && cell.char !== " ");
+	return { ...state, turnsFrom: now, nextAt: covers ? now + TURN_MS : now };
 }
 
 /** All of `line` shows. */
@@ -100,7 +119,7 @@ export function advance(state: Overwrite, line: Line, whole: boolean, now: numbe
 	for (const cell of cells.slice(arrived.length)) {
 		if (next > now) break;
 		arrived.push(next);
-		next += Math.max(1, cell.width) * COLUMN_MS;
+		if (state.turnsFrom === undefined) next += Math.max(1, cell.width) * COLUMN_MS;
 	}
 	const done = whole && arrived.length === cells.length;
 	const doneAt = state.doneAt ?? (done ? now : undefined);
@@ -156,6 +175,13 @@ function oldLight(state: Overwrite, column: number, width: number, now: number):
 	return (1 - drop) * (1 - leaves);
 }
 
+/** An old character as the line turns over: it goes, then stands on its edge until the new one is there. */
+function turned(state: Overwrite, from: number, cell: Cell, left: number, now: number): ReadonlyArray<Cell & { readonly left: number }> {
+	if (now >= state.nextAt) return [];
+	const gone = (now - from) / TURN_FADE_MS;
+	return gone < 1 ? [{ ...cell, left: shade(left * (1 - gone * (1 - TURN_DARK))) }] : [{ ...cell, char: EDGE.repeat(cell.width), strong: false, left: shade(EDGE_LIGHT) }];
+}
+
 /** The line as it looks at `now`. */
 export function paintOverwrite(state: Overwrite, now: number, colors: OverwriteColors): string {
 	const cells = cellsOf(state.line).slice(0, state.arrived.length);
@@ -178,12 +204,14 @@ export function paintOverwrite(state: Overwrite, now: number, colors: OverwriteC
 	cells.forEach((cell, index) => put(cell.char, cell.strong, newColor(now - (state.arrived[index] ?? now), cell.strong, colors)));
 	const old = cellsOf(state.under);
 	const light = oldLight(state, head, widthOf(old), now);
+	const { turnsFrom } = state;
 	const shown = old.flatMap((cell) => {
 		const ahead = cell.column - head;
+		if (ahead < 0 || cell.char === " ") return [];
 		// Before the first new character there is nothing to make room for.
-		const near = cells.length === 0 ? 1 : ramp((ahead - GAP + 1) / SOFT);
-		const left = shade(light * near);
-		return ahead < 0 || left === 0 || cell.char === " " ? [] : [{ ...cell, left }];
+		const left = light * (cells.length === 0 ? 1 : ramp((ahead - GAP + 1) / SOFT));
+		if (turnsFrom !== undefined) return turned(state, turnsFrom, cell, left, now);
+		return shade(left) === 0 ? [] : [{ ...cell, left: shade(left) }];
 	});
 	if (shown.length === 0) { flush(); return out; }
 	let column = head;
