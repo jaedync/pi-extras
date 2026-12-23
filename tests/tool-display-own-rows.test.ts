@@ -37,6 +37,17 @@ test("a web search row says what was searched and how many results came back, wi
 	assert.equal(output.at(-1), "5 results, of 8 requested, 2 pages");
 });
 
+test("a web search row says that it waits for its turn, until its results are in", () => {
+	const h = harness();
+	const search = row(toolRenderers(h.kit, webSearchSpec("web_search")) as never, { query: "q" });
+	search.update({ executionStarted: true, isPartial: true, result: text("Waiting for its turn.", { waiting: true }) });
+	assert.match(search.lines()[0] ?? "", /web_search q, waiting for its turn/);
+	search.click();
+	assert.deepEqual(strip(h.popups.at(-1)!.output(theme, 60, 0)), ["(waiting for its turn…)"]);
+	search.update({ isPartial: false, result: text("", { resultCount: 1, status: "complete", results: searchResults(1) }) });
+	assert.match(search.lines()[0] ?? "", /^● web_search q, 1 result  /);
+});
+
 test("a web search row names an empty, partial or cached search, and a failure in words", () => {
 	const h = harness();
 	const empty = row(toolRenderers(h.kit, webSearchSpec("kagi_search")) as never, { query: "nothing" });

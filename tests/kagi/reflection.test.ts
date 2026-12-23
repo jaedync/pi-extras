@@ -1,10 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import { KagiClient } from '../../lib/kagi/client.js';
+import { FreeTurns } from './support/line.js';
 import { parsePage } from '../../lib/kagi/parser.js';
 
 const entity = (value: string) => [...value].map(character => `&#${character.charCodeAt(0)};`).join('');
 const record = (title: string, snippet: string, url = 'https://example.test/safe') => `<div class="search-result"><a class="__sri_title_link" href="${url}">${title}</a><div class="__sri-desc">${snippet}</div></div>`;
-const search = (html: string, token = 'test-secret') => new KagiClient({ credential: async () => token, spacingMs: 0, fetcher: vi.fn(async () => new Response(html, { headers: { 'content-type': 'text/html' } })) }).search({ query: 'x' });
+const search = (html: string, token = 'test-secret') => new KagiClient({ turns: new FreeTurns(), credential: async () => token, fetcher: vi.fn(async () => new Response(html, { headers: { 'content-type': 'text/html' } })) }).search({ query: 'x' });
 
 it('redacts decoded complete snippets before applying the fixed internal excerpt boundary', async () => {
   const result = await search(record('Safe', 'a'.repeat(590) + entity('test-secret') + 'z'.repeat(20)));

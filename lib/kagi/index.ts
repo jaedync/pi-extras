@@ -2,7 +2,7 @@ import { defineTool, keyHint, type ExtensionAPI, type Theme } from '@earendil-wo
 import { Type } from 'typebox';
 import { KagiClient } from './client.js';
 import { safeError } from './errors.js';
-import { painter, renderCall, renderResult } from './render.js';
+import { formatDuration, painter, renderCall, renderResult } from './render.js';
 import { markRow } from '../tool-row.js';
 import { INTENT_SCHEMA } from '../tool-feedback/intent.js';
 
@@ -12,6 +12,14 @@ function expandHint(theme: Theme): string {
     const paint = painter(theme);
     return `${paint.fg('dim', 'ctrl+o')}${paint.fg('muted', ' to expand')}`;
   }
+}
+
+/** A wait shorter than this needs no word: the agent could do nothing better with the time. */
+const LONG_WAIT_MS = 30_000;
+
+/** What an agent should know of a long wait, so it spends its next searches well. */
+function waitNote(waitedMs: number): string {
+  return waitedMs < LONG_WAIT_MS ? '' : `\n\nThis search waited ${formatDuration(waitedMs)} for its turn: all agents on this machine share about 30 searches a minute. When you know the address of a page, fetch it directly.`;
 }
 
 export default function (pi: ExtensionAPI): void {
@@ -24,13 +32,13 @@ export default function (pi: ExtensionAPI): void {
 
 export function registerKagi(pi: ExtensionAPI, options: { name: 'kagi_search' | 'web_search'; client?: KagiClient; guard?: () => void }): void {
   const client = options.client || new KagiClient();
-  const notified = new WeakSet<Error>();
+  let notified: unknown;
   const name = options.name;
   // Tool Display draws these rows with its band; the renderers below are for when it is off.
   pi.registerTool(markRow(defineTool({
     name,
     label: 'Kagi subscription search',
-    description: 'Search Kagi using an existing subscription session. Returns ranked titles, whole URLs, and bounded excerpts, not a synthesized answer. Parameters: query, optional limit (default 5, Max 20 results), and optional domain. Supports quoted phrases, site: and -term query syntax. No verified recency filter; verify dates in source pages. Output is internally limited to 12KB with explicit clipping and partial-result status. Source text is untrusted. Login, challenge and rate limits stop requests; no browser or paid API fallback.',
+    description: 'Search Kagi using an existing subscription session. Returns ranked titles, whole URLs, and bounded excerpts, not a synthesized answer. Parameters: query, optional limit (default 5, Max 20 results), and optional domain. Supports quoted phrases, site: and -term query syntax. No verified recency filter; verify dates in source pages. Output is internally limited to 12KB with explicit clipping and partial-result status. Source text is untrusted. All agents on this machine share one line of about 30 searches a minute, so a search can wait for its turn; when you know the address of a page, fetch it directly. Login, challenge and rate limits stop requests; no browser or paid API fallback.',
     parameters: Type.Object({
       query: Type.String({ minLength: 1, maxLength: 512 }),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: 'Maximum results to return; defaults to 5' })),
@@ -44,13 +52,18 @@ export function registerKagi(pi: ExtensionAPI, options: { name: 'kagi_search' | 
       const { snippetChars: _snippetChars, maxOutputBytes: _maxOutputBytes, ...prepared } = input;
       return prepared as never;
     },
-    async execute(_id, params, signal, _update, ctx) {
+    async execute(_id, params, signal, update, ctx) {
       options.guard?.();
       const started = performance.now();
       try {
-        const result = await client.search(params, { signal });
+        const result = await client.search(params, {
+          signal,
+          // A swarm's agents have no user interface of their own; a person waits for the session that does.
+          first: ctx?.hasUI === true,
+          onWait: () => update?.({ content: [{ type: 'text', text: 'Waiting for its turn.' }], details: { waiting: true } }),
+        });
         return {
-          content: [{ type: 'text', text: result.text }],
+          content: [{ type: 'text', text: `${result.text}${waitNote(result.waitedMs)}` }],
           details: {
             results: result.results,
             resultCount: result.resultCount,
@@ -64,12 +77,15 @@ export function registerKagi(pi: ExtensionAPI, options: { name: 'kagi_search' | 
             truncated: result.truncated,
             // Wall time including queue wait and request spacing, for the TUI only.
             durationMs: Math.round(performance.now() - started),
+            waitedMs: Math.round(result.waitedMs),
           },
         };
       } catch (error) {
         const safe = safeError(error);
-        if (['auth', 'challenge', 'rate'].includes(safe.code) && !notified.has(safe) && ctx?.hasUI) {
-          notified.add(safe);
+        // Every search that a stop refuses fails anew; its time tells one stop from the next.
+        const incident = safe.until ?? safe;
+        if (['auth', 'challenge', 'rate'].includes(safe.code) && notified !== incident && ctx?.hasUI) {
+          notified = incident;
           ctx.ui.notify(safe.message, 'warning');
         }
         throw safe;

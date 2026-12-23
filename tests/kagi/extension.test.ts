@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import extension from '../../lib/kagi/index.js';
 import { rowKind } from '../../lib/tool-row.js';
-vi.mock('../../lib/kagi/client.js', () => ({ KagiClient: class { search = vi.fn(async () => ({ text: 'fixture output', results: [{ rank: 1, title: 'T', url: 'https://e.test/', snippet: 's', excerptClipped: false }], cached: false, resultCount: 1, requestedCount: 1, retrievedCount: 1, omittedCount: 0, excerptClippedCount: 0, pagesFetched: 1, status: 'complete', truncated: false })) } }));
+vi.mock('../../lib/kagi/client.js', () => ({ KagiClient: class { search = vi.fn(async () => ({ text: 'fixture output', results: [{ rank: 1, title: 'T', url: 'https://e.test/', snippet: 's', excerptClipped: false }], cached: false, resultCount: 1, requestedCount: 1, retrievedCount: 1, omittedCount: 0, excerptClippedCount: 0, pagesFetched: 1, status: 'complete', truncated: false, waitedMs: 0 })) } }));
 afterEach(() => vi.unstubAllEnvs());
 describe('Pi registration', () => {
   it('registers default tool and executes through the client', async () => {
@@ -16,7 +16,7 @@ describe('Pi registration', () => {
     expect(tool.executionMode).toBeUndefined();
     expect(await tool.execute('fixture', { query: 'test' })).toEqual({
       content: [{ type: 'text', text: 'fixture output' }],
-      details: { results: [{ rank: 1, title: 'T', url: 'https://e.test/', snippet: 's', excerptClipped: false }], resultCount: 1, requestedCount: 1, retrievedCount: 1, omittedCount: 0, excerptClippedCount: 0, pagesFetched: 1, status: 'complete', cached: false, truncated: false, durationMs: expect.any(Number) },
+      details: { results: [{ rank: 1, title: 'T', url: 'https://e.test/', snippet: 's', excerptClipped: false }], resultCount: 1, requestedCount: 1, retrievedCount: 1, omittedCount: 0, excerptClippedCount: 0, pagesFetched: 1, status: 'complete', cached: false, truncated: false, durationMs: expect.any(Number), waitedMs: 0 },
     });
   });
   it('allows an explicitly reversible rename only', () => {
@@ -54,4 +54,37 @@ it('notifies only once per credential failure incident and throws safe actionabl
   search.mockRejectedValue(new KagiError('auth'));
   await expect(tool.execute('id', { query: 'x' }, undefined, undefined, ctx)).rejects.toThrow('never paste it into chat');
   expect(ctx.ui.notify).toHaveBeenCalledTimes(2);
+});
+
+const found = { text: 'fixture output', results: [], cached: false, resultCount: 0, requestedCount: 1, retrievedCount: 0, omittedCount: 0, excerptClippedCount: 0, pagesFetched: 1, status: 'complete', truncated: false };
+function toolWith(search: unknown) {
+  const pi = { registerTool: vi.fn() };
+  registerKagi(pi as never, { name: 'web_search', client: { search } as never });
+  return pi.registerTool.mock.calls[0][0];
+}
+it("puts the user's own search ahead, and an agent's in the line", async () => {
+  const search = vi.fn(async () => ({ ...found, waitedMs: 0 }));
+  const tool = toolWith(search);
+  await tool.execute('id', { query: 'x' }, undefined, undefined, { hasUI: true, ui: { notify: vi.fn() } });
+  await tool.execute('id', { query: 'x' }, undefined, undefined, { hasUI: false });
+  expect(search.mock.calls.map(([, options]: any) => options.first)).toEqual([true, false]);
+});
+it('says that a search waits for its turn, and tells the agent when that was long', async () => {
+  let waited = 4_000;
+  const search = vi.fn(async (_input: unknown, options: any) => { options.onWait(); return { ...found, waitedMs: waited }; });
+  const tool = toolWith(search);
+  const update = vi.fn();
+  const short = await tool.execute('id', { query: 'x' }, undefined, update, { hasUI: false });
+  expect(update).toHaveBeenCalledWith({ content: [{ type: 'text', text: 'Waiting for its turn.' }], details: { waiting: true } });
+  expect(short.content[0].text).toBe('fixture output');
+  waited = 95_000;
+  const long = await tool.execute('id', { query: 'x' }, undefined, update, { hasUI: false });
+  expect(long.content[0].text).toMatch(/^fixture output\n\nThis search waited 1m35s for its turn: .*30 searches a minute.*fetch it directly/);
+});
+it('notifies once for each time that Kagi stops the searches', async () => {
+  const search = vi.fn().mockImplementation(async () => { throw new KagiError('rate', 1_800_000_000_000); });
+  const tool = toolWith(search);
+  const ctx = { hasUI: true, ui: { notify: vi.fn() } };
+  for (let i = 0; i < 3; i++) await expect(tool.execute('id', { query: 'x' }, undefined, undefined, ctx)).rejects.toThrow('start again at');
+  expect(ctx.ui.notify).toHaveBeenCalledTimes(1);
 });

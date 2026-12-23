@@ -41,7 +41,11 @@ function hostOf(url: string): string {
 	}
 }
 
+/** All agents of the machine search one after the other (lib/kagi/pacing.ts), and this one is not at the front yet. */
+const waits = (view: View): boolean => view.context.isPartial && (view.result?.details as { waiting?: unknown } | undefined)?.waiting === true;
+
 function summary(view: View): Seg[] {
+	if (waits(view)) return [mutedSeg(`${SEP}waiting for its turn`)];
 	const details = detailsOf(view);
 	const results = resultsOf(view);
 	if (!details || !results) return [];
@@ -111,7 +115,7 @@ export function webSearchSpec(name: string): ToolSpec {
 		outputLabel: () => "results",
 		output(view, width) {
 			if (failed(view)) return wrapAll(errorLines(view.paint, resultText(view.result)), width);
-			if (!view.result || view.context.isPartial) return [view.paint.fg("dim", "(searching…)")];
+			if (!view.result || view.context.isPartial) return [view.paint.fg("dim", waits(view) ? "(waiting for its turn…)" : "(searching…)")];
 			const results = resultsOf(view);
 			if (!results) return plainLines(view, width);
 			if (results.length === 0) return [view.paint.fg("dim", "(no results)")];

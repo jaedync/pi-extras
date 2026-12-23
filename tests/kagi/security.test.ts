@@ -1,12 +1,13 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { KagiClient } from '../../lib/kagi/client.js';
+import { FreeTurns } from './support/line.js';
 import { parseResults } from '../../lib/kagi/parser.js';
 import { formatOutput } from '../../lib/kagi/output.js';
 import { validateInput } from '../../lib/kagi/input.js';
 import { abortable, delay } from '../../lib/kagi/async.js';
 const html = '<div class="search-result"><a class="__sri_title_link" href="https://example.org/a?utm_source=x#top">A</a><div class="__sri-desc">body</div></div>';
 const response = (body = html, status = 200, headers = {}) => new Response(body, { status, headers: { 'content-type': 'text/html', ...headers } });
-const create = (fetcher: typeof fetch, extra = {}) => new KagiClient({ credential: async () => 'test-secret', fetcher, spacingMs: 0, ...extra });
+const create = (fetcher: typeof fetch, extra = {}) => new KagiClient({ turns: new FreeTurns(), credential: async () => 'test-secret', fetcher, ...extra });
 describe('security regressions', () => {
   it('never emits an HTML-entity-encoded credential', async () => {
     const entity = [...'test-secret'].map(c => `&#${c.charCodeAt(0)};`).join('');
@@ -46,10 +47,9 @@ describe('security regressions', () => {
     vi.setSystemTime(Date.now() + 20); await c.search({ query: 'a' });
     await c.search({ query: 'a', limit: 1 }); expect(f).toHaveBeenCalledTimes(5);
   });
-  it('bounds queue and honors cancellation in helpers', async () => {
+  it('gives up on a credential that never comes, and honors cancellation in helpers', async () => {
     const c = create(vi.fn(async () => response()), { credential: async () => new Promise(() => {}), timeoutMs: 30 });
-    const tasks = Array.from({ length: 16 }, () => c.search({ query: 'x' }).catch(() => {}));
-    await expect(c.search({ query: 'x' })).rejects.toThrow('queue'); await Promise.all(tasks);
+    await expect(c.search({ query: 'x' })).rejects.toThrow('cancelled');
     const controller = new AbortController(); controller.abort();
     await expect(delay(1, controller.signal)).rejects.toThrow('cancelled');
     await expect(abortable(Promise.resolve(), controller.signal)).rejects.toThrow('cancelled');

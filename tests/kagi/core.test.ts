@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseCredential } from '../../lib/kagi/credential.js';
 import { parseResults } from '../../lib/kagi/parser.js';
 import { KagiClient } from '../../lib/kagi/client.js';
+import { FreeTurns } from './support/line.js';
 import { validateInput } from '../../lib/kagi/input.js';
 
 const html = '<title>Kagi Search</title><div class="search-result"><a class="__sri_title_link" href="https://example.org/doc">Example &amp; Docs</a><div class="__sri-desc">A <b>useful</b> snippet</div></div>';
 const response = (body = html, status = 200, headers = {}) => new Response(body, { status, headers: { 'content-type': 'text/html', ...headers } });
-const client = (fetcher = vi.fn(async () => response()), options = {}) => new KagiClient({ credential: async () => 'fixture-token', fetcher, spacingMs: 0, ...options });
+const client = (fetcher = vi.fn(async () => response()), options = {}) => new KagiClient({ turns: new FreeTurns(), credential: async () => 'fixture-token', fetcher, ...options });
 
 describe('credential boundary', () => {
   it('accepts raw and safely extracts a session link without requesting it', () => {
@@ -67,7 +68,7 @@ describe('HTTP integration with adversarial responses', () => {
   });
   it('stops live attempts on login and rate limit', async () => {
     for (const status of [401, 403, 429]) {
-      const fetcher = vi.fn(async () => response('', status));
+      const fetcher = vi.fn(async () => response('', status, { 'retry-after': '3600' }));
       const search = client(fetcher);
       await expect(search.search({ query: 'docs' })).rejects.toThrow();
       await expect(search.search({ query: 'other' })).rejects.toThrow();

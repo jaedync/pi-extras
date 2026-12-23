@@ -1,21 +1,24 @@
 import { createHash } from 'node:crypto';
-import { abortable, delay } from './async.js';
+import { abortable } from './async.js';
 import { parseCredential, readCredential } from './credential.js';
 import { KagiError, safeError } from './errors.js';
 import { validateInput, type SearchInput, type ValidInput } from './input.js';
-import { initialSearchUrl, MAX_REQUESTS, request, type RequestBudget } from './http.js';
+import { AnswerTime, initialSearchUrl, MAX_REQUESTS, RateLimited, request, type RequestBudget } from './http.js';
 import { parsePage, type SearchResult } from './parser.js';
 import { formatOutput, type FormattedOutput } from './output.js';
-import { RequestPacer } from './pacing.js';
+import { REAL_CLOCK, SearchSlots, TurnLine, type Asker, type PacerClock } from './pacing.js';
+import { FileTurns, type HoldCode, type Turns } from './turns.js';
 
 interface Options {
   credential?: (signal?: AbortSignal) => Promise<string>;
   fetcher?: typeof fetch;
+  /** The turns this client shares; by default those of the machine, with every other agent. */
+  turns?: Turns;
+  clock?: PacerClock;
+  /** How long Kagi may take to answer one search, without the waits for a turn. */
   timeoutMs?: number;
+  /** Searches of this client under way at once. */
   concurrency?: number;
-  spacingMs?: number;
-  pagesPerWindow?: number;
-  windowMs?: number;
   ttlMs?: number;
   cacheSize?: number;
   retries?: number;
@@ -35,51 +38,80 @@ interface CachedSearch {
 export interface SearchOutput extends FormattedOutput {
   cached: boolean;
   pagesFetched: number;
+  /** How long it waited for its turns. */
+  waitedMs: number;
+}
+
+export interface SearchOptions {
+  signal?: AbortSignal;
+  bypassCache?: boolean;
+  /** A person waits for this one: it goes ahead of the agents' searches. */
+  first?: boolean;
+  /** Runs once, when the search cannot start at once. */
+  onWait?: () => void;
+}
+
+/** One search on its way: its login, its place in the line, and what it has used. */
+interface Job {
+  readonly input: ValidInput;
+  readonly token: string;
+  readonly identity: string;
+  readonly signal: AbortSignal;
+  readonly bypass: boolean;
+  readonly asker: Asker;
+  readonly time: AnswerTime;
+  readonly budget: RequestBudget;
+  readonly onWait: () => void;
+  sentAt: number;
+  waitedMs: number;
+}
+
+/** Requests that a rate limit refused before its search gives up. */
+const REFUSALS = 3;
+const isHold = (code: string): code is HoldCode => code === 'auth' || code === 'challenge' || code === 'rate';
+
+/** `run`, the first time only: a search of several pages waits several times. */
+function once(run: (() => void) | undefined): () => void {
+  let ran = false;
+  return () => { if (!ran) { ran = true; run?.(); } };
 }
 
 export class KagiClient {
-  private pending = 0;
-  private readonly pacer: RequestPacer;
+  private readonly slots: SearchSlots;
+  private readonly line: TurnLine;
   private queryLocks = new Map<string, Promise<void>>();
-  private stopped = new Map<string, KagiError>();
   private markupUntil = new Map<string, number>();
   private identity?: string;
   private cache = new Map<string, CachedSearch>();
   private readonly options: Required<Options>;
 
   constructor(options: Options = {}) {
-    this.options = { credential: readCredential, fetcher: fetch, timeoutMs: 20000, concurrency: 4, spacingMs: 150, pagesPerWindow: 30, windowMs: 60000, ttlMs: 300000, cacheSize: 64, retries: 1, markupCooldownMs: 30000, ...options };
-    this.pacer = new RequestPacer(this.options);
+    this.options = { credential: readCredential, fetcher: fetch, turns: options.turns ?? new FileTurns(), clock: REAL_CLOCK, timeoutMs: 20000, concurrency: 4, ttlMs: 300000, cacheSize: 64, retries: 1, markupCooldownMs: 30000, ...options };
+    this.slots = new SearchSlots(this.options.concurrency);
+    this.line = new TurnLine(this.options.turns, this.options.clock);
   }
 
-  async search(input: SearchInput, options: { signal?: AbortSignal; bypassCache?: boolean } = {}): Promise<SearchOutput> {
+  /** Waits for its turn however long that takes: only its caller, or a long refusal by Kagi, ends the wait. */
+  async search(input: SearchInput, options: SearchOptions = {}): Promise<SearchOutput> {
     const validated = validateInput(input);
-    if (this.pending >= 16) throw new KagiError('queue');
-    const controller = new AbortController();
-    const deadline = Date.now() + this.options.timeoutMs;
-    const timer = setTimeout(() => controller.abort(), this.options.timeoutMs);
-    const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
-    this.pending++;
+    const { clock, credential, timeoutMs } = this.options;
+    const signal = options.signal ?? new AbortController().signal;
+    const time = new AnswerTime(timeoutMs);
+    const since = clock.now();
     const releases: Array<() => void> = [];
     try {
-      const token = parseCredential(await abortable(this.options.credential(signal), signal));
+      const token = parseCredential(await time.run(signal, live => credential(live)));
       const identity = createHash('sha256').update(token).digest('hex');
       if (identity !== this.identity) { this.cache.clear(); this.identity = identity; }
-      this.throwIfStopped(identity);
       // An identical query waits for the one in flight, then answers from its cache entry.
       releases.push(await this.lockQuery(this.cacheKey(token, validated.query), signal));
-      releases.push(await this.pacer.acquire(signal));
-      // Kagi may have rate-limited or challenged another search while this one waited.
-      this.throwIfStopped(identity);
-      return await abortable(this.searchWithToken(validated, token, identity, signal, deadline, options.bypassCache === true), signal);
+      const queued = clock.now();
+      releases.push(await this.slots.acquire(signal));
+      const asker = { id: identity.slice(0, 12), since, first: options.first === true };
+      return await this.searchWithToken({ input: validated, token, identity, signal, bypass: options.bypassCache === true, asker, time, budget: { used: 0 }, onWait: once(options.onWait), sentAt: since, waitedMs: clock.now() - queued });
     }
     catch (error) { throw signal.aborted ? new KagiError('cancelled') : safeError(error); }
-    finally { for (const release of releases.reverse()) release(); clearTimeout(timer); this.pending--; }
-  }
-
-  private throwIfStopped(identity: string): void {
-    const stopped = this.stopped.get(identity);
-    if (stopped) throw stopped;
+    finally { for (const release of releases.reverse()) release(); }
   }
 
   private cacheKey(token: string, query: string): string {
@@ -98,7 +130,8 @@ export class KagiClient {
     return release;
   }
 
-  private async searchWithToken(input: ValidInput, token: string, identity: string, signal: AbortSignal, deadline: number, bypass: boolean): Promise<SearchOutput> {
+  private async searchWithToken(job: Job): Promise<SearchOutput> {
+    const { input, token, identity, signal, bypass, budget } = job;
     const key = this.cacheKey(token, input.query);
     const existing = this.cache.get(key);
     const cached = !bypass && existing && existing.expires > Date.now() ? existing : undefined;
@@ -106,7 +139,6 @@ export class KagiClient {
       ? { ...cached, results: cached.results.map(result => ({ ...result })) }
       : { expires: 0, results: [], nextUrl: initialSearchUrl(input.query).href, pagesFetched: 0, rejectedCount: 0, knownExhausted: false };
     const usedCache = Boolean(cached);
-    const budget: RequestBudget = { used: 0 };
 
     while (state.results.length < input.limit && state.nextUrl && !state.knownExhausted) {
       const cooldown = this.markupUntil.get(this.markupKey(identity, input.query)) || 0;
@@ -124,9 +156,10 @@ export class KagiClient {
       const pageUrl = new URL(state.nextUrl);
       let html: string;
       try {
-        html = await this.fetchHtml(pageUrl, input.query, token, signal, deadline, budget);
+        html = await this.fetchHtml(pageUrl, job);
         state.pagesFetched++;
         const page = parsePage(html, input.query, token);
+        this.line.answered(job.asker.id, job.sentAt);
         state.rejectedCount += page.rejectedCount;
         const seen = new Set(state.results.map(result => result.url));
         for (const result of page.results) {
@@ -139,8 +172,7 @@ export class KagiClient {
         state.nextUrl = page.nextUrl;
         state.terminalReason = page.nextRejected ? 'pagination-link-rejected' : (!page.nextUrl && !page.empty ? 'no-verified-pagination-link' : undefined);
       } catch (error) {
-        const safe = safeError(error);
-        this.stopIfNeeded(safe, identity, input.query);
+        const safe = this.noted(safeError(error), job);
         if (signal.aborted || safe.code === 'cancelled' || state.results.length === 0) throw safe;
         state.terminalReason = safe.code === 'requestCap' ? 'request-cap' : safe.code;
         // Keep the verified failed cursor for an explicit retry after cooldown.
@@ -159,9 +191,9 @@ export class KagiClient {
     const replacement = '[redacted]'.slice(0, token.length);
     const redact = (value: string) => value.split(token).join(replacement).split(encodeURIComponent(token)).join(replacement);
     const results = formatted.results.map(result => ({ ...result, title: redact(result.title), url: redact(result.url), snippet: redact(result.snippet) }));
-    const value = { ...formatted, text: redact(formatted.text), results, cached: usedCache, pagesFetched: state.pagesFetched };
+    const value = { ...formatted, text: redact(formatted.text), results, cached: usedCache, pagesFetched: state.pagesFetched, waitedMs: job.waitedMs };
 
-    const hardStopped = state.terminalReason !== undefined && ['auth', 'challenge', 'rate'].includes(state.terminalReason);
+    const hardStopped = state.terminalReason !== undefined && isHold(state.terminalReason);
     if (!bypass && !hardStopped) {
       this.pruneCaches();
       this.cache.delete(key);
@@ -171,28 +203,47 @@ export class KagiClient {
     return value;
   }
 
-  private async fetchHtml(url: URL, query: string, token: string, signal: AbortSignal, deadline: number, budget: RequestBudget): Promise<string> {
-    for (let attempt = 0; ; attempt++) {
+  private async fetchHtml(url: URL, job: Job): Promise<string> {
+    const { input, token, signal, time, budget } = job;
+    let refusals = 0;
+    for (let failures = 0; ;) {
       try {
-        return await request(url, query, token, signal, this.options.fetcher, () => this.pacer.start(signal, deadline), budget);
+        return await request(url, { query: input.query, token, signal, fetcher: this.options.fetcher, beforeRequest: () => this.turn(job), budget, time });
       } catch (error) {
+        if (error instanceof RateLimited) {
+          const until = this.line.refused(job.asker.id, 'rate', job.sentAt, error.retryAfterMs);
+          if (++refusals >= REFUSALS) throw new KagiError('rate', until);
+          // A refused request brought nothing, so it is not one of the search's own.
+          budget.used--;
+          continue;
+        }
         const safe = safeError(error);
-        if (signal.aborted || safe.code !== 'network' || attempt >= Math.min(this.options.retries, 1) || budget.used >= MAX_REQUESTS) throw safe;
-        await delay(250, signal);
+        if (signal.aborted || safe.code !== 'network' || failures++ >= Math.min(this.options.retries, 1) || budget.used >= MAX_REQUESTS) throw safe;
+        await this.options.clock.wait(250, signal);
       }
     }
   }
 
-  private stopIfNeeded(error: KagiError, identity: string, query: string): void {
-    if (['auth', 'challenge', 'rate'].includes(error.code)) {
-      this.stopped.set(identity, error);
-      this.cache.clear();
-      return;
+  private async turn(job: Job): Promise<void> {
+    const { clock } = this.options;
+    const asked = clock.now();
+    await this.line.turn(job.asker, job.signal, job.onWait);
+    job.sentAt = clock.now();
+    job.waitedMs += job.sentAt - asked;
+  }
+
+  /** What a failure means for later searches: a refusal holds the line, unknown markup pauses its query. */
+  private noted(error: KagiError, { asker, sentAt, identity, input }: Job): KagiError {
+    if (isHold(error.code)) {
+      if (error.code !== 'rate') this.cache.clear();
+      // One with a time comes from the line, which holds already.
+      return error.until === undefined ? new KagiError(error.code, this.line.refused(asker.id, error.code, sentAt)) : error;
     }
     if (error.code === 'markup') {
-      this.markupUntil.set(this.markupKey(identity, query), Date.now() + this.options.markupCooldownMs);
+      this.markupUntil.set(this.markupKey(identity, input.query), Date.now() + this.options.markupCooldownMs);
       while (this.markupUntil.size > this.options.cacheSize) this.markupUntil.delete(this.markupUntil.keys().next().value!);
     }
+    return error;
   }
 
   private markupKey(identity: string, query: string): string {

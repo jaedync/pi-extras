@@ -1,11 +1,33 @@
 import { abortable } from './async.js';
 import { KagiError } from './errors.js';
+import { parseRetryAfter } from '../rate-limit-recovery/retry-hint.js';
 
 export const ORIGIN = 'https://kagi.com';
 export const MAX_BODY_BYTES = 2_000_000;
 export const MAX_REQUESTS = 3;
 
 export interface RequestBudget { used: number }
+
+/** A 429, with the wait that Kagi asked for. */
+export class RateLimited extends KagiError {
+  readonly retryAfterMs: number;
+  constructor(headers: Headers) { super('rate'); this.retryAfterMs = (parseRetryAfter(headers) ?? 0) * 1000; }
+}
+
+/** The time that Kagi may take to answer one search, over all of its requests; the waits between them do not count. */
+export class AnswerTime {
+  private left: number;
+  constructor(ms: number) { this.left = ms; }
+
+  async run<T>(signal: AbortSignal, step: (live: AbortSignal) => Promise<T>): Promise<T> {
+    const started = performance.now();
+    const over = new AbortController();
+    const timer = setTimeout(() => over.abort(), this.left);
+    const live = AbortSignal.any([signal, over.signal]);
+    try { return await abortable(step(live), live); }
+    finally { clearTimeout(timer); this.left = Math.max(0, this.left - (performance.now() - started)); }
+  }
+}
 
 export function initialSearchUrl(query: string): URL {
   const url = new URL('/html/search', ORIGIN);
@@ -45,27 +67,45 @@ export async function readBody(response: Response, signal: AbortSignal): Promise
   } finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 
-export async function request(startUrl: URL, query: string, token: string, signal: AbortSignal, fetcher: typeof fetch, beforeRequest: () => Promise<void>, budget: RequestBudget): Promise<string> {
+function redirected(response: Response): { location: string | null } {
+  void response.body?.cancel();
+  return { location: response.headers.get('location') };
+}
+
+/** The response when Kagi took the request; throws what its status means otherwise. */
+function accepted(response: Response): Response {
+  if (response.ok) return response;
+  void response.body?.cancel();
+  if (response.status === 429) throw new RateLimited(response.headers);
+  if ([401, 403].includes(response.status)) throw new KagiError('auth');
+  if ([502, 503, 504].includes(response.status)) throw new KagiError('network');
+  throw new KagiError('http');
+}
+
+interface RequestParts {
+  readonly query: string;
+  readonly token: string;
+  readonly signal: AbortSignal;
+  readonly fetcher: typeof fetch;
+  /** Waits until the next request may go. */
+  readonly beforeRequest: () => Promise<void>;
+  readonly budget: RequestBudget;
+  readonly time: AnswerTime;
+}
+
+export async function request(startUrl: URL, { query, token, signal, fetcher, beforeRequest, budget, time }: RequestParts): Promise<string> {
   let url = validatedSearchUrl(startUrl.href, startUrl, query);
   while (true) {
     if (budget.used >= MAX_REQUESTS) throw new KagiError('requestCap');
     await beforeRequest();
     budget.used++;
-    const response = await fetcher(url, { redirect: 'manual', signal, headers: { Cookie: `kagi_session=${token}`, Accept: 'text/html', 'User-Agent': 'pi-kagi-session/0.1' } });
-    if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel();
-      const location = response.headers.get('location');
-      if (!location || budget.used >= MAX_REQUESTS) throw new KagiError('redirect');
-      url = validatedSearchUrl(location, url, query);
-      continue;
-    }
-    if (!response.ok) {
-      void response.body?.cancel();
-      if (response.status === 429) throw new KagiError('rate');
-      if ([401, 403].includes(response.status)) throw new KagiError('auth');
-      if ([502, 503, 504].includes(response.status)) throw new KagiError('network');
-      throw new KagiError('http');
-    }
-    return readBody(response, signal);
+    const from = url;
+    const answer = await time.run(signal, async live => {
+      const response = await fetcher(from, { redirect: 'manual', signal: live, headers: { Cookie: `kagi_session=${token}`, Accept: 'text/html', 'User-Agent': 'pi-kagi-session/0.1' } });
+      return response.status >= 300 && response.status < 400 ? redirected(response) : readBody(accepted(response), live);
+    });
+    if (typeof answer === 'string') return answer;
+    if (!answer.location || budget.used >= MAX_REQUESTS) throw new KagiError('redirect');
+    url = validatedSearchUrl(answer.location, url, query);
   }
 }

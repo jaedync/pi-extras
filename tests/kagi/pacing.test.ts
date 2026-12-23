@@ -1,75 +1,281 @@
-import { describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { KagiClient } from '../../lib/kagi/client.js';
-import { RequestPacer } from '../../lib/kagi/pacing.js';
+import { SearchSlots, TurnLine } from '../../lib/kagi/pacing.js';
+import { FileTurns, TURN_MS, TURNS_KEPT, turnsFolder } from '../../lib/kagi/turns.js';
+import { FreeTurns, SimClock } from './support/line.js';
 
 const html = (url: string) => `<div class="search-result"><a class="__sri_title_link" href="${url}">Safe</a></div>`;
 const page = (url = 'https://example.test/') => new Response(html(url), { headers: { 'content-type': 'text/html' } });
+const refused = (status: number, retryAfter?: string) => new Response('', { status, headers: retryAfter ? { 'retry-after': retryAfter } : {} });
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const MINUTE = 60_000;
+/** 30 a minute, and the turns that a quiet spell left. */
+const MOST_A_MINUTE = MINUTE / TURN_MS + TURNS_KEPT + 1;
 
-/** A fetcher that records overlap and start times, answering after `ms`. */
-function slowFetcher(ms: number) {
-  const seen = { active: 0, max: 0, starts: [] as number[] };
-  const fetcher = vi.fn(async (url: URL) => {
-    seen.active++; seen.max = Math.max(seen.max, seen.active); seen.starts.push(Date.now());
-    await sleep(ms);
-    seen.active--;
-    return page(`https://example.test/${new URL(url).searchParams.get('q')}`);
-  });
-  return { fetcher: fetcher as unknown as typeof fetch, calls: fetcher, seen };
+function folder(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'kagi-line-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, 'kagi');
 }
 
-const create = (fetcher: typeof fetch, options = {}) => new KagiClient({ credential: async () => 'test-secret', fetcher, ...options });
+/** A Kagi that notes when each request came, and by whom. */
+function kagi(clock: SimClock, answer: (nth: number) => Response = () => page()) {
+  const seen: Array<{ at: number; query: string }> = [];
+  const fetcher = (async (url: URL) => {
+    seen.push({ at: clock.now(), query: new URL(url).searchParams.get('q') ?? '' });
+    return answer(seen.length);
+  }) as unknown as typeof fetch;
+  return { seen, fetcher };
+}
 
-describe('request pacing', () => {
-  it('runs up to four searches at once', async () => {
-    const { fetcher, seen } = slowFetcher(100);
-    const client = create(fetcher, { spacingMs: 0 });
-    await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map(query => client.search({ query })));
+/** An agent: a client of its own on the machine's line, as each worker of each Pi process has. */
+const agent = (dir: string, clock: SimClock, fetcher: typeof fetch, extra = {}) =>
+  new KagiClient({ credential: async () => 'test-secret', fetcher, clock, turns: new FileTurns(dir), ...extra });
+
+const busiestMinute = (starts: readonly number[]) => Math.max(...starts.map(from => starts.filter(at => at >= from && at < from + MINUTE).length));
+
+describe('one line for every agent of the machine', () => {
+  it('answers 105 searches of 20 agents in turn, about 30 a minute, and fails none', async () => {
+    const clock = new SimClock(); const dir = folder();
+    const { seen, fetcher } = kagi(clock);
+    const agents = Array.from({ length: 20 }, () => agent(dir, clock, fetcher));
+    const started = clock.now();
+    const results = await clock.run(Promise.all(Array.from({ length: 105 }, (_, n) => agents[n % 20].search({ query: `q${n}` }))));
+    expect(results.every(result => result.resultCount === 1)).toBe(true);
+    expect(seen).toHaveLength(105);
+    expect(busiestMinute(seen.map(request => request.at))).toBeLessThanOrEqual(MOST_A_MINUTE);
+    expect(clock.now() - started).toBeLessThan(105 * TURN_MS + 5_000);
+  });
+
+  it('starts a batch at once after a quiet spell', async () => {
+    const clock = new SimClock(); const { seen, fetcher } = kagi(clock);
+    const client = agent(folder(), clock, fetcher, { concurrency: 10 });
+    const started = clock.now();
+    await clock.run(Promise.all(Array.from({ length: TURNS_KEPT }, (_, n) => client.search({ query: `q${n}` }))));
+    expect(seen.map(request => request.at - started)).toEqual(Array(TURNS_KEPT).fill(0));
+  });
+
+  it('lets the search that has waited longest go next', async () => {
+    const clock = new SimClock(); const dir = folder(); const { seen, fetcher } = kagi(clock);
+    const searches: Array<Promise<unknown>> = [];
+    for (let n = 0; n < 40; n++) {
+      searches.push(agent(dir, clock, fetcher).search({ query: String(n).padStart(2, '0') }));
+      await clock.run(clock.wait(300, new AbortController().signal));
+    }
+    await clock.run(Promise.all(searches));
+    const order = seen.slice(TURNS_KEPT).map(request => Number(request.query));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("lets the user's own search go ahead of the agents'", async () => {
+    const clock = new SimClock(); const dir = folder(); const { seen, fetcher } = kagi(clock);
+    const agents = Promise.all(Array.from({ length: 60 }, (_, n) => agent(dir, clock, fetcher).search({ query: `agent ${n}` })));
+    await clock.run(clock.wait(30_000, new AbortController().signal));
+    const asked = clock.now();
+    await clock.run(agent(dir, clock, fetcher).search({ query: 'mine' }, { first: true }));
+    expect(clock.now() - asked).toBeLessThanOrEqual(TURN_MS);
+    await clock.run(agents);
+    expect(seen).toHaveLength(61);
+  });
+
+  it('gives each turn to one of several processes', async () => {
+    const dir = folder();
+    const script = `import { FileTurns } from ${JSON.stringify(resolve('lib/kagi/turns.ts'))};
+      const turns = new FileTurns(process.argv[1]); const mine = [];
+      while (Date.now() < Number(process.argv[2])) {}
+      for (let turn = 1000; turn < 1050; turn++) if (turns.take(turn)) mine.push(turn);
+      console.log(JSON.stringify(mine));`;
+    const at = Date.now() + 700;
+    const mine = await Promise.all(Array.from({ length: 4 }, () => new Promise<number[]>((done, fail) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir, String(at)], { stdio: ['ignore', 'pipe', 'inherit'] });
+      let text = '';
+      child.stdout.on('data', chunk => { text += chunk; });
+      child.on('close', code => (code === 0 ? done(JSON.parse(text)) : fail(new Error(`exit ${code}`))));
+    })));
+    expect(mine.flat().sort((a, b) => a - b)).toEqual(Array.from({ length: 50 }, (_, n) => 1000 + n));
+  });
+
+  it('keeps a few files, none of them with a query', async () => {
+    const clock = new SimClock(); const dir = folder(); const { fetcher } = kagi(clock);
+    const client = agent(dir, clock, fetcher);
+    for (let n = 0; n < 200; n++) await clock.run(client.search({ query: `private ${n}` }));
+    const names = readdirSync(dir);
+    expect(names.length).toBeLessThan(100);
+    expect(names.every(name => /^turn-\d+$/.test(name))).toBe(true);
+  });
+
+  it('paces its own process when the folder cannot be written', async () => {
+    const clock = new SimClock(); const { seen, fetcher } = kagi(clock);
+    const file = join(tmpdir(), `kagi-not-a-folder-${process.pid}`);
+    writeFileSync(file, ''); onTestFinished(() => rmSync(file, { force: true }));
+    const client = agent(join(file, 'kagi'), clock, fetcher);
+    await clock.run(Promise.all(Array.from({ length: 40 }, (_, n) => client.search({ query: `q${n}` }))));
+    expect(busiestMinute(seen.map(request => request.at))).toBeLessThanOrEqual(MOST_A_MINUTE);
+  });
+
+  it('goes on when the clock is set back', async () => {
+    const clock = new SimClock(); const { fetcher } = kagi(clock);
+    const client = agent(folder(), clock, fetcher);
+    for (let n = 0; n < 20; n++) await clock.run(client.search({ query: `q${n}` }));
+    clock.time -= 3_600_000;
+    const back = clock.now();
+    await clock.run(client.search({ query: 'after' }));
+    expect(clock.now() - back).toBeLessThanOrEqual(2 * TURN_MS);
+  });
+
+  it('goes on when the hold file is damaged', async () => {
+    const clock = new SimClock(); const dir = folder(); const { fetcher } = kagi(clock);
+    const client = agent(dir, clock, fetcher);
+    await clock.run(client.search({ query: 'a' }));
+    for (const text of ['{', 'null', '{"code":"rate","id":3}', JSON.stringify({ code: 'rate', id: 'x', until: 'soon', tries: 1 })]) {
+      writeFileSync(join(dir, 'hold.json'), text);
+      expect(new FileTurns(dir).hold()).toBeUndefined();
+    }
+  });
+
+  it('is in the state folder', () => {
+    expect(turnsFolder({ XDG_STATE_HOME: '/state' }, '/home/u')).toBe('/state/pi-extras/kagi');
+    expect(turnsFolder({}, '/home/u')).toBe('/home/u/.local/state/pi-extras/kagi');
+  });
+});
+
+describe('when Kagi asks for fewer requests', () => {
+  it('holds every agent for the time that it names, then answers them all', async () => {
+    const clock = new SimClock(); const dir = folder();
+    const { seen, fetcher } = kagi(clock, nth => (nth <= 3 ? refused(429, '90') : page()));
+    const started = clock.now();
+    const results = await clock.run(Promise.all(['a', 'b', 'c'].map(query => agent(dir, clock, fetcher, { concurrency: 1 }).search({ query }))));
+    expect(results.every(result => result.resultCount === 1)).toBe(true);
+    const [, , , ...again] = seen.map(request => request.at - started);
+    expect(again).toHaveLength(3);
+    expect(again[0]).toBeGreaterThanOrEqual(90_000);
+    // One after the other: the turns that passed during the hold are gone.
+    expect(again[2] - again[0]).toBeGreaterThanOrEqual(TURN_MS);
+  });
+
+  it('waits longer each time that it refuses again, and says when searches start again', async () => {
+    const clock = new SimClock(); const { seen, fetcher } = kagi(clock, () => refused(429));
+    const client = agent(folder(), clock, fetcher);
+    const error = await clock.run(client.search({ query: 'a' }).catch(error => error));
+    expect(error).toMatchObject({ code: 'rate', until: expect.any(Number) });
+    expect(error.message).toMatch(/again at \d\d:\d\d/);
+    const gaps = seen.slice(1).map((request, n) => request.at - seen[n].at);
+    expect(gaps[0]).toBeGreaterThanOrEqual(MINUTE);
+    expect(gaps[1]).toBeGreaterThanOrEqual(2 * MINUTE);
+  });
+
+  it('fails at once, with no request, while a long hold lasts, for every process', async () => {
+    const clock = new SimClock(); const dir = folder();
+    const { seen, fetcher } = kagi(clock, () => refused(429, '3600'));
+    await expect(clock.run(agent(dir, clock, fetcher).search({ query: 'a' }))).rejects.toMatchObject({ code: 'rate' });
+    const asked = clock.now();
+    await expect(clock.run(agent(dir, clock, fetcher).search({ query: 'b' }))).rejects.toMatchObject({ code: 'rate', until: asked + 3_600_000 });
+    expect(clock.now()).toBe(asked);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('counts refusals that came together as one', async () => {
+    const clock = new SimClock(); const turns = new FreeTurns();
+    const line = new TurnLine(turns, clock);
+    const began = clock.now();
+    for (let n = 0; n < 4; n++) line.refused('id', 'rate', began);
+    expect(turns.hold()).toMatchObject({ until: began + MINUTE, tries: 1 });
+  });
+
+  it('forgets the refusals after a search that went well', async () => {
+    const clock = new SimClock(); const dir = folder();
+    const { seen, fetcher } = kagi(clock, nth => (nth === 1 || nth === 3 ? refused(429) : page()));
+    const client = agent(dir, clock, fetcher);
+    await clock.run(client.search({ query: 'a' }));
+    expect(new FileTurns(dir).hold()).toMatchObject({ tries: 0 });
+    await clock.run(client.search({ query: 'b' }));
+    // The second refusal is a first one again: a minute, not two.
+    expect(seen[3].at - seen[2].at).toBeLessThan(2 * MINUTE);
+  });
+
+  it('tries again some time after a check or a dead login, and at once with another login', async () => {
+    for (const [status, body] of [[401, ''], [200, '<form id="challenge-form"></form>']] as const) {
+      const clock = new SimClock(); const dir = folder(); let token = 'old-secret';
+      const { seen, fetcher } = kagi(clock, nth => (nth === 1 ? new Response(body, { status, headers: { 'content-type': 'text/html' } }) : page()));
+      const client = agent(dir, clock, fetcher, { credential: async () => token });
+      const code = status === 401 ? 'auth' : 'challenge';
+      await expect(clock.run(client.search({ query: 'a' }))).rejects.toMatchObject({ code });
+      await expect(clock.run(agent(dir, clock, fetcher, { credential: async () => token }).search({ query: 'b' }))).rejects.toMatchObject({ code });
+      expect(seen).toHaveLength(1);
+      token = 'new-secret';
+      await clock.run(client.search({ query: 'c' }));
+      token = 'old-secret';
+      clock.time += 3_600_000;
+      await clock.run(client.search({ query: 'd' }));
+      expect(seen).toHaveLength(3);
+    }
+  });
+});
+
+describe('a search', () => {
+  const create = (fetcher: typeof fetch, options = {}) => new KagiClient({ credential: async () => 'test-secret', fetcher, turns: new FreeTurns(), ...options });
+  /** A fetcher that records overlap, answering after `ms`. */
+  function slowFetcher(ms: number) {
+    const seen = { active: 0, max: 0 };
+    const fetcher = vi.fn(async (url: URL) => {
+      seen.active++; seen.max = Math.max(seen.max, seen.active);
+      await sleep(ms);
+      seen.active--;
+      return page(`https://example.test/${new URL(url).searchParams.get('q')}`);
+    });
+    return { fetcher: fetcher as unknown as typeof fetch, calls: fetcher, seen };
+  }
+
+  it('has at most four of its agent under way at once, and waits for a place however many there are', async () => {
+    const { fetcher, seen } = slowFetcher(5);
+    const client = create(fetcher);
+    const results = await Promise.all(Array.from({ length: 40 }, (_, n) => client.search({ query: `q${n}` })));
+    expect(results).toHaveLength(40);
     expect(seen.max).toBe(4);
   });
 
-  it('applies the start spacing to every request', async () => {
-    const { fetcher, calls } = slowFetcher(1);
-    const client = create(fetcher, { spacingMs: 10_000, timeoutMs: 500 });
-    await client.search({ query: 'a' });
-    await expect(client.search({ query: 'b' })).rejects.toMatchObject({ code: 'pace' });
-    expect(calls).toHaveBeenCalledTimes(1);
+  it('does not count the wait for its turn as time that Kagi took', async () => {
+    const clock = new SimClock(); const dir = folder(); const { fetcher } = kagi(clock);
+    const client = agent(dir, clock, fetcher, { timeoutMs: 200 });
+    const waits: number[] = [];
+    const results = await clock.run(Promise.all(Array.from({ length: 20 }, (_, n) => client.search({ query: `q${n}` }, { onWait: () => waits.push(n) }))));
+    expect(results[0].waitedMs).toBe(0);
+    expect(results[19].waitedMs).toBeGreaterThan(20_000);
+    expect(waits.length).toBeGreaterThan(0);
+    expect(new Set(waits).size).toBe(waits.length);
   });
 
-  it('fails fast instead of waiting past the deadline for the window', async () => {
-    const { fetcher, calls } = slowFetcher(1);
-    const client = create(fetcher, { spacingMs: 0, pagesPerWindow: 1, windowMs: 10_000, timeoutMs: 500 });
-    await client.search({ query: 'a' });
-    const started = Date.now();
-    await expect(client.search({ query: 'b' })).rejects.toMatchObject({ code: 'pace' });
-    expect(Date.now() - started).toBeLessThan(100);
-    expect(calls).toHaveBeenCalledTimes(1);
+  it('stops waiting when its caller cancels', async () => {
+    const clock = new SimClock(); const dir = folder(); const { seen, fetcher } = kagi(clock);
+    const client = agent(dir, clock, fetcher);
+    await clock.run(Promise.all(Array.from({ length: TURNS_KEPT }, (_, n) => client.search({ query: `q${n}` }))));
+    const controller = new AbortController();
+    const waiting = client.search({ query: 'late' }, { signal: controller.signal });
+    controller.abort();
+    await expect(clock.run(waiting)).rejects.toMatchObject({ code: 'cancelled' });
+    expect(seen).toHaveLength(TURNS_KEPT);
   });
 
-  it('refuses queued searches without new requests once Kagi rate-limits', async () => {
-    const calls = vi.fn(async () => { await sleep(20); return new Response('', { status: 429 }); });
-    const client = create(calls as unknown as typeof fetch, { spacingMs: 0, concurrency: 1 });
-    const results = await Promise.allSettled(['a', 'b', 'c'].map(query => client.search({ query })));
-    expect(results.map(result => result.status === 'rejected' && result.reason.code)).toEqual(['rate', 'rate', 'rate']);
-    expect(calls).toHaveBeenCalledTimes(1);
-  });
-
-  it('lets identical concurrent queries share one request', async () => {
+  it('shares one request with an identical search', async () => {
     const { fetcher, calls } = slowFetcher(20);
-    const client = create(fetcher, { spacingMs: 0 });
+    const client = create(fetcher);
     const [first, second] = await Promise.all([client.search({ query: 'same' }), client.search({ query: 'same' })]);
     expect(calls).toHaveBeenCalledTimes(1);
     expect([first.cached, second.cached]).toEqual([false, true]);
   });
 
-  it('frees a slot only once however often it is released', async () => {
-    const pacer = new RequestPacer({ concurrency: 1, spacingMs: 0, pagesPerWindow: 30, windowMs: 60_000 });
-    const release = await pacer.acquire(new AbortController().signal);
+  it('frees its place only once however often it is released', async () => {
+    const slots = new SearchSlots(1);
+    const signal = new AbortController().signal;
+    const release = await slots.acquire(signal);
     release(); release();
-    const again = await pacer.acquire(new AbortController().signal);
-    // A double release must not have freed a second slot.
+    const again = await slots.acquire(signal);
     let second = false;
-    void pacer.acquire(new AbortController().signal).then(() => { second = true; });
+    void slots.acquire(signal).then(() => { second = true; });
     await sleep(5);
     expect(second).toBe(false);
     again();
@@ -77,9 +283,9 @@ describe('request pacing', () => {
     expect(second).toBe(true);
   });
 
-  it('frees a waiting slot when its caller cancels', async () => {
+  it('frees a waiting place when its caller cancels', async () => {
     const { fetcher, calls } = slowFetcher(40);
-    const client = create(fetcher, { spacingMs: 0, concurrency: 1 });
+    const client = create(fetcher, { concurrency: 1 });
     const controller = new AbortController();
     const running = client.search({ query: 'a' });
     const waiting = client.search({ query: 'b' }, { signal: controller.signal });
@@ -88,41 +294,5 @@ describe('request pacing', () => {
     await running;
     await client.search({ query: 'c' });
     expect(calls).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('RequestPacer schedule', () => {
-  /** A frozen clock whose waits are recorded instead of slept. */
-  function frozen(at = 1000) {
-    const clock = { time: at, waits: [] as number[] };
-    return { clock, now: () => clock.time, wait: async (ms: number) => { clock.waits.push(ms); } };
-  }
-  const signal = new AbortController().signal;
-  const options = { concurrency: 4, spacingMs: 150, pagesPerWindow: 30, windowMs: 60_000 };
-
-  it('reserves starts spacing apart, even when requested together', async () => {
-    const { clock, now, wait } = frozen();
-    const pacer = new RequestPacer(options, { now, wait });
-    await Promise.all([pacer.start(signal, Infinity), pacer.start(signal, Infinity), pacer.start(signal, Infinity)]);
-    expect(clock.waits).toEqual([0, 150, 300]);
-  });
-
-  it('holds starts past the per-window cap until the oldest leaves the window', async () => {
-    const { clock, now, wait } = frozen();
-    const pacer = new RequestPacer({ ...options, spacingMs: 0, pagesPerWindow: 3, windowMs: 100 }, { now, wait });
-    for (let i = 0; i < 4; i++) await pacer.start(signal, Infinity);
-    expect(clock.waits).toEqual([0, 0, 0, 100]);
-    clock.time += 150;
-    await pacer.start(signal, Infinity);
-    expect(clock.waits.at(-1)).toBe(0);
-  });
-
-  it('refuses a start past the deadline without reserving it', async () => {
-    const { clock, now, wait } = frozen();
-    const pacer = new RequestPacer({ ...options, spacingMs: 0, pagesPerWindow: 1, windowMs: 10_000 }, { now, wait });
-    await pacer.start(signal, Infinity);
-    await expect(pacer.start(signal, clock.time + 500)).rejects.toMatchObject({ code: 'pace' });
-    await pacer.start(signal, Infinity);
-    expect(clock.waits).toEqual([0, 10_000]);
   });
 });

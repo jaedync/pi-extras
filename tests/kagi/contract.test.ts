@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { KagiClient } from '../../lib/kagi/client.js';
+import { FreeTurns } from './support/line.js';
 import { registerKagi } from '../../lib/kagi/index.js';
 import { validateInput } from '../../lib/kagi/input.js';
 import { MAX_OUTPUT_BYTES, formatOutput } from '../../lib/kagi/output.js';
@@ -22,7 +23,7 @@ describe('public tool contract', () => {
   });
 
   it('purely strips removed resumed-call fields and never honors them', async () => {
-    const search = vi.fn(async () => ({ text: 'safe result', cached: false, resultCount: 1, truncated: false, requestedCount: 1, retrievedCount: 1, omittedCount: 0, excerptClippedCount: 0, status: 'complete', pagesFetched: 1 }));
+    const search = vi.fn(async () => ({ text: 'safe result', waitedMs: 0, cached: false, resultCount: 1, truncated: false, requestedCount: 1, retrievedCount: 1, omittedCount: 0, excerptClippedCount: 0, status: 'complete', pagesFetched: 1 }));
     const pi = { registerTool: vi.fn() };
     registerKagi(pi as never, { name: 'web_search', client: { search } as never });
     const tool = pi.registerTool.mock.calls[0][0];
@@ -30,7 +31,7 @@ describe('public tool contract', () => {
     expect(prepared).toEqual({ query: 'x', limit: 1 });
     // Pi schema validation structured-clones prepared arguments before execute.
     const result = await tool.execute('legacy', structuredClone(prepared), undefined, undefined, { hasUI: false });
-    expect(search).toHaveBeenCalledWith({ query: 'x', limit: 1 }, { signal: undefined });
+    expect(search).toHaveBeenCalledWith({ query: 'x', limit: 1 }, expect.objectContaining({ signal: undefined }));
     expect(result.content[0].text).toBe('safe result');
     expect(tool.prepareArguments(prepared)).toEqual(prepared);
   });
@@ -69,7 +70,7 @@ describe('verified parsing states', () => {
 describe('bounded count-driven pagination', () => {
   it('follows only the verified explicit same-origin marker, deduplicates, and caches structured query results independently of limit', async () => {
     const fetcher = vi.fn(async (url: URL) => response(url.searchParams.get('batch') === '2' ? fixture('verified-pagination-page-2.html') : fixture('verified-pagination-page-1.html')));
-    const client = new KagiClient({ credential: async () => 'fixture-token', fetcher: fetcher as typeof fetch, spacingMs: 0 });
+    const client = new KagiClient({ turns: new FreeTurns(), credential: async () => 'fixture-token', fetcher: fetcher as typeof fetch });
     const first = await client.search({ query: 'python documentation', limit: 1 });
     expect(first).toMatchObject({ resultCount: 1, pagesFetched: 1, cached: false });
     const expanded = await client.search({ query: 'python documentation', limit: 4 });
@@ -87,7 +88,7 @@ describe('bounded count-driven pagination', () => {
       '<a id="load_more_results" class="btn --secondary --block" href="/html/search?q=other&batch=2">More Results</a>',
     ]) {
       const fetcher = vi.fn(async () => response(card(1) + link));
-      const result = await new KagiClient({ credential: async () => 'fixture-token', fetcher, spacingMs: 0 }).search({ query: 'x', limit: 2 });
+      const result = await new KagiClient({ turns: new FreeTurns(), credential: async () => 'fixture-token', fetcher }).search({ query: 'x', limit: 2 });
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(result).toMatchObject({ resultCount: 1, status: 'partial' });
       expect(result.text).toMatch(/pagination link was rejected|no verified pagination link/);
@@ -97,13 +98,13 @@ describe('bounded count-driven pagination', () => {
   it('caps all HTTP attempts at three and returns prior safe records if a later page is blocked', async () => {
     const page = (batch: number) => card(batch) + `<a id="load_more_results" class="btn --secondary --block" href="/html/search?q=x&amp;batch=${batch + 1}">More Results</a>`;
     const fetcher = vi.fn(async (url: URL) => response(page(Number(url.searchParams.get('batch') || 1))));
-    const result = await new KagiClient({ credential: async () => 'fixture-token', fetcher: fetcher as typeof fetch, spacingMs: 0 }).search({ query: 'x', limit: 5 });
+    const result = await new KagiClient({ turns: new FreeTurns(), credential: async () => 'fixture-token', fetcher: fetcher as typeof fetch }).search({ query: 'x', limit: 5 });
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(result).toMatchObject({ resultCount: 3, pagesFetched: 3, status: 'partial' });
     expect(result.text).toContain('request cap');
 
-    const blocked = vi.fn().mockResolvedValueOnce(response(card(1) + '<a id="load_more_results" class="btn --secondary --block" href="/html/search?q=y&amp;batch=2">More Results</a>')).mockResolvedValueOnce(response('', 429));
-    const client = new KagiClient({ credential: async () => 'fixture-token', fetcher: blocked, spacingMs: 0 });
+    const blocked = vi.fn().mockResolvedValueOnce(response(card(1) + '<a id="load_more_results" class="btn --secondary --block" href="/html/search?q=y&amp;batch=2">More Results</a>')).mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '3600' } }));
+    const client = new KagiClient({ turns: new FreeTurns(), credential: async () => 'fixture-token', fetcher: blocked });
     await expect(client.search({ query: 'y', limit: 2 })).resolves.toMatchObject({ resultCount: 1, status: 'partial' });
     await expect(client.search({ query: 'other' })).rejects.toMatchObject({ code: 'rate' });
     expect(blocked).toHaveBeenCalledTimes(2);
@@ -118,7 +119,7 @@ describe('markup cooldown and output budgeting', () => {
     // Only Date is faked: the cooldown must not expire mid-test on a slow runner.
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      const client = new KagiClient({ credential: async () => 'fixture-token', fetcher, spacingMs: 0, markupCooldownMs: 30_000 });
+      const client = new KagiClient({ turns: new FreeTurns(), credential: async () => 'fixture-token', fetcher, markupCooldownMs: 30_000 });
       await expect(client.search({ query: 'bad' })).rejects.toMatchObject({ code: 'markup' });
       await expect(client.search({ query: 'good' })).resolves.toMatchObject({ resultCount: 1 });
       await expect(client.search({ query: 'bad' })).rejects.toMatchObject({ code: 'markup' });
