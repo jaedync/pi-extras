@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { agentRoot, piAiRoot } from "./pi-runtime.mjs";
 import { readChildIndex } from "./child-index-file.ts";
+import { dropTransforms } from "./transform-cache.mjs";
 
 export const scratch = mkdtempSync(join(tmpdir(), "subagents-handover-"));
 // Set before importing the SDK. This test must never read real settings or credentials.
@@ -187,4 +188,7 @@ export function projectWithPi(): string {
 }
 
 /** Removes this process's scratch home; each test file calls it once its tests are done. */
-export const removeScratch = (): void => rmSync(scratch, { recursive: true, force: true });
+export const removeScratch = (): void => {
+	dropTransforms(scratch);
+	rmSync(scratch, { recursive: true, force: true });
+};

@@ -1,11 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentRoot } from "./pi-runtime.mjs";
 
 // Pi transforms each TypeScript file of an extension with jiti (Babel) and caches the result in `$TMPDIR/jiti`. A test
 // that gives Pi a new TMPDIR pays the whole transform again: for all of pi-extras 40 s of CPU, 51 to 62 s on a loaded
-// op01. jiti keys each cached file by its content, so one cache can serve every run of this checkout.
+// op01. jiti names each cached file by its path and checks its content, so one cache can serve every run of this checkout.
 
 const versionOf = (packageJson) => (existsSync(packageJson) ? JSON.parse(readFileSync(packageJson, "utf8")).version : undefined);
 
@@ -24,4 +26,18 @@ export const TEST_TRANSFORM_CACHE = join(fileURLToPath(new URL("../../node_modul
 export function linkTransformCache(tmpDir) {
 	mkdirSync(TEST_TRANSFORM_CACHE, { recursive: true });
 	symlinkSync(TEST_TRANSFORM_CACHE, join(tmpDir, "jiti"), "dir");
+}
+
+/**
+ * Removes the cached transforms of the files under `root`, a copy of the package that is about to go: jiti names them by
+ * their path, so no later run reads them. Each copy left 700 files in `/tmp/jiti`, which is memory on op01.
+ */
+export function dropTransforms(root) {
+	const cache = join(tmpdir(), "jiti");
+	for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+		if (!entry.isFile()) continue;
+		const path = join(entry.parentPath, entry.name);
+		const hash = createHash("md5").update(path).digest("hex").slice(0, 8);
+		for (const interop of ["", ".i"]) rmSync(join(cache, `${basename(dirname(path))}-${parse(path).name}${interop}.${hash}.mjs`), { force: true });
+	}
 }
