@@ -56,7 +56,7 @@ export function childView({ cwd, logins, sessions, get }: ViewInputs): ChildView
 			const safe = withSecrets(hidden, () => logins(works));
 			if (!isNarrow(record)) return safe;
 			const places = reach(record);
-			return withReach(safe, side ? { work: places.work, now: () => [...places.now(), ...side.skills()] } : places, side?.outside);
+			return withReach(safe, side ? { ...places, now: () => [...places.now(), ...side.skills()] } : places, side?.outside);
 		},
 		reads: (record) => (isNarrow(record) ? reach(record).work.map((path) => shownPath(path)) : undefined),
 	};

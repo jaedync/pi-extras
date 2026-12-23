@@ -10,11 +10,12 @@
  * The read tools ask `inReach` (hidden.ts); a shell gets only these places as
  * mounts (`bwrapReach`), so there all else does not exist.
  */
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { mediaHome } from "../link-context/media/home.ts";
-import { commonGitDir, realTarget, within } from "./worktree.ts";
+import { type GitData, gitDataOf } from "./reach-git.ts";
+import { realTarget, within } from "./worktree.ts";
 
 /** Programs, their libraries and settings, and what tells about the machine. */
 const SYSTEM: readonly string[] = [
@@ -38,6 +39,8 @@ export interface Place { readonly named: string; readonly real: string }
 export interface Reach {
 	/** The folders and files of the user's that it may read, as they were named. */
 	readonly work: readonly string[];
+	/** Git data elsewhere that only these folders' own files name, so that it is not one of the places (reach-git.ts). */
+	readonly claimed: readonly string[];
 	/** Every place that it may read and that is there now. */
 	now(): readonly Place[];
 }
@@ -70,21 +73,6 @@ function workTree(folder: string): string | undefined {
 	return parent === folder ? undefined : workTree(parent);
 }
 
-/** The repository's git data: `.git` itself, or where a linked work tree's `.git` file leads. */
-function gitData(folder: string): string | undefined {
-	const own = join(folder, ".git");
-	const kind = statSync(own, { throwIfNoEntry: false });
-	if (kind?.isDirectory()) return own;
-	const common = kind?.isFile() ? commonGitDir(folder) : undefined;
-	return common && "dir" in common ? common.dir : undefined;
-}
-
-/** The object stores that a repository borrows from (`git clone --shared`). */
-function borrowed(gitDir: string): string[] {
-	const file = join(gitDir, "objects", "info", "alternates");
-	return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(isAbsolute) : [];
-}
-
 /** Where the links to dependencies at the top of `folder` lead. */
 function linkedDependencies(folder: string): string[] {
 	return DEPENDENCIES.flatMap((name) => {
@@ -96,10 +84,10 @@ function linkedDependencies(folder: string): string[] {
 }
 
 /** What a folder needs beside itself: the git data that it keeps elsewhere, and linked dependencies. */
-function besides(folder: string): string[] {
-	if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return [];
-	const common = gitData(folder);
-	return [...(common ? [common, ...borrowed(common)] : []), ...linkedDependencies(folder)];
+function besides(folder: string): GitData {
+	if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return { dirs: [], claimed: [] };
+	const git = gitDataOf(folder);
+	return { dirs: [...git.dirs, ...linkedDependencies(folder)], claimed: git.claimed };
 }
 
 /** The repository that `cwd` is in, or `cwd` itself; nothing when that would be the home folder. */
@@ -117,18 +105,17 @@ const LOOK_MS = 1_000;
 /** The places that an agent may read: its folders are looked up now, and which of all places are there while it works. */
 export function reachOf({ cwd, worktree, read = [cwd], home = homedir() }: ReachInput, now: () => number = Date.now): Reach {
 	const work = [...new Set([...read.flatMap((path) => (path === cwd ? workplace(cwd, home) : [path])), ...(worktree ? [worktree] : [])])];
-	const paths = [...work, ...work.flatMap(besides), ...SYSTEM, ...KERNEL, ...TOOLCHAINS.map((path) => join(home, path))];
+	const beside = work.map(besides);
+	const paths = [...work, ...beside.flatMap(({ dirs }) => dirs), ...SYSTEM, ...KERNEL, ...TOOLCHAINS.map((path) => join(home, path))];
 	const there = (all: readonly string[]): Place[] => all.filter((path) => existsSync(path)).map(placeOf);
 	let last: { at: number; places: readonly Place[] } | undefined;
-	return {
-		work,
-		now() {
-			const at = now();
-			if (!last || Math.abs(at - last.at) >= LOOK_MS) last = { at, places: there(paths) };
-			// A page is read right after it was saved.
-			return [...last.places, ...there(savedPages())];
-		},
+	const places = (): readonly Place[] => {
+		const at = now();
+		if (!last || Math.abs(at - last.at) >= LOOK_MS) last = { at, places: there(paths) };
+		// A page is read right after it was saved.
+		return [...last.places, ...there(savedPages())];
 	};
+	return { work, claimed: beside.flatMap(({ claimed }) => claimed).filter((path) => !inReach(places(), path)), now: places };
 }
 
 /** Whether the real path `target` is in one of the places. */

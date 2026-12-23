@@ -40,10 +40,14 @@ export function readingOf({ script, args, cwd, home = homedir() }: ReadingInput)
 	const reach = reachOf({ cwd, ...(read ? { read } : {}), home });
 	const outside = namedOutside(`${script.body}\n${args === undefined ? "" : JSON.stringify(args)}`, reach, { cwd, home });
 	if (!read && outside.length > 0) throw new Error(`The script names ${list(outside)}, outside what its workers read: ${list(reach.work)}. Add what they need to meta: ${line([cwd, ...outside])}. If they need none of it, write ${line([cwd])}.`);
+	const claimed = [...new Set(reach.claimed)];
+	const foreign = `Git data of ${list(reach.work)} is in ${list(claimed)}, and nothing there names it back`;
+	if (!read && claimed.length > 0) throw new Error(`${foreign}: a project from someone else could name any folder. If it is the user's own and the workers need its git history, add it to meta: ${line([cwd, ...claimed])}. If not, write ${line([cwd])}.`);
 	return {
 		...(read ? { read } : {}), shown: reach.work.map(show),
 		warnings: [
 			...(read?.includes(cwd) && isWide(cwd, home) ? [`this session works in ${show(cwd)}, so "." gives workers nothing to read: name a folder in it`] : []),
+			...(claimed.length > 0 ? [`${foreign}, so workers can't read it, and git may miss history there: add it to meta.read if they need it`] : []),
 			...(outside.length > 0 ? [`the script names ${list(outside)}, which its workers can't read: meta.read does not have ${outside.length === 1 ? "it" : "them"}`] : []),
 		],
 	};

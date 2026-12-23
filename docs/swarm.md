@@ -221,6 +221,11 @@ above many projects, name the one that the work is about:
 
 - A run does not start when it has no `read` and its script or args name a
   folder or file that exists outside these places. The error has the line to add.
+- Git data outside the repository counts only when the folder there names the
+  repository back, as it does for a linked worktree and a submodule. A project
+  from someone else can come with a `.git` that names any folder. So a clone
+  that borrows objects (`git clone --shared`) or has its git folder elsewhere
+  needs that folder in `read`, and the start says so.
 - A session in your home folder needs `read`, since `"."` would be all of it.
 - A worker that asks for another place gets an error that names the places it
   can read. The report lists what workers asked for, so that you can add it and

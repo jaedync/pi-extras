@@ -813,7 +813,10 @@ root is the caps and the sandbox:
   keys and shell histories (`lib/subagents/secrets.ts`). And a worker with the
   web reads only this session's repository, or what the script's `read` names,
   with the system, toolchains, its skills and the pages it saved
-  (`lib/subagents/reach.ts`). Its shell starts from an empty root that holds
+  (`lib/subagents/reach.ts`). A project can't widen this with its own files: git
+  data elsewhere counts only when it names the project back
+  (`lib/subagents/reach-git.ts`), and a link out of the project is not followed,
+  except to a dependency folder of the same name, such as `node_modules`. Its shell starts from an empty root that holds
   only those places, mounted read-only.
 - What is in those places can still go out through a URL, a `.env` in the
   repository too. The script that main writes chooses `read`, and the plan shows
