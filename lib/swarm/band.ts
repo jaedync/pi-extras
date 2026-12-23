@@ -1,12 +1,12 @@
 /**
  * One line for each swarm run above the editor (the minimum M2 band line):
  *
- *   swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.8/6.0 units  2m14s
+ *   swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  $3.05 · 7.2M tok  2m14s
  *
  * and the same facts as text for the swarm tool's status and /swarm. A run
  * that ended stays on the band for a short time, then leaves it.
  */
-import { unitDecimals } from "./allowance.ts";
+import { goShareText, nearCapText, spendText } from "./spend.ts";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Paint } from "../computer-use/paint.ts";
@@ -25,7 +25,7 @@ const RATE_WINDOW_MS = 10_000;
 const TICK_MS = 1_000;
 const WIDGET_ID = "swarm-runs";
 
-interface BandAgent { readonly state: string; readonly model?: string; readonly provider?: string; readonly shares?: readonly { readonly model: string; readonly provider: string }[] }
+interface BandAgent { readonly usage?: SwarmRun["agents"][number]["usage"]; readonly state: string; readonly model?: string; readonly provider?: string; readonly shares?: readonly { readonly model: string; readonly provider: string }[] }
 type BandRun = Pick<SwarmRun, "id" | "name" | "state" | "phase" | "phases" | "startedAt" | "endedAt" | "stopReason" | "counts" | "total" | "goUse" | "outputTokens">
 	& { readonly agents?: readonly BandAgent[]; readonly controls?: { readonly paused: boolean } };
 
@@ -135,8 +135,6 @@ export function bar(done: number, total: number, cells = BAR_CELLS): string {
 	return `▕${"█".repeat(filled)}${"░".repeat(cells - filled)}▏`;
 }
 
-/** Two decimals under ten units, so a small spend still shows; four beside a cap under 0.1 units (a script's small cap, M4). */
-const unitsText = (units: number, cap: number): string => units.toFixed(cap < 0.1 ? unitDecimals(cap) : units < 10 ? 2 : 1);
 const rateText = (rate: number): string => (rate >= 1000 ? `${(rate / 1000).toFixed(1)}k` : String(Math.round(rate)));
 
 /** Models named on the band line; more of them are a count. */
@@ -180,7 +178,6 @@ function endText(run: BandRun): string | undefined {
 export function bandParts(run: BandRun, now: number, rate: number, names: ModelNames = "full"): string[] {
 	const b = breakdownOf(run);
 	const total = run.total();
-	const go = run.goUse();
 	return [
 		`swarm ${run.name}`,
 		...[modelsText(run, names), phaseText(run)].filter((part): part is string => !!part),
@@ -190,7 +187,7 @@ export function bandParts(run: BandRun, now: number, rate: number, names: ModelN
 		...(b.stopped > 0 ? [`${b.stopped} stopped`] : []),
 		...(run.controls?.paused && run.state === "running" ? ["paused"] : []),
 		...(b.live > 0 && rate > 0 ? [`${rateText(rate)} tok/s`] : []),
-		...(go.cap !== undefined && (go.units > 0 || run.state === "running") ? [`${unitsText(go.units, go.cap)}/${unitsText(go.cap, go.cap)} units`] : []),
+		...[spendText(run.agents ?? []), run.state === "running" ? nearCapText(run.goUse()) : undefined].filter((part): part is string => !!part),
 		formatElapsed((run.endedAt ?? now) - run.startedAt),
 		...[endText(run)].filter((part): part is string => !!part),
 	];
@@ -217,7 +214,7 @@ function lineWith(run: BandRun, now: number, rate: number, paint: Paint, width: 
 	const ended = run.state !== "running";
 	const b = breakdownOf(run);
 	const total = run.total();
-	const color = (part: string) => (part.startsWith("▕") ? "text" : part === "paused" ? "warning" : part.endsWith(" failed") ? "error" : "muted");
+	const color = (part: string) => (part.startsWith("▕") ? "text" : part === "paused" || part.endsWith("Go cap") ? "warning" : part.endsWith(" failed") ? "error" : "muted");
 	const spark = extras.spark && width >= SPARK_WIDTH && !ended && history.length > 1 ? [paint.fg("accent", sparkline(history, SPARK_CELLS))] : [];
 	const parts = rest.map((part) => part.startsWith("▕")
 		? `${segmentedBar(b, total, paint, BAR_CELLS)} ${paint.fg("text", `${b.ok}/${total}`)}`
@@ -232,6 +229,8 @@ function lineWith(run: BandRun, now: number, rate: number, paint: Paint, width: 
 /** The run's state as text, for the swarm tool and /swarm. */
 export function statusText(run: BandRun & Pick<SwarmRun, "logs" | "journalFile">, now: number): string {
 	const lines = [`${run.id}: ${bandParts(run, now, 0).slice(1).join("  ")}`];
+	const share = goShareText(run.goUse());
+	if (share) lines.push(share);
 	if (run.stopReason) lines.push(`Stop reason: ${run.stopReason}`);
 	if (run.journalFile) lines.push(`Journal: ${run.journalFile}`);
 	const logs = run.logs.slice(-5);

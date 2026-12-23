@@ -824,9 +824,9 @@ cgroup") and each part that is missing.
 Only lines of text cross between Pi and the process. Pi holds the bridge's
 limits itself, so lines that escaped code writes can't go past them: at most
 128 calls at once, 10,001 in all, 1,001 log lines and 200 phases, one call of
-at most 100,000 characters as JSON, a result of at most 2,000,000, values of
-at most 256 levels of nesting, and a worker reply of at most 200,000 characters
-for its schema check. A line of a kind that the script's own code never
+at most 4,000,000 characters as JSON and 64,000,000 in all calls that wait, a
+result of at most 4,000,000, values of at most 256 levels of nesting, and a
+worker reply of at most 4,000,000 characters for its schema check. A line of a kind that the script's own code never
 writes, or a line that is not a message, ends the run at once. After a run
 ends, Pi parses no line still in the pipe. So Pi's main thread does a bounded
 amount of work. Inside the context, the

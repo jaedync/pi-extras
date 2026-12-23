@@ -27,7 +27,8 @@ interface AgentSpec { phase: string; model: string; label: string; state: SwarmA
 function agent(seq: number, spec: AgentSpec): SwarmAgentView {
 	return {
 		seq, label: spec.label, phase: spec.phase, model: spec.model === "opus" ? "anthropic/claude-opus-5-5" : "opencode-go/deepseek-v4.1-flash", modelLabel: spec.model,
-		vote: spec.vote === true, state: spec.state, units: 0.02, name: `${spec.model}-${seq}`,
+		vote: spec.vote === true, state: spec.state, units: 0.02,
+		...(spec.state === "queued" || spec.state === "not-run" ? {} : { usage: { input: 24_000, output: 3_000, cacheRead: 96_000, cacheWrite: 0, cost: 0.034 } }), name: `${spec.model}-${seq}`,
 		...(spec.start !== undefined ? { startedAt: T0 + spec.start } : {}),
 		...(spec.end !== undefined ? { endedAt: T0 + spec.end } : {}),
 		...(spec.reason ? { reason: spec.reason } : {}),

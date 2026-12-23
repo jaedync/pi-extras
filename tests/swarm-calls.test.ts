@@ -37,7 +37,7 @@ test("a writer needs a worktree, and every option is checked", () => {
 		assert.match(planned.error, why);
 	}
 	assert.ok(!planAgent("", {}, config, MAIN).ok);
-	assert.ok(!planAgent("x".repeat(30_001), {}, config, MAIN).ok);
+	assert.ok(planAgent("x".repeat(3_000_000), {}, config, MAIN).ok, "a prompt has no length limit of its own");
 	assert.ok(!planAgent("x", [], config, MAIN).ok);
 });
 

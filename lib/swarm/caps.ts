@@ -254,6 +254,13 @@ export class RunCaps {
 		return this.stopReason ?? this.crossed(now, false);
 	}
 
+	/** `provider` turned an agent away because its plan is used up: every later agent on it would fail too, so the run stops as at a cap. */
+	exhausted(provider: string, now: number): void {
+		if (this.stopReason) return;
+		this.stopReason = `${provider} reached its usage limit`;
+		this.stopAt = now;
+	}
+
 	/** Stops the run for `reason` (a stop the user asked for, a failed script); the first reason stays. */
 	stop(reason: string): void {
 		this.stopReason ??= reason;

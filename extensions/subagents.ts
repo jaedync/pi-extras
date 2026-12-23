@@ -44,7 +44,7 @@ import { createAgentsWidget } from "../lib/subagents/widget.ts";
 import { listLabel } from "../lib/subagents/rows.ts";
 import { awaitChildren, isHeadless } from "../lib/subagents/headless.ts";
 import { watchMotion } from "../lib/extras-config.ts";
-import { installSwarm } from "../lib/swarm/extension.ts";
+import { type InspectOptions, installSwarm } from "../lib/swarm/extension.ts";
 import { shareDrillHandler } from "../lib/tool-display/codemode-output.ts";
 
 const markdown = () => sdk.getMarkdownTheme();
@@ -88,7 +88,14 @@ export default function subagents(pi: ExtensionAPI) {
 	const motion = watchMotion(pi.events);
 	const widget = createAgentsWidget(motion);
 	// The swarm tool is registered here, once, and never toggled: its workers are this team's members.
-	const swarm = installSwarm(pi, { host, agentDir: () => sdk.getAgentDir() });
+	const swarm = installSwarm(pi, {
+		host, agentDir: () => sdk.getAgentDir(),
+		inspect: (name, options) => {
+			const before = inspected;
+			inspect(name, undefined, options);
+			return inspected !== undefined && inspected !== before;
+		},
+	});
 	let mainRun = 0;
 	pi.on("agent_start", async () => { mainRun++; });
 	// Headless runs end once main settles; main waits for its children there instead (headless.ts).
@@ -109,7 +116,7 @@ export default function subagents(pi: ExtensionAPI) {
 	 * closing it no longer counts. `back` runs once the inspector closes, to
 	 * return to the agents view it was opened from.
 	 */
-	const inspect = (name: string, back?: () => void): void => {
+	const inspect = (name: string, back?: () => void, worker?: InspectOptions): void => {
 		const current = served;
 		if (!inspectorUi || !current || inspected?.isOpen()) return;
 		// Read at each call: once an adopted team is quiet after a /reload, a new one takes its place.
@@ -123,12 +130,14 @@ export default function subagents(pi: ExtensionAPI) {
 			...chatSettings(sdk, inspectorCwd, sdk.getAgentDir(), inspectorTrusted),
 			motion,
 			hue: (other) => agentHue(team().get(other)?.model),
-			stop: async () => { await team().stop(name); },
-			async send(text) {
+			stop: worker?.stop ?? (async () => { await team().stop(name); }),
+			// A swarm worker hears only from its run.
+			...(team().get(name)?.swarm !== undefined ? {} : { send: async (text: string) => {
 				const result = await team().send(USER, name, text);
 				if (!result.ok) throw new Error(result.error);
 				return userSendWords(result);
-			},
+			} }),
+			...(worker ? { place: worker.place } : {}),
 		});
 		inspected = shown;
 		shown.closed.catch(() => undefined).finally(() => {

@@ -63,11 +63,11 @@ const tool = (id: string, name: string, args: unknown) => ({ role: "assistant", 
 const result = (id: string, isError = false) => ({ role: "toolResult", toolCallId: id, isError, content: [] });
 const MESSAGES = [tool("t1", "read", { path: "lib/routes.ts" }), result("t1"), tool("t2", "bash", { command: "rg 'req.body' lib" }), result("t2", true), tool("t3", "grep", { pattern: "parse(" })];
 
-function open(runs: FakeRun[], options: { columns?: number; rows?: number; theme?: SheetTheme; run?: string } = {}) {
+function open(runs: FakeRun[], options: { columns?: number; rows?: number; theme?: SheetTheme; run?: string; source?: Partial<SwarmViewSource> } = {}) {
 	const columns = options.columns ?? 100;
 	const rates = new RunRates();
 	for (let at = 0; at <= 20; at++) rates.sample(NOW - (20 - at) * 1_000, runs[0]?.agents.map((entry) => ({ ...entry, usage: usage(entry.state === "live" ? at * at * 20 : 0) })) ?? []);
-	const source: SwarmViewSource = { runs: () => runs, rates: () => rates, messages: (name) => (name === "sw-4" ? MESSAGES : []), gate: new RedrawGate(), now: () => NOW, ...(options.run ? { run: options.run } : {}) };
+	const source: SwarmViewSource = { runs: () => runs, rates: () => rates, messages: (name) => (name === "sw-4" ? MESSAGES : []), gate: new RedrawGate(), now: () => NOW, ...(options.run ? { run: options.run } : {}), ...options.source };
 	const drawn = options.theme ?? theme;
 	const view = new SwarmView(drawn, source);
 	let closed = 0;
@@ -120,8 +120,8 @@ test("enter goes in, esc and left come back; f filters; the detail shows prompt,
 	let text = lines().join("\n");
 	assert.match(lines()[0]!, /swarm audit-routes › Audit/);
 	assert.match(text, /showing all \(f to filter\)/);
-	assert.match(text, /› ✓ +file 2 +flash +done +25\.0s +200 out +0\.012 u/);
-	assert.match(lines().at(-1)!, /enter\/→ detail · ←\/esc back · f filter · p pause/, "a done agent can't be stopped or restarted");
+	assert.match(text, /› ✓ +file 2 +flash +done +25\.0s +200 out +\$0\.00/);
+	assert.match(lines().at(-1)!, /enter\/→ open · m messages · ←\/esc back · f filter · p pause/, "a done agent can't be stopped or restarted");
 	press("f");
 	text = lines().join("\n");
 	assert.match(text, /showing live/);
@@ -134,7 +134,7 @@ test("enter goes in, esc and left come back; f filters; the detail shows prompt,
 	assert.equal(footer(), "j/k ↑↓ scroll · ←/esc back · x stop agent · r restart · p pause");
 	assert.match(lines()[0]!, /swarm audit-routes › Audit › file 4/);
 	assert.match(text, /file 4 {2}agent 4/);
-	assert.match(text, /live · flash · 30\.0s · 1\.0k in, 400 out · 0\.012 u · 0 tool calls/, "the model's full reference does not fit 100 columns");
+	assert.match(text, /live · flash( \(opencode-go\/deepseek-v4\.1-flash\))? · 30\.0s · 1\.0k in, 400 out · \$0\.00 · 0 tool calls/);
 	assert.match(text, /─ prompt ─+/);
 	assert.match(text, /Audit file 4 for unchecked input\./);
 	assert.match(text, /✓ read lib\/routes\.ts/);
@@ -330,4 +330,45 @@ test("the opened view redraws only through the gate, and stops asking once its r
 	finish?.();
 	await shown.closed;
 	assert.equal(tick, undefined, "closing stops the frames");
+});
+
+test("enter on an agent opens its chat; one that has none yet shows its task here", () => {
+	const opened: Array<[string, number]> = [];
+	const run = fakeRun({ phases: ["Audit"], phase: "Audit", agents: [agent(1, "Audit", "live"), agent(2, "Audit", "queued")] });
+	const { press, lines, sheet } = open([run], { source: { openAgent: (id, seq) => { if (run.agents[seq - 1]?.name === undefined) return false; opened.push([id, seq]); return true; } } });
+	press(KEY.enter);
+	assert.match(lines().join("\n"), /enter\/→ open/);
+	press(KEY.enter);
+	assert.deepEqual(opened, [[run.id, 1]]);
+	assert.match(lines()[0]!, /› Audit\s/, "the list waits under the chat");
+	press(KEY.down, KEY.enter);
+	assert.equal(opened.length, 1);
+	assert.match(lines().join("\n"), /Audit file 2 for unchecked input\.[\s\S]*waiting to start/);
+	assert.ok(sheet);
+});
+
+test("m shows what went between the script and its agents, the newest last, and enter opens that agent", () => {
+	const opened: number[] = [];
+	const run = fakeRun({ phases: ["Audit"], phase: "Audit", agents: [
+		agent(1, "Audit", "done", { startedAt: NOW - 90_000, endedAt: NOW - 20_000, result: { findings: ["req.body is unchecked"] } }),
+		agent(2, "Audit", "failed", { startedAt: NOW - 80_000, endedAt: NOW - 70_000, reason: "its reply did not match its schema" }),
+		agent(3, "Audit", "live", { startedAt: NOW - 10_000 }), agent(4, "Audit", "queued"),
+		agent(5, "Audit", "done", { replay: "reused", startedAt: NOW - 100_000, endedAt: NOW - 100_000, result: "from before" }),
+	] });
+	const { press, lines } = open([run], { source: { openAgent: (_id, seq) => { opened.push(seq); return true; } } });
+	press("m");
+	const text = lines().join("\n");
+	const at = (what: RegExp) => { const line = lines().findIndex((each) => what.test(each)); assert.ok(line >= 0, `${what}\n${text}`); return line; };
+	assert.match(lines()[0]!, /› messages/);
+	const order = [at(/script → file 1/), at(/script → file 2/), at(/file 2 → script/), at(/file 1 → script/), at(/script → file 3/)];
+	assert.deepEqual(order, [...order].sort((a, b) => a - b), "in time order");
+	assert.match(text, /req\.body is unchecked/);
+	assert.match(text, /its reply did not match its schema/);
+	assert.doesNotMatch(text, /file 4|file 5/, "nothing went to one in line, or to one an earlier run answered for");
+	press(KEY.enter);
+	assert.deepEqual(opened, [3], "the newest is selected");
+	press(KEY.up, KEY.enter);
+	assert.deepEqual(opened, [3, 1]);
+	press(KEY.left);
+	assert.doesNotMatch(lines()[0]!, /messages/);
 });

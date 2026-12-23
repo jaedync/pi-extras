@@ -6,6 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runScript, type ScriptHost } from "../lib/swarm/sandbox.ts";
+import { keyOptions, VERDICT_SCHEMA } from "../lib/swarm/calls.ts";
+import { checkSchema } from "../lib/swarm/schema.ts";
 import { callHash, canonicalJson, scriptSeq, voterSeq } from "../lib/swarm/keys.ts";
 
 test("the hash covers the prompt, each option, the model and web, and no key order", () => {
@@ -112,4 +114,13 @@ return agent("last");`, undefined, h.value);
 		"is it so?": "4",
 		"last": "5",
 	});
+});
+
+test("a voter's reason has no length limit, and a journal from before that still answers its votes", () => {
+	assert.equal(checkSchema(JSON.stringify({ verdict: true, reason: "r".repeat(50_000) }), VERDICT_SCHEMA).ok, true);
+	const before = { type: "object", required: ["verdict", "reason"], additionalProperties: false, properties: { verdict: { type: "boolean" }, reason: { type: "string", maxLength: 2_000 } } };
+	const hash = (options: Record<string, unknown>) => callHash("Is it so?", options, "opencode-go/deepseek-v4.1-flash", false);
+	assert.equal(hash(keyOptions({ label: "v 1/3", schema: VERDICT_SCHEMA }, true)), hash({ label: "v 1/3", schema: before }));
+	const own = { schema: { type: "object" } };
+	assert.equal(keyOptions(own, false), own, "a call that is no vote keeps its own schema");
 });

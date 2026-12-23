@@ -1,9 +1,9 @@
 /**
  * The /swarm view over the whole terminal (band/sheet.ts), four levels deep:
  * the session's runs, a run's phases (each with its hive grid), a phase's
- * agents, and one agent. Keys follow Claude Code's /workflows: arrows move,
+ * agents, and one agent, whose chat opens over the view. Keys follow Claude Code's /workflows: arrows move,
  * Enter or right goes in, Esc or left comes back, j/k scroll; f filters the
- * agents by state, p holds or lets go new starts, x stops the selected agent
+ * agents by state, m shows what went between the script and its agents, p holds or lets go new starts, x stops the selected agent
  * (or, pressed twice, the whole run), r restarts a live agent.
  *
  * It redraws only through the swarm's redraw gate, at most 8 times a second,
@@ -21,7 +21,9 @@ import type { CellState } from "./hive.ts";
 import { cellState, LIVE_FRAME_MS, noColor, STATE_WORD } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
 import type { RedrawGate } from "./redraw.ts";
+import { feedItems, feedLines } from "./feed.ts";
 import type { AgentEntry } from "./report.ts";
+import { goShareText } from "./spend.ts";
 import { agentLines, countsText, detailFacts, detailLines, FILTERS, type Lines, phaseList, phaseOf, phaseLines, runHeader, runLines, splitPhaseLines, type ViewPaint, type ViewRun } from "./view-lines.ts";
 
 export interface SwarmViewSource {
@@ -33,11 +35,13 @@ export interface SwarmViewSource {
 	now?(): number;
 	/** The run to open at, such as the only one. */
 	readonly run?: string;
+	/** Opens an agent's chat over this view; false when it has none, as one still in line. */
+	openAgent?(run: string, seq: number): boolean;
 	/** Saves a run's script as the person's swarm (M3); `exists`: another script has its name, and `replace` puts this one in its place. */
 	save?(run: string, replace: boolean): { ok: boolean; text: string; exists?: boolean };
 }
 
-type Level = { kind: "runs" } | { kind: "phases"; run: string } | { kind: "agents"; run: string; phase: string } | { kind: "agent"; run: string; seq: number };
+type Level = { kind: "runs" } | { kind: "phases"; run: string } | { kind: "agents"; run: string; phase: string } | { kind: "agent"; run: string; seq: number } | { kind: "messages"; run: string };
 
 const NOTICE_MS = 4_000;
 const CONFIRM_MS = 3_000;
@@ -106,11 +110,12 @@ export class SwarmView implements SheetSource {
 		const run = level.kind === "runs" ? undefined : this.run(level.run);
 		const keys: Array<string | number> = level.kind === "runs" ? this.source.runs().map((each) => each.id)
 			: level.kind === "phases" && run ? phaseList(run)
-				: level.kind === "agents" && run ? this.agentsOf(run, level.phase).map((entry) => entry.seq) : [];
-		const key = level.kind === "runs" ? "runs" : level.kind === "phases" ? `phases:${level.run}` : level.kind === "agents" ? `agents:${level.run}:${level.phase}` : "agent";
+				: level.kind === "agents" && run ? this.agentsOf(run, level.phase).map((entry) => entry.seq)
+					: level.kind === "messages" && run ? feedItems(run).map((item) => item.key) : [];
+		const key = level.kind === "runs" ? "runs" : level.kind === "agents" ? `agents:${level.run}:${level.phase}` : level.kind === "agent" ? "agent" : `${level.kind}:${level.run}`;
 		const chosen = this.picked.get(key);
 		const found = keys.findIndex((each) => each === chosen);
-		return { keys, at: found >= 0 ? found : level.kind === "runs" ? keys.length - 1 : 0, key };
+		return { keys, at: found >= 0 ? found : level.kind === "runs" || level.kind === "messages" ? keys.length - 1 : 0, key };
 	}
 
 	frame(): void {
@@ -125,6 +130,7 @@ export class SwarmView implements SheetSource {
 		const name = run?.name ?? level.run;
 		if (level.kind === "phases") return `swarm ${name}`;
 		if (level.kind === "agents") return `swarm ${name} › ${level.phase}`;
+		if (level.kind === "messages") return `swarm ${name} › messages`;
 		const entry = run?.agents[level.seq - 1];
 		return `swarm ${name} › ${entry ? phaseOf(entry) : ""} › ${entry?.label ?? `agent ${level.seq}`}`;
 	}
@@ -150,7 +156,7 @@ export class SwarmView implements SheetSource {
 		const stop = run.stopReason ? [this.paint.fg("warning", `Stop reason: ${run.stopReason}`)] : [];
 		if (level.kind === "phases") {
 			const caps = run.caps.limits;
-			const facts = [`agents ${run.agents.length}/${caps.maxAgents}`, `${caps.maxConcurrent} at once`, ...(run.controls.paused ? ["new starts held"] : [])];
+			const facts = [`agents ${run.agents.length}/${caps.maxAgents}`, `${caps.maxConcurrent} at once`, ...[goShareText(run.goUse())].filter((fact) => fact !== undefined), ...(run.controls.paused ? ["new starts held"] : [])];
 			return [...(run.description ? [this.paint.fg("muted", run.description)] : []), this.paint.fg("dim", facts.join("  ·  ")), ...stop].slice(0, Math.max(1, width));
 		}
 		if (level.kind === "agents") {
@@ -158,13 +164,14 @@ export class SwarmView implements SheetSource {
 			const filter = this.filter ? `showing ${STATE_WORD[this.filter]}` : "showing all";
 			return [`${this.paint.bold(this.paint.fg("text", level.phase))}  ${countsText(this.paint, all)}`, this.paint.fg("dim", `${filter} (f to filter)`), ...stop];
 		}
+		if (level.kind === "messages") return [this.paint.fg("dim", "Tasks from the script and what came back. Agents message no one else."), ...stop];
 		const entry = run.agents[level.seq - 1];
 		return entry ? detailFacts(entry, this.paint, this.now(), width) : [];
 	}
 
 	bodyLabel(): string {
 		const level = this.level;
-		return level.kind === "runs" ? "runs" : level.kind === "phases" ? "phases" : level.kind === "agents" ? "agents" : "agent";
+		return level.kind;
 	}
 
 	body(width: number): string[] {
@@ -191,6 +198,7 @@ export class SwarmView implements SheetSource {
 				: phaseLines(run, at, this.paint, width, now, rates);
 		}
 		if (level.kind === "agents") return agentLines(this.agentsOf(run, level.phase), at, this.paint, width, now, rates, this.filter);
+		if (level.kind === "messages") return feedLines(feedItems(run), run.startedAt, at, this.paint, width);
 		const entry = run.agents[level.seq - 1];
 		return entry ? detailLines(entry, entry.name ? this.source.messages(entry.name) : [], this.paint, width, now) : { lines: [], items: [] };
 	}
@@ -227,8 +235,9 @@ export class SwarmView implements SheetSource {
 		const restart = entry?.state === "live" ? [{ key: "r", label: "restart" }] : [];
 		const save = this.source.save && run ? [{ key: "s", label: "save" }] : [];
 		if (level.kind === "runs") return [{ key: "↑↓", label: "select" }, { key: "enter", label: "open" }, ...pause, ...stopRun, ...save, { key: "esc", label: "close" }];
-		if (level.kind === "phases") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "agents" }, ...BACK, ...pause, ...stopRun, ...save, { key: "j/k", label: "scroll" }];
-		if (level.kind === "agents") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "detail" }, ...BACK, { key: "f", label: "filter" }, ...stopAgent, ...restart, ...pause];
+		if (level.kind === "phases") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "agents" }, { key: "m", label: "messages" }, ...BACK, ...pause, ...stopRun, ...save, { key: "j/k", label: "scroll" }];
+		if (level.kind === "agents") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "open" }, { key: "m", label: "messages" }, ...BACK, { key: "f", label: "filter" }, ...stopAgent, ...restart, ...pause];
+		if (level.kind === "messages") return [{ key: "↑↓", label: "select" }, { key: "enter/→", label: "open agent" }, ...BACK, { key: "j/k", label: "scroll" }];
 		return [{ key: "j/k ↑↓", label: "scroll" }, ...BACK, ...stopAgent, ...restart, ...pause];
 	}
 
@@ -265,6 +274,7 @@ export class SwarmView implements SheetSource {
 		if (matchesKey(data, "escape") || matchesKey(data, "left")) return this.back(matchesKey(data, "escape"));
 		if (matchesKey(data, "enter") || matchesKey(data, "right")) { if (level.kind !== "agent") this.open(); return true; }
 		if (matchesKey(data, "up") || matchesKey(data, "down")) return level.kind === "agent" ? false : this.move(matchesKey(data, "up") ? -1 : 1);
+		if (letter === "m") return this.toggleMessages();
 		if (letter === "f") return this.cycleFilter();
 		if (letter === "p") return this.togglePause();
 		if (letter === "X") return this.stopWholeRun();
@@ -302,7 +312,20 @@ export class SwarmView implements SheetSource {
 		if (chosen === undefined) return;
 		if (level.kind === "runs") this.stack.push({ kind: "phases", run: String(chosen) });
 		else if (level.kind === "phases") this.stack.push({ kind: "agents", run: level.run, phase: String(chosen) });
-		else if (level.kind === "agents") this.stack.push({ kind: "agent", run: level.run, seq: Number(chosen) });
+		else if (level.kind === "agents") this.openAgent(level.run, Number(chosen));
+		else if (level.kind === "messages") this.openAgent(level.run, Number.parseInt(String(chosen), 10));
+	}
+
+	/** The agent's chat, or its task and state here while it has none. */
+	private openAgent(run: string, seq: number): void {
+		if (!this.source.openAgent?.(run, seq)) this.stack.push({ kind: "agent", run, seq });
+	}
+
+	private toggleMessages(): boolean {
+		if (this.level.kind === "messages") { this.stack.pop(); return true; }
+		const run = this.current();
+		if (run) this.stack.push({ kind: "messages", run: run.id });
+		return true;
 	}
 
 	private cycleFilter(): boolean {

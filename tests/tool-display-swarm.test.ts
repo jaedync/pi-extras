@@ -48,10 +48,10 @@ test("the band names the run and carries progress, live agents, rate and allowan
 	const { run, now } = fixture("swarm-verify");
 	const h = swarmRow(run, now - T0);
 	const band = h.script.lines(120)[0]!;
-	assert.match(band, /^\S swarm audit-routes +30\/52 +12 live +4\.9k tok\/s +1\.80\/3\.00 units +2m14s$/, band);
+	assert.match(band, /^\S swarm audit-routes +30\/52 +12 live +4\.9k tok\/s +\$[\d.]+ · [\d.]+[kM] tok +2m14s$/, band);
 	assert.ok(h.running(), "the row asks for frames while the run lives, though its call has returned");
 	const script = h.script;
-	assert.match(swarmLead(run).map((seg) => seg.text).join(""), /^30\/52  12 live  1\.80\/3\.00 units$/, "no rate known, no rate shown");
+	assert.match(swarmLead(run).map((seg) => seg.text).join(""), /^30\/52  12 live  \$[\d.]+ · [\d.]+[kM] tok$/, "no rate known, no rate shown");
 	const narrow = script.lines(80)[0]!;
 	assert.match(narrow, /swarm audit-routes/, "the name stays whole at 80 columns");
 });
@@ -75,7 +75,7 @@ test("a failed run fails the band and keeps its figures, and says why under the 
 	const h = swarmRow(run, now - T0);
 	const drawn = h.script.lines(80);
 	assert.equal(h.running(), false, "an ended run asks for no frames");
-	assert.match(drawn[0]!, /swarm audit-routes +9\/52 +0\.20\/3\.00 units +failed +12\.3s$/, drawn[0]);
+	assert.match(drawn[0]!, /swarm audit-routes +9\/52 +\$[\d.]+ · [\d.]+[kM] tok +failed +12\.3s$/, drawn[0]);
 	assert.match(drawn.slice(-2).join("\n"), /failed +script error: TypeError: findings\.map is not a function[\s\S]*line 41\) after 12\.3s/);
 });
 

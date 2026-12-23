@@ -1,20 +1,22 @@
 /**
  * A swarm run in the transcript, in the grammar of a codemode row: the band
  * names the run and carries its live facts (phase, progress, live agents,
- * tok/s, allowance), then the plan the run started with (phases, agent
+ * tok/s, spend), then the plan the run started with (phases, agent
  * estimate, models with their allowance estimates, caps, sandbox, web, the
  * files it may touch, its warnings), one line for the phases, and the agents
  * as the shared aligned list (calls-view.ts): model, task, a word when it
  * did not end well, a bar on the run's time axis and its time.
  *
  * The types here are the part of lib/swarm (feat/swarm, design 4.5) that the
- * row reads, by shape, so this file needs no import from the swarm.
+ * row reads, by shape, so this file needs no more of the swarm than its words
+ * for what a run spent.
  */
 import { formatTime, type Motion, type Seg } from "../band/band.ts";
 import type { BandTheme } from "../band/palette.ts";
 import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { listLines, type ItemState, type ListItem } from "./calls-view.ts";
 import { sanitize } from "./format.ts";
+import { nearCapText, spendText } from "../swarm/spend.ts";
 
 export type SwarmRunState = "running" | "stopping" | "done" | "failed" | "stopped";
 export type SwarmAgentState = "queued" | "live" | "done" | "failed" | "stopped" | "not-run";
@@ -32,6 +34,7 @@ export interface SwarmAgentView {
 	readonly name?: string;
 	readonly reason?: string;
 	readonly units: number;
+	readonly usage?: { readonly input: number; readonly output: number; readonly cacheRead?: number; readonly cacheWrite?: number; readonly cost: number };
 	readonly startedAt?: number;
 	readonly endedAt?: number;
 	readonly wrapped?: boolean;
@@ -102,8 +105,6 @@ const COMPACT_AT = 3;
 export const isLive = (run: Pick<SwarmRunView, "state">): boolean => run.state === "running" || run.state === "stopping";
 
 export const flat = (text: string) => sanitize(stripTerminalSequences(text)).replace(/\s+/g, " ").trim();
-/** Two decimals under ten units, so a small spend shows; four beside a cap under 0.1. */
-const units = (value: number, cap: number) => value.toFixed(cap < 0.1 ? 4 : value < 10 ? 2 : 1);
 const rateText = (rate: number) => (rate >= 1_000 ? `${(rate / 1_000).toFixed(1)}k` : String(Math.round(rate)));
 
 /** The band's title: what kind of row, then the run's name. */
@@ -112,20 +113,22 @@ export function swarmTitle(run: Pick<SwarmRunView, "name">): Seg[] {
 }
 
 /**
- * The rail before the time: progress, live agents, rate, allowance, and a
+ * The rail before the time: progress, live agents, rate, spend, and a
  * word when the run is paused or ended. The phase is on the phases line, so
  * the rail leaves the run's name room at 80 columns.
  */
 export function swarmLead(run: SwarmRunView, rate = 0): Seg[] {
 	const { done, live } = run.counts();
 	const total = run.total();
-	const go = run.goUse();
+	const spent = spendText(run.agents);
+	const near = nearCapText(run.goUse());
 	const parts: Seg[] = [
 		{ text: `${done}/${total}`, color: "text" },
 		...(live > 0 ? [{ text: `${live} live`, color: "accent" }] : []),
 		...(run.controls?.paused && run.state === "running" ? [{ text: "paused", color: "warning" }] : []),
 		...(live > 0 && rate > 0 ? [{ text: `${rateText(rate)} tok/s`, color: "muted" }] : []),
-		...(go.cap !== undefined && (go.units > 0 || isLive(run)) ? [{ text: `${units(go.units, go.cap)}/${units(go.cap, go.cap)} units`, color: go.units >= go.cap ? "warning" : "muted" }] : []),
+		...(spent ? [{ text: spent, color: "muted" }] : []),
+		...(near && isLive(run) ? [{ text: near, color: "warning" }] : []),
 		...(run.state === "stopping" ? [{ text: "stopping", color: "warning" }] : []),
 		...(run.state === "done" && run.stopReason ? [{ text: "ended at a cap", color: "warning" }] : []),
 		...(run.state === "stopped" ? [{ text: run.interrupted ? "interrupted" : "stopped", color: "muted" }] : []),

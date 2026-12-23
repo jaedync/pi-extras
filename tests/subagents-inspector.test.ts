@@ -316,3 +316,16 @@ test("messages the agent received read as conversation rows, each sender in its 
 	assert.equal(colorOf(row(plainRaw, "◆ finder → surveyor"), "◆ finder"), fgOf("#c5a8f7"));
 	bare.view.dispose();
 });
+
+test("an agent that takes no messages, as a swarm worker, has no message box: letters scroll, and it says where it belongs", () => {
+	const { screen, lines, type, log, view } = open("running", [{ role: "user", content: "Survey the files" }], { send: undefined, place: "swarm audit › Verify › file 3" } as never);
+	assert.match(lines().at(-2)!, /^─+ swarm audit › Verify › file 3 · 0 tool calls ─$/);
+	assert.doesNotMatch(screen(), /write to it|enter send/);
+	assert.match(screen(), /esc back/);
+	type("hello");
+	assert.doesNotMatch(screen(), /hello/);
+	assert.deepEqual(log.sent, []);
+	view.handleInput("\x18");
+	view.handleInput("\x18");
+	assert.equal(log.stopped, 1);
+});

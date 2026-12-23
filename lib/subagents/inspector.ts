@@ -25,6 +25,8 @@ const NOTICE_MS = 4_000;
 const KEYS: readonly SheetKey[] = [
 	{ key: "enter", label: "send" }, { key: "esc", label: "close" }, { key: "ctrl+x", label: "stop" }, { key: "↑↓ PgUp/PgDn", label: "scroll" },
 ];
+/** For an agent that takes no messages. */
+const KEYS_READ: readonly SheetKey[] = [{ key: "esc", label: "back" }, { key: "ctrl+x", label: "stop" }, { key: "↑↓ PgUp/PgDn", label: "scroll" }];
 const KEYS_DRAFT: readonly SheetKey[] = [{ key: "enter", label: "send" }, { key: "esc", label: "clear" }, { key: "↑↓ PgUp/PgDn", label: "scroll" }];
 const GONE = "This agent is gone; it can't take messages.";
 const PASTE_MARKS = /\x1b\[20[01]~/g;
@@ -41,7 +43,10 @@ export interface InspectorSource {
 	/** Pi's settings for main's chat, so this one matches it. */
 	readonly hideThinking?: boolean;
 	readonly outputPad?: number;
-	send(text: string): Promise<string>;
+	/** None for an agent that takes no messages, as a swarm worker: the view then has no message box. */
+	send?(text: string): Promise<string>;
+	/** Where it belongs, such as its swarm and phase. */
+	readonly place?: string;
 	stop(): Promise<void>;
 	/** Tool Display's motion setting; reduced holds what the agent is doing still. */
 	motion?(): Motion;
@@ -50,7 +55,9 @@ export interface InspectorSource {
 }
 
 export class AgentView implements SheetSource {
-	readonly typing = true;
+	get typing(): boolean {
+		return this.source.send !== undefined;
+	}
 	readonly flush = true;
 	/** The message box is always live: an inspector is where you talk to the agent. */
 	private draft = "";
@@ -135,17 +142,18 @@ export class AgentView implements SheetSource {
 		const label = facts ? ` ${facts} ` : "";
 		const room = Math.max(0, width - visibleWidth(label) - 1);
 		const top = `${this.paint(hue, "─".repeat(room))}${this.paint("dim", truncateToWidth(label, Math.max(0, width - 1)))}${this.paint(hue, "─")}`;
+		if (!this.source.send) return [top];
 		return [top, ` ${this.composer(width - 2)}`, this.paint(hue, "─".repeat(width))];
 	}
 
 	private facts(record: AgentRecord): string {
 		// Its context is in the row above.
 		const calls = `${record.toolCalls} tool ${record.toolCalls === 1 ? "call" : "calls"}`;
-		return [calls, record.compactions && compactionWords(record.compactions), record.runs > 1 && `${record.runs} runs`, record.readOnly && "read-only", record.parent !== "main" && `under ${record.parent}`].filter(Boolean).join(" · ");
+		return [this.source.place, calls, record.compactions && compactionWords(record.compactions), record.runs > 1 && `${record.runs} runs`, record.readOnly && "read-only", record.parent !== "main" && `under ${record.parent}`].filter(Boolean).join(" · ");
 	}
 
 	keys(): readonly SheetKey[] {
-		return this.draft ? KEYS_DRAFT : KEYS;
+		return !this.source.send ? KEYS_READ : this.draft ? KEYS_DRAFT : KEYS;
 	}
 
 	notice(): { text: string; color: string } | undefined {
@@ -163,6 +171,7 @@ export class AgentView implements SheetSource {
 			return true;
 		}
 		this.armedStop = false;
+		if (!this.source.send) return false;
 		if (matchesKey(data, "escape")) {
 			if (!this.draft) return false;
 			this.draft = "";
@@ -188,7 +197,7 @@ export class AgentView implements SheetSource {
 	private send(): void {
 		const text = this.draft.trim();
 		if (!text) return;
-		if (!this.accepts()) return this.flash(GONE, "warning");
+		if (!this.accepts() || !this.source.send) return this.flash(GONE, "warning");
 		this.draft = "";
 		this.flash("sending…", "dim");
 		this.source.send(text).then((said) => this.flash(said, "success"), (error: Error) => this.flash(error.message, "error"));

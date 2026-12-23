@@ -37,14 +37,12 @@ export type PlanResult = { ok: true; plan: AgentPlan } | { ok: false; error: str
 
 const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "readOnly", "shell", "isolation", "maxTurns", "details"]);
 export const MAX_LABEL_CHARS = 60;
-export const MAX_PROMPT_CHARS = 30_000;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
 /** What the call asks for, checked; an error names the option and what it takes. */
 export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig, mainModel: string | undefined): PlanResult {
 	if (typeof prompt !== "string" || !prompt.trim()) return { ok: false, error: "agent(prompt, options): prompt must be a non-empty string." };
-	if (prompt.length > MAX_PROMPT_CHARS) return { ok: false, error: `agent(): the prompt is longer than ${MAX_PROMPT_CHARS} characters. Give the worker a narrow task.` };
 	if (!isRecord(options)) return { ok: false, error: "agent(prompt, options): options must be an object." };
 	const unknown = Object.keys(options).find((key) => !KEYS.has(key));
 	if (unknown) return { ok: false, error: `agent(): unknown option ${unknown}. Options: ${[...KEYS].join(", ")}.` };
@@ -95,8 +93,13 @@ export function resultOf(reply: string | undefined, plan: Pick<AgentPlan, "schem
 
 export const VERDICT_SCHEMA: Schema = {
 	type: "object", required: ["verdict", "reason"], additionalProperties: false,
-	properties: { verdict: { type: "boolean" }, reason: { type: "string", maxLength: 2_000 } },
+	properties: { verdict: { type: "boolean" }, reason: { type: "string" } },
 };
+/** The verdict schema when a reason had a limit: call keys keep it, so a journal from before 0.52.0 still answers its votes. */
+const KEYED_VERDICT_SCHEMA: Schema = { ...VERDICT_SCHEMA, properties: { verdict: { type: "boolean" }, reason: { type: "string", maxLength: 2_000 } } };
+
+/** The options that a call's key covers (keys.ts callHash). */
+export const keyOptions = (options: Record<string, unknown>, vote: boolean): Record<string, unknown> => (vote ? { ...options, schema: KEYED_VERDICT_SCHEMA } : options);
 
 /** A voter's task: judge the claim on its own, from its angle when it has one, and say true only when the evidence confirms it. */
 export function voteTask(prompt: string, angle?: string): string {

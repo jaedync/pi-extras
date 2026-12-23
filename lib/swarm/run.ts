@@ -10,7 +10,9 @@
 import type { HostTeam } from "../subagents/contract.ts";
 import type { AgentRecord } from "../subagents/types.ts";
 import type { GoWindow } from "./allowance.ts";
-import { type AgentPlan, planAgent, runVote, type WorkerDetails } from "./calls.ts";
+import type { GoShare } from "./spend.ts";
+import { classifyFailure } from "../subagents/fallback.ts";
+import { type AgentPlan, keyOptions, planAgent, runVote, type WorkerDetails } from "./calls.ts";
 import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
 import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
 import { RunControls } from "./controls.ts";
@@ -18,7 +20,7 @@ import { machineSlots, type SlotsFor } from "./local-slots.ts";
 import { capLimits, type GoGate, RunCaps } from "./caps.ts";
 import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
-import { JournalWriter, REAL_TIMERS, SPEND_MS, type Timers } from "./journal.ts";
+import { JournalWriter, resultSaver, REAL_TIMERS, SPEND_MS, type Timers } from "./journal.ts";
 import { RunMeter } from "./meter.ts";
 import { type AgentEntry, agentCounts, addLog, addPhase, type RunState, type RunSummary, reportRecord, safeReport } from "./report.ts";
 import { MAX_CALLS, runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
@@ -66,6 +68,8 @@ export interface RunDeps {
 	readonly localSlots?: SlotsFor;
 	/** The session entry the run started after; null before the first. The footer counts the run on that entry's branch. */
 	readonly startedOn?: string | null;
+	/** The characters of its result that main's context has room for when the run ends (report.ts resultRoom). */
+	readonly resultRoom?: () => number;
 	/** A resumed run's earlier journal, which answers the calls whose keys match (M3). */
 	readonly replay?: Replay;
 	/** The Go window guard across runs and sessions (M4, go-guard.ts); at the run's end it holds back nothing, and its spend stays for 5 hours. */
@@ -204,8 +208,8 @@ export class SwarmRun {
 	/** Script error text when the run failed without a stop reason, for the transcript row. */
 	get scriptError(): string | undefined { return this.error; }
 
-	/** The Go units the run used, and its cap. */
-	goUse(): { units: number; cap: number | undefined } { return { units: this.meter.units, cap: this.caps.limits.goUnits }; }
+	/** The Go units the run used, its cap, and one 5-hour window. */
+	goUse(): GoShare { return { units: this.meter.units, cap: this.caps.limits.goUnits, window: this.deps.goWindow.units }; }
 
 	/** Counts a call; past the limit the run stops (review H3), also for refused calls (review round 2, M-a). */
 	private overCalls(): boolean {
@@ -222,7 +226,7 @@ export class SwarmRun {
 			throw new Error(planned.error);
 		}
 		const { plan } = planned;
-		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, options, plan.model.ref, this.deps.script.web) };
+		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, keyOptions(options, call.vote === true), plan.model.ref, this.deps.script.web) };
 		const saved = this.deps.replay?.decide(key);
 		if (saved?.reuse) {
 			reusedEntry(this.entry(plan, call.vote === true, prompt, key), saved, this.deps.now());
@@ -282,6 +286,11 @@ export class SwarmRun {
 			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.controls.restartRefusal(entry) ?? this.caps.restart(this.deps.now(), entry.kind), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
 		});
 		settleEntry(entry, end, this.deps.now());
+		if (entry.state === "failed" && classifyFailure(end.record.error ?? "")?.kind === "quota") {
+			// The model it ended on: a fallback can be another provider's.
+			this.caps.exhausted(end.record.model.split("/")[0] ?? entry.provider, this.deps.now());
+			this.scheduler.recheck();
+		}
 		// The last words of a worker that failed or was stopped are no reply.
 		if (entry.state !== "done") return null;
 		if (!plan.details) return end.value;
@@ -374,11 +383,11 @@ export class SwarmRun {
 		for (const handle of [...this.handles, this.idleTimer]) if (handle !== undefined) this.timers.clear(handle);
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		this.caps.limits.machine?.end?.();
-		const { summary, text } = safeReport(() => this.summary(), (error) => {
+		const { summary, text } = safeReport(() => this.summary(), this.deps.resultRoom?.(), (error) => {
 			this.result = undefined;
 			this.error = `its report could not be built: ${error}`;
 			this.state = "failed";
-		});
+		}, resultSaver(this.deps.journalFile, this.deps.warn));
 		this.report = text;
 		// Written before the delivery, so a report that finds no host to take it is still on disk.
 		this.journal.close();
@@ -393,7 +402,7 @@ export class SwarmRun {
 			id: this.id, name: this.name, ...(script.description ? { description: script.description } : {}), state: this.state, startedAt: this.startedAt, endedAt: this.endedAt ?? this.deps.now(),
 			...(this.stopReason ? { stopReason: this.stopReason } : {}),
 			...(this.error ? { error: this.error } : {}), ...(this.result !== undefined ? { result: this.result } : {}),
-			agents: this.agents, phases: this.phases, maxAgents: config.maxAgents, ...(this.caps.limits.goUnits !== undefined ? { goCap: this.caps.limits.goUnits } : {}),
+			agents: this.agents, phases: this.phases, maxAgents: config.maxAgents, ...(this.caps.limits.goUnits !== undefined ? { goCap: this.caps.limits.goUnits, goWindow: this.deps.goWindow.units } : {}),
 			windows, ...(this.deps.journalFile ? { journal: this.deps.journalFile } : {}), ...(this.extraNotRun > 0 ? { extraNotRun: this.extraNotRun } : {}),
 			...(this.caps.costCaps().length > 0 ? { costCaps: this.caps.costCaps() } : {}),
 			...(this.interrupted ? { interrupted: true } : {}), ...(this.deps.replay ? { resumedFrom: this.deps.replay.from } : {}), ...(this.deps.plan ? { plan: this.deps.plan } : {}), ...(this.caps.stoppedAt !== undefined ? { cappedAt: this.caps.stoppedAt } : {}),

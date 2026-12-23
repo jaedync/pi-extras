@@ -48,7 +48,6 @@ test("a wrong voter fails the call once, before any voter starts", async () => {
 		[{ voters: [{ angle: " " }] }, /^vote\(\): voter 1's angle must be a non-empty string\.$/],
 		[{ voters: [{ model: 5 }] }, /^vote\(\): voter 1's model must be a string\.$/],
 		[{ voters: [{ angle: "a" }, { model: "gpt-6-luna" }] }, /"gpt-6-luna" is not a swarm worker model\. Allowed: flash/],
-		[{ voters: [{ angle: "x".repeat(30_001) }] }, /longer than 30000 characters/],
 		[{ tools: ["bash"] }, /^vote\(\): unknown option tools\. Options: model, label, readOnly, shell, isolation, maxTurns, voters\.$/],
 		[{ details: true }, /^vote\(\): details is an option of agent\(\) only\.$/],
 	];

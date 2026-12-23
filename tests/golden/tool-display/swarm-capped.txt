@@ -1,5 +1,5 @@
 ## done at 80 columns, NO_COLOR
-● swarm audit-routes             32/52  3.00/3.00 units  ended at a cap   1m36s
+● swarm audit-routes            32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash×48 · opus×4
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -17,7 +17,7 @@
              after 1m36s
 
 ## done at 120 columns, NO_COLOR
-● swarm audit-routes                                                     32/52  3.00/3.00 units  ended at a cap   1m36s
+● swarm audit-routes                                                    32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash×48 · opus×4
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -33,7 +33,7 @@
     ended    the Go allowance cap of 3.0 units was reached; no new agent started after 1m36s
 
 ## done at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                     ‹text›32/52‹dim›  ‹warning›3.00/3.00 units‹dim›  ‹warning›ended at a cap‹dim›   ‹mdHeading›1m36s‹›
+‹success›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                    ‹text›32/52‹dim›  ‹muted›$1.12 · 4.1M tok‹dim›  ‹warning›ended at a cap‹dim›   ‹mdHeading›1m36s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models   ‹›‹toolOutput›flash×48 · opus×4‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
@@ -49,7 +49,7 @@
 ‹dim›    ended    ‹›‹muted›the Go allowance cap of 3.0 units was reached; no new agent started after 1m36s‹›
 
 ## expanded at 80 columns, NO_COLOR
-● swarm audit-routes             32/52  3.00/3.00 units  ended at a cap   1m36s
+● swarm audit-routes            32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
              opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
@@ -92,7 +92,7 @@
 (14 more lines)
 
 ## expanded at 120 columns, NO_COLOR
-● swarm audit-routes                                                     32/52  3.00/3.00 units  ended at a cap   1m36s
+● swarm audit-routes                                                    32/52  $1.12 · 4.1M tok  ended at a cap   1m36s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
              opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
@@ -135,7 +135,7 @@
 (10 more lines)
 
 ## expanded at 120 columns, theme slots
-‹success›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                     ‹text›32/52‹dim›  ‹warning›3.00/3.00 units‹dim›  ‹warning›ended at a cap‹dim›   ‹mdHeading›1m36s‹›
+‹success›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                    ‹text›32/52‹dim›  ‹muted›$1.12 · 4.1M tok‹dim›  ‹warning›ended at a cap‹dim›   ‹mdHeading›1m36s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models   ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›             ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›

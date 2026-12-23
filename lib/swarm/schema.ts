@@ -167,8 +167,8 @@ function spans(text: string, from: number, found: string[]): number | undefined 
 	return opens[0];
 }
 
-/** A reply longer than this is refused before any scan: a worker's result should be small. */
-export const MAX_REPLY_CHARS = 200_000;
+/** A reply longer than this is refused before any scan; no model writes that much in one reply. */
+export const MAX_REPLY_CHARS = 4_000_000;
 
 /** The checked value of a reply, or every way it missed the schema. */
 export function checkSchema(text: string, schema: Schema): Extracted {

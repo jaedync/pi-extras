@@ -1,5 +1,5 @@
 ## running at 80 columns, NO_COLOR
-● swarm audit-routes          7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
+● swarm audit-routes         7/30  3 live  4.9k tok/s  $0.34 · 1.2M tok   22.0s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash×48 · opus×4
     resume   from run s3 (done at a cap): 31 done results reused, 9 run again
@@ -12,7 +12,7 @@
     ● flash  verify users/:id/roles finding     restarted ×1  ─╺━───────    4.3s
 
 ## running at 120 columns, NO_COLOR
-● swarm audit-routes                                                  7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
+● swarm audit-routes                                                 7/30  3 live  4.9k tok/s  $0.34 · 1.2M tok   22.0s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash×48 · opus×4
     resume   from run s3 (done at a cap): 31 done results reused, 9 run again
@@ -25,7 +25,7 @@
     ● flash  verify users/:id/roles finding                                   restarted ×1  ───━━━──────────────    4.3s
 
 ## running at 120 columns, theme slots
-‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.40/3.00 units‹dim›   ‹text›22.0s‹›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                 ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›   ‹text›22.0s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models   ‹›‹toolOutput›flash×48 · opus×4‹›
 ‹dim›    resume   ‹›‹toolOutput›from run s3 (done at a cap): 31 done results reused, 9 run again‹›
@@ -38,7 +38,7 @@
     ‹success›●‹› ‹muted›flash‹›  ‹toolOutput›verify users/:id/roles finding‹›                                   ‹muted›restarted ×1‹›  ‹border›───‹›‹muted›━━━‹›‹border›──────────────‹›    ‹muted›4.3s‹›
 
 ## expanded at 80 columns, NO_COLOR
-● swarm audit-routes          7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
+● swarm audit-routes         7/30  3 live  4.9k tok/s  $0.34 · 1.2M tok   22.0s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
              opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
@@ -64,7 +64,7 @@
     ● flash  verify users/:id/roles finding     restarted ×1  ─╺━───────    4.3s
 
 ## expanded at 120 columns, NO_COLOR
-● swarm audit-routes                                                  7/30  3 live  4.9k tok/s  0.40/3.00 units   22.0s
+● swarm audit-routes                                                 7/30  3 live  4.9k tok/s  $0.34 · 1.2M tok   22.0s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
              opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
@@ -88,7 +88,7 @@
     ● flash  verify users/:id/roles finding                                   restarted ×1  ───━━━──────────────    4.3s
 
 ## expanded at 120 columns, theme slots
-‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.40/3.00 units‹dim›   ‹text›22.0s‹›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                 ‹text›7/30‹dim›  ‹accent›3 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›   ‹text›22.0s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models   ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›             ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›

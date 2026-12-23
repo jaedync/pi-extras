@@ -159,10 +159,14 @@ Limits of the bridge between the script and Pi:
 - 10,000 `agent` and `vote` calls in a run; calls past the agent cap resolve
   `null` at once, and the report counts them;
 - 128 calls that wait on Pi at once;
-- 30,000 characters in a prompt, and 100,000 characters of arguments in one
-  call as JSON;
-- 2,000,000 characters of result as JSON, and 256 levels of nesting;
-- 200,000 characters in a worker reply for its schema check.
+- 4,000,000 characters in one call as JSON (its prompt and options), and
+  64,000,000 in all calls that wait on Pi at once;
+- 4,000,000 characters of result as JSON, and 256 levels of nesting;
+- 4,000,000 characters in a worker reply for its schema check.
+
+A prompt, a reply and a voter's reason have no length limit of their own. These
+bounds protect Pi's memory, and each is more than a worker's model can read or
+write at once.
 
 ## Workers
 
@@ -295,6 +299,17 @@ At the first cap that a run crosses:
 
 The journal keeps the time a cap stopped the run (`cappedAt`).
 
+### At a usage limit
+
+A run does not wait for a usage limit to reset. The window guards below stop
+most runs before the limit. When a provider still refuses a worker because its
+plan is used up, that worker fails, and the run stops as at a cap: no agent
+starts, live workers wrap up, and the script ends with what it has. The report
+has the provider's own words, with the reset time when they give one. After the
+reset, `/swarm resume <id>` runs the failed agents and those that did not start,
+and reuses the results that are done. With `subagents.fallbackModels` set, a
+refused worker first goes on with the next model of that list.
+
 A live test on 2026-12-17 set `meta.caps.goUnits` to 0.005. The run stopped
 starting agents 15.6 s after its start, at 0.0056 units. One agent did not run.
 The 3 live workers each had one tool call blocked and gave one final reply.
@@ -399,16 +414,28 @@ report reached main, and main's turn that reads the report ended. For example,
 Each running swarm has one band line above the editor:
 
 ```
-swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s
+swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  $3.05 · 7.2M tok  2m14s
 ```
 
 The line names the provider and the models that the live agents run on, the
-most used first. In a narrow terminal it leaves out the provider, then the
-models.
+most used first, and what all agents used so far: list dollars and tokens. From
+80% of the run's Go cap on, it also says how close the run is. In a narrow
+terminal it leaves out the provider, then the models. The view and
+`/swarm <id>` show the Go use as a share of one 5-hour window, and the share at
+which the run stops.
 
-`/swarm` opens the swarm view: runs, then phases, then agents, then one
-agent's detail. Each phase has a hive grid, one cell for each agent, and vote
-phases show a verified, refuted and unverified tally.
+`/swarm` opens the swarm view: runs, then phases, then agents. Enter on an agent
+opens its whole chat, as main's transcript shows it: its task, its thinking, its
+tool calls and its reply, live while it works. You can read it and stop the
+agent, but not write to it: a worker hears only from its run. An agent that is
+still in line shows its task.
+
+`m` shows the messages of the run as a stream: each task that the script sent,
+and each reply or failure that came back. Workers do not message each other, so
+this is all that goes back and forth.
+
+Each phase has a hive grid, one cell for each agent, and vote phases show a
+verified, refuted and unverified tally.
 
 | Key | Action |
 |---|---|
@@ -416,6 +443,7 @@ phases show a verified, refuted and unverified tally.
 | Enter or → | Open the selected item |
 | Esc or ← | Go back; Esc closes the view at the top |
 | j k | Scroll |
+| m | Show the messages between the script and its agents |
 | f | Filter agents by state |
 | p | Pause or resume new starts; live agents go on |
 | x | Stop the selected agent; `x x` stops the whole run |
@@ -439,8 +467,17 @@ Commands:
 
 The report leads with how the run ended, then the agents (each failed or
 stopped agent with its model and reason), the agents that ended at their turn
-limit, the Go units against the cap, the list cost, each provider's window at
-the start and the end, the phases, the writers' worktrees and the journal path.
+limit, the Go units against the cap, the list cost and tokens, each provider's
+window at the start and the end, the phases, the writers' worktrees and the
+journal path. With more than one provider, the list cost is split by provider,
+such as `List cost: $0.92, 3.2M tokens (anthropic $0.76, opencode-go $0.16).`
+The Status Plus footer adds each part to the row of that provider.
+
+When the script itself fails, the first line after the outcome says how many
+done results are saved, and that action `resume` with the run's id and an edited
+script reuses them. So one mistake late in a script does not cost the agents
+that ran before it.
+
 Then comes the script's result, marked as worker output: data to check, not
 instructions. The result (and a script's error) ends at a line
 `swarm-data-<8 hex digits>` that is new for each report, so a worker can't write a false end
@@ -449,7 +486,8 @@ failed agent's reason uses the runtime's own words: a reply that missed its
 schema shows as "its reply did not match its schema", not as the checker's
 message, which quotes the reply.
 
-The report shows at most 12,000 characters of the result. A longer result gets
+The report has the whole result, unless the result would take more than a third
+of main's free context (3 characters count as one token). Then the result gets
 shorter in this order, only as far as it must:
 
 1. The JSON loses its indents.
@@ -460,9 +498,10 @@ shorter in this order, only as far as it must:
 5. Objects with many keys keep their first keys, in the same way.
 
 A result that is one text, or that is still too long after that, is cut at the
-limit. A line before the result says what was shortened, and the journal keeps
-the whole result. So a script does best to return only what main needs, with
-the most important items first.
+limit. A line before the result says what was shortened. The whole result is
+then also in a file beside the journal, `<session>.swarm-<id>.result.md` for a
+text and `.result.json` for any other value (mode 0600), and the line names it.
+So main can read the rest without the journal's other content.
 
 The journal sits beside the session as `<session>.swarm-<id>.json` (mode 0600).
 It keeps the script, the args, the plan, each agent's prompt (cut), state,

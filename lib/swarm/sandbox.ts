@@ -10,7 +10,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_LOGS, MAX_PHASES, MAX_RESULT_JSON, SCRIPT_PROCESS_SOURCE } from "./worker-source.ts";
+import { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_LIVE_JSON, MAX_LOGS, MAX_PHASES, MAX_RESULT_JSON, SCRIPT_PROCESS_SOURCE } from "./worker-source.ts";
 
 export { MAX_CALL_JSON, MAX_CALLS, MAX_IN_FLIGHT, MAX_RESULT_JSON };
 
@@ -42,7 +42,7 @@ export interface ScriptOptions {
 
 export const DEFAULT_MEMORY_MB = 256;
 /** The longest line Pi reads from the script's process before it stops it. */
-const MAX_LINE = MAX_RESULT_JSON + 64;
+const MAX_LINE = Math.max(MAX_CALL_JSON, MAX_RESULT_JSON) + 64;
 /** Tasks (processes and threads) in the script's cgroup: Node runs about a dozen threads, and escaped code can start no process. */
 export const SCRIPT_TASKS_MAX = 64;
 /** The cgroup's memory limit: twice the heap, so V8's own out-of-memory error comes first, and memory outside the heap (buffers that escaped code makes) meets this one. */
@@ -202,7 +202,7 @@ export function runScript(body: string, args: unknown, host: ScriptHost, options
 	const read = lineReader(MAX_LINE, (line) => {
 		if (ended) return;
 		const message = splitLine(line);
-		const broken = overLimit(counts, message.kind);
+		const broken = overLimit(counts, message);
 		if (broken) finish({ ok: false, error: `The script's process broke the bridge's limits: ${broken}.` });
 		else handle(message, host, reply, finish);
 	},
@@ -248,13 +248,14 @@ function killer(child: ChildProcess): { terminate(): Promise<void>; killed(): bo
 }
 
 /** Answers call `id` with what `call` resolves to; a bad message fails its call, not the run. */
-function replier(counts: Counts, write: (line: string) => void): (id: number, call: () => Promise<unknown>) => void {
-	return (id, call) => {
+function replier(counts: Counts, write: (line: string) => void): Reply {
+	return ({ id, json }, call) => {
+		const ended = () => { counts.live--; counts.liveJson -= json?.length ?? 0; };
 		let promise: Promise<unknown>;
 		try { promise = call(); } catch (error) { promise = Promise.reject(error); }
 		promise.then(
-			(value) => { counts.live--; write(`${id} 1 ${value === undefined ? "" : JSON.stringify(value)}`); },
-			(error: unknown) => { counts.live--; write(`${id} 0 ${JSON.stringify(errorText(error))}`); },
+			(value) => { ended(); write(`${id} 1 ${value === undefined ? "" : JSON.stringify(value)}`); },
+			(error: unknown) => { ended(); write(`${id} 0 ${JSON.stringify(errorText(error))}`); },
 		);
 	};
 }
@@ -283,8 +284,8 @@ export function lineReader(max: number, onLine: (line: string) => void, onTooLon
 }
 
 /** What the script sent so far: the prelude keeps it inside these limits, so a line past one came from code that escaped it. */
-interface Counts { calls: number; live: number; logs: number; phases: number }
-const newCounts = (): Counts => ({ calls: 0, live: 0, logs: 0, phases: 0 });
+interface Counts { calls: number; live: number; liveJson: number; logs: number; phases: number }
+const newCounts = (): Counts => ({ calls: 0, live: 0, liveJson: 0, logs: 0, phases: 0 });
 
 /** The kinds of line the prelude writes; any other line came from escaped code. */
 const KINDS: ReadonlySet<string> = new Set(["agent", "vote", "phase", "log", "done", "error"]);
@@ -295,12 +296,14 @@ const KINDS: ReadonlySet<string> = new Set(["agent", "vote", "phase", "log", "do
  * can't keep Pi's main thread busy with lines that no limit counts (review
  * M2 round 1, M2).
  */
-function overLimit(counts: Counts, kind: string): string | undefined {
+function overLimit(counts: Counts, { kind, json }: FromScript): string | undefined {
 	if (kind === "bad") return "a line that is not a message";
 	if (!KINDS.has(kind)) return `a line of unknown kind ${JSON.stringify(kind.slice(0, 20))}`;
 	if (kind === "agent" || kind === "vote") {
 		counts.calls++;
 		counts.live++;
+		counts.liveJson += json?.length ?? 0;
+		if (counts.liveJson > MAX_LIVE_JSON) return `more than ${MAX_LIVE_JSON} characters in waiting calls`;
 		if (counts.live > MAX_IN_FLIGHT) return `more than ${MAX_IN_FLIGHT} calls at once`;
 		if (counts.calls > MAX_CALLS + 1) return `more than ${MAX_CALLS + 1} calls`;
 	}
@@ -333,13 +336,13 @@ function doneOutcome(json: string | undefined): ScriptOutcome {
 	}
 }
 
-type Reply = (id: number, call: () => Promise<unknown>) => void;
+type Reply = (message: FromScript, call: () => Promise<unknown>) => void;
 
 function handle(message: FromScript, host: ScriptHost, reply: Reply, finish: (outcome: ScriptOutcome) => void): void {
 	try {
 		switch (message.kind) {
-			case "agent": return reply(message.id, () => host.agent(parsed(message.json, "agent") as { prompt: string; options: Record<string, unknown>; site?: unknown }));
-			case "vote": return reply(message.id, () => host.vote(parsed(message.json, "vote") as { n: number; prompt: string; options: Record<string, unknown>; site?: unknown }));
+			case "agent": return reply(message, () => host.agent(parsed(message.json, "agent") as { prompt: string; options: Record<string, unknown>; site?: unknown }));
+			case "vote": return reply(message, () => host.vote(parsed(message.json, "vote") as { n: number; prompt: string; options: Record<string, unknown>; site?: unknown }));
 			case "phase": return host.phase(String(parsed(message.json, "phase")));
 			case "log": return host.log(String(parsed(message.json, "log")));
 			case "done": return finish(doneOutcome(message.json));

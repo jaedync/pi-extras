@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, MAX_CALLS, SwarmRun } from "../lib/swarm/run.ts";
@@ -443,5 +443,60 @@ test("after the agent cap, the wall-time cap still cuts the live workers short (
 		assert.match(s.h.team.get(first?.name ?? "")?.activity ?? "", /wrapping up: its swarm run went over a cap: it reached its wall-time cap/);
 		for (const record of [first, second]) s.h.lastCall(record?.name ?? "").finish("partial");
 		await done;
+	} finally { await s.cleanup(); }
+});
+
+test("a provider at its usage limit stops the run at once: no more agents fail on it, and a resume runs them later", async () => {
+	const s = setup('return await parallel(args.map((n) => () => agent("Audit " + n)))', { args: [1, 2, 3, 4, 5, 6], config: { maxConcurrent: 2 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 2, "two workers");
+		const [first, second] = s.running().map((record) => record.name);
+		s.h.lastCall(first ?? "").finish("found it");
+		await until(() => s.workers().length === 3 && s.running().length === 2, "the third worker");
+		const third = s.running().map((record) => record.name).find((name) => name !== second) ?? "";
+		s.h.lastCall(second ?? "").fail(new Error("429 usage limit reached for this plan; resets in 2h 10m"));
+		await until(() => s.run.stopReason !== undefined, "the stop");
+		s.h.lastCall(third).finish("what I had");
+		await done;
+		assert.equal(s.workers().length, 3, "none started after the limit");
+		assert.equal(s.run.stopReason, "opencode-go reached its usage limit");
+		const text = s.delivered[0]?.text ?? "";
+		assert.match(text, /after it stopped starting agents: opencode-go reached its usage limit\./);
+		assert.match(text, /3 ran \(2 done, 1 failed\), 3 not run/);
+		assert.match(text, /429 usage limit reached for this plan; resets in 2h 10m/);
+		assert.match(text, /To run the rest later, run \/swarm resume swarm-test/);
+	} finally { await s.cleanup(); }
+});
+
+test("a worker's own failure, or a short rate limit, does not stop the run", async () => {
+	const s = setup('return await parallel(args.map((n) => () => agent("Audit " + n)))', { args: [1, 2, 3], config: { maxConcurrent: 1 } });
+	try {
+		const done = s.run.start();
+		for (const error of ["the provider said 500", "context window exceeded"]) {
+			await until(() => s.running().length === 1, "a worker");
+			const name = s.running()[0]?.name ?? "";
+			s.h.lastCall(name).fail(new Error(error));
+			await until(() => !s.running().some((record) => record.name === name), "its end");
+		}
+		await until(() => s.running().length === 1, "the last worker");
+		s.h.lastCall(s.running()[0]?.name ?? "").finish("fine");
+		await done;
+		assert.equal(s.run.stopReason, undefined);
+	} finally { await s.cleanup(); }
+});
+
+test("a result too long for main's context is in a file of its own beside the journal", async () => {
+	const s = setup('return await agent("Audit 1");', { deps: { resultRoom: () => 12_000 } });
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the worker");
+		const reply = `# Findings\n${"a line of it\n".repeat(2_000)}the end`;
+		s.h.lastCall(s.running()[0]?.name ?? "").finish(reply);
+		await done;
+		const file = join(s.dir, "swarm-test.result.md");
+		assert.ok(s.delivered[0]?.text.includes(`The whole result is in ${file}`), s.delivered[0]?.text.slice(0, 900));
+		assert.equal(readFileSync(file, "utf8").trimEnd(), reply);
+		assert.equal(statSync(file).mode & 0o777, 0o600);
 	} finally { await s.cleanup(); }
 });

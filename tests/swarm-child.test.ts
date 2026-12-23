@@ -44,6 +44,8 @@ test("a swarm worker gets only the clock; another child messages and may spawn",
 test("the worker preamble is short and says reply-only, read-only and the turn limit", () => {
 	const text = swarmWorkerInstructions({ readOnly: true, readOnlyShell: true, maxTurns: 12 });
 	assert.match(text, /one narrow task/);
+	assert.match(text, /do all of it/);
+	assert.doesNotMatch(text, /as few/, "nothing tells a worker to do less than the task takes");
 	assert.match(text, /can't message anyone/);
 	assert.match(text, /at most 12 replies/);
 	assert.match(text, /read-only files/);

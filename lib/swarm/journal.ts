@@ -3,7 +3,10 @@
  * the run works, and once at its end, so a run of many agents does not
  * rewrite it on Pi's main thread for each one (review round 1, H3).
  */
-import { saveJournal } from "./report.ts";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { writeTextAtomic } from "../json-file.ts";
+import { type SaveResult, saveJournal } from "./report.ts";
 
 export interface Timers {
 	set(fn: () => void, ms: number): unknown;
@@ -20,6 +23,25 @@ export const JOURNAL_MS = 2_000;
 
 /** What live workers spend is written at most this late, so a crash loses no more than that of it. */
 export const SPEND_MS = 60_000;
+
+/** The file for a run's whole result, beside its journal. Its name has a dot where a run id can't, so it is never taken for a journal. */
+export const resultPath = (journalFile: string, kind: "md" | "json"): string => `${journalFile.replace(/\.json$/, "")}.result.${kind}`;
+
+/** Saves a result that main's report has to shorten. */
+export function resultSaver(journalFile: string | undefined, warn: (message: string) => void = () => undefined): SaveResult | undefined {
+	if (!journalFile) return undefined;
+	return (text, kind) => {
+		const file = resultPath(journalFile, kind);
+		try {
+			mkdirSync(dirname(file), { recursive: true });
+			writeTextAtomic(file, `${text}\n`);
+			return file;
+		} catch (error) {
+			warn(`swarm: could not save the result ${file}: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		}
+	};
+}
 
 export class JournalWriter {
 	/** The writes that wait, by their delay: the first to come serves them all. */

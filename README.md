@@ -3390,16 +3390,18 @@ The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log` and
 `meta.web: true` gives workers the web tools, and `meta.caps` can lower the
 run's caps. `vote` can give each voter its own angle or model. The report names
 the workers that used all their turns, since their replies may be incomplete, and
-shortens a long result to fit 12,000 characters. Each running swarm has a band
+has the whole result, unless that would take more than a third of main's free
+context. Each running swarm has a band
 line above the editor:
 
 ```
-swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  1.83/6.00 units  2m14s
+swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4  ▕██████░░░░▏ 31/52  14 live  4.9k tok/s  $3.05 · 7.2M tok  2m14s
 ```
 
-`/swarm` opens the swarm view (runs, phases with a hive grid, agents, agent
-detail; `p` pauses new starts, `x` stops, `r` restarts, `s` saves the
-script). `/swarm stop <id>`, `/swarm log <id>` and `/swarm script <id>` work
+`/swarm` opens the swarm view (runs, phases with a hive grid, agents). Enter on
+an agent opens its whole chat, live while it works, and `m` shows the messages
+between the script and its agents. `p` pauses new starts, `x` stops, `r`
+restarts, `s` saves the script. `/swarm stop <id>`, `/swarm log <id>` and `/swarm script <id>` work
 without a terminal. `/swarm resume <id>` runs a stopped, interrupted or
 capped run again and reuses its done results. Saved scripts live in
 `~/.pi/agent/swarms/` (and `<project>/.pi/swarms/` in a trusted project).

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
+import { MAX_CALL_JSON, MAX_LIVE_JSON, MAX_RESULT_JSON } from "../lib/swarm/worker-source.ts";
 import { cgroupMemoryMb, exitError, MAX_CALLS, MAX_IN_FLIGHT, runScript, SCRIPT_PROCESS_OPTIONS, SCRIPT_TASKS_MAX, type ScriptHost, scriptIsolation, scriptProcessCommand } from "../lib/swarm/sandbox.ts";
 
 function host(answer: (prompt: string, options: Record<string, unknown>) => Promise<unknown> = async (prompt) => `did: ${prompt}`) {
@@ -132,9 +133,38 @@ test("log and phase text is cut, and a flood stops at a limit, inside the worker
 	assert.equal(h.events.find((event) => event.startsWith("phase "))?.length, "phase ".length + 80);
 	assert.ok(logs.length <= 1001, `${logs.length} log lines reached the host`);
 	assert.match(logs.at(-1) ?? "", /log limit/);
-	const long = await runScript('return await agent("x".repeat(30001))', undefined, h.value).done;
-	assert.match(long.ok ? "" : long.error, /longer than 30000 characters/);
-	assert.equal(h.calls.length, 0, "refused in the worker, never sent");
+});
+
+test("a prompt, a reply and a result as long as a model can read cross whole", async () => {
+	const size = 3_000_000;
+	const seen: number[] = [];
+	const whole = { ...host().value, agent: async ({ prompt }: { prompt: string }) => { seen.push(prompt.length); return prompt; }, vote: async ({ prompt }: { prompt: string }) => { seen.push(prompt.length); return null; } };
+	const outcome = await runScript(`const reply = await agent("p".repeat(${size}))\nawait vote(3, "v".repeat(${size}))\nreturn { reply }`, undefined, whole).done;
+	assert.deepEqual(seen, [size, size]);
+	assert.equal(outcome.ok && (outcome.value as { reply: string }).reply.length, size);
+});
+
+test("calls that wait on Pi hold a bounded amount of text: the rest wait in the script's process, and all of them run", async () => {
+	let held = 0, most = 0, calls = 0;
+	let release: Array<() => void> = [];
+	const slow = { ...host().value, agent: async ({ prompt }: { prompt: string }) => {
+		calls++;
+		held += prompt.length;
+		most = Math.max(most, held);
+		await new Promise<void>((resolve) => {
+			release.push(resolve);
+			// 21 calls of 3 million characters fit; the last batch has 40 - 21.
+			if (release.length === 21 || calls === 40) { for (const go of release) go(); release = []; }
+		});
+		held -= prompt.length;
+		return null;
+	} };
+	const outcome = await runScript('const text = "x".repeat(3e6)\nreturn (await parallel(Array.from({ length: 40 }, (_, i) => () => agent(text + i)))).length', undefined, slow).done;
+	assert.deepEqual(outcome, { ok: true, value: 40 });
+	assert.equal(calls, 40);
+	assert.ok(most > 30_000_000 && most <= MAX_LIVE_JSON, `${most} characters at once`);
+	const forged = await runScript("", undefined, { ...slow, agent: () => new Promise(() => undefined) }, { source: `const line = "agent 1 " + JSON.stringify({ prompt: "x".repeat(3.9e6), options: {} }); for (let i = 0; i < 20; i++) console.log(line); setInterval(() => {}, 1000)` }).done;
+	assert.match(forged.ok ? "" : forged.error, /broke the bridge's limits: more than 64000000 characters in waiting calls/, "code that escaped the prelude");
 });
 
 test("failed tasks' log lines are cut and counted too, and big arguments stay in the worker (review round 2, M-a)", async () => {
@@ -144,12 +174,10 @@ test("failed tasks' log lines are cut and counted too, and big arguments stay in
 	const logs = h.events.filter((event) => event.startsWith("log "));
 	assert.ok(logs.length <= 1001, `${logs.length} lines`);
 	for (const line of logs) assert.ok(line.length <= "log ".length + 500, `${line.length} characters`);
-	const vote = await runScript('return await vote(3, "x".repeat(30001))', undefined, h.value).done;
-	assert.match(vote.ok ? "" : vote.error, /longer than 30000 characters/);
-	const options = await runScript('return await agent("x", { label: "y".repeat(3e6) })', undefined, h.value).done;
-	assert.match(options.ok ? "" : options.error, /larger than 100000 characters/);
-	const result = await runScript('return "z".repeat(3e6)', undefined, h.value).done;
-	assert.match(result.ok ? "" : result.error, /larger than 2000000 characters/);
+	const options = await runScript(`return await agent("x", { label: "y".repeat(${MAX_CALL_JSON}) })`, undefined, h.value).done;
+	assert.match(options.ok ? "" : options.error, /larger than 4000000 characters/);
+	const result = await runScript(`return "z".repeat(${MAX_RESULT_JSON})`, undefined, h.value).done;
+	assert.match(result.ok ? "" : result.error, /larger than 4000000 characters/);
 	const thrown = await runScript('throw new Error("e".repeat(50000))', undefined, h.value).done;
 	assert.ok(!thrown.ok && thrown.error.length <= 10_000, "the error is cut in the worker");
 	assert.equal(h.calls.length, 0);
@@ -231,8 +259,8 @@ test("a flood of calls stays in the worker: a few in flight, each small, none pa
 		phase: () => undefined,
 		log: () => undefined,
 	};
-	const big = await runScript('return await agent("go", { schema: { description: "x".repeat(200000) } })', undefined, value).done;
-	assert.match(big.ok ? "" : big.error, /larger than 100000 characters/);
+	const big = await runScript('return await agent("go", { schema: { description: "x".repeat(4e6) } })', undefined, value).done;
+	assert.match(big.ok ? "" : big.error, /larger than 4000000 characters/);
 	assert.equal(calls, 0);
 	const flood = await runScript('const all = []\nfor (let i = 0; i < 12000; i++) all.push(agent("go " + i))\nconst settled = await Promise.allSettled(all)\nreturn settled.filter((r) => r.status === "rejected").length', undefined, value).done;
 	assert.deepEqual(flood, { ok: true, value: 12000 - (MAX_CALLS + 1) });

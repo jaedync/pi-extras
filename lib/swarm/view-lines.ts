@@ -8,6 +8,7 @@ import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works
 import { formatTime } from "../band/band.ts";
 import { onBackground } from "../band/surface.ts";
 import { describeTool } from "../subagents/child.ts";
+import { formatMoney } from "../status-plus-logic.ts";
 import { bandParts, breakdownOf, segmentedBar } from "./band.ts";
 import { type CellPaint, type CellState, CELL_GLYPH, cellState, hiveRows, legend, liveFrame, paintCell, sparkline, STATE_WORD, stateCounts } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
@@ -66,7 +67,7 @@ export function countsText(paint: ViewPaint, entries: readonly AgentEntry[]): st
 /** The fewest sparkline cells worth drawing; with less room the header leaves it out. */
 const MIN_SPARK = 8;
 
-/** The run's header under the title: honest segmented bar, live agents, rate with a sparkline (when it fits), units, time, and pause. */
+/** The run's header under the title: honest segmented bar, live agents, rate with a sparkline (when it fits), spend, time, and pause. */
 export function runHeader(run: ViewRun, paint: ViewPaint, width: number, now: number, rates: RunRates | undefined): string {
 	const parts = bandParts(run, now, rates?.rate() ?? 0, "none").slice(1);
 	const b = breakdownOf(run);
@@ -75,7 +76,7 @@ export function runHeader(run: ViewRun, paint: ViewPaint, width: number, now: nu
 	const cells = Math.min(width >= 200 ? 60 : 30, room);
 	const painted = parts.map((part) => part.startsWith("▕")
 		? `${segmentedBar(b, total, paint)} ${paint.fg("text", `${b.ok}/${total}`)}`
-		: paint.fg(part === "paused" ? "warning" : part.endsWith(" failed") ? "error" : "muted", part));
+		: paint.fg(part === "paused" || part.endsWith("Go cap") ? "warning" : part.endsWith(" failed") ? "error" : "muted", part));
 	if (cells >= MIN_SPARK && run.state === "running") {
 		const at = parts.findIndex((part) => part.endsWith("tok/s"));
 		painted.splice(at >= 0 ? at + 1 : Math.min(painted.length, 2), 0, paint.fg("accent", sparkline(rates?.smoothed() ?? [], cells)));
@@ -158,9 +159,7 @@ export function phaseLines(run: ViewRun, selected: number, paint: ViewPaint, wid
 export const FILTERS: ReadonlyArray<CellState | undefined> = [undefined, "live", "queued", "done", "failed", "refuted", "stopped", "not-run"];
 
 function spendText(entry: AgentEntry): string {
-	if (entry.kind === "go") return `${entry.units.toFixed(entry.units < 0.01 ? 4 : 3)} u`;
-	if (entry.kind === "local") return "free";
-	return `$${entry.usage.cost.toFixed(entry.usage.cost < 0.01 ? 4 : 2)}`;
+	return entry.kind === "local" ? "free" : `$${formatMoney(entry.usage.cost)}`;
 }
 
 function elapsed(entry: AgentEntry, now: number): string {

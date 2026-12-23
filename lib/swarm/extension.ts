@@ -25,6 +25,7 @@ import { type SavedPlaces, saveScript } from "./saved.ts";
 import { FLASH, loadSwarmConfig, type SwarmConfig } from "./config.ts";
 import { providerKind } from "./models.ts";
 import { STOP_GRACE_MS, SwarmRegistry } from "./registry.ts";
+import { resultRoom } from "./report.ts";
 import { SwarmRun } from "./run.ts";
 import { LocalSlots, localSlotsDir, type SlotsFor } from "./local-slots.ts";
 import { scriptIsolation } from "./sandbox.ts";
@@ -38,6 +39,8 @@ export interface SwarmAccess {
 	/** The session's subagent host now, or null while it is not open. */
 	readonly host: () => HostState | null;
 	readonly agentDir: () => string;
+	/** Opens an agent's chat over the /swarm view; false when it can't. */
+	readonly inspect?: (name: string, options: InspectOptions) => boolean;
 	readonly warn?: (message: string) => void;
 	/** Tests replace what the runs read from this machine: the config, the Go window and the usage windows. */
 	readonly config?: () => SwarmConfig;
@@ -51,6 +54,12 @@ export interface SwarmAccess {
 	readonly goReading?: () => GoReading | undefined;
 	/** A run id's random part; tests give their own. */
 	readonly runSuffix?: () => string;
+}
+
+export interface InspectOptions {
+	/** Where the agent belongs: its swarm, phase and label. */
+	readonly place: string;
+	readonly stop: () => Promise<void>;
 }
 
 export { journalPath } from "./journals.ts";
@@ -111,7 +120,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 				if (host && !closed) host.mail.deliver({ kind: "swarm", record, text });
 				else warn(`swarm ${id}: the session's subagents closed before its report reached main; it is in ${journalFile}.`);
 			},
-			changed: () => band.update(), journalFile,
+			changed: () => band.update(), journalFile, resultRoom: () => resultRoom(contextUsage()),
 		}));
 		return id;
 	};
@@ -128,6 +137,14 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	const rowSource = { runOf: (id: string) => registry.get(id), rateOf: (id: string) => band.rates(id)?.rate() ?? 0, runs: () => registry.list() };
 	shareSwarmSource(rowSource);
 	pi.registerTool(markRow(swarmTool({ ...start, registry, journal }), "swarm"));
+	let mainContext: Partial<Pick<ExtensionContext, "getContextUsage">> | undefined;
+	const contextUsage = () => {
+		try { return mainContext?.getContextUsage?.(); } catch (error) {
+			// A stale context after a session switch: the report then takes the room it has when none is known.
+			warn(`swarm: could not read main's context use (${error instanceof Error ? error.message : String(error)}).`);
+			return undefined;
+		}
+	};
 	// The session the extension last attached to: completions get no context of their own.
 	let session: { file?: string; cwd?: string; trusted?: boolean } = {};
 	const places = (ctx?: PlaceContext): SavedPlaces => {
@@ -142,7 +159,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		completing.add(ui);
 		ui.addAutocompleteProvider((base) => withSavedSwarms(base, () => places()));
 	};
-	openView = viewOpener(registry, band, team, warn, save);
+	openView = viewOpener(registry, band, team, warn, save, access.inspect);
 	registerSwarmCommand(pi, { registry, start, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView });
 	if (typeof pi.registerShortcut === "function") {
 		pi.registerShortcut("alt+s", {
@@ -164,6 +181,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		busy: (): boolean => registry.live().length > 0,
 		attach(ctx: ExtensionContext): void {
 			closed = false;
+			mainContext = ctx;
 			shareSwarmSource(rowSource);
 			const trust = (ctx as Partial<Pick<ExtensionContext, "isProjectTrusted">>).isProjectTrusted;
 			session = { ...(ctx.sessionManager?.getSessionFile?.() ? { file: ctx.sessionManager.getSessionFile() } : {}), cwd: ctx.cwd, ...(typeof trust === "function" ? { trusted: trust.call(ctx) } : {}) };
@@ -235,13 +253,19 @@ type Band = ReturnType<typeof createSwarmBand>;
 type Save = (id: string, replace: boolean) => { ok: boolean; text: string; exists?: boolean };
 
 /** Opens the /swarm view, once: a second /swarm while it is open does nothing. */
-function viewOpener(registry: SwarmRegistry, band: Pick<Band, "rates" | "gate">, team: () => HostState["team"] | null, warn: (message: string) => void, save: Save) {
+function viewOpener(registry: SwarmRegistry, band: Pick<Band, "rates" | "gate">, team: () => HostState["team"] | null, warn: (message: string) => void, save: Save, inspect?: SwarmAccess["inspect"]) {
 	let shown: ShownOverlay | undefined;
 	return (ui: ViewHost, run: string | undefined): void => {
 		if (shown?.isOpen()) return;
 		shown = openSwarmView(ui, {
 			runs: () => registry.list(), rates: (id) => band.rates(id), gate: band.gate, ...(run ? { run } : {}),
 			messages: (name) => team()?.messages(name) ?? [], save,
+			openAgent: (id, seq) => {
+				const swarm = registry.get(id);
+				const entry = swarm?.agents[seq - 1];
+				if (!swarm || !entry?.name || !team()?.get(entry.name)) return false;
+				return inspect?.(entry.name, { place: ["swarm " + swarm.name, entry.phase, entry.label].filter(Boolean).join(" › "), stop: async () => { await swarm.controls.stopAgent(seq); } }) ?? false;
+			},
 		});
 		shown.closed.then(() => { shown = undefined; }, (error: unknown) => { shown = undefined; warn(`swarm: the /swarm view failed: ${error instanceof Error ? error.message : String(error)}`); });
 	};

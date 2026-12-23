@@ -59,7 +59,8 @@ test("checkSchema returns the parsed value or every problem", () => {
 });
 
 test("a long reply is refused before any scan, and unclosed openers are read in one pass (review round 2, H-B)", () => {
-	assert.match((checkSchema("x".repeat(200_001), { type: "object" }) as { error: string }).error, /longer than 200000 characters/);
+	assert.match((checkSchema("x".repeat(4_000_001), { type: "object" }) as { error: string }).error, /longer than 4000000 characters/);
+	assert.deepEqual(checkSchema(JSON.stringify({ text: "x".repeat(1_500_000) }), { type: "object" }).ok, true, "as long as a model can write");
 	assert.equal(extractJson("{".repeat(60_000)).ok, false);
 	assert.equal(extractJson('{"b": ['.repeat(20_000)).ok, false);
 	assert.deepEqual(extractJson('noise { not json } then {"a": [1, "}"]} and [2]'), { ok: true, value: { a: [1, "}"] } });

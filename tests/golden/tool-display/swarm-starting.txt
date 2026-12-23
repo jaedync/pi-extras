@@ -1,5 +1,5 @@
 ## running at 80 columns, NO_COLOR
-● swarm audit-routes           0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
+● swarm audit-routes          0/52  6 live  4.9k tok/s  $0.20 · 738k tok   1.8s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash×48 · opus×4
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -11,7 +11,7 @@
     ⠋ flash  scout billing/webhook                            ──╺━━━━━━─    1.3s
 
 ## running at 120 columns, NO_COLOR
-● swarm audit-routes                                                   0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
+● swarm audit-routes                                                  0/52  6 live  4.9k tok/s  $0.20 · 738k tok   1.8s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash×48 · opus×4
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -23,7 +23,7 @@
     ⠋ flash  scout billing/webhook                                                          ─────━━━━━━━━━━━━━──    1.3s
 
 ## running at 120 columns, theme slots
-‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                   ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.01/3.00 units‹dim›   ‹text›1.8s‹›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.20 · 738k tok‹dim›   ‹text›1.8s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models   ‹›‹toolOutput›flash×48 · opus×4‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
@@ -35,7 +35,7 @@
     ‹accent›⠋‹› ‹muted›flash‹›  ‹toolOutput›scout billing/webhook‹›                                                          ‹border›─────‹›‹accent›━━━━━━━━━━━━━‹›‹border›──‹›    ‹text›1.3s‹›
 
 ## expanded at 80 columns, NO_COLOR
-● swarm audit-routes           0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
+● swarm audit-routes          0/52  6 live  4.9k tok/s  $0.20 · 738k tok   1.8s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
              opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
@@ -58,7 +58,7 @@
     ○ flash  scout admin/audit
 
 ## expanded at 120 columns, NO_COLOR
-● swarm audit-routes                                                   0/52  6 live  4.9k tok/s  0.01/3.00 units   1.8s
+● swarm audit-routes                                                  0/52  6 live  4.9k tok/s  $0.20 · 738k tok   1.8s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
              opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
@@ -79,7 +79,7 @@
     ○ flash  scout admin/audit
 
 ## expanded at 120 columns, theme slots
-‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                   ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›0.01/3.00 units‹dim›   ‹text›1.8s‹›
+‹accent›‹/b›● ‹b›swarm ‹text›audit-routes‹›‹/b›                                                  ‹text›0/52‹dim›  ‹accent›6 live‹dim›  ‹muted›4.9k tok/s‹dim›  ‹muted›$0.20 · 738k tok‹dim›   ‹text›1.8s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models   ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›             ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›

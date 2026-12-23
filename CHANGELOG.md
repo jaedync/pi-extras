@@ -13,6 +13,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   on the agent's page. A resume still reuses such a reply.
 - Swarm: a run's line above the editor names the provider and the models that
   its live agents run on, such as `opencode-go/deepseek-v4.1-flash`.
+- Swarm: Enter on an agent in `/swarm` opens its whole chat, live while it
+  works. `m` shows the messages of a run as a stream: each task that the script
+  sent, and each reply or failure that came back.
 - Swarm: `agent(prompt, { details: true })` resolves to `{ reply, turns,
   atTurnLimit }`, so a script can give the rest of the work to another worker.
 - Swarm: `vote(n, prompt, { voters: [{ angle, model }] })` gives each voter an
@@ -23,11 +26,26 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 - Swarm: a run may start 128 agents by default, up from 64 (`swarm.maxAgents`).
   The Go unit cap, the cost cap and the window guard still limit its spend.
-- Swarm: a result that is too long for the report keeps its structure. Before,
-  it was cut at 12,000 characters, in the middle of the JSON. Now the indents
+- Swarm: prompts, replies and voters' reasons have no length limit of their own.
+  Before, a script failed when a prompt was longer than 30,000 characters, such
+  as one that gives a worker the findings of a whole phase.
+- Swarm: main gets the whole result of a run, unless the result would take more
+  than a third of main's free context. Before, it was cut at 12,000 characters.
+- Swarm: a run shows its spend as list dollars and tokens, as the footer does, in
+  place of Go allowance units. The Go use shows as a share of a 5-hour window.
+- Swarm: a run stops when a provider refuses a worker because its plan is used
+  up. Before, it started its other agents too, and each one failed. The report
+  names `/swarm resume` for the rest.
+- Swarm: a result that is still too long keeps its structure. The indents
   go first, then the reasons of voters, then the ends of other long strings,
   and only then the last items of long lists and the last keys of wide objects.
-  The report says what was shortened, and the journal has the whole result.
+  The report says what was shortened and names a file with the whole result,
+  beside the journal.
+- Swarm: after a script error, the report says first how many done results are
+  saved, and how to go on with an edited script. Before, it did not mention a
+  resume, so a run could be started over from nothing.
+- Swarm: the report splits the list cost by provider, so it can be compared with
+  the rows of the Status Plus footer.
 - Folded mode: when the model thinks faster than the line can show, a sentence
   stays until it can be read, for up to three seconds. Then comes the sentence
   that says most of those since, such as a finding, a change of mind or a

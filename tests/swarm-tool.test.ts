@@ -83,7 +83,7 @@ test("a started run gets the parsed script, the args, main's model, the expected
 
 test("args that are too big or not JSON are refused", async () => {
 	const { d, launched } = deps();
-	await assert.rejects(call(d, { script: VALID, args: { big: "x".repeat(200_001) } }, context(true, "tui", false)), /args is longer than/);
+	await assert.rejects(call(d, { script: VALID, args: { big: "x".repeat(4_000_001) } }, context(true, "tui", false)), /args is longer than/);
 	const cyclic: Record<string, unknown> = {};
 	cyclic.self = cyclic;
 	await assert.rejects(call(d, { script: VALID, args: cyclic }, context(true, "tui", false)), /args must be a JSON value/);
@@ -112,7 +112,7 @@ test("status and stop say when a run is unknown", async () => {
 
 test("the description is fixed text that names the gate, the models and the caps", () => {
 	assert.equal(swarmTool(deps().d).description, SWARM_DESCRIPTION);
-	assert.match(SWARM_DESCRIPTION, /12000 characters/);
+	assert.match(SWARM_DESCRIPTION, /no length limit of their own/);
 	assert.match(SWARM_DESCRIPTION, /details: true gives \{ reply, turns, atTurnLimit \}/);
 	assert.doesNotMatch(SWARM_DESCRIPTION, /card|approv(e|al) (it|the run)/i);
 	assert.equal(gateRefusal({ sessionManager: {} }), undefined);

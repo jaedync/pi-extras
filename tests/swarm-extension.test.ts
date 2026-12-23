@@ -39,6 +39,25 @@ test("the tool is registered at load; a started run reports once through main's 
 	} finally { await s.cleanup(); }
 });
 
+test("main gets the whole of a long result, by the room its context has now", async () => {
+	const s = setup();
+	try {
+		let tokens = 20_000;
+		s.swarm.attach({ ...s.ctx, getContextUsage: () => ({ tokens, contextWindow: 200_000, percent: 10 }) } as never);
+		const report = async (index: number) => {
+			await s.tools[0]?.execute(`c${index}`, { script: 'return await agent("Write it all down")' }, undefined, undefined, s.ctx);
+			await until(() => s.workers().length === 1, "the worker");
+			s.h.lastCall(s.workers()[0]?.name ?? "").finish("w".repeat(67_000));
+			await until(() => s.delivered.length === index, "the report");
+			const delivery = s.delivered[index - 1];
+			return delivery?.kind === "swarm" ? delivery.text : "";
+		};
+		assert.match(await report(1), /\nw{67000}\n/);
+		tokens = 195_000;
+		assert.match(await report(2), /Result shortened to fit 12000 characters/);
+	} finally { await s.cleanup(); }
+});
+
 test("a session end interrupts a live run, and its report still reaches main", async () => {
 	const s = setup();
 	try {

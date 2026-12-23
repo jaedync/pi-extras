@@ -1,5 +1,5 @@
 ## failed at 80 columns, NO_COLOR
-● swarm audit-routes                       9/52  0.20/3.00 units  failed  12.3s
+● swarm audit-routes                      9/52  $0.34 · 1.2M tok  failed  12.3s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash×48 · opus×4
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -14,7 +14,7 @@
              line 41) after 12.3s
 
 ## failed at 120 columns, NO_COLOR
-● swarm audit-routes                                                               9/52  0.20/3.00 units  failed  12.3s
+● swarm audit-routes                                                              9/52  $0.34 · 1.2M tok  failed  12.3s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash×48 · opus×4
              ⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.
@@ -28,7 +28,7 @@
     failed   script error: TypeError: findings.map is not a function (script line 41) after 12.3s
 
 ## failed at 120 columns, theme slots
-‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                               ‹text›9/52‹dim›  ‹muted›0.20/3.00 units‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
+‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                              ‹text›9/52‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models   ‹›‹toolOutput›flash×48 · opus×4‹›
 ‹dim›             ‹›‹warning›⚠ Go peak hours (8 to 11 AM Central): Go agents may queue.‹›
@@ -42,7 +42,7 @@
 ‹dim›    failed   ‹›‹error›script error: TypeError: findings.map is not a function (script line 41) after 12.3s‹›
 
 ## expanded at 80 columns, NO_COLOR
-● swarm audit-routes                       9/52  0.20/3.00 units  failed  12.3s
+● swarm audit-routes                      9/52  $0.34 · 1.2M tok  failed  12.3s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
              opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
@@ -70,7 +70,7 @@
              line 41) after 12.3s
 
 ## expanded at 120 columns, NO_COLOR
-● swarm audit-routes                                                               9/52  0.20/3.00 units  failed  12.3s
+● swarm audit-routes                                                              9/52  $0.34 · 1.2M tok  failed  12.3s
     plan     about 52 agents, at most 60 · read-only · web off
     models   flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0
              opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00
@@ -95,7 +95,7 @@
     failed   script error: TypeError: findings.map is not a function (script line 41) after 12.3s
 
 ## expanded at 120 columns, theme slots
-‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                               ‹text›9/52‹dim›  ‹muted›0.20/3.00 units‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
+‹error›‹/b›● ‹accent›‹b›swarm ‹text›audit-routes‹›‹/b›                                                              ‹text›9/52‹dim›  ‹muted›$0.34 · 1.2M tok‹dim›  ‹error›failed‹dim›  ‹mdHeading›12.3s‹›
 ‹dim›    plan     ‹›‹toolOutput›about 52 agents, at most 60 · read-only · web off‹›
 ‹dim›    models   ‹›‹toolOutput›flash ×48 (opencode-go/deepseek-v4.1-flash) ≈ 0.9 units, cap 3.0‹›
 ‹dim›             ‹›‹toolOutput›opus ×4 (anthropic/claude-opus-5-5) ≈ $1.80, cap $4.00‹›

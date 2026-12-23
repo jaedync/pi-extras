@@ -12,11 +12,17 @@
  * the time now. Log and phase text is cut and counted before it is sent.
  */
 
-/** Calls the script may make in all, and have in flight at once; the largest call and result as JSON (review round 3, H1). */
+/** Calls the script may make in all, and have in flight at once (review round 3, H1). */
 export const MAX_CALLS = 10_000;
 export const MAX_IN_FLIGHT = 128;
-export const MAX_CALL_JSON = 100_000;
-export const MAX_RESULT_JSON = 2_000_000;
+/**
+ * The largest call and result as JSON: about a million tokens, more than a
+ * worker's model reads, so no script meets it with a prompt that could run.
+ * What protects Pi's memory is the bound on all the calls that wait on it.
+ */
+export const MAX_CALL_JSON = 4_000_000;
+export const MAX_RESULT_JSON = 4_000_000;
+export const MAX_LIVE_JSON = 64_000_000;
 /** Log lines (and the one that says the limit was met) and phases the script may send. */
 export const MAX_LOGS = 1000;
 export const MAX_PHASES = 200;
@@ -31,23 +37,26 @@ const PRELUDE = String.raw`"use strict";
 	const mapProto = mapCtor.prototype, mapGetFn = mapProto.get, mapSetFn = mapProto.set, mapDeleteFn = mapProto.delete;
 	const mapGet = (map, key) => apply(mapGetFn, map, [key]), mapSet = (map, key, value) => apply(mapSetFn, map, [key, value]), mapDelete = (map, key) => apply(mapDeleteFn, map, [key]);
 	const then = (promise, onValue, onError) => apply(promiseThen, promise, [onValue, onError]);
-	const MAX_CALLS = ${MAX_CALLS}, MAX_IN_FLIGHT = ${MAX_IN_FLIGHT}, MAX_CALL_JSON = ${MAX_CALL_JSON}, MAX_JSON = ${MAX_RESULT_JSON};
-	let seq = 0, calls = 0, live = 0, head = 0, tail = 0;
+	const MAX_CALLS = ${MAX_CALLS}, MAX_IN_FLIGHT = ${MAX_IN_FLIGHT}, MAX_CALL_JSON = ${MAX_CALL_JSON}, MAX_LIVE_JSON = ${MAX_LIVE_JSON}, MAX_JSON = ${MAX_RESULT_JSON};
+	let seq = 0, calls = 0, live = 0, liveJson = 0, head = 0, tail = 0;
 	const text = (value) => (typeof value === "string" ? value : stringify(value) ?? RealString(value));
 	// send is the worker realm's function, so what it throws (a stack overflow inside it) is that realm's object: it never reaches the script (review round 3, C1).
 	const post = (kind, id, json) => { try { send(kind, id, json); return true; } catch (ignored) { return false; } };
 	const dispatch = (id) => {
 		const entry = mapGet(pending, id);
 		live++;
+		liveJson += entry.size;
 		if (post(entry.kind, id, entry.json)) { entry.json = undefined; return; }
 		live--;
+		liveJson -= entry.size;
 		mapDelete(pending, id);
 		entry.reject(new RangeError(entry.kind + "(): the call could not be sent; the script's stack may be too deep."));
 	};
-	// At most MAX_IN_FLIGHT calls wait on Pi at once; the rest wait here, in the worker's own heap (review round 3, H1).
+	// At most MAX_IN_FLIGHT calls, with MAX_LIVE_JSON of text, wait on Pi at once; the rest wait here, in the worker's own heap (review round 3, H1).
 	const pump = () => {
 		while (live < MAX_IN_FLIGHT && head < tail) {
 			const id = mapGet(waiting, head);
+			if (liveJson + mapGet(pending, id).size > MAX_LIVE_JSON) return;
 			mapDelete(waiting, head++);
 			dispatch(id);
 		}
@@ -59,7 +68,7 @@ const PRELUDE = String.raw`"use strict";
 		// The call past the limit goes to Pi, which stops the run; later calls stay here.
 		if (++calls > MAX_CALLS + 1) { reject(new RangeError(kind + "(): the script made more than " + MAX_CALLS + " agent and vote calls.")); return; }
 		const id = ++seq;
-		mapSet(pending, id, { kind, json, resolve, reject });
+		mapSet(pending, id, { kind, json, size: json.length, resolve, reject });
 		mapSet(waiting, tail++, id);
 		pump();
 	});
@@ -86,7 +95,7 @@ const PRELUDE = String.raw`"use strict";
 	};
 	const fanOut = () => { const at = site(); return (index) => (at === undefined ? undefined : at + "." + index + "/"); };
 	const blocked = (what) => function () { throw new Error(what + " is not available in a swarm script: a relaunched run must repeat the same agent() calls. Pass a timestamp or seed in args."); };
-	const MAX_ITEMS = 4096, MAX_LOGS = ${MAX_LOGS}, MAX_PHASES = ${MAX_PHASES}, MAX_PROMPT = 30000, MAX_ERROR = 10000;
+	const MAX_ITEMS = 4096, MAX_LOGS = ${MAX_LOGS}, MAX_PHASES = ${MAX_PHASES}, MAX_ERROR = 10000;
 	let logs = 0, phases = 0;
 	// Cut here, before the host parses it: a flood of long lines must not load Pi's main thread.
 	const cut = (value, max) => (typeof value !== "string" ? "" : value.length > max ? apply(slice, value, [0, max]) : value);
@@ -96,7 +105,6 @@ const PRELUDE = String.raw`"use strict";
 		else if (logs === MAX_LOGS) post("log", 0, stringify("log limit of " + MAX_LOGS + " lines reached; later lines are dropped."));
 	};
 	const fail = (error) => post("error", 0, stringify(cut(text(error && error.message || error), MAX_ERROR)));
-	const tooLong = (name, prompt) => (prompt.length > MAX_PROMPT ? PromiseCtor.reject(new RangeError(name + "(): the prompt is longer than " + MAX_PROMPT + " characters. Give the worker a narrow task.")) : undefined);
 	const list = (name, items) => {
 		if (!isArray(items)) throw new TypeError(name + "() takes a list.");
 		if (items.length > MAX_ITEMS) throw new RangeError(name + "() takes at most " + MAX_ITEMS + " items; this list has " + items.length + ".");
@@ -104,16 +112,12 @@ const PRELUDE = String.raw`"use strict";
 	const api = {
 		agent: (prompt, options) => {
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("agent(prompt, options): prompt must be a non-empty string."));
-			const long = tooLong("agent", prompt);
-			if (long) return long;
 			// A payload with no prototype: a toJSON on the script's Object.prototype can't rewrite it after these checks (review M3 round 1, H1).
 			return call("agent", { __proto__: null, prompt, options: options === undefined ? { __proto__: null } : options, site: site() });
 		},
 		vote: (n, prompt, options) => {
 			if (typeof n !== "number" || !(n >= 1 && n <= 9) || n !== Math.floor(n)) return PromiseCtor.reject(new TypeError("vote(n, prompt, options): n must be a whole number from 1 to 9."));
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("vote(n, prompt, options): prompt must be a non-empty string."));
-			const long = tooLong("vote", prompt);
-			if (long) return long;
 			return call("vote", { __proto__: null, n, prompt, options: options === undefined ? { __proto__: null } : options, site: site() });
 		},
 		parallel: (tasks) => {
@@ -158,6 +162,7 @@ const PRELUDE = String.raw`"use strict";
 			if (!entry) return;
 			mapDelete(pending, id);
 			live--;
+			liveJson -= entry.size;
 			if (ok) entry.resolve(json === undefined ? undefined : parse(json));
 			else entry.reject(new RealError(json));
 			pump();
