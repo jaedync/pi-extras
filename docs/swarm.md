@@ -311,39 +311,42 @@ A provider can refuse an agent for a while: a rate limit, a busy server, or a
 plan whose usage limit is reached. Such an agent does not fail, and the run
 does not stop:
 
-1. The agent goes back in line and asks again after 15 seconds, then after 1,
-   2, 3 and 4 minutes, or at the reset time that the provider names if that is
-   later. It goes on in its own chat, on its own model, so it keeps the work it
-   did. A reply starts the waits from the beginning.
-2. It counts once against the agent cap, also when the run is at that cap by
-   then. Its turns and its minutes start again.
-3. When 3 agents are refused with no reply to any agent on that model between
-   them, the run holds the model: its agents wait in line, and one at a time
-   tries, after 1, 2, 3 and 4 minutes or at the reset time. The first reply ends
-   the hold for all of them. Agents on other models go on, also those of the
-   same provider, since a limit can be one model's own.
-4. The run gives up on a held model when the fourth try is refused too, after
-   about 10 minutes, or when the next try would come after the run's wall-time
-   cap. Its agents resolve `null`: those that had started count as failed, the
-   others as not run. The script goes on with what it has.
-5. One agent fails alone, and resolves `null`, when its last wait did not help,
-   after about 10 minutes, or when its reset comes after the run's wall-time
-   cap. It fails at its third refusal when its model answered other agents
-   meanwhile and refused none of them: then the trouble is its own.
+1. The agent goes back in line, ahead of agents that never started. Later it
+   goes on in its own chat, on its own model, so it keeps the work it did. It
+   counts once against the agent cap, also when the run is at that cap by then.
+   Its turns and its minutes start again, and a request that failed uses up no
+   turn.
+2. While other agents on that model get replies, the run takes their number as
+   the number that the model has room for. The refused agent waits for room, and
+   at least 15 seconds, then 1, 2, 3 and 4 minutes after more refusals, or until
+   the reset time that the provider names. When each of the agents at work got
+   about 5 more replies, one more may start, to see whether there is more room.
+3. When no agent on that model gets through, one at a time tries it, after 15
+   seconds, then 1, 2, 3 and 4 minutes, or at the reset time. After the first
+   reply, each further reply lets one more agent start. Agents on other models
+   go on, also those of the same provider, since a limit can be one model's own.
+4. The run gives up on such a model after about 10 minutes, or later when each
+   request takes minutes to fail, or at once when the reset comes after the
+   run's wall-time cap. Its agents resolve `null`: those that had started count
+   as failed, the others as not run. The script goes on with what it has. When
+   only one agent was refused, only that one fails, and the next one tries.
+5. One agent also fails alone, and resolves `null`, when its reset comes after
+   the run's wall-time cap, or when it met a server error 3 times while its
+   model answered other agents and refused none of them.
 
-The line above the editor says which model turns agents away and when the next
-try comes. The report names the models whose agents ended this way, with the
-provider's words, and `/swarm resume <id>`, which runs only the agents that did
-not finish.
+The line above the editor says how many agents such a model takes at once, or
+when the next try comes. The report names each model that turned agents away for
+good, with the provider's words, and `/swarm resume <id>`, which runs only the
+agents that did not finish.
 
 The caps come first: a wall-time cap or a window guard still stops the whole
-run while a model is held.
+run while agents wait.
 
 An agent's own errors, such as a model that does not exist or a bad login, fail
 that agent at once, as before. With `subagents.fallbackModels` set, a refused
 worker first goes on with the next model of that list, and its replies there
-end a hold too. When that model is refused as well, the agent goes back in line
-for its own model; a reset time is not known then, so only the waits count.
+count as replies too. When that model is refused as well, the agent goes back in
+line for its own model; a reset time is not known then, so only the waits count.
 
 ### Go allowance units
 

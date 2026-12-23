@@ -79,6 +79,8 @@ test("each reply adds its usage, one turn and the time the model took", () => {
 	assert.deepEqual(one, { ...spent, shares: [{ ...flash, ...spent }] });
 	const two = countReply(one, { role: "assistant", ...flash, usage: { input: 1, output: 1 } }, 9_000);
 	assert.deepEqual([two.turns, two.airtimeMs, two.usage.input], [2, 2_500, 6], "a reply that does not say when it began adds no time");
+	const refused = countReply(two, { role: "assistant", ...flash, stopReason: "error", timestamp: 8_500, usage: { input: 0, output: 1 } }, 9_000);
+	assert.deepEqual([refused.turns, refused.shares[0]?.turns, refused.usage.output, refused.airtimeMs], [2, 2, two.usage.output + 1, 3_000], "a request that failed used time, and is no reply");
 	const three = countReply(two, { role: "assistant", provider: "anthropic", model: "claude-haiku-4-5", timestamp: 9_000, usage: { input: 7, cost: { total: 1 } } }, 9_400);
 	assert.deepEqual(three.shares.map((share) => [share.provider, share.turns, share.usage.input, share.airtimeMs]), [["opencode-go", 2, 6, 2_500], ["anthropic", 1, 7, 400]], "each model that answered has its own share");
 	assert.equal(three.usage.input, 13);

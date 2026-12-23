@@ -177,9 +177,11 @@ function endText(run: BandRun): string | undefined {
 
 /** `deepseek-v4.1-flash turns agents away, next try in 1m20s`, for each model that does. */
 function refusingParts(run: BandRun, now: number): string[] {
-	return (run.refusing?.() ?? []).map(({ model, state, nextTry }) => {
+	return (run.refusing?.() ?? []).map(({ model, state, nextTry, room }) => {
 		const name = model.slice(model.indexOf("/") + 1);
 		if (state === "out" || run.endedAt !== undefined) return `${name} turned agents away`;
+		if (state === "limited") return `${name} takes only ${room} ${room === 1 ? "agent" : "agents"} at once now`;
+		if (run.controls?.paused) return `${name} turns agents away`;
 		return `${name} turns agents away, ${state === "trying" ? "trying again" : `next try in ${formatElapsed(Math.max(0, (nextTry ?? now) - now))}`}`;
 	});
 }

@@ -1,147 +1,179 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ModelHolds, REFUSERS, WAITS_MS } from "../lib/swarm/model-holds.ts";
+import { GIVE_UP_MS, ModelHolds, REPLIES_PER_RAISE, WAITS_MS } from "../lib/swarm/model-holds.ts";
 
 const FLASH = "opencode-go/deepseek-v4.1-flash";
 const MINUTE = 60_000;
+const FIRST = WAITS_MS[0] ?? 0;
 const NEVER = Number.POSITIVE_INFINITY;
+const LIMIT = { why: "usage limit", kind: "rate-limit" } as const;
+const DOWN = { why: "503", kind: "overloaded" } as const;
 /** Each job is another agent, unless a test says so. */
 const by = (job: number, agent = job) => ({ job, agent });
-const held = (deadline = NEVER, resetAt?: number) => {
+/** A model with agents 1 to `count` at work on it. */
+const working = (count: number, deadline = NEVER) => {
 	const holds = new ModelHolds(deadline);
-	for (let id = 1; id <= REFUSERS; id++) holds.refused(FLASH, by(id), "usage limit", 0, resetAt);
+	for (let id = 1; id <= count; id++) holds.started(FLASH, by(id));
 	return holds;
 };
-/** Refuses the agent each time it may ask; returns the minutes of its requests and whether it still goes on. */
-function insists(holds: ModelHolds, agent: number, between: (now: number) => void = () => undefined): { asked: number[]; goesOn: boolean } {
-	const asked: number[] = [];
+const replies = (holds: ModelHolds, count: number, agent = 1) => { for (let time = 0; time < count; time++) holds.answered(FLASH, agent); };
+/** Tries the silent model whenever it may be tried, each try refused after `took`; the minutes of the tries and the last verdict. */
+function triesOf(holds: ModelHolds, took: number, agentOf: (time: number) => number = () => 1) {
+	const at: number[] = [];
 	let goesOn = true;
-	for (let now = 0, job = 100; goesOn && now <= 60 * MINUTE; now += 5_000) {
+	for (let now = 0, job = 100; goesOn && now <= 60 * MINUTE; now += 500) {
+		const agent = agentOf(at.length);
 		if (holds.keeps(FLASH, agent, now)) continue;
-		asked.push(now / MINUTE);
+		at.push(now / MINUTE);
 		holds.started(FLASH, by(++job, agent));
-		goesOn = holds.refused(FLASH, by(job, agent), "503", now).goesOn;
+		now += took;
+		goesOn = holds.refused(FLASH, by(job, agent), DOWN, now).goesOn;
 		holds.ended(FLASH, job);
-		between(now);
 	}
-	return { asked, goesOn };
+	return { at, goesOn };
 }
 
-test("a refused agent waits longer each time, others are not kept back, and after about ten minutes it fails", () => {
-	const holds = new ModelHolds(NEVER);
-	assert.deepEqual(insists(holds, 7), { asked: [0, 0.25, 1.25, 3.25, 6.25, 10.25], goesOn: false });
-	assert.equal(holds.keeps(FLASH, 8, 0), undefined);
-	assert.equal(holds.keeps(FLASH, undefined, 0), undefined);
-});
-
-test("an agent fails at its third refusal when its model answered others meanwhile and refused nobody else", () => {
-	const holds = new ModelHolds(NEVER);
-	assert.deepEqual(insists(holds, 7, () => holds.answered(FLASH, 8)), { asked: [0, 0.25, 1.25], goesOn: false });
-	const limited = new ModelHolds(NEVER);
-	let other = 20;
-	const partly = insists(limited, 7, (now) => { limited.answered(FLASH, 8); limited.refused(FLASH, by(++other), "429", now); });
-	assert.equal(partly.asked.length, WAITS_MS.length + 1, "others are refused too, so it is no trouble of its own");
-});
-
-test("replies from before the first refusal say nothing, and an agent's own reply starts its count again", () => {
-	const holds = new ModelHolds(NEVER);
-	for (let time = 0; time < 9; time++) holds.answered(FLASH, 8);
-	assert.equal(insists(holds, 7).asked.length, WAITS_MS.length + 1);
-	for (let time = 0; time < 40; time++) {
-		assert.equal(holds.refused(FLASH, by(1, 9), "503", 0).goesOn, true);
-		assert.equal(holds.keeps(FLASH, 9, (WAITS_MS[0] ?? 0) - 1)?.wait, true, "it never asks again at once");
-		holds.answered(FLASH, 9);
-	}
-});
-
-test("a reset time that is named is waited for; an agent whose next try would come after the run's end fails at once", () => {
-	const holds = new ModelHolds(40 * MINUTE);
-	assert.equal(holds.refused(FLASH, by(1), "429", 0, 25 * MINUTE).goesOn, true);
-	assert.deepEqual(holds.keeps(FLASH, 1, 25 * MINUTE - 1), { wait: true });
-	assert.equal(holds.keeps(FLASH, 1, 25 * MINUTE), undefined);
-	assert.equal(holds.refused(FLASH, by(2), "429", 0, 72 * 60 * MINUTE).goesOn, false);
-	assert.equal(holds.keeps(FLASH, 3, 0), undefined, "one agent's word is not enough for the others");
-});
-
-test("three agents refused with no reply between them hold their model, and no other", () => {
-	const holds = new ModelHolds(NEVER);
-	assert.deepEqual(holds.refused(FLASH, by(1), "usage limit", 0), { goesOn: true });
-	assert.deepEqual(holds.refused(FLASH, by(2), "usage limit", 0), { goesOn: true });
-	assert.deepEqual(holds.refused(FLASH, by(3, 2), "usage limit", 0), { goesOn: true }, "the same agent again");
-	assert.deepEqual(holds.refused(FLASH, by(4), "usage limit", 0), { goesOn: true, turned: "held" });
-	assert.deepEqual(holds.keeps(FLASH, undefined, MINUTE - 1), { wait: true });
+test("refusals show how many agents a model takes at once, and replies raise that number one by one", () => {
+	const holds = working(12);
+	assert.equal(holds.keeps(FLASH, undefined, 0), undefined, "no limit before a refusal");
+	for (let id = 12; id > 4; id--) assert.deepEqual(holds.refused(FLASH, by(id), LIMIT, 0), { goesOn: true });
+	for (const now of [0, FIRST, 60 * MINUTE]) assert.deepEqual(holds.keeps(FLASH, 9, now), { wait: true }, "4 are at work, and it takes 4");
+	assert.deepEqual(holds.keeps(FLASH, undefined, 0), { wait: true }, "an agent that never asked would be refused too");
 	assert.equal(holds.keeps("opencode-go/glm-5", undefined, 0), undefined);
-	const between = new ModelHolds(NEVER);
-	for (let id = 1; id < 30; id++) {
-		assert.equal(between.refused(FLASH, by(id), "503", 0).turned, undefined);
-		if (id % (REFUSERS - 1) === 0) between.answered(FLASH, 99);
-	}
+	replies(holds, 4 * REPLIES_PER_RAISE - 1);
+	assert.deepEqual(holds.keeps(FLASH, 9, FIRST), { wait: true });
+	assert.deepEqual(holds.answered(FLASH, 1), { freed: false, more: true });
+	assert.equal(holds.keeps(FLASH, 9, FIRST), undefined, "one more");
+	holds.started(FLASH, by(20, 9));
+	assert.deepEqual(holds.keeps(FLASH, 10, FIRST), { wait: true }, "and only one");
+	holds.ended(FLASH, 1);
+	assert.equal(holds.keeps(FLASH, 10, FIRST), undefined, "one that ends makes room");
 });
 
-test("while a model is held one agent tries at a time, and any reply frees them all", () => {
-	const holds = held();
-	assert.equal(holds.keeps(FLASH, 1, MINUTE), undefined, "time for a try");
+test("a refused agent waits longer each time while others work, and only a moment once nobody does", () => {
+	const holds = working(2);
+	for (const [index, wait] of [...WAITS_MS, WAITS_MS.at(-1) ?? 0].entries()) {
+		const now = index * 100 * MINUTE;
+		replies(holds, 3 * REPLIES_PER_RAISE);
+		if (index > 0) holds.started(FLASH, by(2));
+		assert.equal(holds.refused(FLASH, by(2), LIMIT, now).goesOn, true, "a limit is no fault of the agent");
+		replies(holds, 3 * REPLIES_PER_RAISE);
+		assert.deepEqual(holds.keeps(FLASH, 2, now + wait - 1), { wait: true }, `${wait}`);
+		assert.equal(holds.keeps(FLASH, 2, now + wait), undefined, `${wait}`);
+	}
+	holds.ended(FLASH, 1);
+	const last = WAITS_MS.length * 100 * MINUTE;
+	assert.deepEqual(holds.keeps(FLASH, 2, last + FIRST - 1), { wait: true });
+	assert.equal(holds.keeps(FLASH, 2, last + FIRST), undefined);
+});
+
+test("an agent that a server error meets each time fails at the third, when others got replies and nobody else was refused", () => {
+	const fails = (refusal: typeof LIMIT | typeof DOWN, between: (holds: ModelHolds, time: number) => void) => {
+		const holds = working(3);
+		return [1, 2, 3].map((time) => {
+			holds.started(FLASH, by(10 * time, 2));
+			const { goesOn } = holds.refused(FLASH, by(10 * time, 2), refusal, time * 10 * MINUTE);
+			between(holds, time);
+			return goesOn;
+		});
+	};
+	assert.deepEqual(fails(DOWN, (holds) => { holds.answered(FLASH, 1); }), [true, true, false]);
+	assert.deepEqual(fails(DOWN, () => undefined), [true, true, true], "nobody got a reply");
+	assert.deepEqual(fails(DOWN, (holds, time) => { holds.answered(FLASH, 1); holds.started(FLASH, by(50 + time)); holds.refused(FLASH, by(50 + time), DOWN, 0); }), [true, true, true], "others are refused too");
+	assert.deepEqual(fails(LIMIT, (holds) => { holds.answered(FLASH, 1); }), [true, true, true], "a limit that is just too small");
+});
+
+test("once nobody gets through, one agent at a time tries, and a reply lets the others start step by step", () => {
+	const holds = working(4);
+	for (let id = 1; id <= 3; id++) assert.equal(holds.refused(FLASH, by(id), LIMIT, 0).turned, undefined);
+	assert.deepEqual(holds.refused(FLASH, by(4), LIMIT, 0), { goesOn: true, last: true, turned: "held" });
+	assert.deepEqual(holds.keeps(FLASH, undefined, FIRST - 1), { wait: true });
+	assert.equal(holds.keeps(FLASH, 1, FIRST), undefined, "time for a try");
 	holds.started(FLASH, by(9, 1));
-	assert.deepEqual(holds.keeps(FLASH, 2, MINUTE), { wait: true });
+	assert.deepEqual(holds.keeps(FLASH, 2, 60 * MINUTE), { wait: true }, "one at a time");
 	assert.equal(holds.refusing()[0]?.state, "trying");
-	assert.equal(holds.answered(FLASH, 1), true);
-	for (const agent of [1, 2, 3, undefined]) assert.equal(holds.keeps(FLASH, agent, 0), undefined);
+	assert.deepEqual(holds.answered(FLASH, 1), { freed: true, more: true });
 	assert.deepEqual(holds.refusing(), []);
-	assert.equal(holds.answered(FLASH, 1), false);
-});
-
-test("tries come further apart, and a model that refuses all four is given up, however long each takes", () => {
-	for (const [took, at] of [[0, [1, 3, 6, 10]], [90_000, [1, 4.5, 9, 14.5]]] as const) {
-		const holds = held();
-		const tries: number[] = [];
-		const ends: boolean[] = [];
-		for (let now = 0, id = 10; now <= 30 * MINUTE; now += 500) {
-			if (holds.keeps(FLASH, 1, now) !== undefined) continue;
-			tries.push(now / MINUTE);
-			holds.started(FLASH, by(++id, 1));
-			ends.push(holds.refused(FLASH, by(id, 1), "still used up", now + took).goesOn);
-			holds.ended(FLASH, id);
-		}
-		assert.deepEqual(tries, at);
-		assert.deepEqual(ends, [true, true, true, false], "the tries of a held model do not count against the agent that makes them");
-		assert.deepEqual(holds.keeps(FLASH, 2, 0), { refuse: `${FLASH} kept turning agents away: still used up` });
-		assert.equal(holds.refusing()[0]?.state, "out");
-		assert.equal(holds.answered(FLASH, 5), true, "an agent that was live all along got a reply: it works again");
+	for (const job of [10, 11, 12]) {
 		assert.equal(holds.keeps(FLASH, 2, 0), undefined);
+		holds.started(FLASH, by(job));
+		assert.deepEqual(holds.keeps(FLASH, 2, 0), { wait: true });
+		assert.deepEqual(holds.answered(FLASH, 1), { freed: false, more: true }, "each reply lets one more start, as nothing was refused since");
 	}
+	holds.refused(FLASH, by(12), LIMIT, 0);
+	holds.answered(FLASH, 1);
+	assert.deepEqual(holds.keeps(FLASH, 2, 0), { wait: true }, "a refusal shows the limit again: slowly from here");
 });
 
-test("agents that started before the hold use up none of its tries; a try that ends for its own reason lets the next one go", () => {
-	const holds = held();
-	for (let id = 20; id < 40; id++) assert.equal(holds.refused(FLASH, by(id), "usage limit", 10).goesOn, true);
-	assert.equal(holds.refusing()[0]?.nextTry, MINUTE);
+test("a silent model is given up after about ten minutes, also when each try takes minutes itself", () => {
+	for (const [took, at] of [[0, [0.25, 1.25, 3.25, 6.25, 10.25]], [3 * MINUTE, [0.25, 4.25, 9.25]], [8.5 * MINUTE, [0.25, 9.75]]] as const) {
+		const holds = working(2);
+		for (const id of [1, 2]) holds.refused(FLASH, by(id), DOWN, 0);
+		const tries = triesOf(holds, took);
+		assert.deepEqual(tries.at.map((minute) => Math.round(minute * 4) / 4), at, `${took}`);
+		assert.deepEqual(holds.keeps(FLASH, 2, 0), { refuse: `${FLASH} kept turning agents away: 503` });
+		assert.equal(holds.refusing()[0]?.state, "out");
+	}
+	assert.ok(GIVE_UP_MS === 10 * MINUTE);
+});
+
+test("one agent alone does not give its model up: it fails, and the next one tries at once", () => {
+	const alone = () => {
+		const holds = working(1);
+		holds.refused(FLASH, by(1), DOWN, 0);
+		assert.deepEqual(triesOf(holds, 0).at, [0.25, 1.25, 3.25, 6.25, 10.25]);
+		assert.equal(holds.keeps(FLASH, 2, 10.25 * MINUTE), undefined);
+		holds.started(FLASH, by(200, 2));
+		return holds;
+	};
+	assert.deepEqual(alone().refused(FLASH, by(200, 2), DOWN, 11 * MINUTE), { goesOn: false, turned: "out" });
+	const works = alone();
+	assert.equal(works.answered(FLASH, 2).freed, true);
+	assert.equal(works.keeps(FLASH, 3, 11 * MINUTE), undefined);
+});
+
+test("a reset time that is named is waited for, and the ten minutes count from it", () => {
+	const holds = working(2);
+	for (const id of [1, 2]) holds.refused(FLASH, by(id), { ...LIMIT, resetAt: 25 * MINUTE }, 0);
+	assert.deepEqual(holds.keeps(FLASH, 1, 25 * MINUTE - 1), { wait: true });
+	assert.deepEqual(triesOf(holds, 0).at, [25, 26, 28, 31, 35]);
+	const partly = working(2);
+	partly.refused(FLASH, by(2), { ...LIMIT, resetAt: 20 * MINUTE }, 0);
+	replies(partly, 50);
+	assert.deepEqual(partly.keeps(FLASH, 2, 20 * MINUTE - 1), { wait: true }, "replies to others do not move it");
+	assert.equal(partly.keeps(FLASH, 2, 20 * MINUTE), undefined);
+});
+
+test("no try can come after the run's end: an agent fails at once, and two of them give the model up", () => {
+	const late = { ...LIMIT, resetAt: 72 * 60 * MINUTE };
+	const holds = working(3, 40 * MINUTE);
+	assert.deepEqual(holds.refused(FLASH, by(1), late, 0), { goesOn: false });
+	holds.answered(FLASH, 2);
+	assert.deepEqual(holds.refused(FLASH, by(2), late, 0), { goesOn: false });
+	assert.deepEqual(holds.refused(FLASH, by(3), late, 0), { goesOn: false, turned: "out" });
+	const one = working(1, 40 * MINUTE);
+	assert.deepEqual(one.refused(FLASH, by(1), late, 0), { goesOn: false });
+	assert.equal(one.keeps(FLASH, 2, 0), undefined, "one agent's word is not enough for the others");
+});
+
+test("a try that ends for its own reason lets the next one go, and an agent that left waits for nothing", () => {
+	const holds = working(1);
+	holds.refused(FLASH, by(1), LIMIT, 0);
 	holds.started(FLASH, by(41));
 	holds.ended(FLASH, 5);
 	assert.deepEqual(holds.keeps(FLASH, 1, MINUTE), { wait: true });
 	holds.ended(FLASH, 41);
 	assert.equal(holds.keeps(FLASH, 1, MINUTE), undefined);
+	const limited = working(2);
+	limited.refused(FLASH, by(2), LIMIT, 0);
+	assert.deepEqual(limited.refusing(), [{ model: FLASH, why: "usage limit", state: "limited", room: 1 }]);
+	limited.left(FLASH, 2);
+	assert.deepEqual(limited.refusing(), []);
 });
 
-test("a hold waits for the reset time, unless the run ends before it", () => {
-	const reset = 30 * MINUTE;
-	assert.equal(held(40 * MINUTE, reset).refusing()[0]?.nextTry, reset);
-	assert.equal(held(20 * MINUTE, reset).refusing()[0]?.state, "out");
-	assert.equal(held(MINUTE).refusing()[0]?.state, "out", "no try can come before the run's end");
-	const holds = held(NEVER, MINUTE);
-	for (let id = 11, now = 0; id <= 14; id++) { now += 5 * MINUTE; holds.started(FLASH, by(id)); holds.refused(FLASH, by(id), "limit", now, now + MINUTE); }
-	assert.equal(holds.refusing()[0]?.state, "out", "a short reset time at each refusal does not make the tries endless");
-});
-
-test("the view shows the next try of an agent that waits alone, and that it tries", () => {
-	const holds = new ModelHolds(NEVER);
-	holds.refused(FLASH, by(1), "503", 0);
-	holds.refused(FLASH, by(2), "503", 5_000);
-	assert.deepEqual(holds.refusing(), [{ model: FLASH, why: "503", state: "held", nextTry: WAITS_MS[0] }]);
-	holds.started(FLASH, by(3, 1));
-	assert.equal(holds.refusing()[0]?.nextTry, 5_000 + (WAITS_MS[0] ?? 0));
-	holds.started(FLASH, by(4, 2));
-	assert.deepEqual(holds.refusing(), [{ model: FLASH, why: "503", state: "trying" }]);
-	holds.answered(FLASH, 1);
-	holds.answered(FLASH, 2);
-	assert.deepEqual(holds.refusing(), []);
+test("the view shows when an agent that waits alone asks again", () => {
+	const holds = working(2);
+	holds.refused(FLASH, by(2), LIMIT, 5_000);
+	holds.ended(FLASH, 1);
+	assert.deepEqual(holds.refusing(), [{ model: FLASH, why: "usage limit", state: "held", nextTry: 5_000 + FIRST }]);
 });

@@ -49,6 +49,8 @@ export interface WrapUpHost {
 	abortCheck(name: string): void;
 	/** The run wrote its report at its budget, and ends as a normal run does. */
 	ended(name: string, reason: string): void;
+	/** A model error ended a run at its budget; true when the run failed with it, and is not to be stopped. */
+	failed(name: string, error: unknown): boolean;
 }
 
 /**
@@ -155,15 +157,20 @@ export class RunWrapUps {
 				this.runs.set(name, { ...wrap, phase: "prompting" });
 				await handle.prompt(wrapUpPrompt({ reason: wrap.reason, parent: this.host.get(name)?.parent ?? "", subagents: wrap.subagents }));
 			}
-		} catch {
-			// A model error ends the run as a stop at the budget would: no fallback model takes the wrap-up.
-			if (!gone()) void this.host.stop(name, { reason: wrap.reason });
+		} catch (error) {
+			if (!gone()) this.broke(name, error);
 			return false;
 		}
 		if (gone()) return false;
 		if (finishedReply(this.host.runMessages(name))) this.host.ended(name, wrap.reason);
 		else void this.host.stop(name, { reason: wrap.reason });
 		return false;
+	}
+
+	/** A model error ends a run at its budget as a stop would: no fallback model takes the wrap-up. */
+	broke(name: string, error: unknown): void {
+		const reason = this.reason(name);
+		if (!this.host.failed(name, error)) void this.host.stop(name, { ...(reason === undefined ? {} : { reason }) });
 	}
 
 	/** At the end of the grace, a tool call that still runs is cut short, so the session can write the report. */

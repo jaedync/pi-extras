@@ -109,9 +109,11 @@ export interface AgentSlot {
 	readonly agent?: number;
 	/** It started before and goes on, so the agent cap has counted it. */
 	readonly again?: boolean;
+	/** Others go before it: it was the last one that asked a silent model. */
+	readonly last?: boolean;
 }
 
-/** What a refusal holds: agents on one model. */
+/** What a refusal holds back: agents on one model. */
 const heldAs = (slot: AgentSlot): string => slot.model ?? slot.provider;
 
 interface Window { start?: number; now?: number }

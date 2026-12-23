@@ -25,7 +25,7 @@ import type { HostTeam, SendResult } from "./contract.ts";
 import { checkError, mergeCheck, RunChecks } from "./checks.ts";
 import { checkoutOf } from "./checkout.ts";
 import { EditLocks } from "./edit-lock.ts";
-import { fallbackNote, planFallback } from "./fallback.ts";
+import { classifyFailure, fallbackNote, planFallback, turnsAway } from "./fallback.ts";
 import { blockedOnWait, decidePlanWait, endWait, type PlanTimer, planWaitActivity, planWaitNote, PlanWaits, REAL_TIMER, type RunningClock } from "./plan-wait.ts";
 import type { RecoveryConfig } from "../rate-limit-recovery/config.ts";
 import { clockNote, runClockHead } from "./format.ts";
@@ -158,7 +158,7 @@ export class Team implements HostTeam {
 		this.questions = new OpenQuestions({ replyTimeoutMs: options.replyTimeoutMs, changed: (asker, waitingOn) => { this.showAsking(asker, waitingOn); this.pump(); } });
 		this.slots = new Slots({ maxConcurrent: options.maxConcurrent, closed: () => this.closed, list: () => this.list(), get: this.lookup, resting: (name) => this.resting.has(name), start: (name) => void this.start(name) });
 		this.wrapUps = new RunWrapUps({ get: this.lookup, list: () => this.list(), patch: (name, patch) => this.patch(name, patch), handle: (name) => this.sessions.get(name), runMessages: (name) => this.sessions.runMessages(name),
-			stop: (name, how) => this.stop(name, how), warn: (message) => (this.options.warn ?? console.warn)(message), abortCheck: (name) => this.checks.abort(name), ended: (name, reason) => this.endAtBudget(name, reason) }, options.budgetTimes);
+			stop: (name, how) => this.stop(name, how), warn: (message) => (this.options.warn ?? console.warn)(message), abortCheck: (name) => this.checks.abort(name), ended: (name, reason) => this.endAtBudget(name, reason), failed: (name, error) => this.turnedAwayAtBudget(name, error) }, options.budgetTimes);
 		// A note steered during the check would come back as a prompt of its own once the check ends; the run goes without it.
 		this.budgets = new RunBudgets({ now: this.now, over: (name, reason) => this.wrapUps.begin(name, reason), notes: options.budgetTimes ?? {},
 			near: (name, text) => { if (!this.checks.busy(name)) this.sessions.get(name)?.steer(text); } });
@@ -789,8 +789,8 @@ export class Team implements HostTeam {
 				if (next !== null && this.swapBefore(name, next)) return;
 			}
 		} catch (error) {
-			// A run at its budget gets no fallback model: it stops as before (wrap-up.ts).
-			if (!this.gone(name, launch)) void (this.wrapUps.active(name) ? this.stop(name, { reason: this.wrapUps.reason(name) }) : this.failOrFallBack(name, error));
+			// A run at its budget gets no fallback model (wrap-up.ts).
+			if (!this.gone(name, launch)) void (this.wrapUps.active(name) ? this.wrapUps.broke(name, error) : this.failOrFallBack(name, error));
 			return;
 		}
 		this.settle(name, this.sessions.runText(name));
@@ -1050,6 +1050,14 @@ export class Team implements HostTeam {
 	}
 
 	/** A run that wrote its report at its budget ends idle and resumable, owed no answer; mail it held is unread, so it waits in the inbox (wrap-up.ts). */
+	/** A swarm worker whose provider turned it away while it wrapped up fails with that, so its swarm lets it go on later with a new budget. */
+	private turnedAwayAtBudget(name: string, error: unknown): boolean {
+		const failure = classifyFailure(error instanceof Error ? error.message : String(error));
+		if (this.records.get(name)?.swarm === undefined || !failure || !turnsAway(failure.kind)) return false;
+		this.fail(name, error);
+		return true;
+	}
+
 	private endAtBudget(name: string, reason: string): void {
 		this.longTasks.delete(name);
 		this.sessions.get(name)?.takeQueued();

@@ -147,12 +147,15 @@ export interface RunSummary {
 const count = (agents: readonly AgentEntry[], state: AgentState): number => agents.filter((agent) => agent.state === state).length;
 const money = (usd: number): string => `$${usd < 0.01 && usd > 0 ? usd.toFixed(4) : usd.toFixed(2)}`;
 
+interface TurnedAway { readonly model: string; readonly why: string; readonly agents: number }
 /** The models that turned agents away until those ended without a result, each with its provider's last words. */
-const turnedAway = (summary: RunSummary): ReadonlyArray<readonly [model: string, why: string]> =>
-	[...new Map(summary.agents.flatMap(({ state, model, turnedAway: why }) => (why !== undefined && (state === "not-run" || state === "failed") ? [[model, why] as const] : [])))];
+function turnedAway(summary: RunSummary): TurnedAway[] {
+	const lost = summary.agents.flatMap(({ state, model, turnedAway: why }) => (why !== undefined && (state === "not-run" || state === "failed") ? [{ model, why }] : []));
+	return [...new Map(lost.map(({ model, why }) => [model, why]))].map(([model, why]) => ({ model, why, agents: lost.filter((each) => each.model === model).length }));
+}
 
 /** Said outside the block of worker output: these are the provider's words, on one line. */
-const refusingLines = (summary: RunSummary): string[] => turnedAway(summary).map(([model, why]) => `${model} said: ${oneLine(why, 200)}`);
+const refusingLines = (summary: RunSummary): string[] => turnedAway(summary).map(({ model, why }) => `${model} said: ${oneLine(why, 200)}`);
 
 function outcome(summary: RunSummary): string {
 	const took = formatElapsed(summary.endedAt - summary.startedAt);
@@ -160,7 +163,7 @@ function outcome(summary: RunSummary): string {
 	if (summary.state === "stopped") return `was ${summary.interrupted ? "interrupted" : "stopped"} after ${took}: ${summary.stopReason ?? "stopped"}`;
 	if (summary.stopReason) return `ended after ${took}, after it stopped starting agents: ${summary.stopReason}`;
 	const away = turnedAway(summary);
-	return away.length === 0 ? `finished in ${took}` : `finished in ${took}, but not all of it: ${away.map(([model]) => model).join(" and ")} kept turning agents away`;
+	return away.length === 0 ? `finished in ${took}` : `finished in ${took}, but not all of it: ${away.map(({ model, agents }) => `${model} turned ${agents === 1 ? "an agent" : `${agents} agents`} away`).join(" and ")}`;
 }
 
 function agentsLine(summary: RunSummary): string {

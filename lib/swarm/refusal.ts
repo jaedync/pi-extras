@@ -4,17 +4,17 @@
  * agent's own errors, such as a bad login, are no refusal.
  */
 import { resetTimeIn } from "../rate-limit-recovery/core.ts";
-import { classifyFailure } from "../subagents/fallback.ts";
+import { classifyFailure, turnsAway } from "../subagents/fallback.ts";
 import type { AgentRecord, FailureKind } from "../subagents/types.ts";
 import { oneLine } from "./text.ts";
 
-const TURNS_AWAY: ReadonlySet<FailureKind> = new Set(["quota", "rate-limit", "overloaded"]);
 /** Characters of the provider's words that the report and the view show. */
 const WHY_CHARS = 200;
 
 export interface Refusal {
 	/** The provider's own words. */
 	readonly why: string;
+	readonly kind: FailureKind;
 	/** When it says that it has room again. */
 	readonly resetAt?: number;
 }
@@ -24,8 +24,8 @@ export function refusalOf(record: Pick<AgentRecord, "error" | "fallbacks" | "run
 	const error = record.error ?? "";
 	const first = record.fallbacks?.find((step) => step.run === record.runs);
 	const failure = first ?? classifyFailure(error);
-	if (!failure || !TURNS_AWAY.has(failure.kind)) return undefined;
-	if (first) return { why: first.reason };
+	if (!failure || !turnsAway(failure.kind)) return undefined;
+	if (first) return { why: first.reason, kind: first.kind };
 	const resetAt = resetTimeIn(error, now);
-	return { why: oneLine(error).slice(0, WHY_CHARS), ...(resetAt === undefined ? {} : { resetAt }) };
+	return { why: oneLine(error).slice(0, WHY_CHARS), kind: failure.kind, ...(resetAt === undefined ? {} : { resetAt }) };
 }

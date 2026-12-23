@@ -5,12 +5,11 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { setImmediate as tick } from "node:timers/promises";
 import { captureLimit, failureMessage, parseRateLimit, resetTimeIn } from "../lib/rate-limit-recovery/core.ts";
 import { type FallbackStep, NO_USAGE } from "../lib/subagents/types.ts";
 import { bandParts } from "../lib/swarm/band.ts";
 import { RunCaps } from "../lib/swarm/caps.ts";
-import { WAITS_MS } from "../lib/swarm/model-holds.ts";
+import { REPLIES_PER_RAISE, WAITS_MS } from "../lib/swarm/model-holds.ts";
 import { refusalOf } from "../lib/swarm/refusal.ts";
 import { clocked, until } from "./support/swarm-run-harness.ts";
 
@@ -28,15 +27,15 @@ test("an agent that its provider turned away goes on later in its own chat, and 
 		const done = s.run.start();
 		await until(() => s.live().length === 2, "two workers");
 		const [first, second] = s.live();
-		s.call(first).fail(BUSY);
-		await until(() => s.run.agents[0]?.state === "queued", "its place in line");
-		assert.equal(s.live().length, 1);
+		await s.refuse(first, BUSY);
+		assert.equal(s.run.agents[0]?.state, "queued");
+		s.call(second).finish("nothing");
+		await until(() => s.live().length === 0, "its end");
 		s.pass(FIRST);
 		await until(() => s.call(first).text.includes("provider had turned you away"), "its next turn");
 		assert.equal(s.run.agents[0]?.state, "live");
 		assert.equal(s.run.agents[0]?.reason, undefined);
 		s.call(first).finish("found it after all");
-		s.call(second).finish("nothing");
 		await done;
 		assert.equal(s.workers().length, 2, "no second worker for it");
 		assert.match(s.delivered[0]?.text ?? "", /finished in[\s\S]*2 ran \(2 done, 0 failed\), 0 not run[\s\S]*found it after all/);
@@ -57,14 +56,13 @@ test("a model that turns several agents away holds only its own agents; its firs
 		assert.equal(s.run.state, "running");
 		for (const name of others) s.call(name).finish("fine");
 		await until(() => s.live().length === 0, "their end");
-		s.pass(MINUTE / 2);
+		s.pass(FIRST - 1);
+		await s.settled();
 		assert.equal(s.live().length, 0, "not yet");
-		s.pass(MINUTE / 2);
+		s.pass(1);
 		await until(() => s.live().length === 1, "one that tries");
 		assert.equal(s.run.refusing()[0]?.state, "trying");
-		s.call(s.live()[0]).finish("it works");
-		await until(() => s.live().length === 3, "the rest");
-		for (const name of s.live()) s.call(name).finish("it works");
+		await s.finishAll();
 		await done;
 		assert.equal(s.run.stopReason, undefined);
 		assert.match(s.delivered[0]?.text ?? "", /^Swarm test-run finished in [^,]*\.\n/);
@@ -81,10 +79,10 @@ test("a model that stays at its limit is given up after ten minutes; the others'
 		s.call(names[3]).finish("from the other provider");
 		for (const name of names.slice(0, 3)) s.call(name).fail(LIMIT);
 		await until(() => s.run.refusing().length === 1, "the hold");
-		for (const minutes of [1, 2, 3, 4]) {
+		for (const wait of WAITS_MS) {
 			await until(() => s.run.agents.filter((agent) => agent.state === "queued").length === 3, "all in line");
-			s.pass(minutes * MINUTE);
-			await until(() => s.live().length === 1, `the try after ${minutes} more minutes`);
+			s.pass(wait);
+			await until(() => s.live().length === 1, `the try after ${wait} more ms`);
 			s.call(s.live()[0]).fail(LIMIT);
 			await until(() => s.run.refusing()[0]?.state !== "trying", "its refusal");
 		}
@@ -92,7 +90,7 @@ test("a model that stays at its limit is given up after ten minutes; the others'
 		await done;
 		assert.equal(s.run.state, "done");
 		const text = s.delivered[0]?.text ?? "";
-		assert.match(text, /^Swarm test-run finished in [^,]*, but not all of it: opencode-go\/deepseek-v4\.1-flash kept turning agents away\./);
+		assert.match(text, /^Swarm test-run finished in [^,]*, but not all of it: opencode-go\/deepseek-v4\.1-flash turned 3 agents away\./);
 		assert.match(text, /\nopencode-go\/deepseek-v4\.1-flash said: .*usage limit reached for this plan\n/);
 		assert.match(text, /4 ran \(1 done, 3 failed\), 0 not run/);
 		assert.match(text, /To run the rest later, run \/swarm resume swarm-test/);
@@ -100,47 +98,47 @@ test("a model that stays at its limit is given up after ten minutes; the others'
 	} finally { await s.cleanup(); }
 });
 
-test("an agent that fails while others on its provider get replies goes back in line two times, and then fails alone", async () => {
-	const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 1 } });
+test("an agent that meets a server error each time, while others get replies, fails alone at the third", async () => {
+	const s = clocked(EACH, { args: [1, 2, 3], config: { maxConcurrent: 3 } });
 	try {
 		const done = s.run.start();
-		const order: string[] = [];
-		await until(() => s.run.agents.length === 4, "all calls");
-		for (let turn = 0; turn < 6; turn++) {
-			if (turn > 3) {
-				await until(() => s.live().length === 0 && s.run.agents[0]?.state === "queued", "its wait");
-				s.pass(MINUTE);
-			}
-			await until(() => s.live().length === 1, `worker ${turn + 1}`);
-			const [name] = s.live();
-			const bad = name === s.run.agents[0]?.name;
-			order.push(bad ? "bad" : "fine");
-			if (bad) s.call(name).fail(BUSY);
-			else s.call(name).finish("fine");
+		await until(() => s.live().length === 3, "all workers");
+		const [bad, good, other] = s.live();
+		for (const wait of [FIRST, MINUTE, 0]) {
+			await s.refuse(bad, BUSY);
+			if (wait === 0) break;
+			assert.equal(s.run.agents[0]?.state, "queued");
+			s.replies(good, 2 * REPLIES_PER_RAISE);
+			s.pass(wait);
+			await until(() => s.live().length === 3, "its next request");
 		}
-		assert.deepEqual(order, ["bad", "fine", "fine", "fine", "bad", "bad"]);
-		await done;
-		assert.deepEqual(s.run.agents.map((agent) => agent.state), ["failed", "done", "done", "done"]);
+		assert.equal(s.run.agents[0]?.state, "failed");
 		assert.equal(s.run.agents[0]?.reason, "503 Service Unavailable");
+		for (const name of [good, other]) s.call(name).finish("fine");
+		await done;
+		assert.match(s.delivered[0]?.text ?? "", /but not all of it: opencode-go\/deepseek-v4\.1-flash turned an agent away\./);
 	} finally { await s.cleanup(); }
 });
 
-test("a request that failed is no reply: it does not end a count of refusals, but words from the model do", async () => {
-	const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 4 } });
+test("a request that failed is no reply, though its provider counted a token for it", async () => {
+	const s = clocked(EACH, { args: [1, 2], config: { maxConcurrent: 2 } });
 	try {
 		const done = s.run.start();
-		await until(() => s.live().length === 4, "all workers");
-		const names = s.live();
-		for (const name of names.slice(0, 3)) {
-			s.h.hooks.get(name)?.update({ turns: 1 });
-			s.call(name).fail(LIMIT);
-		}
-		await until(() => s.run.refusing()[0]?.state === "held", "the hold");
-		s.h.hooks.get(names[3] ?? "")?.update({ turns: 1, usage: { ...NO_USAGE, output: 12 } });
-		await until(() => s.run.refusing().length === 0 && s.live().length === 4, "all of them again");
-		for (const name of names) s.call(name).finish("fine");
+		await until(() => s.live().length === 2, "both workers");
+		for (const name of s.live()) await s.refuse(name, LIMIT, 1);
+		assert.equal(s.run.refusing()[0]?.state, "held");
+		s.pass(FIRST);
+		await until(() => s.live().length === 1, "the try");
+		const [name] = s.live();
+		await s.refuse(name, LIMIT, 1);
+		assert.equal(s.run.refusing()[0]?.nextTry, s.time.now + MINUTE, "the second wait");
+		s.pass(MINUTE);
+		await until(() => s.live().length === 1, "the next try");
+		s.replies(s.live()[0]);
+		await until(() => s.live().length === 2, "words from the model let the other one start");
+		await s.finishAll();
 		await done;
-		assert.equal(s.run.agents.filter((agent) => agent.state === "done").length, 4);
+		assert.equal(s.run.agents.filter((agent) => agent.state === "done").length, 2);
 	} finally { await s.cleanup(); }
 });
 
@@ -150,11 +148,10 @@ test("going back in line takes no place of another agent under the agent cap", a
 		const done = s.run.start();
 		await until(() => s.live().length === 1 && s.run.agents.length === 2, "the first, and the second in line");
 		const [first] = s.live();
-		s.call(first).fail(BUSY);
-		await until(() => s.live().length === 1 && s.live()[0] !== first, "the second");
-		s.call(s.live()[0]).finish("two");
-		await until(() => s.live().length === 0, "its end");
+		await s.refuse(first, BUSY);
 		s.pass(FIRST);
+		await until(() => s.live().length === 1 && s.live()[0] !== first, "the second: one that was not refused tries");
+		s.call(s.live()[0]).finish("two");
 		await until(() => s.live()[0] === first, "the first again");
 		s.call(first).finish("one");
 		await done;
@@ -174,7 +171,7 @@ test("a provider whose reset comes after the run's end is given up at once; one 
 			assert.equal(s.run.refusing()[0]?.state, state, words);
 			if (state === "held") {
 				s.pass(24 * MINUTE);
-				await tick();
+				await s.settled();
 				assert.equal(s.live().length, 0, "no try before the reset");
 				s.pass(MINUTE);
 				await until(() => s.live().length === 1, "the try at the reset");
@@ -210,36 +207,15 @@ test("an agent that makes progress between refusals does not fail for them", asy
 		await until(() => s.live().length === 2, "both workers");
 		const [name, other] = s.live();
 		for (let time = 1; time <= 6; time++) {
-			s.h.hooks.get(name ?? "")?.update({ turns: time, usage: { ...NO_USAGE, output: 10 * time } });
-			s.h.hooks.get(other ?? "")?.update({ turns: time, usage: { ...NO_USAGE, output: 10 * time } });
-			s.call(name).fail(BUSY);
-			await until(() => s.run.agents[0]?.state === "queued", `its wait ${time}`);
+			s.replies(name);
+			await s.refuse(name, BUSY);
+			s.replies(other, REPLIES_PER_RAISE);
 			s.pass(FIRST);
 			await until(() => s.live().length === 2, `going on ${time}`);
 		}
 		for (const each of [name, other]) s.call(each).finish("audited");
 		await done;
 		assert.deepEqual(s.run.agents.map((agent) => agent.state), ["done", "done"]);
-	} finally { await s.cleanup(); }
-});
-
-test("two agents that are both refused wait for their provider, though it answered others before", async () => {
-	const s = clocked(EACH, { args: [1, 2, 3, 4], config: { maxConcurrent: 4 } });
-	try {
-		const done = s.run.start();
-		await until(() => s.live().length === 4, "all workers");
-		const [one, two, ...others] = s.live();
-		for (const name of others) s.call(name).finish("fine");
-		await until(() => s.run.agents.filter((agent) => agent.state === "done").length === 2, "the others");
-		for (const wait of WAITS_MS) {
-			for (const name of [one, two]) s.call(name).fail(LIMIT);
-			await until(() => s.run.agents.filter((agent) => agent.state === "queued").length === 2, "both wait");
-			s.pass(wait);
-			await until(() => s.live().length === 2, `both again after ${wait} ms`);
-		}
-		for (const name of [one, two]) s.call(name).finish("fine");
-		await done;
-		assert.ok(s.run.agents.every((agent) => agent.state === "done"));
 	} finally { await s.cleanup(); }
 });
 
@@ -270,18 +246,16 @@ test("with more calls than the agent cap, an agent that was turned away keeps it
 		const done = s.run.start();
 		await until(() => s.live().length === 1 && s.run.agents.length === 4, "the first, and the others in line");
 		const [first] = s.live();
-		s.call(first).fail(BUSY);
+		await s.refuse(first, BUSY);
+		s.pass(FIRST);
 		for (const which of ["second", "third"]) {
 			await until(() => s.live().length === 1 && s.live()[0] !== first, `the ${which}`);
 			s.call(s.live()[0]).finish(which);
 		}
-		await until(() => s.live().length === 0, "their end");
-		s.pass(FIRST);
 		await until(() => s.live()[0] === first, "the first goes on, past the agent cap");
 		assert.match(s.run.stopReason ?? "", /cap of 3 agents/);
-		s.call(first).fail(BUSY);
-		await until(() => s.run.agents[0]?.state === "queued", "its wait");
-		s.pass(MINUTE);
+		await s.refuse(first, BUSY);
+		s.pass(FIRST);
 		await until(() => s.live()[0] === first, "and again, now that the run is at its cap");
 		s.call(first).finish("first");
 		await done;
@@ -347,7 +321,7 @@ test("an agent stopped while it waits for its provider says so", async () => {
 	} finally { await s.cleanup(); }
 });
 
-test("an agent that got a reply after a refusal, and then failed on its own, does not count as turned away", async () => {
+for (const replied of [true, false]) test(`an agent that was refused, ${replied ? "got a reply, " : ""}and then failed on its own does not count as turned away`, async () => {
 	const s = clocked('return await agent("Audit it all")');
 	try {
 		const done = s.run.start();
@@ -357,8 +331,8 @@ test("an agent that got a reply after a refusal, and then failed on its own, doe
 		await until(() => s.run.agents[0]?.state === "queued", "its wait");
 		s.pass(FIRST);
 		await until(() => s.live().length === 1, "its next request");
-		s.h.hooks.get(name ?? "")?.update({ turns: 2, usage: { ...NO_USAGE, output: 12 } });
-		s.call(name).fail(new Error("400 the request is not valid"));
+		if (replied) s.replies(name);
+		s.call(name).fail(new Error("401 Unauthorized: invalid api key"));
 		await done;
 		assert.equal(s.run.agents[0]?.state, "failed");
 		assert.match(s.delivered[0]?.text ?? "", /^Swarm test-run finished in [^,]*\.\n/);
@@ -372,8 +346,8 @@ test("an agent that is stopped while it waits on its own leaves nothing to wait 
 		await until(() => s.live().length === 2, "both workers");
 		s.call(s.live()[0]).fail(BUSY);
 		await until(() => s.run.refusing().length === 1, "its wait");
-		assert.deepEqual(s.run.refusing().map(({ model, state }) => [model, state]), [["opencode-go/deepseek-v4.1-flash", "held"]]);
-		assert.match(bandParts(s.run, s.time.now, 0).join(" · "), /deepseek-v4\.1-flash turns agents away, next try in 15s/);
+		assert.deepEqual(s.run.refusing().map(({ model, state }) => [model, state]), [["opencode-go/deepseek-v4.1-flash", "limited"]]);
+		assert.match(bandParts(s.run, s.time.now, 0).join(" · "), /deepseek-v4\.1-flash takes only 1 agent at once now/);
 		await s.run.controls.stopAgent(1);
 		await until(() => s.run.refusing().length === 0, "nothing");
 		s.call(s.live()[0]).finish("fine");
@@ -384,7 +358,7 @@ test("an agent that is stopped while it waits on its own leaves nothing to wait 
 
 test("with a fallback model, the refusal and the replies are told by whose they are", async () => {
 	const step: FallbackStep = { run: 1, from: "opencode-go/deepseek-v4.1-flash", to: "anthropic/claude-haiku-4-5", kind: "quota", reason: "usage limit reached", at: 1 };
-	assert.deepEqual(refusalOf({ error: "529 overloaded_error", runs: 1, fallbacks: [step] }, 0), { why: "usage limit reached" }, "the first provider's words, not the fallback's");
+	assert.deepEqual(refusalOf({ error: "529 overloaded_error", runs: 1, fallbacks: [step] }, 0), { why: "usage limit reached", kind: "quota" }, "the first provider's words, not the fallback's");
 	assert.equal(refusalOf({ error: "529 overloaded_error", runs: 1, fallbacks: [{ ...step, kind: "credentials" }] }, 0), undefined);
 	assert.ok(refusalOf({ error: "529 overloaded_error", runs: 2, fallbacks: [step] }, 0)?.why.includes("529"), "an earlier run's switch says nothing now");
 });
@@ -420,7 +394,7 @@ test("a local agent gives back its claim on a machine slot while its model is he
 	const slot = (model: string) => ({ kind: "local", provider: "lan", model }) as const;
 	assert.equal(caps.admit(slot("lan/y"), 0, 50).verdict, "wait");
 	assert.ok(claims.has(50));
-	for (const agent of [1, 2, 3]) caps.holds.refused("lan/y", { job: agent, agent }, "503", 0);
+	for (const agent of [1, 2, 3]) caps.holds.refused("lan/y", { job: agent, agent }, { why: "503" }, 0);
 	assert.equal(caps.admit(slot("lan/y"), 10, 50).verdict, "wait");
 	assert.equal(claims.has(50), false);
 });

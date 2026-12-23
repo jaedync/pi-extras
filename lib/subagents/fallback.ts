@@ -81,6 +81,11 @@ function nextModel(failed: string, failure: Failure, chain: readonly string[], s
 
 const sentence = (text: string): string => /[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`;
 
+const TURNS_AWAY: ReadonlySet<FailureKind> = new Set(["quota", "rate-limit", "overloaded"]);
+
+/** Whether a failure of this kind goes by with time: the provider has no room now, and nothing is wrong with the request. */
+export const turnsAway = (kind: FailureKind): boolean => TURNS_AWAY.has(kind);
+
 export type FallbackPlan = { ok: true; step: FallbackStep } | { ok: false; error: string };
 
 /** Whether this failure moves the run to a fallback model, or the error it fails with: that one, plus why no fallback took it on. */

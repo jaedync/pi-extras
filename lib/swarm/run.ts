@@ -16,7 +16,7 @@ import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
 import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
 import { RunControls } from "./controls.ts";
 import { machineSlots, type SlotsFor } from "./local-slots.ts";
-import { capLimits, type GoGate, RunCaps } from "./caps.ts";
+import { type AgentSlot, capLimits, type GoGate, RunCaps } from "./caps.ts";
 import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
 import { JournalWriter, resultSaver, REAL_TIMERS, SPEND_MS, type Timers } from "./journal.ts";
@@ -110,8 +110,8 @@ export class SwarmRun {
 	/** The script ended: the scheduler's stop only ends its line, and is no cap. */
 	private closing = false;
 	private calls = 0;
-	/** Agents that go back in line. */
-	private readonly turnedAway = new Set<number>();
+	/** Agents that go back in line, and whether others go before them. */
+	private readonly turnedAway = new Map<number, { readonly last: boolean }>();
 	private extraNotRun = 0;
 	private readonly journal: JournalWriter;
 	private report: string | undefined;
@@ -250,7 +250,10 @@ export class SwarmRun {
 		const entry = this.entry(plan, call.vote === true, prompt, key);
 		if (saved) replayedEntry(entry, saved.why, this.deps.replay?.from ?? "", (text) => this.log(text));
 		let result = await this.job(entry, prompt, plan);
-		while (this.turnedAway.delete(entry.seq)) result = await this.job(entry, prompt, plan, true);
+		for (let back = this.turnedAway.get(entry.seq); back; back = this.turnedAway.get(entry.seq)) {
+			this.turnedAway.delete(entry.seq);
+			result = await this.job(entry, prompt, plan, { again: true, ...back });
+		}
 		this.caps.holds.left(entry.model, entry.seq);
 		// A person stopped it in line: its state says so already.
 		if (result.status !== "done" && entry.state !== "stopped") {
@@ -267,8 +270,8 @@ export class SwarmRun {
 	}
 
 	/** One start of the agent, once its turn comes. */
-	private async job(entry: AgentEntry, prompt: string, plan: AgentPlan, again = false): Promise<JobResult<unknown>> {
-		const { id, result: job } = this.scheduler.submitJob({ kind: plan.model.kind, provider: plan.model.provider, model: plan.model.ref, agent: entry.seq, ...(again ? { again } : {}) }, (id) => this.work(entry, prompt, plan, id));
+	private async job(entry: AgentEntry, prompt: string, plan: AgentPlan, back: Pick<AgentSlot, "again" | "last"> = {}): Promise<JobResult<unknown>> {
+		const { id, result: job } = this.scheduler.submitJob({ kind: plan.model.kind, provider: plan.model.provider, model: plan.model.ref, agent: entry.seq, ...back }, (id) => this.work(entry, prompt, plan, id));
 		this.controls.queued(entry.seq, id);
 		this.track(job);
 		this.armIdle();
@@ -313,29 +316,32 @@ export class SwarmRun {
 		return { reply: end.value, turns: entry.turns ?? 0, atTurnLimit: entry.atTurnLimit !== undefined } satisfies WorkerDetails;
 	}
 
-	/** The agent goes back in line for the model that turned it away, unless it was refused too often or no try can come before the run's end. */
+	/** The agent goes back in line for the model that turned it away, unless the trouble is its own or no try can come before the run's end. */
 	private backInLine(entry: AgentEntry, record: AgentRecord, job: number): void {
 		const now = this.deps.now();
 		const refusal = refusalOf(record, now);
-		if (!refusal) return;
+		if (!refusal) {
+			delete entry.turnedAway;
+			return;
+		}
 		entry.turnedAway = refusal.why;
-		const { goesOn, turned } = this.caps.holds.refused(entry.model, { job, agent: entry.seq }, refusal.why, now, refusal.resetAt);
-		if (turned === "held") this.log(`${entry.model} turned several agents away in a row; its agents wait, and one tries again now and then`);
+		const { goesOn, last = false, turned } = this.caps.holds.refused(entry.model, { job, agent: entry.seq }, refusal, now);
+		if (turned === "held") this.log(`${entry.model} turns every agent away: ${refusal.why}; one at a time tries it again now and then`);
 		if (turned === "out") this.log(`${entry.model} kept turning agents away; no more of its agents start`);
 		if (!goesOn || this.caps.stopsAgain(now) !== undefined || this.closing || this.halting) return;
-		this.turnedAway.add(entry.seq);
+		this.turnedAway.set(entry.seq, { last });
 		entry.state = "queued";
 		entry.reason = `its provider turned it away: ${refusal.why}`;
 		delete entry.endedAt;
 		this.changed();
 	}
 
-	/** The agent got a reply, from its own model or a fallback: agents that waited for that model get work done now. */
+	/** The agent got a reply, from its own model or a fallback: agents that wait for that model may start again, all or one more. */
 	private answered(entry: AgentEntry): void {
 		delete entry.turnedAway;
-		if (!this.caps.holds.answered(entry.model, entry.seq)) return;
-		this.log(`agents on ${entry.model} get replies again`);
-		this.scheduler.pump();
+		const { freed, more } = this.caps.holds.answered(entry.model, entry.seq);
+		if (freed) this.log(`agents on ${entry.model} get replies again`);
+		if (freed || more) this.scheduler.pump();
 	}
 
 	private liveTeam(): HostTeam {
@@ -351,8 +357,8 @@ export class SwarmRun {
 		const replies = entry.turns ?? 0, wrote = entry.usage.output;
 		this.meter.usage(entry, record, this.agents);
 		if (entry.turns !== replies) this.journal.later(SPEND_MS);
-		// Not the turns: a request that failed counts as one too.
-		if (entry.usage.output > wrote) this.answered(entry);
+		// A request that failed adds no turn, and one that a stop cut short may have no words.
+		if ((entry.turns ?? 0) > replies && entry.usage.output > wrote) this.answered(entry);
 		this.readingsChanged();
 	}
 

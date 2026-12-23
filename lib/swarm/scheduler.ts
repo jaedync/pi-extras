@@ -61,10 +61,16 @@ export class Scheduler<T> {
 	submitJob(slot: AgentSlot, launch: Launch<T>): { id: number; result: Promise<JobResult<T>> } {
 		const id = ++this.nextId;
 		const result = new Promise<JobResult<T>>((resolve, reject) => {
-			this.line.push({ id, slot, launch, resolve, reject });
+			this.line.splice(this.placeFor(slot), 0, { id, slot, launch, resolve, reject });
 			this.pump();
 		});
 		return { id, result };
+	}
+
+	/** An agent that goes on is ahead of those that never started, so its work is not lost at a cap. */
+	private placeFor(slot: AgentSlot): number {
+		const fresh = slot.again && !slot.last ? this.line.findIndex((job) => !job.slot.again || job.slot.last) : -1;
+		return fresh < 0 ? this.line.length : fresh;
 	}
 
 	/** Takes a waiting job out of line, not run for `reason`; false when it is not waiting. */

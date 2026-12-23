@@ -168,7 +168,8 @@ type ReplyTotals = Spent & { readonly shares: readonly ModelShare[] };
 
 const addReply = (spent: Spent, message: AssistantLike, now: number): Spent => ({
 	usage: addUsage(spent.usage, message.usage),
-	turns: spent.turns + 1,
+	// A request that failed brought no reply: it uses up none of a run's turns.
+	turns: spent.turns + (message.stopReason === "error" ? 0 : 1),
 	airtimeMs: spent.airtimeMs + Math.max(0, now - (message.timestamp ?? now)),
 });
 

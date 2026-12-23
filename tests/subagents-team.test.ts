@@ -707,3 +707,16 @@ test("a long task is let go once its worker ended at its turn limit", async () =
 	assert.match(h.team.get(worker)?.budgetEnd ?? "", /1-turn limit/);
 	assert.equal((h.team as unknown as { longTasks: Map<string, string> }).longTasks.size, 0);
 });
+
+test("a run that its provider refuses while it wraps up fails with that in a swarm, and stops at its budget elsewhere", async () => {
+	for (const [swarm, message, state] of [["audit-0001", "503 Service Unavailable", "failed"], ["audit-0001", "401 Unauthorized: invalid api key", "stopped"], [undefined, "503 Service Unavailable", "stopped"]] as const) {
+		const h = teamHarness();
+		const worker = h.spawn("Audit it", swarm ? { swarm } : {});
+		await tick();
+		h.team.wrapUp(worker, "at its 12-turn limit");
+		h.lastCall(worker).fail(new Error(message));
+		const record = await h.team.whenDone(worker);
+		assert.equal(record.state, state, `${swarm} ${message}`);
+		assert.equal(record.error, state === "failed" ? message : undefined);
+	}
+});

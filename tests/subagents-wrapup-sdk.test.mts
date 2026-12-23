@@ -129,4 +129,16 @@ test("a tool call that runs past the grace is aborted, and the same session take
 	await team.close();
 });
 
+test("real child: a request that the provider refuses uses up no turn, so a swarm worker fails with the refusal", async () => {
+	const { team, faux } = await setup({});
+	const refused = ai.fauxAssistantMessage("", { stopReason: "error", errorMessage: '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your rate limit"}}' });
+	faux.setResponses(Array.from({ length: 8 }, () => refused));
+	assert.ok(team.spawn({ name: "summary", task: "Summarize", parent: "main", model: "faux/cheap", readOnly: true, fork: false, blocking: false, maxMinutes: 10, maxTurns: 1, swarm: "audit-0001" } as never).ok);
+	const done = await team.whenDone("summary");
+	assert.equal(done.state, "failed");
+	assert.match(done.error ?? "", /rate limit/i);
+	assert.equal(done.turns ?? 0, 0);
+	await team.close();
+});
+
 test.after(() => rmSync(scratch, { recursive: true, force: true }));
