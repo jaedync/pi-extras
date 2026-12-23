@@ -11,6 +11,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   write, build and test there, and the VM has only copies of the repositories.
   `/swarm vm off` turns it off, and `/swarm vm remove` deletes its files. For
   Linux, and Macs with Apple silicon. See docs/swarm.md.
+- Search Swarm (`/skill:search-swarm`): skill and copy-ready swarm script
+  template (`skills/search-swarm/references/compete-template.js`) for diverse,
+  verifier-gated trajectory search on top of `swarm` worktrees, with a 3-way
+  Fork-or-Single gate, a condensed `attempts.tsv` ledger, and a 2-round
+  local-minimum stop rule.
 
 ## 0.53.0 - 2026-12-23
 

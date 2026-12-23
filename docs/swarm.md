@@ -727,6 +727,16 @@ claims that stayed. That is at most 78 agents.
 - A claim with more refutes than confirms is removed.
 - Any other claim is marked unverified.
 
+## Competitive search (`/skill:search-swarm`)
+
+For hard optimization targets with local minima, architecture trade-offs, or
+broad multi-slice audits, load `/skill:search-swarm`
+(`skills/search-swarm/SKILL.md`). It adds a 3-way Fork-or-Single gate, a locked
+mechanical verifier run by the main session on each returned worktree, forced
+diversity across mechanisms and models, a condensed `attempts.tsv` ledger, and a
+2-round local-minimum stop rule. `skills/search-swarm/references/compete-template.js`
+gives a copy-ready script that keeps `swarm`'s trust root intact.
+
 ## Sandbox
 
 The script runs in a separate Node process, in a V8 context of its own with
