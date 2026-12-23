@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentRecord } from "../../lib/subagents/types.ts";
 import { parseSwarmConfig, type SwarmConfig } from "../../lib/swarm/config.ts";
-import { SwarmRun, type RunDeps, type Timers } from "../../lib/swarm/run.ts";
+import { LOCAL_RETRY_MS, SwarmRun, type RunDeps, type Timers } from "../../lib/swarm/run.ts";
 import { parseScript } from "../../lib/swarm/script.ts";
 import { teamHarness } from "./team-harness.ts";
 
@@ -45,12 +45,14 @@ export interface SetupOptions {
 	windowPct?: (provider: string) => number | undefined;
 	maxConcurrent?: number;
 	goUnits?: number;
+	/** Other options of the team, such as its fallback models. */
+	team?: Parameters<typeof teamHarness>[0];
 	/** Other run deps, such as the machine's local slots. */
 	deps?: Partial<RunDeps>;
 }
 
 export function setup(source: string, options: SetupOptions = {}) {
-	const h = teamHarness({ maxConcurrent: options.maxConcurrent ?? 4, warn: () => undefined });
+	const h = teamHarness({ maxConcurrent: options.maxConcurrent ?? 4, warn: () => undefined, ...options.team });
 	const parsed = parseScript(source, "test-run");
 	assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
 	const dir = mkdtempSync(join(tmpdir(), "swarm-run-"));
@@ -69,4 +71,20 @@ export function setup(source: string, options: SetupOptions = {}) {
 		rmSync(dir, { recursive: true, force: true });
 	};
 	return { h, run, delivered, timers, workers, running, cleanup, dir };
+}
+
+/** A run whose clock the test moves: `pass` lets the line be asked again after `ms`. */
+export function clocked(source: string, options: SetupOptions = {}) {
+	const time = { now: 1_000_000 };
+	const s = setup(source, { ...options, deps: { now: () => time.now, ...options.deps } });
+	const ended = new Set<unknown>();
+	const call = (name: string | undefined) => {
+		const last = s.h.lastCall(name ?? "");
+		const end = (how: () => void) => { ended.add(last); how(); };
+		return { text: last.text, finish: (text: string) => end(() => last.finish(text)), fail: (error: Error) => end(() => last.fail(error)) };
+	};
+	/** Workers whose model still owes them a reply. */
+	const live = () => s.running().map((record) => record.name).filter((name) => s.h.calls.has(name) && !ended.has(s.h.lastCall(name)));
+	const pass = (ms: number) => { time.now += ms; s.timers.fire(LOCAL_RETRY_MS); };
+	return { ...s, time, live, pass, call };
 }

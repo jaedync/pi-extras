@@ -655,3 +655,28 @@ test("a swarm worker whose launch failed still gets its whole task when it goes 
 	assert.ok(h.lastCall(worker).text.includes(task));
 	assert.match(h.lastCall(worker).text, /Go on\./);
 });
+
+test("a swarm worker that goes on after a compaction reads its whole task again, never a cut one", async () => {
+	const h = harness();
+	const task = `Audit this file. ${"x".repeat(5_000)} THE END`;
+	const worker = h.spawn(task, { swarm: "audit-0001" });
+	await tick();
+	// Its context has a summary now, and no message from a user.
+	h.responds(worker, "read");
+	h.lastCall(worker).fail(new Error("503 Service Unavailable"));
+	await h.team.whenDone(worker);
+	assert.ok((await h.team.send("main", worker, "Go on.", { swarmRuntime: true })).ok);
+	await tick();
+	assert.ok(h.lastCall(worker).text.includes(task));
+	h.lastCall(worker).finish("done");
+	await h.team.whenDone(worker);
+	h.responds(worker, "read");
+	assert.ok((await h.team.send("main", worker, "Correct it.", { swarmRuntime: true })).ok);
+	await tick();
+	h.lastCall(worker).fail(new Error("503 Service Unavailable"));
+	await h.team.whenDone(worker);
+	assert.ok((await h.team.send("main", worker, "Correct it now.", { swarmRuntime: true })).ok);
+	await tick();
+	assert.doesNotMatch(h.lastCall(worker).text, /the start of \d+ characters/, "it answered: the whole task is gone, and the cut one is no task");
+	assert.match(h.lastCall(worker).text, /Correct it now\./);
+});

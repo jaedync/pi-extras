@@ -105,6 +105,8 @@ export interface AgentSlot {
 	readonly provider: string;
 	/** The model's reference: a local model's limit and hours are its own. */
 	readonly model?: string;
+	/** It started before and goes on, so the agent cap has counted it. */
+	readonly again?: boolean;
 }
 
 interface Window { start?: number; now?: number }
@@ -116,6 +118,8 @@ export class RunCaps {
 	private goUsed = 0;
 	private readonly windows = new Map<string, Window>();
 	private agentCapped = false;
+	/** Nothing starts any more, also no agent that the agent cap has counted. */
+	private final = false;
 	/** Providers the run has started an agent on, or asked to. */
 	private readonly used = new Set<string>();
 	/** Windowed providers with no reading at their first agent: a list-dollar cap watches them instead (M2). */
@@ -164,13 +168,17 @@ export class RunCaps {
 	admit(slot: AgentSlot, now: number, job = 0): Admission {
 		this.used.add(slot.provider);
 		if (slot.kind === "window" && this.windows.get(slot.provider)?.start === undefined && this.limits.fallbackCostUsd !== undefined) this.costCapped.add(slot.provider);
-		const reason = this.stopReason ?? this.crossed(now, true);
+		const reason = slot.again ? this.stopsAgain(now) ?? (this.agentCapped ? undefined : this.crossed(now, false)) : this.stopReason ?? this.crossed(now, true);
 		if (reason) return { verdict: "stopped", reason };
 		const closed = slot.kind === "local" ? localRefusal(this.limits.local(slot.model), slot.model, now) : undefined;
 		if (closed) return { verdict: "refuse", reason: closed };
 		if (this.live.size >= this.limits.maxConcurrent) return { verdict: "wait" };
 		const held = this.holds.keeps(slot.provider, now);
-		if (held) return "refuse" in held ? { verdict: "refuse", reason: held.refuse } : { verdict: "wait", retry: true };
+		if (held) {
+			// Another session may need the machine slot that it claimed meanwhile.
+			this.drop(job);
+			return "refuse" in held ? { verdict: "refuse", reason: held.refuse } : { verdict: "wait", retry: true };
+		}
 		if (slot.kind === "go") return this.admitGo(now);
 		return slot.kind === "local" ? this.admitLocal(job, slot.model) : { verdict: "start" };
 	}
@@ -181,6 +189,7 @@ export class RunCaps {
 		if (reason === undefined) return { verdict: "start" };
 		this.stopReason = reason;
 		this.stopAt = now;
+		this.final = true;
 		return { verdict: "stopped", reason };
 	}
 
@@ -208,7 +217,7 @@ export class RunCaps {
 	/** Call only after `admit` said start. */
 	start(id: number, slot: AgentSlot): void {
 		if (this.live.has(id)) throw new Error(`Agent ${id} has already started.`);
-		this.started++;
+		if (!slot.again) this.started++;
 		this.live.set(id, slot);
 		this.holds.started(slot.provider, id);
 		this.claiming.delete(id);
@@ -264,14 +273,15 @@ export class RunCaps {
 		return this.stopReason ?? this.crossed(now, false);
 	}
 
-	/** A started agent goes back in line, since its provider turned it away: its next start is no new agent. */
-	putBack(): void {
-		this.started--;
+	/** Why an agent that started before can't go on now, if so. The agent cap has counted it, so that cap alone does not keep it back. */
+	stopsAgain(now: number): string | undefined {
+		return this.agentCapped && !this.final ? this.overSpend(now) : this.stopReason;
 	}
 
 	/** Stops the run for `reason` (a stop the user asked for, a failed script); the first reason stays. */
 	stop(reason: string): void {
 		this.stopReason ??= reason;
+		this.final = true;
 	}
 
 	/** The cap crossed now, which stops the run; `starting` counts the agent about to start against the agent cap. */

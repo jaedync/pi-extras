@@ -174,8 +174,13 @@ test("reports that come close together share main's free room, until main's own 
 	assert.ok(second < first * 0.7, `${second} after ${first}`);
 	for (let more = 0; more < 20; more++) room.took(room.left(usage));
 	assert.equal(room.left(usage), 12_000, "a full context still gets the start of each");
-	const read = { tokens: 100_000, contextWindow: 200_000 };
-	assert.equal(room.left(read), resultRoom(read), "main read them: they are in its count now");
+	const next = new ReportRoom();
+	next.left(usage);
+	next.took(90_000);
+	const some = next.left({ tokens: 41_000, contextWindow: 200_000 });
+	assert.ok(some < resultRoom({ tokens: 41_000, contextWindow: 200_000 }), "main went on a little, and has not read the report yet");
+	const read = { tokens: 71_000, contextWindow: 200_000 };
+	assert.equal(next.left(read), resultRoom(read), "main read it: it is in its count now");
 	assert.equal(new ReportRoom().left(undefined), 200_000);
 });
 

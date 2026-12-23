@@ -36,9 +36,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Swarm: an agent that its provider turns away for a while (a rate limit, a busy
   server, a usage limit) goes back in line and later goes on in its own chat.
   Before, it failed. After 3 refusals in a row only that provider's agents wait,
-  and one of them tries again every few minutes; agents of other providers go
-  on. A provider that still refuses after 10 minutes is given up, and the report
-  names `/swarm resume` for the rest.
+  and one of them tries again every few minutes, or at the reset time that the
+  provider names; agents of other providers go on. A provider that refuses 4
+  such tries, about 10 minutes, is given up, and the report names
+  `/swarm resume` for the rest.
 - Swarm: a result that is still too long keeps its structure. The indents
   go first, then the reasons of voters, then the ends of other long strings,
   and only then the last items of long lists and the last keys of wide objects.

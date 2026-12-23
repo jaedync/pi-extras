@@ -60,6 +60,12 @@ interface Place {
 	readonly moved: () => boolean;
 }
 
+/** The model a child goes on with: its own while it is in scope, else main's. A swarm worker goes on with the one its swarm chose, also after a fallback: `swarm.models` allows it, not the scope. */
+export function resumeModel(record: Pick<AgentRecord, "model" | "swarm" | "fallbacks">, { allowed, fallbackModel }: Pick<ReturnType<HostPorts["models"]>, "allowed" | "fallbackModel">): string | null {
+	if (record.swarm !== undefined) return record.fallbacks?.[0]?.from ?? record.model;
+	return allowed.some((choice) => choice.ref === record.model) ? record.model : fallbackModel;
+}
+
 function teamFor(inputs: HostInputs, ports: HostPorts, mail: () => MainMail, place: Place, sessionDir: string): Team {
 	const { config, scanner } = inputs;
 	const warn = (message: string) => ports.notify(message, "warning");
@@ -86,13 +92,13 @@ function teamFor(inputs: HostInputs, ports: HostPorts, mail: () => MainMail, pla
 		messagesFor: (record) => record.sessionFile && existsSync(record.sessionFile) && !record.restoreError ? scanner.messages(record.sessionFile) : [],
 		prepareResume: (record) => {
 			// The scope now, which /scoped-models or a /reload may have changed.
-			const { allowed, fallbackModel } = ports.models();
-			const model = allowed.some((choice) => choice.ref === record.model) ? record.model : fallbackModel;
+			const model = resumeModel(record, ports.models());
 			if (!model) throw new Error("No current default model is available for this child. Scope a model before resuming.");
-			const notes = [model !== record.model ? `Your previous model ${record.model} is out of scope. You are continuing on the current default ${model}.` : "",
+			const outOfScope = record.swarm === undefined && model !== record.model;
+			const notes = [outOfScope ? `Your previous model ${record.model} is out of scope. You are continuing on the current default ${model}.` : "",
 				// A child with a cwd of its own keeps it when main's directory moves.
 				place.moved() && !record.cwd ? `Your workspace moved from ${place.index.cwd} to ${place.cwd}. Verify files in the parent's current workspace before continuing.` : ""].filter(Boolean);
-			const notice = model !== record.model ? `Model ${record.model} is not available now, running on ${model}.` : undefined;
+			const notice = outOfScope ? `Model ${record.model} is not available now, running on ${model}.` : undefined;
 			if (notice) warn(notice);
 			return { model, note: notes.join("\n"), ...(notice ? { notice } : {}) };
 		},

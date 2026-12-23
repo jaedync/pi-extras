@@ -10,11 +10,19 @@
 export const REFUSALS = 3;
 /** The first try comes after this long, and each later one waits this much longer than the one before. */
 export const TRY_MS = 60_000;
-/** A provider that still refuses after this long is given up for the run. */
-export const HOLD_MS = 10 * TRY_MS;
+/** Tries while a provider is held. When the last one is refused too, the provider is given up for the run. */
+export const TRIES = 4;
 
-interface Hold { readonly since: number; readonly tries: number; readonly nextTry: number; readonly trying?: number | undefined }
-interface State { readonly inRow: number; readonly answers: number; readonly why: string; readonly hold?: Hold | undefined; readonly out?: boolean }
+interface Hold { readonly tries: number; readonly nextTry: number; readonly trying?: number | undefined }
+interface State {
+	readonly inRow: number;
+	/** The agents it refused since its last reply. */
+	readonly by: ReadonlySet<number>;
+	readonly answers: number;
+	readonly why: string;
+	readonly hold?: Hold | undefined;
+	readonly out?: boolean;
+}
 
 export interface Refusing {
 	readonly provider: string;
@@ -25,7 +33,7 @@ export interface Refusing {
 	readonly nextTry?: number;
 }
 
-const FRESH: State = { inRow: 0, answers: 0, why: "" };
+const FRESH: State = { inRow: 0, by: new Set(), answers: 0, why: "" };
 
 export class ProviderHolds {
 	private readonly states = new Map<string, State>();
@@ -71,27 +79,37 @@ export class ProviderHolds {
 		return this.of(provider).answers;
 	}
 
-	/** `provider` turned job `id` away; `resetAt`: when it says that it has room again. */
-	refused(provider: string, id: number, why: string, now: number, resetAt?: number): void {
-		const state = { ...this.of(provider), why };
-		const { hold } = state;
-		if (state.out) return;
-		if (!hold) {
-			const inRow = state.inRow + 1;
-			this.states.set(provider, inRow < REFUSALS ? { ...state, inRow } : this.waits({ ...state, inRow }, { since: now, tries: 0, nextTry: now + TRY_MS }, resetAt));
-			return;
-		}
-		// An agent that started before the hold says nothing new.
-		if (hold.trying !== id) return;
-		const tries = hold.tries + 1;
-		this.states.set(provider, this.waits(state, { since: hold.since, tries, nextTry: now + (tries + 1) * TRY_MS }, resetAt));
+	/** Whether `provider` refused nobody but `agent` since its last reply. */
+	onlyRefuses(provider: string, agent: number): boolean {
+		return [...this.of(provider).by].every((refused) => refused === agent);
 	}
 
-	/** Held until its next try, or given up when that comes too late. */
+	/** Ends a hold that was one agent's own trouble. */
+	release(provider: string): void {
+		this.states.set(provider, { ...FRESH, answers: this.of(provider).answers });
+	}
+
+	/** `provider` turned `agent` away as `job`; `resetAt`: when it says that it has room again. */
+	refused(provider: string, { job, agent }: { readonly job: number; readonly agent: number }, why: string, now: number, resetAt?: number): void {
+		const last = this.of(provider);
+		const { hold } = last;
+		if (last.out) return;
+		const state = { ...last, why, by: new Set([...last.by, agent]) };
+		if (!hold) {
+			const inRow = state.inRow + 1;
+			this.states.set(provider, inRow < REFUSALS ? { ...state, inRow } : this.waits({ ...state, inRow }, { tries: 0, nextTry: now + TRY_MS }, resetAt));
+			return;
+		}
+		// An agent that started before the hold uses up no try.
+		if (hold.trying !== job) { this.states.set(provider, state); return; }
+		const tries = hold.tries + 1;
+		this.states.set(provider, this.waits(state, { tries, nextTry: now + (tries + 1) * TRY_MS }, resetAt));
+	}
+
+	/** Held until its next try, which waits for a reset time that the provider names; given up when none is left before the run's end. */
 	private waits(state: State, hold: Hold, resetAt: number | undefined): State {
 		const nextTry = Math.max(hold.nextTry, resetAt ?? 0);
-		// A reset time that the provider names is worth a longer wait, within the run's own time.
-		const late = nextTry >= this.deadline || (resetAt === undefined && nextTry > hold.since + HOLD_MS);
+		const late = nextTry >= this.deadline || hold.tries >= TRIES;
 		return late ? { ...state, hold: undefined, out: true } : { ...state, hold: { ...hold, nextTry } };
 	}
 

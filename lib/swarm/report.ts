@@ -42,8 +42,11 @@ export class ReportRoom {
 
 	/** Room for a report now. */
 	left(usage: ContextUse | undefined): number {
-		if (usage?.tokens !== this.tokens) this.given = 0;
-		this.tokens = usage?.tokens;
+		const tokens = usage?.tokens;
+		// What main's count grew by may be what it read of them; a smaller count comes after a compaction.
+		const grew = typeof tokens === "number" && typeof this.tokens === "number" ? tokens - this.tokens : 0;
+		this.given = grew < 0 ? 0 : Math.max(0, this.given - grew * CHARS_PER_TOKEN);
+		this.tokens = tokens;
 		const taken = Math.ceil(this.given / CHARS_PER_TOKEN);
 		if (!usage) return Math.max(MIN_RESULT_ROOM, resultRoom(undefined) - this.given);
 		return resultRoom({ contextWindow: usage.contextWindow, tokens: (usage.tokens ?? usage.contextWindow / 2) + taken });

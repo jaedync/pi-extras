@@ -560,3 +560,18 @@ test("a close whose save failed keeps the lease until the background write of ne
 	await closed;
 	assert.equal(released, true);
 });
+
+test("a swarm worker that goes on keeps the model its swarm chose, which main's scope need not have", async () => {
+	const h = setup();
+	const main = h.portsFor("main");
+	const host = h.open(main);
+	cleanups.push(() => host.close());
+	const worker = h.spawn(host, "Audit a.ts", { model: "workp/worker", swarm: "audit-0001" });
+	const helper = h.spawn(host, "Audit b.ts", { model: "workp/worker" });
+	await tick();
+	for (const name of [worker, helper]) await host.team.stop(name);
+	for (const name of [worker, helper]) assert.ok((await host.team.send("main", name, "Go on.", { swarmRuntime: true })).ok);
+	assert.equal(host.team.get(worker)?.model, "workp/worker");
+	assert.equal(host.team.get(helper)?.model, "faux/cheap", "a subagent's model follows the scope");
+	assert.deepEqual(main.notices.filter((notice) => notice.includes("not available")), ["Model workp/worker is not available now, running on faux/cheap."]);
+});

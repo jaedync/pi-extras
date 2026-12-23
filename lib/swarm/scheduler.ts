@@ -3,7 +3,8 @@
  * caps allow (caps.ts). An agent that must wait stays in line and does not
  * hold up the ones behind it that may start. Once the run reaches a cap,
  * every agent still in line, and every one asked for later, ends "not run",
- * and `onStop` tells the run to wrap up the agents that are live.
+ * and `onStop` tells the run to wrap up the agents that are live. An agent
+ * that started before and goes on stays in line at the agent cap.
  */
 import type { AgentSlot, RunCaps } from "./caps.ts";
 
@@ -101,7 +102,8 @@ export class Scheduler<T> {
 			const job = this.line[index];
 			if (!job) break;
 			const admission = this.caps.admit(job.slot, this.host.now(), job.id);
-			if (admission.verdict === "stopped") return this.drain(admission.reason);
+			// Those left in line then are agents that go on, past the agent cap.
+			if (admission.verdict === "stopped") { this.drain(admission.reason); index = 0; continue; }
 			if (admission.verdict === "wait") { retry ||= admission.retry === true; index++; continue; }
 			this.line.splice(index, 1);
 			if (admission.verdict === "start") { this.begin(job); continue; }
@@ -146,8 +148,10 @@ export class Scheduler<T> {
 	}
 
 	private drain(reason: string): void {
-		const waiting = this.line.splice(0);
-		for (const job of waiting) {
+		const line = this.line.splice(0);
+		const goesOn = (job: Waiting<T>): boolean => job.slot.again === true && this.caps.stopsAgain(this.host.now()) === undefined;
+		this.line.push(...line.filter(goesOn));
+		for (const job of line.filter((each) => !goesOn(each))) {
 			this.caps.drop(job.id);
 			job.resolve({ status: "not-run", reason });
 		}

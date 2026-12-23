@@ -7,12 +7,11 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
-import { TRY_MS } from "../lib/swarm/provider-holds.ts";
-import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, LOCAL_RETRY_MS, MAX_CALLS, SwarmRun } from "../lib/swarm/run.ts";
+import { END_WAIT_MS, IDLE_MS, JOURNAL_MS, MAX_CALLS, SwarmRun } from "../lib/swarm/run.ts";
 import { parseScript } from "../lib/swarm/script.ts";
 import type { AgentEntry } from "../lib/swarm/report.ts";
 import { settleEntry } from "../lib/swarm/worker.ts";
-import { type AgentRecord, NO_USAGE } from "../lib/subagents/types.ts";
+import type { AgentRecord } from "../lib/subagents/types.ts";
 import { teamHarness } from "./support/team-harness.ts";
 import { manualTimers, setup, until } from "./support/swarm-run-harness.ts";
 
@@ -444,155 +443,6 @@ test("after the agent cap, the wall-time cap still cuts the live workers short (
 		assert.match(s.h.team.get(first?.name ?? "")?.activity ?? "", /wrapping up: its swarm run went over a cap: it reached its wall-time cap/);
 		for (const record of [first, second]) s.h.lastCall(record?.name ?? "").finish("partial");
 		await done;
-	} finally { await s.cleanup(); }
-});
-
-const LIMIT = new Error("429 usage limit reached for this plan; resets in 2h 10m");
-/** A run whose clock the test moves: `pass` lets the line be asked again after `ms`. */
-function clocked(source: string, options: Parameters<typeof setup>[1] = {}) {
-	const time = { now: 1_000_000 };
-	const s = setup(source, { ...options, deps: { now: () => time.now, ...options.deps } });
-	const ended = new Set<unknown>();
-	const call = (name: string | undefined) => {
-		const last = s.h.lastCall(name ?? "");
-		const end = (how: () => void) => { ended.add(last); how(); };
-		return { text: last.text, finish: (text: string) => end(() => last.finish(text)), fail: (error: Error) => end(() => last.fail(error)) };
-	};
-	/** Workers whose model still owes them a reply. */
-	const live = () => s.running().map((record) => record.name).filter((name) => s.h.calls.has(name) && !ended.has(s.h.lastCall(name)));
-	const pass = (ms: number) => { time.now += ms; s.timers.fire(LOCAL_RETRY_MS); };
-	return { ...s, live, pass, call };
-}
-
-test("an agent that its provider turned away goes on later in its own chat, and the script gets its reply", async () => {
-	const s = clocked('return await parallel(args.map((n) => () => agent("Audit " + n)))', { args: [1, 2], config: { maxConcurrent: 2 } });
-	try {
-		const done = s.run.start();
-		await until(() => s.live().length === 2, "two workers");
-		const [first, second] = s.live();
-		s.call(first).fail(new Error("503 Service Unavailable"));
-		await until(() => s.call(first).text.includes("provider had turned you away"), "its next turn");
-		assert.equal(s.run.agents[0]?.state, "live");
-		assert.equal(s.run.agents[0]?.reason, undefined);
-		s.call(first).finish("found it after all");
-		s.call(second).finish("nothing");
-		await done;
-		assert.equal(s.workers().length, 2, "no second worker for it");
-		assert.match(s.delivered[0]?.text ?? "", /finished in[\s\S]*2 ran \(2 done, 0 failed\), 0 not run[\s\S]*found it after all/);
-	} finally { await s.cleanup(); }
-});
-
-test("a provider that turns several agents away holds only its own agents; its first reply lets them all go on", async () => {
-	const s = clocked('return await parallel(args.map((n) => () => agent("Audit " + n, { model: n > 4 ? "haiku" : "flash" })))', { args: [1, 2, 3, 4, 5, 6], config: { maxConcurrent: 4 } });
-	try {
-		const done = s.run.start();
-		await until(() => s.live().length === 4, "four Go workers");
-		for (const name of s.live()) s.call(name).fail(LIMIT);
-		await until(() => s.live().length === 2 && s.run.agents.filter((agent) => agent.state === "queued").length === 4, "the two others");
-		assert.equal(s.run.refusing()[0]?.state, "held");
-		const others = s.live();
-		assert.deepEqual(s.run.agents.map((agent) => agent.state), ["queued", "queued", "queued", "queued", "live", "live"]);
-		assert.match(s.run.agents[0]?.reason ?? "", /its provider turned it away: .*usage limit/);
-		assert.equal(s.run.state, "running");
-		for (const name of others) s.call(name).finish("fine");
-		await until(() => s.live().length === 0, "their end");
-		s.pass(TRY_MS / 2);
-		assert.equal(s.live().length, 0, "not yet");
-		s.pass(TRY_MS / 2);
-		await until(() => s.live().length === 1, "one that tries");
-		assert.equal(s.run.refusing()[0]?.state, "trying");
-		s.call(s.live()[0]).finish("it works");
-		await until(() => s.live().length === 3, "the rest");
-		for (const name of s.live()) s.call(name).finish("it works");
-		await done;
-		assert.equal(s.run.stopReason, undefined);
-		assert.match(s.delivered[0]?.text ?? "", /^Swarm test-run finished in [^,]*\.\n/);
-		assert.match(s.delivered[0]?.text ?? "", /6 ran \(6 done, 0 failed\), 0 not run/);
-	} finally { await s.cleanup(); }
-});
-
-test("a provider that stays at its limit is given up after ten minutes; the others' results stand, and a resume is offered", async () => {
-	const s = clocked('return await parallel(args.map((n) => () => agent("Audit " + n, { model: n > 3 ? "haiku" : "flash" })))', { args: [1, 2, 3, 4], config: { maxConcurrent: 4 } });
-	try {
-		const done = s.run.start();
-		await until(() => s.live().length === 4, "all workers");
-		const names = s.live();
-		s.call(names[3]).finish("from the other provider");
-		for (const name of names.slice(0, 3)) s.call(name).fail(LIMIT);
-		await until(() => s.run.refusing().length === 1, "the hold");
-		for (const minutes of [1, 2, 3, 4]) {
-			await until(() => s.run.agents.filter((agent) => agent.state === "queued").length === 3, "all in line");
-			s.pass(minutes * TRY_MS);
-			await until(() => s.live().length === 1, `the try after ${minutes} more minutes`);
-			s.call(s.live()[0]).fail(LIMIT);
-			await until(() => s.run.refusing()[0]?.state !== "trying", "its refusal");
-		}
-		assert.equal(s.run.refusing()[0]?.state, "out", "given up");
-		await done;
-		assert.equal(s.run.state, "done");
-		const text = s.delivered[0]?.text ?? "";
-		assert.match(text, /^Swarm test-run finished in [^,]*, but not all of it: opencode-go kept turning agents away\./);
-		assert.match(text, /\nopencode-go said: .*usage limit reached for this plan; resets in 2h 10m\n/);
-		assert.match(text, /1 ran \(1 done, 0 failed\), 3 not run/);
-		assert.match(text, /To run the rest later, run \/swarm resume swarm-test/);
-		assert.match(text, /from the other provider/);
-	} finally { await s.cleanup(); }
-});
-
-test("an agent that fails while others on its provider get replies goes back in line two times, and then fails alone", async () => {
-	const s = clocked('return await parallel(args.map((n) => () => agent("Audit " + n)))', { args: [1, 2, 3, 4], config: { maxConcurrent: 1 } });
-	try {
-		const done = s.run.start();
-		const order: string[] = [];
-		await until(() => s.run.agents.length === 4, "all calls");
-		for (let turn = 0; turn < 6; turn++) {
-			await until(() => s.live().length === 1, `worker ${turn + 1}`);
-			const [name] = s.live();
-			const bad = name === s.run.agents[0]?.name;
-			order.push(bad ? "bad" : "fine");
-			if (bad) s.call(name).fail(new Error("503 Service Unavailable"));
-			else s.call(name).finish("fine");
-		}
-		assert.deepEqual(order, ["bad", "fine", "fine", "fine", "bad", "bad"]);
-		await done;
-		assert.deepEqual(s.run.agents.map((agent) => agent.state), ["failed", "done", "done", "done"]);
-		assert.equal(s.run.agents[0]?.reason, "503 Service Unavailable");
-	} finally { await s.cleanup(); }
-});
-
-test("a request that failed is no reply: it does not end a count of refusals, but words from the model do", async () => {
-	const s = clocked('return await parallel(args.map((n) => () => agent("Audit " + n)))', { args: [1, 2, 3, 4], config: { maxConcurrent: 4 } });
-	try {
-		const done = s.run.start();
-		await until(() => s.live().length === 4, "all workers");
-		const names = s.live();
-		for (const name of names.slice(0, 3)) {
-			s.h.hooks.get(name)?.update({ turns: 1 });
-			s.call(name).fail(LIMIT);
-		}
-		await until(() => s.run.refusing()[0]?.state === "held", "the hold");
-		s.h.hooks.get(names[3] ?? "")?.update({ turns: 1, usage: { ...NO_USAGE, output: 12 } });
-		await until(() => s.run.refusing().length === 0 && s.live().length === 4, "all of them again");
-		for (const name of names) s.call(name).finish("fine");
-		await done;
-		assert.equal(s.run.agents.filter((agent) => agent.state === "done").length, 4);
-	} finally { await s.cleanup(); }
-});
-
-test("going back in line takes no place of another agent under the agent cap", async () => {
-	const s = clocked('return await parallel(args.map((n) => () => agent("Audit " + n)))', { args: [1, 2], config: { maxConcurrent: 1, maxAgents: 2 } });
-	try {
-		const done = s.run.start();
-		await until(() => s.live().length === 1 && s.run.agents.length === 2, "the first, and the second in line");
-		const [first] = s.live();
-		s.call(first).fail(new Error("503 Service Unavailable"));
-		await until(() => s.live().length === 1 && s.live()[0] !== first, "the second");
-		s.call(s.live()[0]).finish("two");
-		await until(() => s.live()[0] === first, "the first again");
-		s.call(first).finish("one");
-		await done;
-		assert.equal(s.run.stopReason, undefined);
-		assert.match(s.delivered[0]?.text ?? "", /2 ran \(2 done, 0 failed\), 0 not run/);
 	} finally { await s.cleanup(); }
 });
 

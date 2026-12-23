@@ -132,7 +132,7 @@ export class Team implements HostTeam {
 	private readonly resting = new Set<string>();
 	/** Replies of each run so far, for its `maxTurns`; a run that goes on (a fallback, a swap) keeps its count. */
 	private readonly turns = new Map<string, number>();
-	/** Long tasks of swarm workers, whole, until the worker has read them: its record keeps only the start, since each change writes every record. */
+	/** Long tasks of swarm workers, whole, until the worker answered or stopped, since a relaunch can send it again: its record keeps only the start, since each change writes every record. */
 	private readonly longTasks = new Map<string, string>();
 	private readonly swaps = new TurnSwaps();
 	private readonly checks = new RunChecks({
@@ -684,8 +684,13 @@ export class Team implements HostTeam {
 		const resumed = this.resumePrompts.take(name);
 		const unstarted = saved.runs === 0 || !handle.messages().some(isUserMessage);
 		const after = saved.runs === 0 && saved.after?.length ? `\n\n${afterBlock(saved, this.lookup)}` : "";
-		await this.run(name, launchPrompt({ ...(!resumed || unstarted ? { task: this.longTasks.get(name) ?? saved.task } : {}), after, ...(resumed ? { resumed } : {}), inbox }));
-		if (this.longTasks.has(name) && this.messages(name).some(isUserMessage)) this.longTasks.delete(name);
+		await this.run(name, launchPrompt({ ...(!resumed || unstarted ? this.taskOf(saved) : {}), after, ...(resumed ? { resumed } : {}), inbox }));
+	}
+
+	/** The task as the child reads it: whole, or not at all once only the start of it is left. */
+	private taskOf(record: AgentRecord): { task?: string } {
+		const task = this.longTasks.get(record.name) ?? (record.swarm !== undefined && record.task.length > TASK_KEEP ? undefined : record.task);
+		return task === undefined ? {} : { task };
 	}
 
 	/** Launch failures are not completed child runs and must not publish over a prior report. */
@@ -1006,6 +1011,7 @@ export class Team implements HostTeam {
 			return;
 		}
 		this.patch(name, { state: "idle", endedAt: this.now(), activity: null, report, unread: undefined });
+		this.longTasks.delete(name);
 		this.finish(name);
 	}
 

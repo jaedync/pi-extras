@@ -25,7 +25,7 @@ export type ModelResult = { ok: true; model: WorkerModel } | { ok: false; error:
 export const SYNTH = "synth";
 const GO_PROVIDER = "opencode-go";
 
-const providerOf = (ref: string): string => ref.slice(0, Math.max(0, ref.indexOf("/")));
+export const providerOf = (ref: string): string => ref.slice(0, Math.max(0, ref.indexOf("/")));
 
 /** Go, a local model (one that `localModels` lists), or a provider with a usage window. */
 export function providerKind(ref: string, localModels: Readonly<Record<string, LocalModel>> = {}): ProviderKind {

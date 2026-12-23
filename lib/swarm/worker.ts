@@ -63,6 +63,9 @@ async function goesOn(team: HostTeam, entry: AgentEntry): Promise<boolean> {
 	return (await team.send(MAIN, entry.name, GO_ON, { swarmRuntime: true })).ok;
 }
 
+const usedSoFar = (entry: AgentEntry): NonNullable<AgentEntry["prior"]> =>
+	({ usage: entry.usage, units: entry.units, toolCalls: entry.toolCalls, turns: entry.turns ?? 0, airtimeMs: entry.airtimeMs ?? 0, ...(entry.shares ? { shares: entry.shares } : {}) });
+
 function spawnWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): string {
 	const spawned = team.spawn({
 		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
@@ -77,6 +80,8 @@ function spawnWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: Ag
 export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
 	const calls = entry.name ? team.get(entry.name)?.toolCalls ?? 0 : 0;
 	const again = await goesOn(team, entry);
+	// A new worker for the same agent counts on from what the earlier ones used.
+	if (!again && entry.name) entry.prior = usedSoFar(entry);
 	const name = again && entry.name ? entry.name : spawnWorker(team, entry, prompt, plan, run);
 	entry.name = name;
 	entry.state = "live";
@@ -123,7 +128,6 @@ export async function runWithRestarts(team: () => HostTeam, entry: AgentEntry, p
 		if (end.record.state !== "stopped") { restarts.log(`agent ${entry.seq} ended before its restart reached it; its result stays`); break; }
 		const refused = restarts.refuse();
 		if (refused) { restarts.log(`agent ${entry.seq} was not restarted: ${refused}`); break; }
-		entry.prior = { usage: entry.usage, units: entry.units, toolCalls: entry.toolCalls, turns: entry.turns ?? 0, airtimeMs: entry.airtimeMs ?? 0, ...(entry.shares ? { shares: entry.shares } : {}) };
 		entry.restarts = (entry.restarts ?? 0) + 1;
 		end = await runWorker(team(), entry, prompt, plan, run);
 		restarts.ended(end.record);

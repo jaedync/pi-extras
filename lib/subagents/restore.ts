@@ -368,8 +368,9 @@ export class ChildIndex {
 		}), ...(shutdown ? { shutdown, shutdownOwner } : {}) };
 	}
 
+	/** What tells one state of the records from the next. A swarm worker's task never changes, and of its report the length does: there can be a hundred long ones, and this runs at each change. */
 	private stateSignature(records: readonly AgentRecord[]): string {
-		return JSON.stringify(records.map(({ activity: _activity, work: _work, lastActivityAt: _at, toolCalls: _calls, usage: _usage, turns: _turns, airtimeMs: _airtime, shares: _shares, allowance: _allowance, contextTokens: _tokens, contextWindow: _window, compactAt: _point, task: _task, report, ...state }) => ({ ...state, report: report?.length })));
+		return JSON.stringify(records.map(({ activity: _activity, work: _work, lastActivityAt: _at, toolCalls: _calls, usage: _usage, turns: _turns, airtimeMs: _airtime, shares: _shares, allowance: _allowance, contextTokens: _tokens, contextWindow: _window, compactAt: _point, task, report, ...state }) => ({ ...state, ...(state.swarm === undefined ? { task, report } : { report: report?.length }) })));
 	}
 
 	/**
