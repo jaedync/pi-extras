@@ -9,7 +9,7 @@ import { formatTime } from "../band/band.ts";
 import { onBackground } from "../band/surface.ts";
 import { describeTool } from "../subagents/child.ts";
 import { formatMoney } from "../status-plus-logic.ts";
-import { bandParts, breakdownOf, segmentedBar } from "./band.ts";
+import { bandParts, breakdownOf, isEndText, segmentedBar } from "./band.ts";
 import { type CellPaint, type CellState, CELL_GLYPH, cellState, hiveRows, legend, liveFrame, paintCell, sparkline, STATE_WORD, stateCounts } from "./hive.ts";
 import type { RunRates } from "./rates.ts";
 import { doneText } from "./speed.ts";
@@ -98,7 +98,7 @@ export function runLines(runs: readonly ViewRun[], selected: number, paint: View
 		const word = run.state === "running" && run.controls.paused ? "paused" : RUN_WORD[run.state];
 		const state = paint.fg(run.state === "running" && run.controls.paused ? "warning" : RUN_COLOR[run.state], word);
 		const speed = rates(run.id);
-		const rest = bandParts(run, now, speed?.rate() ?? 0, "none", speed?.widths()).slice(1).filter((part) => part !== "paused" && !/^(done|failed|stopped|ended at a cap|stopping: at a cap)$/.test(part)).join("  ");
+		const rest = bandParts(run, now, speed?.rate() ?? 0, "none", speed?.widths()).slice(1).filter((part) => part !== "paused" && !isEndText(part)).join("  ");
 		const head = `${index === selected ? paint.fg("accent", MARK) : " "} ${paint.bold(paint.fg("text", run.name))}  ${paint.fg("muted", rest)}`;
 		lines.push(`${truncateToWidth(head, Math.max(1, width - visibleWidth(word) - 2), "…")}${" ".repeat(Math.max(2, width - visibleWidth(truncateToWidth(head, Math.max(1, width - visibleWidth(word) - 2), "…")) - visibleWidth(word)))}${state}`);
 		lines.push(`    ${paint.fg("dim", truncateToWidth(run.description ?? run.id, Math.max(1, width - 4), "…"))}`);

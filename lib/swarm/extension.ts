@@ -100,7 +100,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, plan: input.plan, ...(input.read ? { read: input.read } : {}), ...(input.replay ? { replay: input.replay } : {}),
-			windowPct: readPct, resetOf: access.resetOf ?? ((model, now) => limitReset(model, now, undefined, warn)), now: Date.now, expected: input.expected, warn, localSlots,
+			windowPct: readPct, resetOf: access.resetOf ?? ((model, now) => limitReset(model, now, undefined, warn)), now: Date.now, expected: input.expected, ...(input.planned === undefined ? {} : { planned: input.planned }), warn, localSlots,
 			...(input.startedOn !== undefined ? { startedOn: input.startedOn } : {}),
 			deliver: ({ record, text }) => {
 				const host = access.host();

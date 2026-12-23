@@ -42,7 +42,7 @@ export function costText(agents: readonly Billed[], money: (cost: number) => str
 	return `${money(cost)}, ${formatTokens(tokens)} tokens${split}`;
 }
 
-const percent = (share: number): string => `${share >= 0.1 || share === 0 ? Math.round(share * 100) : (share * 100).toFixed(1)}%`;
+export const percent = (share: number): string => `${share >= 0.1 || share === 0 ? Math.round(share * 100) : (share * 100).toFixed(1)}%`;
 
 /** `Go: 1.7% of a 5-hour window, stops at 25%`; nothing for a run with no Go agent. */
 export function goShareText({ units, cap, window }: GoShare): string | undefined {

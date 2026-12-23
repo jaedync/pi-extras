@@ -27,4 +27,4 @@ export function speedText(rate: number, live: number, ended: boolean, widths: Wi
 }
 
 /** ` 9/12`: the finished agents in the room that the total takes. */
-export const doneText = (done: number, total: number): string => `${String(done).padStart(String(total).length)}/${total}`;
+export const doneText = (done: number, total: number, of = "/"): string => `${String(done).padStart(String(total).length)}${of}${total}`;

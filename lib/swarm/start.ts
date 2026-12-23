@@ -26,6 +26,8 @@ export interface Launch {
 	readonly mainModel: string | undefined;
 	readonly goWindow: GoWindow;
 	readonly expected: number;
+	/** The count that the plan gives, when it has one: main's, or that of a script with no open fan-out. */
+	readonly planned?: number;
 	readonly sessionFile: string | undefined;
 	/** The session entry the run starts after; null before the first (status-plus-swarm.ts). */
 	readonly startedOn?: string | null;
@@ -112,7 +114,7 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	const blocked = request.blocked?.();
 	if (blocked) throw new Error(blocked);
 	const expected = expectedAgents({ script: request.script, config, ...counted });
-	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, sessionFile: sessionFileOf(ctx), plan, ...(reading?.read ? { read: reading.read } : {}), ...(startedOn !== undefined ? { startedOn } : {}), ...(request.replay ? { replay: request.replay } : {}) });
+	const id = deps.launch({ script: request.script, args: request.args, config, mainModel, goWindow, expected, ...(request.agents !== undefined || !request.script.estimate.open ? { planned: expected } : {}), sessionFile: sessionFileOf(ctx), plan, ...(reading?.read ? { read: reading.read } : {}), ...(startedOn !== undefined ? { startedOn } : {}), ...(request.replay ? { replay: request.replay } : {}) });
 	return { id, plan };
 }
 

@@ -19,6 +19,7 @@ import { onBackground, selectedBackground } from "../band/surface.ts";
 import { everyFrame } from "../band/clock.ts";
 import type { CellState } from "./hive.ts";
 import { cellState, LIVE_FRAME_MS, noColor, STATE_WORD } from "./hive.ts";
+import { paceOf, paceText } from "./pace.ts";
 import type { RunRates } from "./rates.ts";
 import type { RedrawGate } from "./redraw.ts";
 import { Feed, feedItems } from "./feed.ts";
@@ -158,7 +159,8 @@ export class SwarmView implements SheetSource {
 		if (level.kind === "phases") {
 			const caps = run.caps.limits;
 			const facts = [`agents ${run.agents.length}${caps.maxAgents === undefined ? "" : `/${caps.maxAgents}`}`, `${caps.maxConcurrent} at once`, ...[goShareText(run.goUse())].filter((fact) => fact !== undefined), ...(run.controls.paused ? ["new starts held"] : [])];
-			return [...(run.description ? [this.paint.fg("muted", run.description)] : []), this.paint.fg("dim", facts.join("  ·  ")), ...stop].slice(0, Math.max(1, width));
+			const pace = paceText(paceOf(run.agents), { window: run.goUse().window, atOnce: caps.maxConcurrent });
+			return [...(run.description ? [this.paint.fg("muted", run.description)] : []), this.paint.fg("dim", facts.join("  ·  ")), ...(pace ? [this.paint.fg("dim", pace)] : []), ...stop].slice(0, Math.max(1, width));
 		}
 		if (level.kind === "agents") {
 			const all = run.agents.filter((entry) => phaseOf(entry) === level.phase);

@@ -6,7 +6,7 @@
  */
 import type { AgentSession, InlineExtension, ModelRuntime, SettingsManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { addTimeoutGuidelines, applyDefaultTimeout, resolveDefaultSeconds } from "../../extensions/bash-default-timeout.ts";
 import { isBlockingPeer } from "../band/glyph.ts";
@@ -23,15 +23,15 @@ import { guardBash } from "./bash-guard.ts";
 import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
 import { callId, type HostActivity } from "./contract.ts";
-import type { ChildSide } from "./child-view.ts";
-import { type Place, placeOf } from "./reach.ts";
+import { type ChildSide, outsideList, skillPlaces } from "./child-view.ts";
+import type { Place } from "./reach.ts";
 import { withOutsideNotes } from "./reach-note.ts";
 import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
 import { confine, type HidingSource, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
 import { withoutSecrets } from "./secrets.ts";
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
-import { launchFiles, type ReadResources, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
+import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
 import { NO_USAGE, WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type ModelShare, type Usage } from "./types.ts";
 import { editTarget, outsideWorktree, realTarget, sourcePlace, workspaceError } from "./worktree.ts";
 import { childContextFiles } from "./child-context.ts";
@@ -380,23 +380,6 @@ export function readGuard(hidden: HiddenPaths, cwd: string): InlineExtension {
 		},
 	};
 }
-
-/** Places outside its reach that a child's record keeps. */
-const MAX_OUTSIDE = 20;
-
-/** Gives `changed` the list each time a new place comes in. */
-function outsideList(before: readonly string[] = [], changed: (outside: string[]) => void): (path: string) => void {
-	let all = before;
-	return (path) => {
-		if (all.length >= MAX_OUTSIDE || all.includes(path)) return;
-		all = [...all, path];
-		changed([...all]);
-	};
-}
-
-/** The skills that the child's instructions list, each a folder with its SKILL.md or one file. */
-const skillPlaces = (loader: Partial<ReadResources>): Place[] =>
-	(loader.getSkills?.().skills ?? []).map(({ filePath }) => placeOf(basename(filePath) === "SKILL.md" ? dirname(filePath) : filePath));
 
 /** Blocks every tool call while the run wraps up at its budget (wrap-up.ts); `blocked` says why, and that is the call's result. */
 export function budgetGuard(blocked: () => string | undefined): InlineExtension {

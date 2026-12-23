@@ -26,6 +26,7 @@ import { oneLine } from "./text.ts";
 import type { SwarmConfig } from "./config.ts";
 import { JournalWriter, resultSaver, REAL_TIMERS, SPEND_MS, type Timers } from "./journal.ts";
 import { RunMeter } from "./meter.ts";
+import { Growth, GROWTH_MS, paceOf, paceText } from "./pace.ts";
 import { type AgentEntry, agentCounts, addLog, addPhase, type RunState, type RunSummary, reportRecord, safeReport } from "./report.ts";
 import { runScript, type ScriptOutcome, type ScriptRun } from "./sandbox.ts";
 import { type JobResult, Scheduler } from "./scheduler.ts";
@@ -67,6 +68,8 @@ export interface RunDeps {
 	readonly changed?: () => void;
 	readonly journalFile?: string;
 	readonly warn?: (message: string) => void;
+	/** The count that the plan gave, if it gave one: main hears when the run outgrows it (pace.ts). */
+	readonly planned?: number;
 	/** The agent count the plan expects, for the band's progress until the script asks for more. */
 	readonly expected?: number;
 	/** What the run will do, worked out at its start (plan.ts): data for the transcript row and /swarm. */
@@ -119,6 +122,10 @@ export class SwarmRun {
 	private idleTimer: unknown;
 	private retryTimer: unknown;
 	private halting = false;
+	/** Asked to finish: no agent starts, and those at work end by themselves. */
+	draining = false;
+	private readonly growth: Growth;
+	private growthTimer: unknown;
 	/** Live workers were told to wrap up. */
 	private wrapped = false;
 	/** The script ended: the scheduler's stop only ends its line, and is no cap. */
@@ -151,6 +158,7 @@ export class SwarmRun {
 		this.scheduler = new Scheduler<unknown>(this.caps, { now: deps.now, onStop: (reason) => this.capped(reason), retry: () => this.retryLater() });
 		this.meter = new RunMeter({ caps: this.caps, goWindow: deps.goWindow, windowPct: deps.windowPct, now: deps.now });
 		this.delays = new RunDelays({ id: deps.id, now: deps.now, tell: deps.tell, mainProvider: deps.mainProvider });
+		this.growth = new Growth(deps.id, deps.planned);
 		this.journal = new JournalWriter(deps.journalFile, this.timers, () => this.journalData(), deps.warn);
 		this.controls = new RunControls({ agents: this.agents, scheduler: this.scheduler, caps: this.caps, team: deps.team, running: () => this.state === "running", changed: () => this.changed(), now: deps.now });
 	}
@@ -187,6 +195,14 @@ export class SwarmRun {
 
 	private armWall(ms: number): void {
 		this.handles.push(this.timers.set(() => this.recheck(), ms), this.timers.set(() => void this.stop("it ran past its wall-time cap and grace"), ms + WALL_GRACE_MS));
+	}
+
+	/** Starts no more agents; those at work finish their tasks, and the script goes on to its end with what it has. False when the run ends already. */
+	drain(why: string): boolean {
+		if (this.state !== "running" || this.draining) return false;
+		this.draining = true;
+		this.scheduler.stop(why);
+		return true;
 	}
 
 	/** Stops the run now: no agent starts, live workers stop, the script ends. */
@@ -331,15 +347,22 @@ export class SwarmRun {
 	private entry(plan: AgentPlan, vote: boolean, prompt: string, key: CallKey | undefined): AgentEntry {
 		const entry = newEntry(this.agents.length + 1, plan, this.phase, vote, prompt, key);
 		this.agents.push(entry);
+		if (this.growthTimer === undefined && this.growth.news(this.agents.length)) this.growthTimer = this.timers.set(() => this.tellGrowth(), GROWTH_MS);
 		this.changed();
 		return entry;
+	}
+
+	private tellGrowth(): void {
+		this.growthTimer = undefined;
+		const note = this.state === "running" ? this.growth.note(this.agents.length, paceText(paceOf(this.agents), { window: this.deps.goWindow.units, atOnce: this.caps.limits.maxConcurrent })) : undefined;
+		if (note) this.deps.tell?.(note);
 	}
 
 	/** Runs one worker in the team and returns the script's value for it: its reply, its checked JSON, or null. */
 	private async work(entry: AgentEntry, prompt: string, plan: AgentPlan, job: number): Promise<unknown> {
 		const run = {
 			runId: this.id, runName: this.name, maxMinutes: this.deps.config.workerMaxMinutes, web: this.deps.script.web, read: this.deps.read, now: this.deps.now,
-			stopped: () => this.caps.stopped !== undefined, live: () => this.changed(),
+			stopped: () => this.caps.stopped !== undefined && !this.draining, live: () => this.changed(),
 		};
 		// A restart takes the same task in the same slot (M2).
 		const end = await runWithRestarts(() => this.liveTeam(), entry, prompt, plan, run, {
@@ -444,15 +467,15 @@ export class SwarmRun {
 		if (this.closing) return;
 		this.stopReason ??= reason;
 		if (this.state === "running") this.state = "stopping";
-		// Live workers are within the agent cap, so they finish their tasks; a spend or time cap cuts them short.
-		if (this.halting || (this.caps.atAgentCap && this.stopReason === reason)) return this.changed();
+		// Live workers are within the agent cap, so they finish their tasks, as in a drain; a spend or time cap cuts them short.
+		if (this.halting || this.draining || (this.caps.atAgentCap && this.stopReason === reason)) return this.changed();
 		this.wrapUpLive(`its swarm run stopped starting agents: ${reason}`);
 	}
 
 	/** Caps that new readings or the clock may cross: the scheduler's, and after the agent cap, the spend and time caps. */
 	private recheck(): void {
 		this.scheduler.recheck();
-		if (!this.caps.atAgentCap || this.wrapped || this.halting || this.closing) return;
+		if (!(this.caps.atAgentCap || this.draining) || this.wrapped || this.halting || this.closing) return;
 		const over = this.caps.overSpend(this.deps.now());
 		if (over) this.wrapUpLive(`its swarm run went over a cap: ${over}`);
 	}
@@ -499,7 +522,7 @@ export class SwarmRun {
 		await drainAgents(this.inFlight, this.timers, END_WAIT_MS, this.agents, this.deps.now);
 		this.endedAt = this.deps.now();
 		this.state = this.halting ? "stopped" : outcome.ok ? "done" : "failed";
-		for (const handle of [...this.handles, this.idleTimer, this.retryTimer]) if (handle !== undefined) this.timers.clear(handle);
+		for (const handle of [...this.handles, this.idleTimer, this.retryTimer, this.growthTimer]) if (handle !== undefined) this.timers.clear(handle);
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		this.caps.limits.machine?.end?.();
 		const { summary, text } = safeReport(() => this.summary(), this.deps.resultRoom?.(), (error) => {

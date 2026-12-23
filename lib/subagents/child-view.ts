@@ -3,9 +3,11 @@
  * (hidden.ts), whether the user's logins are among them (secrets.ts), and for
  * a swarm worker with the web tools the only places that it reads (reach.ts).
  */
+import { basename, dirname } from "node:path";
+import type { ReadResources } from "./stamp.ts";
 import type { AgentRecord } from "./types.ts";
 import { type HiddenPaths, withReach, withSecrets } from "./hidden.ts";
-import { type Place, type Reach, reachOf, shownPath } from "./reach.ts";
+import { type Place, placeOf, type Reach, reachOf, shownPath } from "./reach.ts";
 import { hidesSecrets, type Logins, workOf } from "./secrets.ts";
 
 /** What a child's launch adds: the skills that its instructions list, and who hears what else it asked for. */
@@ -59,3 +61,20 @@ export function childView({ cwd, logins, sessions, get }: ViewInputs): ChildView
 		reads: (record) => (isNarrow(record) ? reach(record).work.map((path) => shownPath(path)) : undefined),
 	};
 }
+
+/** Places outside its reach that a child's record keeps. */
+const MAX_OUTSIDE = 20;
+
+/** Gives `changed` the list each time a new place comes in. */
+export function outsideList(before: readonly string[] = [], changed: (outside: string[]) => void): (path: string) => void {
+	let all = before;
+	return (path) => {
+		if (all.length >= MAX_OUTSIDE || all.includes(path)) return;
+		all = [...all, path];
+		changed([...all]);
+	};
+}
+
+/** The skills that the child's instructions list, each a folder with its SKILL.md or one file. */
+export const skillPlaces = (loader: Partial<ReadResources>): Place[] =>
+	(loader.getSkills?.().skills ?? []).map(({ filePath }) => placeOf(basename(filePath) === "SKILL.md" ? dirname(filePath) : filePath));

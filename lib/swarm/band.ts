@@ -14,6 +14,7 @@ import type { Paint } from "../computer-use/paint.ts";
 import { painter } from "../computer-use/paint.ts";
 import { formatElapsed } from "../shell-jobs-widget.ts";
 import { noColor, sparkline } from "./hive.ts";
+import { paceOf, paceText } from "./pace.ts";
 import { RateBook, type RunRates } from "./rates.ts";
 import type { Refusing } from "./model-holds.ts";
 import { RedrawGate } from "./redraw.ts";
@@ -27,9 +28,9 @@ const RATE_WINDOW_MS = 10_000;
 const TICK_MS = 1_000;
 const WIDGET_ID = "swarm-runs";
 
-interface BandAgent { readonly usage?: SwarmRun["agents"][number]["usage"]; readonly state: string; readonly model?: string; readonly provider?: string; readonly shares?: readonly { readonly model: string; readonly provider: string }[] }
+interface BandAgent { readonly phase?: string | undefined; readonly usage?: SwarmRun["agents"][number]["usage"]; readonly state: string; readonly model?: string; readonly provider?: string; readonly shares?: readonly { readonly model: string; readonly provider: string }[] }
 type BandRun = Pick<SwarmRun, "id" | "name" | "state" | "phase" | "phases" | "startedAt" | "endedAt" | "stopReason" | "counts" | "total" | "goUse" | "outputTokens">
-	& { readonly agents?: readonly BandAgent[]; readonly controls?: { readonly paused: boolean }; refusing?(): readonly Refusing[] };
+	& { readonly agents?: readonly BandAgent[]; readonly draining?: boolean; readonly caps?: { readonly limits: { readonly maxConcurrent: number } }; readonly controls?: { readonly paused: boolean }; refusing?(): readonly Refusing[] };
 
 export interface AgentBreakdown {
 	readonly ok: number;
@@ -161,18 +162,26 @@ function modelsText(run: BandRun, names: ModelNames): string | undefined {
 	return shown.length > 0 ? `${shown.join(", ")}${models.length > MODELS_SHOWN ? ` +${models.length - MODELS_SHOWN}` : ""}` : undefined;
 }
 
-function phaseText(run: BandRun): string | undefined {
+function phaseText(run: BandRun, names: ModelNames): string | undefined {
 	if (!run.phase) return undefined;
 	const index = run.phases.indexOf(run.phase);
-	return index < 0 ? run.phase : `${run.phase} ${index + 1}/${run.phases.length}`;
+	const title = index < 0 ? run.phase : `${run.phase} ${index + 1}/${run.phases.length}`;
+	// The bar counts the whole run, whose later phases nobody knows yet; this phase's own count is sure.
+	// The /swarm view, whose header names no models, has the counts of all phases below.
+	const own = names !== "none" && run.phases.length > 1 ? (run.agents ?? []).filter((agent) => agent.phase === run.phase) : [];
+	return own.length === 0 ? title : `${title}, ${doneText(own.filter(({ state }) => state === "done").length, own.length, " of ")}`;
 }
 
 function endText(run: BandRun): string | undefined {
-	if (run.state === "done") return run.stopReason ? "ended at a cap" : "done";
+	if (run.state === "done") return !run.stopReason ? "done" : run.draining ? "ended early" : "ended at a cap";
 	if (run.state === "failed") return "failed";
 	if (run.state === "stopped") return "stopped";
-	return run.state === "stopping" ? "stopping: at a cap" : undefined;
+	if (run.state !== "stopping") return undefined;
+	return run.draining ? "finishing" : "stopping: at a cap";
 }
+
+/** The band's words for a run that ends or has ended, which a line with a state of its own leaves out. */
+export const isEndText = (part: string): boolean => /^(?:done|failed|stopped|finishing|ended early|ended at a cap|stopping: at a cap)$/.test(part);
 
 /** `deepseek-v4.1-flash turns agents away, next try in 1m20s`, for each model that does. */
 function refusingParts(run: BandRun, now: number): string[] {
@@ -192,7 +201,7 @@ export function bandParts(run: BandRun, now: number, rate: number, names: ModelN
 	const ended = run.endedAt !== undefined;
 	return [
 		`swarm ${run.name}`,
-		...[modelsText(run, names), phaseText(run)].filter((part): part is string => !!part),
+		...[modelsText(run, names), phaseText(run, names)].filter((part): part is string => !!part),
 		`${bar(b.ok, total)} ${doneText(b.ok, total)}`,
 		...[liveText(b.live, ended, widths)].filter((part): part is string => !!part),
 		...(b.failed > 0 ? [`${b.failed} failed`] : []),
@@ -239,10 +248,12 @@ function lineWith(run: BandRun, now: number, rate: number, paint: Paint, width: 
 }
 
 /** The run's state as text, for the swarm tool and /swarm. */
-export function statusText(run: BandRun & Pick<SwarmRun, "logs" | "journalFile">, now: number): string {
+export function statusText(run: BandRun & Pick<SwarmRun, "agents" | "logs" | "journalFile">, now: number): string {
 	const lines = [`${run.id}: ${bandParts(run, now, 0).slice(1).join("  ")}`];
 	const share = goShareText(run.goUse());
 	if (share) lines.push(share);
+	const pace = run.agents?.length ? paceText(paceOf(run.agents), { window: run.goUse().window, atOnce: run.caps?.limits.maxConcurrent ?? 1 }) : undefined;
+	if (pace) lines.push(pace);
 	if (run.stopReason) lines.push(`Stop reason: ${run.stopReason}`);
 	if (run.journalFile) lines.push(`Journal: ${run.journalFile}`);
 	const logs = run.logs.slice(-5);

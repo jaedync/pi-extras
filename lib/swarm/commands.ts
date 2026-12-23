@@ -99,7 +99,7 @@ export function swarmCompletions(deps: Pick<CommandDeps, "registry" | "journalId
 		const shown = items.filter((item) => item.label.startsWith(word));
 		return shown.length ? shown : null;
 	}
-	const words = ["stop", "log", "script", "resume", "run", ...deps.registry.list().map((run) => run.id)];
+	const words = ["stop", "drain", "log", "script", "resume", "run", ...deps.registry.list().map((run) => run.id)];
 	return words.filter((word) => word.startsWith(text.trim())).map((word) => ({ value: word, label: word }));
 }
 
@@ -135,7 +135,7 @@ export function withSavedSwarms(base: AutocompleteProvider, places: () => SavedP
 
 export function registerSwarmCommand(pi: ExtensionAPI, deps: CommandDeps): void {
 	pi.registerCommand("swarm", {
-		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), read its log or script (log <id>, script <id>), resume one (resume <id>), or run a saved swarm (run <name> [args as JSON])",
+		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), let one finish what is at work (drain <id>), read its log or script (log <id>, script <id>), resume one (resume <id>), or run a saved swarm (run <name> [args as JSON])",
 		getArgumentCompletions: (prefix: string) => swarmCompletions(deps, prefix),
 		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(deps.registry, args, ctx, ctx.hasUI && ctx.mode === "tui" && deps.openView ? (run) => deps.openView?.(ctx.ui, run) : undefined, {
 			resume: (id) => resumeCommand(deps, id, ctx as StartContext & Notify),
@@ -159,6 +159,12 @@ export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" 
 		if (!(await registry.stop(id, "the user stopped it"))) ctx.ui.notify(`Swarm ${id} has already ended.`, "info");
 		return;
 	}
+	if (verb === "drain") {
+		if (!id) return ctx.ui.notify("Usage: /swarm drain <id>. It starts no more agents, lets those at work finish, and reports.", "info");
+		const run = registry.get(id);
+		if (!run) return ctx.ui.notify(`No swarm run ${id}.`, "warning");
+		return ctx.ui.notify(run.drain("the user asked it to finish") ? `Swarm ${id} starts no more agents. Its report comes when those at work are done.` : `Swarm ${id} starts no agents any more already.`, "info");
+	}
 	if (verb === "log") {
 		const run = id ? registry.get(id) : undefined;
 		if (!run) return ctx.ui.notify(id ? `No swarm run ${id}.` : "Usage: /swarm log <id>", id ? "warning" : "info");
@@ -171,7 +177,7 @@ export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" 
 	}
 	if (verb === "resume" && more) return more.resume(id);
 	if (verb === "run" && more) return more.run(args.trim().slice("run".length));
-	if (verb) return ctx.ui.notify(`Unknown /swarm command ${verb}. Use /swarm, /swarm stop <id>, /swarm log <id>, /swarm script <id>, /swarm resume <id>, or /swarm run <name>.`, "warning");
+	if (verb) return ctx.ui.notify(`Unknown /swarm command ${verb}. Use /swarm, /swarm stop <id>, /swarm drain <id>, /swarm log <id>, /swarm script <id>, /swarm resume <id>, or /swarm run <name>.`, "warning");
 	const runs = registry.list();
 	ctx.ui.notify(runs.length ? runs.map((run) => statusText(run, Date.now())).join("\n\n") : "No swarm runs in this session. The model starts one with the swarm tool; /swarm run <name> starts a saved one.", "info");
 }
