@@ -9,6 +9,9 @@ import type { AgentRecord } from "./types.ts";
 import { type HiddenPaths, withReach, withSecrets } from "./hidden.ts";
 import { type Place, placeOf, type Reach, reachOf, shownPath } from "./reach.ts";
 import { hidesSecrets, type Logins, workOf } from "./secrets.ts";
+import { privateInSkill } from "./skill-files.ts";
+import type { Hiding } from "./sandbox.ts";
+import { realTarget, within } from "./worktree.ts";
 
 /** What a child's launch adds: the skills that its instructions list, and who hears what else it asked for. */
 export interface ChildSide {
@@ -56,11 +59,20 @@ export function childView({ cwd, logins, sessions, get }: ViewInputs): ChildView
 			const safe = withSecrets(hidden, () => logins(works));
 			if (!isNarrow(record)) return safe;
 			const places = reach(record);
-			return withReach(safe, side ? { ...places, now: () => [...places.now(), ...side.skills()] } : places, side?.outside);
+			if (side) {
+				const work = places.work.map(realTarget);
+				const inSkills = (): Hiding[] => side.skills().filter(({ real }) => !work.some((folder) => within(folder, real))).map(({ real }) => privateInSkill(real))
+					// The session can work in a folder that a skill's project ignores.
+					.map(({ dirs, files }) => ({ dirs: dirs.filter((dir) => !work.some((folder) => within(dir, folder))), files }));
+				return withReach(withSecrets(hidden, () => together([logins(works), ...inSkills()])), { ...places, now: () => [...places.now(), ...side.skills()] }, side.outside);
+			}
+			return withReach(safe, places);
 		},
 		reads: (record) => (isNarrow(record) ? reach(record).work.map((path) => shownPath(path)) : undefined),
 	};
 }
+
+const together = (all: readonly Hiding[]): Hiding => ({ dirs: all.flatMap(({ dirs }) => dirs), files: all.flatMap(({ files }) => files) });
 
 /** Places outside its reach that a child's record keeps. */
 const MAX_OUTSIDE = 20;

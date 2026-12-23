@@ -219,7 +219,10 @@ and when it gives a local file to a web tool:
   the git data of a linked worktree and dependency folders that are links;
 - the system and the usual toolchains in your home folder;
 - the skills that its instructions list, and the pages, PDFs and repositories
-  that its web tools saved.
+  that its web tools saved. Of a skill's folder it does not see files that hold
+  logins by their names, such as `.env`. When the skill is a project's top, it
+  does not see the files that git ignores there either, except dependencies and
+  builds.
 
 `read` in the script's meta names the folders and files in place of the
 repository. `"."` keeps the repository: `read: [".", "~/data"]`. In a session
