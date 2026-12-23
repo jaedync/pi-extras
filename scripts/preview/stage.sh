@@ -30,8 +30,13 @@ cleanup() {
 	tmux -L $SESSION kill-server 2>/dev/null || true
 	{ kill "${FAKE:-}" "${DAEMON:-}"; wait; } 2>/dev/null || true
 	# The staged test run can be stopped while its read-only package stores are there.
-	chmod -R u+w "$T" 2>/dev/null || true
-	rm -rf "$T"
+	# What it started can still write for a moment, and a leftover folder must not cost the finished frames.
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		chmod -R u+w "$T" 2>/dev/null || true
+		rm -rf "$T" 2>/dev/null && return 0
+		sleep 1
+	done
+	echo "could not remove $T: something still writes there" >&2
 }
 trap cleanup EXIT
 
