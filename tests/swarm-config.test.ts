@@ -10,7 +10,7 @@ test("swarm config defaults to two public worker models, no local model, and twe
 	assert.deepEqual(config.models, ["opencode-go/deepseek-v4.1-flash", "anthropic/claude-haiku-5-5"]);
 	assert.deepEqual(config.aliases, { flash: "opencode-go/deepseek-v4.1-flash", haiku: "anthropic/claude-haiku-5-5" });
 	assert.deepEqual(config.localModels, {});
-	assert.equal(config.maxConcurrent, 12);
+	assert.equal(config.maxConcurrent, 16);
 	assert.deepEqual(config, SWARM_DEFAULTS);
 });
 

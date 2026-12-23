@@ -2,6 +2,14 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Changed
+
+- Swarm: 16 agents work at once by default, up from 12. Set
+  `swarm.maxConcurrent` in `pi-extras.json` to a higher or lower number; a
+  script's `meta.caps.maxConcurrent` lowers it for one run.
+
 ## 0.52.0 - 2026-12-23
 
 ### Added

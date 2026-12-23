@@ -855,7 +855,7 @@ Workers are subagents with the same guards as any child, and these limits:
   to main marks the result as worker output.
 
 A run has no limit on what it spends unless you set one (owner decision,
-2026-12-23): not on agents, turns, time, or a provider's window. 12 agents work
+2026-12-23): not on agents, turns, time, or a provider's window. 16 agents work
 at once. So a model that starts a run can use up a provider's window, or spend
 money on a provider that bills by use. To bound that, set `swarm.maxAgents`,
 `swarm.maxTurns`, `swarm.maxWallMinutes`, `swarm.workerMaxMinutes`, or

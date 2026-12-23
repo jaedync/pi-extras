@@ -3355,7 +3355,7 @@ tool is registered once at load and its description does not change, so the
 prompt cache holds. It works from `codemode` scripts.
 
 A run has no limit on agents, turns, time or spend. Its agents work until their
-tasks are done, 12 at once (`swarm.maxConcurrent`), and the others stand in
+tasks are done, 16 at once (`swarm.maxConcurrent`), and the others stand in
 line. When a provider turns agents away, also for a used-up plan, they wait for
 its reset and go on in their own chats, while agents on other models work. Main
 gets a message about a long delay, unless it runs on the same plan. You can set
