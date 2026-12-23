@@ -46,10 +46,11 @@ export function covered(hidden: HiddenPaths): Hiding {
 }
 
 /**
- * A program's folder in Linux's /proc: its `environ` can hold logins, Pi's own
- * among them, and the read tools run in Pi. A sandboxed shell has a /proc of its own.
+ * A program's folder in Linux's /proc, without the parts that tell only about
+ * the machine: its `environ` can hold logins, Pi's own among them, and the read
+ * tools run in Pi. A sandboxed shell has a /proc of its own.
  */
-const PROGRAM = /^\/proc\/(?:\d+|self|thread-self)(?:\/|$)/;
+const PROGRAM = /^\/proc\/(?:\d+|self|thread-self)(?:\/(?!(?:cgroup|io|limits|mountinfo|mounts|net|stat|statm|status)(?:\/|$))|$)/;
 const PROGRAMS = "/proc";
 
 const loginsOf = (hidden: HiddenPaths): readonly string[] => {
@@ -75,7 +76,7 @@ export function hiddenReason(hidden: HiddenPaths, tool: string, input: unknown, 
 		if (hidden.dirs.some((dir) => within(dir, target) && dir !== target)) return `${shown} holds a folder hidden from subagents (other agents' sessions and reports). Search a narrower folder.`;
 		if (hidden.files.some((file) => within(file, target))) return `${shown} holds a file hidden from subagents (main's session). Search a narrower folder.`;
 		if (hidden.secrets && within(PROGRAMS, target)) return `${shown} holds the environment of other programs, which is hidden from you. Search a narrower folder.`;
-		if (logins.some((path) => within(path, target) && existsSync(path))) return `${shown} holds logins or keys, which are hidden from you. Search a narrower folder.`;
+		if (logins.some((path) => within(path, target) && existsSync(path))) return `${shown} holds logins or keys, which are hidden from you. Search a narrower folder, or use grep in bash if you have it: there they are left out.`;
 	}
 	return undefined;
 }

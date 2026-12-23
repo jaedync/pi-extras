@@ -21,7 +21,7 @@ import type { AgentRecord, Launcher } from "./types.ts";
 import { swarmWorkerInstructions } from "../swarm/preamble.ts";
 import { childInstructions, conversationDigest, entriesUntil, rosterText } from "./format.ts";
 import { hiddenFrom, withSecrets } from "./hidden.ts";
-import { hidePathsProblem, hidesSecrets, loginsIn } from "./secrets.ts";
+import { hidePathsProblem, hidesSecrets, loginsIn, workOf } from "./secrets.ts";
 import { readOnlyShellProblem } from "./sandbox.ts";
 import { liveWindowReading } from "./windows.ts";
 import { closingHost, parkHost } from "./host.ts";
@@ -284,8 +284,10 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		codemode: (record) => codemodeFor(scope.config, record.model),
 		hidden: (record) => {
 			const hidden = sessions?.(record);
-			const works = [cwd, record.cwd, record.worktree?.path].filter((dir) => dir !== undefined);
-			return hidesSecrets(record, (name) => team().get(name)) ? withSecrets(hidden, () => logins(works)) : hidden;
+			const get = (name: string): AgentRecord | undefined => team().get(name);
+			if (!hidesSecrets(record, get)) return hidden;
+			const works = [cwd, ...workOf(record, get)];
+			return withSecrets(hidden, () => logins(works));
 		},
 		toolsFor: (record) => {
 			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);

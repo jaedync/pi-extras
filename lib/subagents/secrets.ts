@@ -17,7 +17,7 @@ import type { AgentRecord } from "./types.ts";
 import type { Hiding } from "./sandbox.ts";
 import { errorCode, realTarget, within } from "./worktree.ts";
 
-/** Folders in the home folder. */
+/** Folders in the home folder, each with its copies: `.ssh.bak`. */
 const FOLDERS: readonly string[] = [
 	".ssh", ".gnupg", ".aws", ".azure", ".kube", ".secrets", ".password-store", ".config/gcloud", ".config/gh", ".config/op", ".config/sops", ".config/rclone",
 	".local/share/keyrings", ".mozilla", ".config/google-chrome", ".config/chromium", "Library/Keychains", "Library/Application Support/Google/Chrome",
@@ -26,7 +26,7 @@ const FOLDERS: readonly string[] = [
 const FILES: readonly string[] = [
 	".netrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".s3cfg", ".boto", ".vault-token", ".git-credentials", ".config/git/credentials", ".docker/config.json",
 	".cargo/credentials", ".gem/credentials", ".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface/token",
-	".claude/.credentials.json", ".claude.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json", ".pi/web-search.json",
+	".claude/.credentials.json", ".claude.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json", ".pi/web-search.json", ".config/pi/web-search.json",
 	".bash_history", ".zsh_history", ".local/share/fish/fish_history", ".python_history", ".node_repl_history", ".psql_history", ".sqlite_history",
 ];
 /** Pi's own logins, with their copies; models.json and web-search.json can hold a provider's key. */
@@ -48,13 +48,25 @@ export interface SecretPlaces {
 /** What is hidden from an agent now that works in the folders `works`. */
 export type Logins = (works: readonly string[]) => Hiding;
 
-type Asked = Pick<AgentRecord, "swarm" | "readOnlyShell" | "parent">;
+type Asked = Pick<AgentRecord, "swarm" | "readOnlyShell" | "parent" | "cwd" | "worktree">;
+type Team = (name: string) => Asked | undefined;
 
 /** Whether this agent goes without them: it, or an agent it works under, is a swarm worker or a read-only shell. */
-export function hidesSecrets(record: Asked, get: (name: string) => Asked | undefined): boolean {
+export function hidesSecrets(record: Asked, get: Team): boolean {
 	if (record.swarm !== undefined || record.readOnlyShell === true) return true;
 	const parent = get(record.parent);
 	return parent !== undefined && hidesSecrets(parent, get);
+}
+
+/**
+ * The folders that such an agent was given to work on, beside main's. Under
+ * another one it is that one's: an agent without the logins could else start a
+ * subagent in `~/.ssh`. The worktree is Pi's own choice, so it counts always.
+ */
+export function workOf(record: Asked, get: Team): string[] {
+	const parent = get(record.parent);
+	const given = parent && hidesSecrets(parent, get) ? workOf(parent, get) : record.cwd === undefined ? [] : [record.cwd];
+	return record.worktree ? [...given, record.worktree.path] : given;
 }
 
 /** A login by the path that names it and the real one it leads to. */
@@ -76,16 +88,19 @@ function entries(folder: string): Dirent[] {
 	}
 }
 
-const isCopy = (name: string, of: string): boolean => name.startsWith(of) && /^[^A-Za-z0-9]/.test(name.slice(of.length));
+/** `auth.json.bak`, `.bash_history-123.tmp`, and what an editor leaves: `.auth.json.swp`, `#auth.json#`. */
+const isFileCopy = (name: string, of: string): boolean => [name, name.replace(/^[.#]/, "")].some((spelled) => spelled.startsWith(of) && /^[^A-Za-z0-9]/.test(spelled.slice(of.length)));
+/** `.ssh.bak`, `.aws-old`, `.gnupg.2024`; another program's `gh-dash` is none. */
+const isFolderCopy = (name: string, of: string): boolean => name.startsWith(of) && /^[^A-Za-z0-9]+(?:bak|backup|copy|old|orig|prev|save|\d)/i.test(name.slice(of.length));
 const login = (path: string): Login => ({ named: join(realTarget(dirname(path)), basename(path)), real: realTarget(path) });
 
-/** The files themselves, also when they don't exist yet, and their copies. */
-function withCopies(paths: readonly string[]): Login[] {
+/** The paths themselves, also when they don't exist yet, and their copies. */
+function withCopies(paths: readonly string[], isCopy: (name: string, of: string) => boolean): string[] {
 	const folders = [...new Set(paths.map((path) => dirname(path)))];
 	return folders.flatMap((folder) => {
 		const own = paths.filter((path) => dirname(path) === folder);
 		const copies = entries(folder).filter(({ name }) => own.some((path) => isCopy(name, basename(path)))).map(({ name }) => join(folder, name));
-		return [...own, ...copies].map(login);
+		return [...own, ...copies];
 	});
 }
 
@@ -93,7 +108,7 @@ function withCopies(paths: readonly string[]): Login[] {
 function namedLogins(folder: string): string[] {
 	const files = (dir: string, inside: readonly Dirent[]) => inside.filter((entry) => !entry.isDirectory() && LOGIN_FILE.test(entry.name)).map(({ name }) => join(dir, name));
 	const top = entries(folder);
-	return [...files(folder, top), ...top.filter((entry) => entry.isDirectory()).flatMap(({ name }) => files(join(folder, name), entries(join(folder, name))))];
+	return [...files(folder, top), ...top.filter((entry) => entry.isDirectory() || entry.isSymbolicLink()).flatMap(({ name }) => files(join(folder, name), entries(join(folder, name))))];
 }
 
 const isPlace = (path: string): boolean => path === "~" || path.startsWith("~/") || isAbsolute(path);
@@ -108,17 +123,18 @@ function look({ agentDir, more = [], home = homedir(), env = process.env }: Secr
 	const own = more.filter(isPlace).map((path) => (path.startsWith("~") ? join(home, path.slice(1)) : path));
 	const fromEnv = Object.entries(env).flatMap(([name, value]) => (value && SECRET_NAME.test(name) && isAbsolute(value) && existsSync(value) && statSync(value, { throwIfNoEntry: false })?.isFile() ? [value] : []));
 	return {
-		folders: [...FOLDERS.map((path) => join(home, path)), ...own].map(realTarget),
-		files: withCopies([...FILES.map((path) => join(home, path)), ...AGENT_FILES.map((name) => join(agentDir, name))]),
+		folders: [...withCopies(FOLDERS.map((path) => join(home, path)), isFolderCopy), ...own].map(realTarget),
+		files: withCopies([...FILES.map((path) => join(home, path)), ...AGENT_FILES.map((name) => join(agentDir, name))], isFileCopy).map(login),
 		guessed: [...namedLogins(join(home, ".config")), ...fromEnv].map(realTarget),
 	};
 }
 
 /**
  * The logins as real paths, looked up as they are when asked, so one made
- * while an agent works is hidden too. What the agent works on stays whole:
+ * while an agent works is hidden too. What the agent works on stays readable:
  * a hidden folder that holds its working folder, and a file in its repository
- * that the home folder only links to, as with dotfiles.
+ * that the home folder only links to, as with dotfiles. A folder that it links
+ * to, such as `~/.ssh`, stays hidden, since keys can lie in it unversioned.
  */
 export function loginsIn(places: SecretPlaces, now: () => number = Date.now): Logins {
 	const home = realTarget(places.home ?? homedir());
@@ -128,17 +144,17 @@ export function loginsIn(places: SecretPlaces, now: () => number = Date.now): Lo
 		if (!last || Math.abs(at - last.at) >= LOOK_MS) last = { at, look: look(places) };
 		const { folders, files, guessed } = last.look;
 		const mine = works.map(realTarget);
-		const inWork = (path: string): boolean => mine.some((dir) => within(dir, path));
+		// The home folder is no repository: a run that was started there is no reason to read them.
 		const inRepository = (path: string): boolean => mine.some((dir) => within(dir, path) && !within(dir, home));
 		return {
 			dirs: [...new Set(folders.filter((dir) => !mine.some((work) => within(dir, work))))],
-			files: [...new Set([...files.filter(({ named, real }) => inWork(named) || !inWork(real)).map(({ real }) => real), ...guessed.filter((path) => !inRepository(path))])],
+			files: [...new Set([...files.filter(({ named, real }) => inRepository(named) || !inRepository(real)).map(({ real }) => real), ...guessed.filter((path) => !inRepository(path))])],
 		};
 	};
 }
 
 /** `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `KAGI_TOKEN_FILE`, `npm_config_authToken`, `PGPASSWORD`: the name says so. */
-const SECRET_NAME = /(?:^|_)(?:(?:api|access|private|secret|auth)?keys?|tokens?|secrets?|pass|pat|passw(?:or)?d|passphrase|credentials?|auth(?:token|orization)?)(?:_|$)|(?:password|passwd|(?<!com|by)pass|_pwd)$/i;
+const SECRET_NAME = /(?:^|_)(?:(?:api|access|private|secret|auth)?keys?|tokens?|secrets?|pass|pat|passw(?:or)?d|passphrase|credentials?|auth(?:token|orization)?)(?:_|$)|(?:password|passwd|(?<!com|by|ask)pass|_pwd)$/i;
 /** `postgres://user:password@host`. */
 const LOGIN_IN_URL = /:\/\/[^/\s:@]*:[^/\s@]+@/;
 

@@ -3053,15 +3053,16 @@ logins, keys and shell histories: `~/.ssh`, `~/.gnupg`, `~/.aws`,
 `~/.config/gh`, `~/.secrets`, `~/.netrc`, `~/.npmrc`, Pi's `auth.json` and
 `models.json`, the logins of other agent programs, browser profiles and more
 (the list is in `lib/subagents/secrets.ts`; `hidePaths` adds to it). Copies
-beside them count too, such as `auth.json.bak`, and so do files under
-`~/.config` whose name says token, API key, credential, secret or password, and
-a file that a variable such as `KAGI_TOKEN_FILE` names. Their read tools refuse
+beside them count too, such as `auth.json.bak`, and so do files in `~/.config`
+and in the folders directly in it whose name says token, API key, credential,
+secret or password, and a file that a variable such as `KAGI_TOKEN_FILE` names. Their read tools refuse
 these paths, also through a link, and the environment of other programs in
 `/proc`. In their shell the folders are empty, the files can't be opened, and
 variables such as `GITHUB_TOKEN` are gone. `grep` and `find` refuse a folder
-that holds one of them, such as the whole home folder. What the agent works on
-stays whole: a `.env` in the repository, or a dotfiles repository that your
-home folder links to. A subagent of such an agent goes without the logins as
+that holds one of them, such as the whole home folder; `grep` in their shell
+leaves them out. What the agent works on stays readable: a `.env` in the
+repository, or a file of a dotfiles repository that your home folder links to.
+A whole folder there that it links to, such as `~/.ssh`, stays hidden. A subagent of such an agent goes without the logins as
 well; the others keep their access, since their work can need `ssh` or `gh`.
 
 **Hidden sessions.** A child can't read the sessions and reports of other

@@ -12,23 +12,27 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { hiddenEdit, hiddenReason, withSecrets } from "../lib/subagents/hidden.ts";
 import { confine, readOnlyShellFor, readOnlyShellProblem } from "../lib/subagents/sandbox.ts";
-import { hidePathsProblem, hidesSecrets, loginsIn, withoutSecrets } from "../lib/subagents/secrets.ts";
+import { hidePathsProblem, hidesSecrets, loginsIn, withoutSecrets, workOf } from "../lib/subagents/secrets.ts";
 
 const CANARY = "canary-7f3a";
 const FILES = [".ssh/id_ed25519", ".gnupg/key", ".aws/credentials", ".config/gh/hosts.yml", ".secrets/token", ".npmrc", ".netrc", ".git-credentials", ".bash_history",
 	".claude/.credentials.json", ".codex/auth.json", ".cache/huggingface/token", ".docker/config.json", ".pi/agent/auth.json", ".pi/agent/models.json", ".config/mine/any",
 	// Copies that programs and people leave beside them, and names that say what they hold.
-	".pi/agent/auth.json.bak-pre-ocgo-20261018", ".pi/agent/models.json.bak-1", ".bash_history-95583.tmp", ".claude.json.backup", ".pi/web-search.json", ".config/some-api-key", ".config/relay-token", ".config/tool/token", "elsewhere/kagi"];
+	".pi/agent/auth.json.bak-pre-ocgo-20261018", ".pi/agent/models.json.bak-1", ".bash_history-95583.tmp", ".claude.json.backup", ".pi/web-search.json", ".config/some-api-key", ".config/relay-token", ".config/tool/token", "elsewhere/kagi",
+	".ssh.bak/id", ".config/gh-old/hosts.yml", ".pi/agent/.auth.json.swp", ".config/linked/token", ".config/pi/web-search.json"];
 
 function place() {
 	const home = realpathSync(mkdtempSync(join(tmpdir(), "subagents-secrets-")));
 	const repo = join(home, "dev", "repo");
 	mkdirSync(repo, { recursive: true });
+	mkdirSync(join(home, ".config"));
+	mkdirSync(join(home, "linked-to"));
+	symlinkSync(join(home, "linked-to"), join(home, ".config", "linked"));
 	for (const file of FILES) { mkdirSync(dirname(join(home, file)), { recursive: true }); writeFileSync(join(home, file), CANARY); }
 	writeFileSync(join(repo, "a.ts"), "export {};\n");
 	symlinkSync(join(home, ".ssh"), join(repo, "keys"));
 	let now = 0;
-	const logins = (more: string[] = []) => loginsIn({ home, agentDir: join(home, ".pi", "agent"), more: ["~/.config/mine", ...more], env: { KAGI_TOKEN_FILE: join(home, "elsewhere", "kagi"), HOME: home } }, () => now);
+	const logins = (more: string[] = []) => loginsIn({ home, agentDir: join(home, ".pi", "agent"), more: ["~/.config/mine", ...more], env: { KAGI_TOKEN_FILE: join(home, "elsewhere", "kagi"), SSH_ASKPASS: join(repo, "a.ts"), HOME: home } }, () => now);
 	const secrets = (works = [repo], more: string[] = []) => { const at = logins(more); return () => at(works); };
 	const shell = (hiding = secrets(), cwd = repo) => {
 		const prefix = readOnlyShellFor(hiding, assert.fail, cwd);
@@ -107,9 +111,9 @@ test("no read tool opens the environment of a program, and the rest of /proc sta
 	try {
 		const hidden = withSecrets(undefined, p.secrets());
 		symlinkSync("/proc/self/environ", join(p.repo, "env"));
-		for (const path of ["/proc/self/environ", `/proc/${process.pid}/environ`, "/proc/thread-self/environ", "/proc/self/root/etc/hostname", "env"]) assert.match(hiddenReason(hidden, "read", { path }, p.repo) ?? "", /environment of other programs/, path);
+		for (const path of ["/proc/self/environ", `/proc/${process.pid}/environ`, "/proc/thread-self/environ", "/proc/self/root/etc/hostname", "/proc/self/cmdline", `/proc/self/task/${process.pid}/environ`, "env"]) assert.match(hiddenReason(hidden, "read", { path }, p.repo) ?? "", /environment of other programs/, path);
 		for (const path of ["/proc", "/", `/proc/${process.pid}`]) assert.ok(hiddenReason(hidden, "grep", { path }, p.repo), path);
-		for (const path of ["/proc/cpuinfo", "/proc/meminfo"]) assert.equal(hiddenReason(hidden, "read", { path }, p.repo), undefined, path);
+		for (const path of ["/proc/cpuinfo", "/proc/meminfo", "/proc/mounts", "/proc/net/dev", "/proc/self/status"]) assert.equal(hiddenReason(hidden, "read", { path }, p.repo), undefined, path);
 		assert.equal(hiddenReason({ dirs: [], files: [], readable: () => true }, "read", { path: "/proc/self/environ" }, p.repo), undefined, "a subagent that keeps its logins");
 	} finally { p.done(); }
 });
@@ -121,6 +125,15 @@ test("a swarm worker and a read-only shell hide them; a subagent that may need a
 	const hides = (name: string) => hidesSecrets(agents[name]!, (parent) => agents[parent]);
 	assert.deepEqual(["worker", "shell", "plain", "other"].map(hides), [true, true, false, false]);
 	assert.deepEqual(["below", "deeper"].map(hides), [true, true], "nor does it get them through a subagent of its own");
+});
+
+test("an agent without the logins can't free a hidden folder by starting a subagent in it", () => {
+	const agents: Record<string, { parent: string; swarm?: string; readOnlyShell?: boolean; cwd?: string; worktree?: { path: string } }> = {
+		shell: { parent: "main", readOnlyShell: true, cwd: "/h/work" }, below: { parent: "shell", cwd: "/h/.ssh" }, deeper: { parent: "below", cwd: "/h/.aws", worktree: { path: "/t/tree" } },
+		plain: { parent: "main", cwd: "/h/any" }, under: { parent: "plain", readOnlyShell: true, cwd: "/h/there" },
+	};
+	const works = (name: string) => workOf(agents[name]! as never, (parent) => agents[parent] as never);
+	assert.deepEqual(["shell", "below", "deeper", "under"].map(works), [["/h/work"], ["/h/work"], ["/h/work", "/t/tree"], ["/h/there"]]);
 });
 
 test("a run that was started in such a folder may read it", () => {
@@ -142,6 +155,7 @@ test("a repository in a hidden folder, or with a file that the home folder links
 		symlinkSync(join(dotfiles, "npmrc"), join(p.home, ".npmrc"));
 		const at = (works: string[]) => withSecrets(undefined, p.secrets(works, ["~/dev"]));
 		for (const [tool, path] of [["read", "npmrc"], ["grep", "."], ["find", dotfiles]] as const) assert.equal(hiddenReason(at([dotfiles]), tool, { path }, dotfiles), undefined, `${tool} ${path}`);
+		for (const [tool, path] of [["read", "npmrc"], ["grep", "."]] as const) assert.equal(hiddenReason(at([p.home, dotfiles]), tool, { path }, dotfiles), undefined, `main in the home folder: ${tool} ${path}`);
 		assert.match(hiddenReason(at([p.repo]), "read", { path: join(dotfiles, "npmrc") }, p.repo) ?? "", /holds logins/, "from elsewhere it is the login");
 		assert.match(hiddenReason(at([p.home]), "read", { path: ".npmrc" }, p.home) ?? "", /holds logins/, "a run in the home folder is no reason to read them");
 		assert.equal(hiddenReason(at([p.repo, "/tmp/worktree"]), "read", { path: join(p.repo, "a.ts") }, "/tmp/worktree"), undefined, "a worktree child reads the repository it was made from");
@@ -176,7 +190,7 @@ test("other agents' sessions stay hidden beside them, with their own words", () 
 });
 
 test("a command's environment loses what looks like a login, and keeps the rest", () => {
-	const kept = { PATH: "/usr/bin", HOME: "/h", KEYBOARD: "us", TOKENIZERS_PARALLELISM: "false", MONKEY: "1", GIT_AUTHOR_NAME: "A", PWD: "/r", XAUTHORITY: "/x", OLDPWD: "/r", COMPASS: "n", LANG: "C", SITE: "https://example.org/a" };
+	const kept = { PATH: "/usr/bin", HOME: "/h", KEYBOARD: "us", TOKENIZERS_PARALLELISM: "false", MONKEY: "1", GIT_AUTHOR_NAME: "A", PWD: "/r", XAUTHORITY: "/x", OLDPWD: "/r", COMPASS: "n", SSH_ASKPASS: "/usr/bin/ask", LANG: "C", SITE: "https://example.org/a" };
 	const lost = { ANTHROPIC_API_KEY: "x", GITHUB_TOKEN: "x", AWS_SECRET_ACCESS_KEY: "x", DB_PASSWORD: "x", OPENAI_APIKEY: "x", SMTP_PASS: "x", SSH_AUTH_SOCK: "/s", KAGI_TOKEN_FILE: "/p", npm_config_authToken: "x", PGPASSWORD: "x", MYSQL_PWD: "x", SSHPASS: "x", GITHUB_PAT: "x", DBPASS: "x", DATABASE_URL: "postgres://me:pw@db/x" };
 	assert.deepEqual(withoutSecrets({ ...kept, ...lost }), kept);
 });
