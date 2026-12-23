@@ -10,7 +10,7 @@
  */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
 	__testing,
@@ -66,13 +66,13 @@ describe("extension integration", () => {
 		shellJobs(app.pi as any);
 		await fire(app.handlers, "session_start", app.ctx);
 		const start = app.tools.get("shell_job_start");
-		const started = Date.now();
-		const result = await start.execute("t1", { command: "echo out; echo err 1>&2; sleep 0.3" }, undefined, undefined, app.ctx);
-		assert.ok(Date.now() - started < 250);
+		const go = join(tempDir(), "go");
+		const result = await start.execute("t1", { command: `echo out; echo err 1>&2; until [ -e '${go}' ]; do sleep 0.02; done` }, undefined, undefined, app.ctx);
 		const details = result.details as { id: string; logPath: string; pid: number };
 		assert.strictEqual(details.id, "echo-out");
-		assert.strictEqual(groupAlive(details.pid), true);
-		await sleep(600);
+		assert.strictEqual(groupAlive(details.pid), true, "the call returned while the job waits");
+		writeFileSync(go, "");
+		while (groupAlive(details.pid)) await sleep(20);
 		const logs = await app.tools.get("shell_job").execute("t2", { op: "logs", id: "echo-out" }, undefined, undefined, app.ctx);
 		const text = logs.content.map((c: { text: string }) => c.text).join("\n");
 		contains(text, "out");
