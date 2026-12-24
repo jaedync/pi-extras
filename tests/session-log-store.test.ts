@@ -163,16 +163,16 @@ test("a file or folder that can't be read is left out, and links are not followe
 test("sessions of an excluded folder stay out, with the subagents that they started, and come and go with the setting", (t) => {
 	const log = index(t);
 	log.write(MAIN, header("main") + user("a", 1, "public"));
-	log.write("--private--/2026_priv.jsonl", header("priv", 0, { cwd: "/private/case" }) + user("b", 1, "private words"));
+	log.write("--private--/2026_priv.jsonl", header("priv", 0, { cwd: "/secret/case" }) + user("b", 1, "private words"));
 	log.write("subagents/priv/2026_kid.jsonl", header("kid", 2, { cwd: "/tmp/tree" }) + user("c", 3, "private brief"));
-	log.write("--private-not--/2026_near.jsonl", header("near", 0, { cwd: "/private-not" }) + user("d", 1, "near"));
-	log.refresh(["/private"]);
+	log.write("--private-not--/2026_near.jsonl", header("near", 0, { cwd: "/secret-not" }) + user("d", 1, "near"));
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts(), ["public", "near"]);
 	assert.deepEqual(log.db.prepare("SELECT session FROM sessions ORDER BY session").all().map((row) => row.session), ["main", "near"], "an excluded session is not listed");
 	assert.ok(!readFileSync(join(log.dir, "index.db"), "latin1").includes("private words"));
 	log.append("--private--/2026_priv.jsonl", user("e", 5, "more private words"));
-	assert.equal(survey(log.db, { root: log.root, exclude: ["/private"] }).bytes, 0, "its new bytes are no work to wait for");
-	log.refresh(["/private"]);
+	assert.equal(survey(log.db, { root: log.root, exclude: ["/secret"] }).bytes, 0, "its new bytes are no work to wait for");
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts(), ["public", "near"]);
 	log.refresh([]);
 	assert.deepEqual(log.texts(), ["private brief", "public", "near", "private words", "more private words"]);
@@ -185,19 +185,19 @@ test("sessions of an excluded folder stay out, with the subagents that they star
 
 test("while something is excluded, a subagent whose main session is not known stays out", (t) => {
 	const log = index(t);
-	const main = log.write("--private--/2026_priv.jsonl", header("priv", 0, { cwd: "/private" }) + user("a", 1, "private words"));
-	log.write("subagents/priv/2026_kid.jsonl", header("kid", 2, { cwd: "/private.worktrees/fix" }) + user("b", 3, "private brief"));
+	const main = log.write("--private--/2026_priv.jsonl", header("priv", 0, { cwd: "/secret" }) + user("a", 1, "private words"));
+	log.write("subagents/priv/2026_kid.jsonl", header("kid", 2, { cwd: "/secret.worktrees/fix" }) + user("b", 3, "private brief"));
 	log.write("subagents/kid/2026_grandkid.jsonl", header("grandkid", 4, { cwd: "/tmp/tree" }) + user("c", 5, "private detail"));
 	log.write(MAIN, header("main") + user("d", 1, "public"));
 	log.write("subagents/main/2026_other.jsonl", header("other", 2) + user("e", 3, "public brief"));
 	const seen = ["public", "public brief"];
-	log.refresh(["/private"]);
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts(), seen);
 	rmSync(main);
-	log.refresh(["/private"]);
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts(), seen);
 	log.write("--work-app--/2026_priv.jsonl", header("priv", 0) + user("a", 1, "moved"));
-	log.refresh(["/private"]);
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts("text LIKE 'private%'"), ["private detail", "private brief"], "its main session is here, and is not excluded");
 	rmSync(join(log.root, "--work-app--/2026_priv.jsonl"));
 	log.refresh([]);
@@ -207,26 +207,26 @@ test("while something is excluded, a subagent whose main session is not known st
 test("a fork of an excluded session stays out, through any number of forks", (t) => {
 	const log = index(t);
 	const from = (path: string): Record<string, unknown> => ({ parentSession: join(log.root, path) });
-	const origin = log.write("--private--/2026-01-01_priv.jsonl", header("priv", 0, { cwd: "/private" }) + user("a", 1, "private words"));
+	const origin = log.write("--private--/2026-01-01_priv.jsonl", header("priv", 0, { cwd: "/secret" }) + user("a", 1, "private words"));
 	// The names put each fork before its origin.
 	log.write("--b--/2026-01-02_fork1.jsonl", header("fork1", 2, from("--private--/2026-01-01_priv.jsonl")) + user("a", 1, "private words") + user("b", 3, "more"));
 	log.write("--a--/2026-01-03_fork2.jsonl", header("fork2", 4, from("--b--/2026-01-02_fork1.jsonl")) + user("a", 1, "private words"));
 	log.write("subagents/fork2/2026_kid.jsonl", header("kid", 5) + user("c", 6, "private brief"));
 	log.write("--a--/2026-01-04_near.jsonl", header("near", 6, from(MAIN)) + user("d", 7, "public"));
-	log.refresh(["/private"]);
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts(), ["public"]);
 	log.refresh([]);
 	assert.equal(log.texts().length, 6);
-	log.refresh(["/private"]);
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts(), ["public"]);
 	rmSync(origin);
-	log.refresh(["/private"]);
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.hits("private").length, 2, "nothing tells any more where the fork came from");
 });
 
 test("a fork stays out also when its origin was renamed, lies elsewhere or can't be read", { skip: process.getuid?.() === 0 || process.platform === "win32" }, (t) => {
 	const log = index(t);
-	const PRIVATE = { cwd: "/private" }, exclude = ["/private", join(log.dir, "vault")];
+	const PRIVATE = { cwd: "/secret" }, exclude = ["/secret", join(log.dir, "vault")];
 	const fork = (id: string, parentSession: string): void => { log.write(`--work-app--/2026_${id}.jsonl`, header(id, 2, { parentSession }) + user("a", 1, "private words")); };
 	fork("renamed", log.write("--private--/private notes.jsonl", header("priv", 0, PRIVATE) + user("a", 1, "private words")));
 	const elsewhere = join(log.dir, "elsewhere"), vault = join(log.dir, "vault");
@@ -282,10 +282,10 @@ test("a folder that was reached through a link is excluded by its real path too,
 test("messages are taken out in parts, and a removal that was stopped goes on or is undone", (t) => {
 	const log = index(t);
 	const texts = Array.from({ length: 7 }, (_, i) => `private ${i}`);
-	log.write("--private--/2026_priv.jsonl", header("priv", 0, { cwd: "/private" }) + texts.map((text, i) => user(`p${i}`, i, text)).join(""));
+	log.write("--private--/2026_priv.jsonl", header("priv", 0, { cwd: "/secret" }) + texts.map((text, i) => user(`p${i}`, i, text)).join(""));
 	log.write(MAIN, header("main") + user("a", 1, "public"));
 	log.refresh();
-	const out: Source = { root: log.root, exclude: ["/private"] }, stop = new Error("stopped");
+	const out: Source = { root: log.root, exclude: ["/secret"] }, stop = new Error("stopped");
 	assert.equal(survey(log.db, out).messagesOut, 7);
 	assert.equal(refresh(log.db, out, { quick: { bytes: 1_000_000, messages: 6 } }), undefined);
 	assert.equal(survey(log.db, out).messagesOut, 7, "too much for a call");
@@ -296,7 +296,7 @@ test("messages are taken out in parts, and a removal that was stopped goes on or
 	assert.deepEqual(log.texts(), ["public", ...texts]);
 	stopped();
 	stopped();
-	log.refresh(["/private"]);
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts(), ["public"]);
 	contents(log.db);
 });
@@ -304,12 +304,12 @@ test("messages are taken out in parts, and a removal that was stopped goes on or
 test("a file that another replaces between the reading of its header and of its messages is read again", (t) => {
 	const log = index(t);
 	for (const id of ["one", "two"]) log.write(`--work-app--/2026_${id}.jsonl`, header(id) + user(id, 1, "public"));
-	const source: Source = { root: log.root, exclude: ["/private"] };
+	const source: Source = { root: log.root, exclude: ["/secret"] };
 	let replaced = "";
 	refresh(log.db, source, { commitEvery: 1, onCommit: () => {
 		if (replaced) return;
 		replaced = ["one", "two"].find((id) => log.db.prepare("SELECT 1 FROM sessions WHERE session = ?").get(id) === undefined) ?? assert.fail("both are read");
-		log.write(`--work-app--/2026_${replaced}.jsonl`, header(replaced, 0, { cwd: "/private" }) + user(replaced, 1, "private words"));
+		log.write(`--work-app--/2026_${replaced}.jsonl`, header(replaced, 0, { cwd: "/secret" }) + user(replaced, 1, "private words"));
 	} });
 	assert.deepEqual(log.texts(), ["public"]);
 	log.refresh(source.exclude);
@@ -321,13 +321,13 @@ test("a file that another replaces between the reading of its header and of its 
 test("an index that is half way to other exclusions answers for none", (t) => {
 	const log = index(t);
 	log.write(MAIN, header("main") + user("a", 1, "public"));
-	for (const id of ["p1", "p2"]) log.write(`--private--/2026_${id}.jsonl`, header(id, 0, { cwd: "/private" }) + user(id, 1, "private words"));
-	log.refresh(["/private"]);
+	for (const id of ["p1", "p2"]) log.write(`--private--/2026_${id}.jsonl`, header(id, 0, { cwd: "/secret" }) + user(id, 1, "private words"));
+	log.refresh(["/secret"]);
 	const stop = new Error("stopped");
 	assert.throws(() => refresh(log.db, { root: log.root, exclude: [] }, { commitEvery: 1, onCommit: () => { throw stop; } }), stop);
 	assert.equal(log.hits("private").length, 1);
-	assert.equal(survey(log.db, { root: log.root, exclude: ["/private"] }).complete, false);
-	log.refresh(["/private"]);
+	assert.equal(survey(log.db, { root: log.root, exclude: ["/secret"] }).complete, false);
+	log.refresh(["/secret"]);
 	assert.deepEqual(log.texts(), ["public"]);
 });
 
