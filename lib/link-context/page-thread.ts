@@ -27,6 +27,8 @@ interface Waiting {
 const OFF_THREAD_CHARS = 32 * 1024;
 /** An unused worker ends after this and gives back its memory. */
 const IDLE_MS = 30_000;
+/** No page needs this long; one made to hold up a parser would keep all others waiting. */
+const READ_MS = 60_000;
 
 const readHere = ({ html, url, note }: PageJob): Pulled => webFromHtml(html, url, note);
 
@@ -39,12 +41,15 @@ export class PageThread {
 	private readonly queue: Waiting[] = [];
 	private worker?: Worker;
 	private current?: Waiting;
-	private idle?: ReturnType<typeof setTimeout>;
+	private readonly limitMs: number;
+	/** Runs out for the current page, or for a worker without one. */
+	private timer?: ReturnType<typeof setTimeout>;
 	/** The worker cannot run here (a bundle without its file, say), so pages are read on this thread. */
 	private unusable = false;
 
-	constructor(entry: URL) {
+	constructor(entry: URL, limitMs = READ_MS) {
 		this.entry = entry;
+		this.limitMs = limitMs;
 	}
 
 	async read(job: PageJob, signal?: AbortSignal): Promise<Pulled> {
@@ -69,17 +74,30 @@ export class PageThread {
 
 	private next(): void {
 		if (this.current) return;
-		clearTimeout(this.idle);
+		clearTimeout(this.timer);
 		this.current = this.queue.shift();
-		if (this.current) {
-			this.worker ??= this.start();
-			this.worker.ref();
-			this.worker.postMessage(this.current.job);
-		} else if (this.worker) {
+		if (this.current) this.begin(this.current);
+		else if (this.worker) {
 			this.worker.unref();
-			this.idle = setTimeout(() => this.stop(), IDLE_MS);
-			this.idle.unref();
+			this.timer = setTimeout(() => this.stop(), IDLE_MS);
+			this.timer.unref();
 		}
+	}
+
+	private begin({ job }: Waiting): void {
+		try {
+			this.worker ??= this.start();
+		} catch {
+			// The system has no thread left, or Node may start none. The next page tries again.
+			this.readAllHere();
+			return;
+		}
+		this.worker.ref();
+		this.worker.postMessage(job);
+		this.timer = setTimeout(() => {
+			this.stop();
+			this.finish({ reason: new Error(`The page took more than ${this.limitMs / 1000} seconds to read, so the reading was stopped`) });
+		}, this.limitMs);
 	}
 
 	private start(): Worker {
@@ -98,7 +116,10 @@ export class PageThread {
 			if (worker !== this.worker) return;
 			this.worker = undefined;
 			if (ready) this.finish({ reason: failure ?? new Error(`The page reader stopped (exit code ${code})`) });
-			else this.giveUp();
+			else {
+				this.unusable = true;
+				this.readAllHere();
+			}
 		});
 		return worker;
 	}
@@ -129,8 +150,8 @@ export class PageThread {
 		void worker?.terminate();
 	}
 
-	private giveUp(): void {
-		this.unusable = true;
+	private readAllHere(): void {
+		clearTimeout(this.timer);
 		const waiting = [...(this.current ? [this.current] : []), ...this.queue.splice(0)];
 		this.current = undefined;
 		for (const item of waiting) {

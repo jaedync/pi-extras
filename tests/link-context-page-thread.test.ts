@@ -73,6 +73,26 @@ test("without a worker, pages are read on this thread", async () => {
 	assert.deepEqual(await thread.read(job), expected);
 });
 
+test("when no thread can start, pages are read on this thread, and none waits for ever", async () => {
+	// Node refuses such an address in `new Worker` itself, as it does when the system has no thread left.
+	const thread = new PageThread(new URL("https://e.test/page-worker.mjs"));
+	const job = { html: viewer(1), url: "https://e.test/" };
+	const expected = webFromHtml(job.html, job.url);
+	assert.deepEqual(await Promise.all([thread.read(job), thread.read(job)]), [expected, expected]);
+	assert.deepEqual(await thread.read(job), expected);
+});
+
+test("a page that takes too long gives an error, and the next page is still read", async () => {
+	const endless = `import { parentPort } from "node:worker_threads";
+		parentPort.on("message", ({ url }) => { if (url.endsWith("/endless")) while (true); parentPort.postMessage({ value: { title: url } }); });
+		parentPort.postMessage({ ready: true });`;
+	const thread = new PageThread(new URL(`data:text/javascript,${encodeURIComponent(endless)}`), 3_000);
+	const stuck = assert.rejects(thread.read({ html: "", url: "https://e.test/endless" }), /took more than 3 seconds/);
+	const next = thread.read({ html: "", url: "https://e.test/next" });
+	await stuck;
+	assert.equal((await next).title, "https://e.test/next");
+});
+
 test("the worker runs from node_modules, where Node strips no types itself", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "page-thread-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));

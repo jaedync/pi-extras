@@ -5,7 +5,7 @@ import { get, getJson, PLAIN_UA, PREVIEW_UA } from "../lib/link-context/http.ts"
 import { page } from "../lib/link-context/index.ts";
 import { classify, isPrivateHost, parseUrl } from "../lib/link-context/url.ts";
 import { fakeFetch } from "./support/link-fetch.ts";
-import { clock, cutIndex, decodeEntities, htmlToText, jsonLd, metaTags, parseClock, parseRange } from "../lib/link-context/text.ts";
+import { clock, cutIndex, decodeEntities, htmlToText, isoDate, jsonLd, metaTags, parseClock, parseRange } from "../lib/link-context/text.ts";
 
 const kind = (url: string) => classify(parseUrl(url));
 
@@ -78,6 +78,7 @@ test("HTML helpers read entities, preview tags, JSON-LD and body text", () => {
 	assert.equal(meta.get("og:title"), "Hi & bye");
 	assert.equal(meta.get("description"), "desc");
 	assert.deepEqual(jsonLd(html), [{ "@type": "Article", articleBody: "x" }]);
+	assert.equal(isoDate(9e15), undefined, "a number that is no date does not throw");
 	assert.equal(htmlToText("<h2>Title</h2><p>One <a href=\"https://e.test/\">link</a>.</p><script>bad()</script><ul><li>a</li><li>b</li></ul>"), "## Title\n\nOne [link](https://e.test/).\n\n- a\n- b");
 });
 

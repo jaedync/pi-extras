@@ -116,7 +116,11 @@ export function stats(pairs: ReadonlyArray<[string, unknown]>): string {
 }
 
 export function isoDate(value: unknown): string | undefined {
-	if (typeof value === "number" && Number.isFinite(value)) return new Date(value * (value < 1e12 ? 1000 : 1)).toISOString().replace(/\.\d+Z$/, "Z");
+	if (typeof value === "number") {
+		const date = new Date(value * (value < 1e12 ? 1000 : 1));
+		// A number beyond the range of dates says nothing, and must not cost the rest of the result.
+		return Number.isNaN(date.getTime()) ? undefined : date.toISOString().replace(/\.\d+Z$/, "Z");
+	}
 	if (typeof value !== "string" || !value) return undefined;
 	if (/^\d{8}$/.test(value)) return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6)}`;
 	const date = new Date(value);
@@ -137,7 +141,7 @@ export function metaTags(html: string): Map<string, string> {
 /** JSON-LD blocks that parse to objects; malformed ones and bare values such as `null` are skipped. */
 export function jsonLd(html: string): unknown[] {
 	const blocks: unknown[] = [];
-	for (const match of html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+	for (const match of html.matchAll(/<script[^<>]+type=["']application\/ld\+json["'][^<>]*>([\s\S]*?)<\/script>/gi)) {
 		try {
 			const value = JSON.parse(match[1]) as unknown;
 			blocks.push(...(Array.isArray(value) ? value : [value]).filter((block) => !!block && typeof block === "object"));
