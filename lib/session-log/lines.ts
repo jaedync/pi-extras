@@ -58,16 +58,30 @@ export function readLines(fd: number, from: number, to: number, before: Buffer, 
 	return done;
 }
 
+/** More than any header that Pi writes. */
+const HEADER_BYTES = 64 * 1024;
+
+/** The first complete line of the file, or undefined when it has none yet. */
+export function firstLine(fd: number, size: number): Buffer | undefined {
+	for (let to = Math.min(HEADER_BYTES, size); ; to = size) {
+		let first: Buffer | undefined;
+		readLines(fd, 0, to, NO_BYTES, (line) => { first = Buffer.from(line); return false; });
+		if (first || to === size) return first;
+	}
+}
+
 export type Entry =
 	| { readonly type: "header"; readonly session: string; readonly started: string; readonly cwd: string; readonly parentSession?: string }
 	| { readonly type: "name"; readonly name: string }
+	/** Too long to be read, so it is counted. */
+	| { readonly type: "skipped" }
 	| { readonly type: "message"; readonly id: string; readonly time: string; readonly role: string; readonly text: string };
 
 /** Enough bytes for the type and the role as Pi writes them. */
 const HEAD_BYTES = 320;
 const HEAD = /^\{"type":"([a-z_]+)"(?:,"id":"[^"\\]*","parentId":(?:null|"[^"\\]*"),"timestamp":"[^"\\]*","message":\{"role":"([A-Za-z]+)"(,"content":\[)?)?/;
-/** A longer line is no message that someone wrote, and parsing it could take more memory than the helper may have. */
-const MAX_LINE_BYTES = 32 * 1024 * 1024;
+/** Parsing a longer line could take more memory than the helper may have. */
+export const MAX_LINE_MB = 32;
 const TYPES = new Set(["session", "message", "custom_message", "session_info"]);
 const ROLES = new Set(["user", "assistant"]);
 /** Messages of this package that hold tool output: a job's last lines and a page that Pull Link read. */
@@ -107,7 +121,8 @@ export function entryOf(line: Buffer): Entry | undefined {
 	if (headRole !== undefined && !ROLES.has(headRole)) return undefined;
 	// Most replies are only thinking and tool calls, which can be long.
 	if (headBlocks !== undefined && !line.includes('"type":"text"')) return undefined;
-	const entry = line.length > MAX_LINE_BYTES ? undefined : parsed(line);
+	if (line.length > MAX_LINE_MB * 1024 * 1024) return { type: "skipped" };
+	const entry = parsed(line);
 	switch (entry?.type) {
 		case "session": {
 			const parentSession = stringOf(entry.parentSession);

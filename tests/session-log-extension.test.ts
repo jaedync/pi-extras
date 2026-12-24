@@ -1,6 +1,6 @@
 /** The tool and the command as Pi has them. */
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -14,14 +14,14 @@ import { assistant, header, sessionPlace, user } from "./support/session-files.t
 
 interface Tool {
 	readonly name: string;
-	execute(id: string, params: unknown, signal?: AbortSignal): Promise<{ content: { type: string; text: string }[]; structuredContent: { rows: Record<string, unknown>[]; note?: string } }>;
+	execute(id: string, params: unknown, signal?: AbortSignal, onUpdate?: undefined, ctx?: { cwd: string }): Promise<{ content: { type: string; text: string }[]; structuredContent: { rows: Record<string, unknown>[]; note?: string } }>;
 }
 interface Command { handler(args: string, ctx: unknown): Promise<void> }
 
-function pi() {
+function pi(cwd: string) {
 	const tools: Tool[] = [], commands = new Map<string, Command>(), notes: string[] = [];
-	const fake = { registerTool: (tool: Tool) => { tools.push(tool); }, registerCommand: (name: string, command: Command) => { commands.set(name, command); } };
-	const command = (args = ""): Promise<void> => commands.get(COMMAND)?.handler(args, { ui: { notify: (text: string) => { notes.push(text); } } }) ?? assert.fail("no command");
+	const fake = { registerTool: (tool: Tool) => { tools.push({ name: tool.name, execute: (id, params, signal) => tool.execute(id, params, signal, undefined, { cwd }) }); }, registerCommand: (name: string, command: Command) => { commands.set(name, command); } };
+	const command = (args = ""): Promise<void> => commands.get(COMMAND)?.handler(args, { cwd, ui: { notify: (text: string) => { notes.push(text); } } }) ?? assert.fail("no command");
 	return { api: fake as unknown as ExtensionAPI, tools, notes, command };
 }
 
@@ -33,11 +33,11 @@ function setup(t: { after(done: () => Promise<void>): void }, section: unknown =
 	process.env.XDG_CACHE_HOME = join(world.dir, "cache");
 	writeFileSync(file, JSON.stringify({ sessionLog: section }));
 	world.write("--work-app--/2026_s1.jsonl", header("s1") + user("a", 1, 'We hit the "rate limit" again.') + assistant("b", 2, "Then we retry with a longer pause.") + user("c", 3, "No, the rate limit is per key; retries make it worse."));
-	const source = () => sessionSource(join(world.dir, "agent"), file);
-	const host = pi();
+	const source = () => sessionSource(world.dir, join(world.dir, "agent"), file);
+	const host = pi(world.dir);
 	registerSessionLog(host.api, file, { source, limits });
 	t.after(async () => {
-		await stopBuild(indexFile(world.root));
+		await stopBuild(indexFile(world));
 		if (before === undefined) delete process.env.XDG_CACHE_HOME;
 		else process.env.XDG_CACHE_HOME = before;
 		world.done();
@@ -115,9 +115,47 @@ test("excluded folders come from the settings, and doubt about them stops the to
 	assert.equal((await log.tool().execute("1", { sql: "SELECT text FROM messages" })).structuredContent.rows.length, 3, "a change applies to the next call");
 });
 
+test("an excluded folder that is a link stays excluded by its real path when the target is away", { skip: process.platform === "win32" }, (t) => {
+	const log = setup(t, { enabled: true, exclude: ["~/private", "~/disk/private/case"] });
+	const home = join(log.dir, "home"), vol = join(log.dir, "vol");
+	mkdirSync(join(vol, "private", "case"), { recursive: true });
+	mkdirSync(home);
+	symlinkSync(join(vol, "private"), join(home, "private"));
+	symlinkSync(vol, join(home, "disk"));
+	const there = excludedFolders(log.file, home);
+	assert.deepEqual(there, [join(home, "private"), join(vol, "private"), join(home, "disk/private/case"), join(vol, "private/case")]);
+	renameSync(vol, `${vol}.away`);
+	assert.deepEqual(excludedFolders(log.file, home), there);
+});
+
+test("the command names settings that do nothing", async (t) => {
+	const log = setup(t, { enabled: true, excludes: ["~/private"], exclude: ["/no/such/priv*"] });
+	await log.command();
+	assert.match(log.notes.at(-1) ?? "", /Check pi-extras\.json: "excludes" is no setting of sessionLog\.\nCheck pi-extras\.json: there is no folder \/no\/such\/priv\*\./);
+});
+
+test("the folder that Pi's setting or environment names for its sessions is searched too", async (t) => {
+	const before = process.env.PI_CODING_AGENT_SESSION_DIR;
+	t.after(() => { if (before === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR; else process.env.PI_CODING_AGENT_SESSION_DIR = before; });
+	delete process.env.PI_CODING_AGENT_SESSION_DIR;
+	const log = setup(t);
+	assert.equal(log.source().sessionDir, undefined);
+	for (const [name, text] of [["mine", "in the folder of the setting"], ["other", "in the folder of the environment"]] as const) {
+		mkdirSync(join(log.dir, name));
+		writeFileSync(join(log.dir, name, `2026_${name}.jsonl`), header(name) + user(name, 5, text));
+	}
+	const more = async (): Promise<unknown[]> => (await log.tool().execute("1", { sql: "SELECT text FROM messages WHERE session <> 's1'" })).structuredContent.rows.map(({ text }) => text);
+	writeFileSync(join(log.dir, "agent", "settings.json"), JSON.stringify({ sessionDir: "mine" }));
+	assert.equal(log.source().sessionDir, join(log.dir, "mine"), "from the working folder");
+	assert.deepEqual(await more(), ["in the folder of the setting"]);
+	process.env.PI_CODING_AGENT_SESSION_DIR = join(log.dir, "other");
+	assert.deepEqual(await more(), ["in the folder of the environment"], "the environment comes first");
+});
+
 test("the index is in the cache folder, one for each folder of sessions", () => {
 	assert.equal(indexFolder({}, "/home/me"), "/home/me/.cache/pi-extras/session-log");
 	assert.equal(indexFolder({ XDG_CACHE_HOME: "/c" }, "/home/me"), "/c/pi-extras/session-log");
-	assert.notEqual(indexFile("/a/sessions", "/c"), indexFile("/b/sessions", "/c"));
-	assert.match(indexFile("/a/sessions", "/c"), /^\/c\/[0-9a-f]{12}-v1\.db$/);
+	const files = [{ root: "/a" }, { root: "/b" }, { root: "/a", sessionDir: "/b" }].map((place) => indexFile(place, "/c"));
+	assert.equal(new Set(files).size, 3);
+	assert.match(files[0] ?? "", /^\/c\/[0-9a-f]{12}-v3\.db$/);
 });
