@@ -147,6 +147,14 @@ export function markBad(state: UpdateState, key: string, id: string, reason: str
 	return { ...state, bad: { ...state.bad, [key]: { ...state.bad[key], [id]: { reason, at } } } };
 }
 
+/**
+ * Whether a release without a verdict gets its next test soon. The mark of one that
+ * a newer release replaced stays, so a mark counts only for the wait and a day more.
+ */
+export function awaitsTest(state: UpdateState, now: number): boolean {
+	return Object.values(state.suspect ?? {}).some((marks) => Object.values(marks).some(({ at }) => now - at < 2 * SUSPECT_WAIT_MS));
+}
+
 /** Without any bad or suspect mark: `retry` gives every release a new test. */
 export function clearMarks(state: UpdateState): UpdateState {
 	const { suspect: _suspect, ...rest } = state;

@@ -138,6 +138,21 @@ test("a test that ran out of time leaves its compiled files to the next try, and
 	assert.equal(existsSync(w.paths.smokeCache), false, "a later release has files of its own");
 });
 
+test("the compiled files go also when a newer release takes the place of one that got no verdict", async (t) => {
+	const w = await enabled(t);
+	const smoke = (result: SmokeResult) => async ({ transformCache }: SmokeInput): Promise<SmokeResult> => {
+		mkdirSync(transformCache!, { recursive: true });
+		return result;
+	};
+	tagRelease(w.gitRepo, "good", "2.0.0");
+	await runCycle(w.cycleDeps({ smoke: smoke({ ok: false, reason: "no reply within 90 s", inconclusive: true }) }), { force: true });
+	tagRelease(w.gitRepo, "good", "2.1.0");
+	assert.equal((await runCycle(w.cycleDeps({ smoke: smoke(PASS) }), { force: true })).outcome, "switched");
+	const later = Date.now() + 2 * SUSPECT_WAIT_MS + 60_000;
+	assert.equal((await runCycle(w.cycleDeps({ now: () => later }), { force: true })).outcome, "no-change");
+	assert.equal(existsSync(w.paths.smokeCache), false);
+});
+
 test("the culprit search starts no test that the cycle limit would cut off; the untested changes stay suspect, not bad", async (t) => {
 	const w = await enabled(t);
 	tagRelease(w.gitRepo, "good", "2.0.0");

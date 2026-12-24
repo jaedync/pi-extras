@@ -20,7 +20,7 @@ import { PI_KEY, trackedSources, wantedPackage, wantedPi, type LookupDeps, type 
 import type { Runner } from "./run.ts";
 import { readSettingsPackages, settingsFile } from "./settings.ts";
 import { classify, entryKey, entrySource } from "./sources.ts";
-import { clearSuspect, markBad, markSuspect, readState, sameSet, updateState, type PackageRelease, type PiRelease, type UpdateSet, type UpdateState } from "./state.ts";
+import { awaitsTest, clearSuspect, markBad, markSuspect, readState, sameSet, updateState, type PackageRelease, type PiRelease, type UpdateSet, type UpdateState } from "./state.ts";
 import { applySwitch, piCurrentMatches, settingsMatch } from "./switch.ts";
 import { changedKeys, findCulprits, idOf, labelOf, verdictOf, type SearchDeps } from "./culprits.ts";
 import { writeUndo } from "./undo.ts";
@@ -363,8 +363,8 @@ export function collect(deps: Pick<CycleDeps, "paths" | "agentDir" | "now" | "lo
 		// A settings.json that does not parse throws here: no GC until it is fixed, so nothing it names goes away.
 		const named = readSettingsPackages(settingsFile(deps.agentDir)).map(entrySource).filter((source): source is string => source !== undefined && classify(source, deps.paths.root).kind === "store");
 		const state = readState(deps.paths.state);
-		// A release without a verdict gets another test, which needs its compiled files; a later release has other ones.
-		if (Object.keys(state.suspect ?? {}).length === 0) rmSync(deps.paths.smokeCache, { recursive: true, force: true });
+		// The next test of a release without a verdict starts from its compiled files; another release has other ones.
+		if (!awaitsTest(state, deps.now())) rmSync(deps.paths.smokeCache, { recursive: true, force: true });
 		const result = collectGarbage({ paths: deps.paths, state, leases: readLiveLeases(deps.paths), named, now: deps.now() });
 		for (const dir of result.removed) deps.log(`removed ${dir}`);
 		for (const failure of result.failed) deps.log(`could not remove ${failure.dir}: ${failure.reason}`);

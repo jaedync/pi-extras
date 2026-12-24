@@ -49,7 +49,7 @@ export interface StorePaths {
 	readonly leases: string;
 	readonly restart: string;
 	readonly log: string;
-	/** The compiled extensions of a set whose test gave no verdict: the next try starts from them, and a verdict removes them. */
+	/** The compiled extensions of a set whose test gave no verdict: the next try starts from them. They go after a verdict, or when no try is due. */
 	readonly smokeCache: string;
 	/** Present while auto-update manages Pi: the launcher then turns off Pi's own update banner. */
 	readonly piManaged: string;
