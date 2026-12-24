@@ -7,11 +7,12 @@
  * The cycle tests are in six files, so that they run in parallel.
  */
 import assert from "node:assert/strict";
-import { readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { DEFAULT_CONFIG } from "../lib/auto-update/config.ts";
 import { runCycle } from "../lib/auto-update/cycle.ts";
-import { SMOKE_RESERVE_MS, SMOKE_TIMEOUT_MS, type SmokeResult } from "../lib/auto-update/smoke.ts";
+import { SMOKE_RESERVE_MS, SMOKE_TIMEOUT_MS, type SmokeInput, type SmokeResult } from "../lib/auto-update/smoke.ts";
 import { readState, SUSPECT_WAIT_MS } from "../lib/auto-update/state.ts";
 import { statusLines } from "../lib/auto-update/status.ts";
 import { tagRelease } from "./support/auto-update-fixtures.ts";
@@ -113,6 +114,28 @@ test("a test that the hard limit ends leaves its releases suspect; after 2 such 
 	assert.equal(retried.outcome, "switched", retried.message);
 	assert.equal(tested, 1);
 	assert.equal(readState(w.paths.state).suspect?.[GIT_KEY], undefined, "a verdict clears the mark");
+});
+
+test("a test that ran out of time leaves its compiled files to the next try, and a verdict removes them", async (t) => {
+	const w = await enabled(t);
+	tagRelease(w.gitRepo, "good", "2.0.0");
+	const warm: boolean[] = [];
+	const smoke = (result: SmokeResult) => async ({ transformCache }: SmokeInput): Promise<SmokeResult> => {
+		assert.ok(transformCache, "each test gets a folder for them");
+		const compiled = join(transformCache, "extension.mjs");
+		warm.push(existsSync(compiled));
+		mkdirSync(transformCache, { recursive: true });
+		writeFileSync(compiled, "compiled");
+		return result;
+	};
+	const late: SmokeResult = { ok: false, reason: "no reply within 90 s", inconclusive: true };
+	for (const _try of [1, 2]) assert.equal((await runCycle(w.cycleDeps({ smoke: smoke(late) }), { force: true })).outcome, "smoke-failed");
+	const waits = await runCycle(w.cycleDeps({ smoke: smoke(PASS) }), { force: true });
+	assert.equal(waits.outcome, "no-change", "after 2 tries it waits 24 h");
+	const later = Date.now() + SUSPECT_WAIT_MS + 60_000;
+	assert.equal((await runCycle(w.cycleDeps({ smoke: smoke(PASS), now: () => later }), { force: true })).outcome, "switched");
+	assert.deepEqual(warm, [false, true, true]);
+	assert.equal(existsSync(w.paths.smokeCache), false, "a later release has files of its own");
 });
 
 test("the culprit search starts no test that the cycle limit would cut off; the untested changes stay suspect, not bad", async (t) => {

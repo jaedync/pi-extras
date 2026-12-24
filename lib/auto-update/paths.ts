@@ -49,6 +49,8 @@ export interface StorePaths {
 	readonly leases: string;
 	readonly restart: string;
 	readonly log: string;
+	/** The compiled extensions of a set whose test gave no verdict: the next try starts from them, and a verdict removes them. */
+	readonly smokeCache: string;
 	/** Present while auto-update manages Pi: the launcher then turns off Pi's own update banner. */
 	readonly piManaged: string;
 	readonly piDir: (version: string) => string;
@@ -68,6 +70,7 @@ export function storePaths(root: string): StorePaths {
 		leases: join(root, "leases"),
 		restart: join(root, "restart"),
 		log: join(root, "update.log"),
+		smokeCache: join(root, "smoke-cache"),
 		piManaged: join(root, "pi-managed"),
 		piDir: (version) => join(piRoot, safePart(version)),
 		releaseDir: (key, id) => join(packagesRoot, safePart(key), safePart(id)),

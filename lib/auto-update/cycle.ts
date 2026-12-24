@@ -4,7 +4,7 @@
  * per machine (the updater lock), and at most one per interval however many
  * sessions ask (the `lastCheck` throttle, checked again under the lock).
  */
-import { realpathSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tryLock } from "../file-lock.ts";
@@ -362,7 +362,10 @@ export function collect(deps: Pick<CycleDeps, "paths" | "agentDir" | "now" | "lo
 	try {
 		// A settings.json that does not parse throws here: no GC until it is fixed, so nothing it names goes away.
 		const named = readSettingsPackages(settingsFile(deps.agentDir)).map(entrySource).filter((source): source is string => source !== undefined && classify(source, deps.paths.root).kind === "store");
-		const result = collectGarbage({ paths: deps.paths, state: readState(deps.paths.state), leases: readLiveLeases(deps.paths), named, now: deps.now() });
+		const state = readState(deps.paths.state);
+		// A release without a verdict gets another test, which needs its compiled files; a later release has other ones.
+		if (Object.keys(state.suspect ?? {}).length === 0) rmSync(deps.paths.smokeCache, { recursive: true, force: true });
+		const result = collectGarbage({ paths: deps.paths, state, leases: readLiveLeases(deps.paths), named, now: deps.now() });
 		for (const dir of result.removed) deps.log(`removed ${dir}`);
 		for (const failure of result.failed) deps.log(`could not remove ${failure.dir}: ${failure.reason}`);
 	} catch (error) {

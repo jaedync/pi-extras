@@ -59,7 +59,7 @@ export type Verdict = { readonly kind: "pass" } | { readonly kind: "fail"; reado
 export async function verdictOf(deps: SearchDeps, set: UpdateSet, packages: readonly unknown[], deadline: number, activity: string): Promise<Verdict> {
 	if (deps.now() + SMOKE_RESERVE_MS > deadline) return { kind: "none", reason: "no time left in this check" };
 	deps.activity(activity);
-	const result = await deps.smoke({ piDir: set.pi.dir, packages: smokeEntries(packages, set, deps.paths.root) });
+	const result = await deps.smoke({ piDir: set.pi.dir, packages: smokeEntries(packages, set, deps.paths.root), transformCache: deps.paths.smokeCache });
 	if (result.ok) return { kind: "pass" };
 	return result.inconclusive ? { kind: "none", reason: result.reason } : { kind: "fail", reason: result.reason };
 }

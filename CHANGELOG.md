@@ -4,6 +4,13 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+### Fixed
+
+- Auto-update: when the test of a new version runs out of time on a busy
+  machine, the next try starts from the files that the first one compiled.
+  Before, each try compiled all of them again, so an update could time out
+  twice and then wait 24 hours.
+
 ## 0.54.0 - 2026-12-23
 
 ### Added
