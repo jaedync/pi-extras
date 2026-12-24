@@ -94,13 +94,17 @@ export function markUnsampled(entries: readonly LimitEntry[]): LimitEntry[] {
 	return entries.map((entry) => isWindow(entry) && entry.sampledMs === undefined && !entry.approximate ? { ...entry, approximate: true } : entry);
 }
 
+/** The entry for a plan refusal that names a reset but no window (limit-headers.ts). */
+export const NAMELESS_PLAN = "plan";
+
 /**
  * Reply-header readings of one family joined by window. A reply can carry
  * fewer windows than the one before it, so a window that a newer reading
  * leaves out keeps its last reading. For each window the newest sample wins;
  * an entry whose reset has passed goes. Each entry keeps its own sample time.
  * A window can arrive under two names (a Codex slot, then its length), so the
- * label joins them: one window, one entry.
+ * label joins them: one window, one entry. A refusal that named no window ends
+ * with the first newer reading of the plan's own windows, which says what is full.
  */
 export function mergeReadings(readings: ReadonlyArray<Stored | undefined>, now: number): LimitEntry[] {
 	const merged = new Map<string, LimitEntry & { sampledMs: number }>();
@@ -121,7 +125,9 @@ export function mergeReadings(readings: ReadonlyArray<Stored | undefined>, now: 
 			windows.set(window, id);
 		}
 	}
-	return [...merged.values()];
+	const all = [...merged.values()];
+	const newest = Math.max(...all.filter((entry) => isWindow(entry) && !entry.modelFamily && entry.key !== NAMELESS_PLAN).map((entry) => entry.sampledMs));
+	return all.filter((entry) => entry.key !== NAMELESS_PLAN || entry.sampledMs >= newest);
 }
 
 /**

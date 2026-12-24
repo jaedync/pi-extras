@@ -5,6 +5,12 @@ const NEAR_FULL_PCT = 95;
 /** A rejected near-full window that then reads this many points lower in the same cycle had a granted reset. */
 const GRANTED_DROP_PCT = 50;
 
+/**
+ * When a reply counts as evidence that the provider accepts requests: at its start. One that began before a refusal and
+ * ended after it was accepted first, so its end must not clear the refusal.
+ */
+export const acceptedAtMs = (message: { readonly timestamp?: number }, now: number): number => Math.min(message.timestamp ?? now, now);
+
 interface Rejection {
 	evidenceAtMs: number;
 	resetMs?: number;

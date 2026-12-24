@@ -958,3 +958,51 @@ test("regression R3-H1, R3-M1, R3-L1: status-plus timestamps & clears virtualHea
 		env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, STATUS_PLUS_POLL_LIMITS: "0" },
 	});
 });
+
+test("a reply that started before a refusal does not clear it, in a child and in main; a later one does", async () => {
+	const window = { label: "5h", key: "five_hour", usedPct: 100, noPercent: true, proxyRejected: true, resetMs: NOW + 3_600_000 };
+	const refused = () => {
+		const store = createLimitStore();
+		store.set("anthropic", { atMs: NOW - 60_000, source: "poll", entries: [window] });
+		store.recordRejection("anthropic", MERIDIAN_MODEL.id, NOW);
+		return store;
+	};
+	const said = (timestamp: number) => ({ message: { role: "assistant", provider: "anthropic", model: MERIDIAN_MODEL.id, stopReason: "stop", timestamp } });
+	const store = refused();
+	const child = makeHarness(limitTelemetry({ shareDir: join(tempDir("subagent-late-"), "status-plus-limits"), store, now: () => NOW + 30_000 }), MERIDIAN_MODEL);
+	await child.emit("message_end", said(NOW - 5_000));
+	assert.equal(store.get("anthropic")?.entries[0]?.exhausted, true, "accepted before the refusal, so no evidence against it");
+	await child.emit("message_end", said(NOW + 5_000));
+	assert.equal(store.get("anthropic")?.entries[0]?.exhausted, false);
+
+	const mainStore = refused(), dir = tempDir("usage-guard-late-"), configFile = join(dir, "pi-extras.json");
+	const dollars = createDollarsCollector({ agentDir: dir, configFile, fetch: async () => { throw new TypeError("no network in tests"); } });
+	const guard = { name: "usage-guard", factory: (pi: unknown) => {
+		Reflect.apply(usageGuard, undefined, [Object.assign(pi as object, { registerTool() {}, registerCommand() {}, sendMessage() {} }), { store: mainStore, configFile, logFile: join(dir, "usage-guard.log"), now: () => NOW + 30_000, dollars }]);
+	} } as InlineExtension;
+	const main = makeHarness(guard, MERIDIAN_MODEL);
+	await main.emit("message_end", said(NOW - 5_000));
+	assert.equal(mainStore.get("anthropic")?.entries[0]?.exhausted, true);
+	await main.emit("message_end", said(NOW + 5_000));
+	assert.equal(mainStore.get("anthropic")?.entries[0]?.exhausted, false);
+});
+
+test("a plan refusal that names no window ends with the next newer header reading, in the store and on disk", () => {
+	const shareDir = join(tempDir("subagent-nameless-"), "status-plus-limits");
+	const store = createLimitStore();
+	const headers = (used: number) => ({
+		"x-codex-primary-used-percent": String(used), "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-after-seconds": "9000",
+		"x-codex-secondary-used-percent": "41", "x-codex-secondary-window-minutes": "10080", "x-codex-secondary-reset-after-seconds": "200000",
+	});
+	const reply = (used: number, now: number) => applyLimitHeaders({ member: "openai-codex", headers: headers(used), store, shareDir, sharedOnly: true, now });
+	const nameless = () => [store.get("openai-codex")?.entries, readShared(shareDir, "openai-codex", NOW + 120_000)?.entries]
+		.map((entries) => entries?.some((entry) => entry.key === "plan"));
+	reply(2, NOW - 60_000);
+	recordPlanLimitExhaustion({ member: "openai-codex", resetAtMs: NOW + 6 * 86_400_000, store, shareDir, sharedOnly: true, now: NOW });
+	assert.deepEqual(nameless(), [true, true]);
+	applyLimitHeaders({ member: "openai-codex", headers: headers(2), store, shareDir, sharedOnly: true, now: NOW + 1_000, sampledAtMs: NOW - 1_000 });
+	assert.deepEqual(nameless(), [true, true], "headers from before the refusal say nothing about it");
+	reply(3, NOW + 60_000);
+	assert.deepEqual(nameless(), [false, false]);
+	assert.deepEqual(store.get("openai-codex")?.entries.map((entry) => entry.usedPct), [3, 41]);
+});

@@ -19,6 +19,7 @@ import { markRow } from "../lib/tool-row.ts";
 import { parseRateLimit } from "../lib/rate-limit-recovery/core.ts";
 import { parsePlanHint, planLimited, windowName } from "../lib/rate-limit-recovery/plan-limit.ts";
 import { adoptSharedHeaderReading, recordPlanLimitExhaustion } from "../lib/limit-headers.ts";
+import { acceptedAtMs } from "../lib/limit-rejection.ts";
 import { routedModel } from "../lib/routed-model.ts";
 import { createDollarsCollector, type DollarsCollector } from "../lib/usage-dollars/collect.ts";
 import { ANTIGRAVITY_PROVIDER, antigravityConfigured } from "../lib/antigravity-quota.ts";
@@ -720,7 +721,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		if (message.role !== "assistant") return;
 		const family = limitKey(message.provider);
 		if (["stop", "toolUse"].includes(message.stopReason)) {
-			store.recordSuccess(family, message.model, now());
+			store.recordSuccess(family, message.model, acceptedAtMs(message, now()));
 			succeededAt.set(family, new Map(succeededAt.get(family)).set(message.model, now()));
 			return;
 		}

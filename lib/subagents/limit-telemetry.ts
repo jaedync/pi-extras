@@ -8,6 +8,7 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { applyLimitHeaders, recordPlanLimitExhaustion } from "../limit-headers.ts";
 import { sharedLimitStore, type LimitStore } from "../limit-store.ts";
+import { acceptedAtMs } from "../limit-rejection.ts";
 import { limitKey } from "../plan-billing.ts";
 import { parseRateLimit, type CapturedLimit } from "../rate-limit-recovery/core.ts";
 import { parsePlanHint, planLimited, windowName } from "../rate-limit-recovery/plan-limit.ts";
@@ -133,7 +134,7 @@ export function limitTelemetry(options: LimitTelemetryOptions): InlineExtension 
 				const family = limitKey(message.provider);
 				const sharedOnly = isSharedOnly(message.provider, ctx);
 				if (message.stopReason === "stop" || message.stopReason === "toolUse") {
-					store.recordSuccess(family, message.model, atMs);
+					store.recordSuccess(family, message.model, acceptedAtMs(message, atMs));
 					if (!sharedOnly) nudgeRefresh(store, message.provider, options.onShareError);
 					return;
 				}

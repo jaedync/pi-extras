@@ -7,7 +7,7 @@
  * `usage-guard`) and `~/.pi/agent/status-plus-limits/<family>.json` without
  * losing concurrent windows across processes.
  */
-import { agedReading, markUnsampled, mergeReadings, onlyWindowsOf } from "./limit-merge.ts";
+import { agedReading, markUnsampled, mergeReadings, NAMELESS_PLAN, onlyWindowsOf } from "./limit-merge.ts";
 import { readShared, updateShared, type SharedPoll } from "./limit-share.ts";
 import type { LimitSnapshot, LimitStore } from "./limit-store.ts";
 import { limitKey } from "./plan-billing.ts";
@@ -284,7 +284,7 @@ export function recordPlanLimitExhaustion(options: PlanExhaustionOptions): Limit
 			&& entry.resetMs !== undefined && Math.abs(entry.resetMs - resetAtMs) <= RESET_DRIFT_MS);
 		blocked = matched
 			? { ...stripStaleMetadata(matched), usedPct: 100, exhausted: true, allowed: false, resetMs: resetAtMs, sampledMs: atMs }
-			: { label: "plan", key: "plan", usedPct: 100, exhausted: true, allowed: false, resetMs: resetAtMs, sampledMs: atMs };
+			: { label: "plan", key: NAMELESS_PLAN, usedPct: 100, exhausted: true, allowed: false, resetMs: resetAtMs, sampledMs: atMs };
 	}
 	if (!blocked) return undefined;
 
