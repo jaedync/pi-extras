@@ -17,12 +17,16 @@
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { constants as fsConstants, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import type { ShellOperations } from "./chain/exec.ts";
+import { errorCode, GONE, readIfThere } from "./read-if-there.ts";
+import { groupDir, groupStart, KillWatch, type WorkGroup } from "./work-memory.ts";
+
+export { readIfThere } from "./read-if-there.ts";
 
 export interface ShellConfig {
 	readonly shell: string;
@@ -37,6 +41,8 @@ export interface TreeOptions {
 	readonly graceMs?: number;
 	/** auto: a systemd scope when one can start, else the process group and a scan. */
 	readonly mode?: TreeMode;
+	/** The memory group of the agents' shell work (lib/work-memory.ts); no memory limit without it. */
+	readonly group?: WorkGroup | undefined;
 }
 
 /**
@@ -61,23 +67,6 @@ const SCAN_MS = 1000;
 const CGROUP_ROOT = "/sys/fs/cgroup";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-function errorCode(error: unknown): string | undefined {
-	return typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
-}
-
-/** A process or file that is gone, or a process that is not ours: the normal end of a race with an exit. */
-const GONE = new Set(["ENOENT", "ESRCH", "EPERM", "ENODEV"]);
-
-/** A file's text, or undefined when it is gone; other failures throw. */
-export function readIfThere(path: string): string | undefined {
-	try {
-		return readFileSync(path, "utf8");
-	} catch (error) {
-		if (GONE.has(errorCode(error) ?? "")) return undefined;
-		throw error;
-	}
-}
 
 /** Send a signal; a process that is gone or not ours is not an error. */
 export function signal(pid: number, name: NodeJS.Signals | 0): boolean {
@@ -147,19 +136,75 @@ function unitName(prefix: string): string {
  */
 const STARTED = 'printf x >&3; exec "$@" 3>&-';
 
+/**
+ * In a memory group, the scope first sets the slice's limit: $1 bytes for the
+ * folder $2, and no swap. Not Pi before the start: systemd puts its own value
+ * (none) back when a scope starts in a slice that had none. And not a systemd
+ * property: that takes a second program and a wait at each call, and the user
+ * manager would stand still while the kernel takes file cache back. A write
+ * that fails leaves the slice as it is, and the command runs.
+ */
+const SET_LIMIT = '{ echo 0 > "$2/memory.swap.max"; echo "$1" > "$2/memory.max"; } 2>/dev/null; shift 2; ';
+
+/**
+ * A process that the kernel kills for memory ends alone. By systemd's default
+ * (stop) the rest of the call then gets SIGTERM, so the command cannot tell
+ * what failed, and a job's exit code is lost.
+ */
+const GROUP_FLAGS = ["-p", "OOMPolicy=continue"];
+
 export interface Scope {
 	/** The command to run in place of `shell args...`, with a pipe on fd 3 (see scopeStarted). */
 	readonly argv: readonly string[];
 	/** The scope's cgroup folder. */
 	readonly dir: string;
+	/** The line for the result when memory is short at the start. */
+	readonly note?: string | undefined;
+	/** In a memory group: what the kernel killed. Start it once the scope runs. */
+	readonly kills?: KillWatch;
 }
 
-/** Wrap a command in a new transient scope, or undefined when no scope can start here. */
-export function newScope(prefix: string, command: readonly string[]): Scope | undefined {
+/**
+ * Wrap a command in a new transient scope, or undefined when no scope can start
+ * here. With `group`, the scope is in that group's slice where it can have one.
+ */
+export function newScope(prefix: string, command: readonly string[], group?: WorkGroup): Scope | undefined {
 	const slice = scopeSlice();
 	if (slice === null) return undefined;
 	const unit = unitName(prefix);
-	return { argv: ["systemd-run", ...SCOPE_FLAGS, `--unit=${unit}`, "--", "/bin/sh", "-c", STARTED, "sh", ...command], dir: join(slice, `${unit}.scope`) };
+	const plain = { argv: ["systemd-run", ...SCOPE_FLAGS, `--unit=${unit}`, "--", "/bin/sh", "-c", STARTED, "sh", ...command], dir: join(slice, `${unit}.scope`) };
+	if (group === undefined) return plain;
+	try {
+		const parent = groupDir(slice, group);
+		if (parent === undefined) return plain;
+		const { limit, note } = groupStart(parent, group);
+		const dir = join(parent, `${unit}.scope`);
+		return {
+			argv: ["systemd-run", ...SCOPE_FLAGS, `--slice=${group.slice}`, ...GROUP_FLAGS, `--unit=${unit}`, "--", "/bin/sh", "-c", SET_LIMIT + STARTED, "sh", String(limit), parent, ...command],
+			dir, note, kills: new KillWatch(dir),
+		};
+	} catch (error) {
+		// The limit must never stop a call.
+		process.emitWarning(`process-tree: no memory limit for this command: ${String(error)}`);
+		return plain;
+	}
+}
+
+/**
+ * The ways to start a command, best first: in the memory group, in a scope of
+ * its own, and (undefined) with no scope, in its own process group. The next
+ * one runs when systemd-run could not start the one before.
+ */
+export function* scopeTries(prefix: string, command: readonly string[], group?: WorkGroup): Generator<Scope | undefined> {
+	const first = newScope(prefix, command, group);
+	if (first) yield first;
+	if (first?.kills) {
+		forgetScopeProbe();
+		const plain = newScope(prefix, command);
+		if (plain) yield plain;
+	}
+	if (first) forgetScopeProbe();
+	yield undefined;
 }
 
 /** True when the command of a scope started, false when systemd-run ended first. `pipe` is the child's fd 3. */
@@ -496,19 +541,13 @@ export function treeShellOperations(resolveShell: () => ShellConfig, options: Tr
 				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`);
 			}
 			const call: Call = { command, cwd, shell, onData, abort, timeout, deadline: timeoutMs === undefined ? undefined : Date.now() + timeoutMs, env, graceMs };
-			if (mode !== "group") {
-				const scope = newScope("pi-bash", shellArgv(shell, command));
-				if (scope) {
-					const result = await runCall(call, scope);
-					if (result !== NO_SCOPE) return result;
-					// systemd-run could not start the scope this time: the command runs in its own group, and the next call probes again.
-					forgetScopeProbe();
-				}
-				if (mode === "scope") throw new Error("No systemd user scope can start here.");
+			// A systemd-run that cannot start the scope this time ran nothing of the command, and the next call probes again.
+			for (const scope of mode === "group" ? [undefined] : scopeTries("pi-bash", shellArgv(shell, command), options.group)) {
+				if (scope === undefined && mode === "scope") throw new Error("No systemd user scope can start here.");
+				const result = await runCall(call, scope);
+				if (result !== NO_SCOPE) return result;
 			}
-			const result = await runCall(call, undefined);
-			if (result === NO_SCOPE) throw new Error(`${shell.shell} did not start`);
-			return result;
+			throw new Error(`${shell.shell} did not start`);
 		},
 	};
 }
@@ -568,7 +607,11 @@ async function runCall(call: Call, scope: Scope | undefined): Promise<{ exitCode
 	}
 	if (child.pid === undefined) throw new Error(`${shell.shell} reported no process id`);
 	const tree = new Tree(child.pid, scope?.dir);
-	void exited.then(() => tree.markExited());
+	void exited.then(() => {
+		tree.markExited();
+		// Now: systemd removes the scope, and its count, within milliseconds of its last process.
+		scope?.kills?.look();
+	});
 	let reason: "timeout" | "aborted" | undefined;
 	let stop!: () => void;
 	const stopped = new Promise<void>((resolve) => { stop = resolve; });
@@ -587,6 +630,7 @@ async function runCall(call: Call, scope: Scope | undefined): Promise<{ exitCode
 				await tree.end(call.graceMs);
 				return NO_SCOPE;
 			}
+			scope.kills?.start();
 			const chunks = held ?? [];
 			held = undefined;
 			for (const chunk of chunks) deliver(chunk);
@@ -600,15 +644,25 @@ async function runCall(call: Call, scope: Scope | undefined): Promise<{ exitCode
 		child.stdout?.destroy();
 		child.stderr?.destroy();
 		startPipe?.destroy();
+		const say = (...lines: (string | undefined)[]) => {
+			const text = lines.filter((line) => line !== undefined).join("\n");
+			if (text) onData(Buffer.from(`${lastByte === 0x0a ? "" : "\n"}${text}\n`));
+		};
 		if (reason === "aborted" || abort?.aborted) throw new Error("aborted");
-		if (reason === "timeout") throw new Error(`timeout:${call.timeout}`);
+		const killed = scope?.kills?.end("call", result.signal === "SIGKILL" || result.code === 128 + osConstants.signals.SIGKILL);
+		const memory = [killed && `[${killed}]`, scope?.note];
+		if (reason === "timeout") {
+			// A command can wait for a process that the kernel killed until its time is up.
+			say(...memory);
+			throw new Error(`timeout:${call.timeout}`);
+		}
 		if (result.code === null && result.signal === null && failure) throw failure;
-		const notice = endNotice(ending);
-		if (notice) onData(Buffer.from(`${lastByte === 0x0a ? "" : "\n"}${notice}\n`));
+		say(endNotice(ending), ...memory);
 		return { exitCode: result.code ?? (result.signal ? 128 + (osConstants.signals[result.signal] ?? 0) : 1) };
 	} finally {
 		if (timer) clearTimeout(timer);
 		abort?.removeEventListener("abort", onAbort);
+		scope?.kills?.close();
 		tree.dispose();
 	}
 }
