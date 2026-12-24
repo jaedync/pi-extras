@@ -143,7 +143,8 @@ newest versions, run `pi update --all`.
   10-minute limit),
   the versions in that test are suspect. After 2 such checks in a row, the
   checks skip them for 24 hours and then try them again. A suspect version
-  is not marked bad: no fault was found.
+  is not marked bad: no fault was found. The next test starts from the files
+  that the last one compiled, so it needs much less time.
 - When you remove a package from `settings.json`, the next check stops
   updating it without a test.
 - If the test passes, it changes the `pi-current` link in the store and
