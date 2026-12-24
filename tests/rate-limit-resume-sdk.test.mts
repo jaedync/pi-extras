@@ -1,5 +1,5 @@
 /**
- * Regression tests for the rate-limit recovery findings F1 to F9
+ * Regression tests for the rate-limit recovery findings F1 to F10
  * (formal/rate-limit-recovery/README.md). Each test runs a live repro script in
  * Pi's real AgentSessionRuntime with the real extension; only the model (a faux
  * provider), the server check and the timers are fakes. Each finding was a
@@ -19,6 +19,7 @@ import { reproF6 } from "../formal/rate-limit-recovery/repro-f6.mts";
 import { reproF7 } from "../formal/rate-limit-recovery/repro-f7.mts";
 import { reproF8 } from "../formal/rate-limit-recovery/repro-f8.mts";
 import { reproF9 } from "../formal/rate-limit-recovery/repro-f9.mts";
+import { reproF10 } from "../formal/rate-limit-recovery/repro-f10.mts";
 
 test("F1: a /clone during the idle wait closes the copied entry, and a /reload in the clone starts nothing", async () => {
 	const r = await reproF1({ clone: true });
@@ -136,6 +137,21 @@ test("F9: an abort after the server answered, in the failed run's tail, ends the
 	assert.equal(r.resumeMessages, 0);
 	assert.equal(r.entries.at(-1), "closed");
 	assert.equal(r.extensionErrors, 0);
+});
+
+test("F10: an abort in the tail ends the wait also when an earlier extension's agent_settled handler is slow", async () => {
+	const r = await reproF10({ esc: true });
+	assert.equal(r.inTail, true);
+	assert.equal(r.runsAfterEsc, 0);
+	assert.equal(r.resumeMessages, 0);
+	assert.equal(r.entries.at(-1), "closed");
+	assert.equal(r.extensionErrors, 0);
+});
+
+test("F10 control: with a slow agent_settled handler and no abort, the one owed resume still comes", async () => {
+	const r = await reproF10({ esc: false });
+	assert.equal(r.resumeMessages, 1);
+	assert.equal(r.modelCalls, 2);
 });
 
 test("F9 control: with no abort, the one owed resume runs after the tail", async () => {

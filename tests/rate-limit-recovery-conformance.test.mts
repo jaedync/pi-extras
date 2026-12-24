@@ -122,10 +122,12 @@ function makeWorld() {
 	};
 	const ctx: any = {
 		mode: "tui", hasUI: true, modelRegistry,
-		get signal() { return pi.phase === "idle" ? undefined : run?.signal; },
+		// The agent run ends before agent_settled, so the gap has no run signal (pi-agent-core agent.js:385-390).
+		get signal() { return pi.phase === "idle" || pi.phase === "settling" ? undefined : run?.signal; },
 		get model() { return selected; },
 		// AgentSession.isIdle: no run, no compaction and no /tree summary (agent-session.js:1072-1074, :1224-1227).
-		isIdle: () => pi.phase === "idle" && !treeBusy,
+		// In the agent_settled gap Pi is already idle (agent-session.js:685).
+		isIdle: () => (pi.phase === "idle" || pi.phase === "settling") && !treeBusy,
 		sessionManager: { getBranch: () => branch },
 		abort: abortRun,
 		ui: {
@@ -220,8 +222,8 @@ function makeWorld() {
 		},
 		postRun() {
 			// _handlePostAgentRun and the loop of _startRun (agent-session.js:1440-1460, :1531-1561).
-			// An aborted run settles with aborted: true (agent-session.js:683-690).
-			if (pi.aborted) { pi.phase = "idle"; emit("agent_settled", { type: "agent_settled", aborted: true }); return; }
+			// An aborted run ends: Pi then emits agent_settled (ourSettled).
+			if (pi.aborted) { pi.phase = "settling"; return; }
 			if (pi.queued > 0) { pi.queued = 0; pi.phase = "starting"; return; }
 			const result = emit("agent_before_settle", { outcome: "error", context: { canContinue: true } });
 			pi.settleGo = result?.continue === true;
@@ -230,7 +232,13 @@ function makeWorld() {
 		settleEnd(s) {
 			const go = !pi.aborted && (pi.settleGo || pi.queued > 0 || picked(s, "otherGo") === true);
 			pi.settleGo = false;
-			if (go) { pi.queued = 0; pi.phase = "starting"; } else { pi.phase = "idle"; emit("agent_settled", { type: "agent_settled", aborted: pi.aborted }); }
+			if (go) { pi.queued = 0; pi.phase = "starting"; } else pi.phase = "settling";
+		},
+		async ourSettled() {
+			// Pi ran the agent_settled handlers of the extensions that load before ours; now ours runs (agent-session.js:683-690).
+			pi.phase = "idle";
+			emit("agent_settled", { type: "agent_settled", aborted: pi.aborted });
+			await settle(); afterWait();
 		},
 		async idleWaitEnds() {
 			const idle = idleSignal();
@@ -368,7 +376,7 @@ test("every model trace replays on the real recovery controller with equal state
 			}
 		} finally { await world.close(); }
 	}
-	for (const action of ["userPrompt", "context", "messageEnd", "turnEnd", "transientTimer", "hibernateTimer", "postRun", "settleEnd", "idleWaitEnds", "modelSelect", "esc", "cancelCommand", "reload", "clone", "leave", "tree", "treeBegin", "treeEnd", "treeAbort"]) {
+	for (const action of ["userPrompt", "context", "messageEnd", "turnEnd", "transientTimer", "hibernateTimer", "postRun", "settleEnd", "ourSettled", "idleWaitEnds", "modelSelect", "esc", "cancelCommand", "reload", "clone", "leave", "tree", "treeBegin", "treeEnd", "treeAbort"]) {
 		assert.ok(seen.has(action), `the traces reach ${action}`);
 	}
 	void LOCAL_RESUME_TYPE;

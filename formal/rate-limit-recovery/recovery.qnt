@@ -39,27 +39,32 @@ module recovery {
   // ---- The fixes of F1 to F5 and F7 to F9. True is the code. A mutant check sets one
   // to false to copy the code before that fix. ----
   // F2 fix: any new request of a run ends the idle wait, as a new run does.
-  // The context handler calls idleWait.yieldToRun() (controller.ts:135).
+  // The context handler calls idleWait.yieldToRun() (controller.ts:136).
   pure val CONTEXT_ENDS_IDLE_WAIT = true
   // F1 and F3 fix: a session_start that does not restore an open entry (a
   // fork, a new session, or a restore that the age limit refuses) writes a
-  // closed entry (controller.ts:163-166, closeStaleWait :196-201).
+  // closed entry (controller.ts:164-167, closeStaleWait :196-201).
   pure val START_CLOSES_STALE_ENTRY = true
   // F4 and F5 fix: a session_tree handler ends the idle wait (its closed
   // entry goes at the new leaf), and when the new branch ends in an open entry
   // and no wait goes on, it writes a closed entry there too
-  // (controller.ts:168-173).
+  // (controller.ts:169-174).
   pure val TREE_CLOSES_ON_ARRIVAL = true
   // F7 fix: a wait whose server answered resumes only when Pi is idle (no
   // run, no compaction, no /tree summary): LocalIdleWait.untilIdle polls
-  // ctx.isIdle() (idle-wait.ts:203, :207-214, :221-237; agent-session.js:1072-1074).
+  // ctx.isIdle() (idle-wait.ts:228, :232-239, :246-262; agent-session.js:1072-1074).
   pure val IDLE_WAIT_WAITS_FOR_IDLE = true
   // F8 fix: a model switch while Pi is busy ends the server checks, and its
-  // resume also waits until Pi is idle (idle-wait.ts:150-157).
+  // resume also waits until Pi is idle (idle-wait.ts:173-181).
   pure val SKIP_WAITS_FOR_IDLE = true
   // F9 fix: a run that ends aborted ends the idle wait (agent_settled with
-  // aborted, controller.ts:128-130), also when no wait line heard the key.
+  // aborted, controller.ts:128-131), also when no wait line heard the key.
   pure val SETTLED_ABORT_ENDS_IDLE_WAIT = true
+  // F10 fix: a wait that starts in a run resumes, and a switch in it resumes,
+  // only after our agent_settled handler for that run (idle-wait.ts
+  // pendingSettle :103-106, settled() :124-128, readyToResume :276-279). Pi makes isIdle() true before
+  // the handlers run, so the "settling" gap looks idle.
+  pure val WAIT_FOR_OUR_SETTLE = true
   // ---- Wrong /tree fixes (mutants only). ----
   // The F4 fix as first proposed: a session_tree handler only ends the idle
   // wait. Pi moves the leaf before it emits session_tree
@@ -80,7 +85,9 @@ module recovery {
   // "idle" | "starting" (before the next context event) | "request" |
   // "msgDone" (message_end ran, turn_end not yet) | "waitT" | "waitH" (our
   // turn_end handler awaits a wait) | "post" (agent_end, _handlePostAgentRun) |
-  // "settle" (agent_before_settle handlers).
+  // "settle" (agent_before_settle handlers) | "settling" (the run ended:
+  // isIdle() is true, and Pi awaits the agent_settled handlers of extensions
+  // that load before ours, AS:685-689).
   var phase: str
   var aborted: bool       // _agentRunAbortRequested and the run's ctx.signal
   var queued: int         // the agent's steering queue
@@ -97,16 +104,20 @@ module recovery {
   var tReady: bool
   var tActive: bool
   var streak: int         // streaks["rate-limit"].attempts
-  // ---- LocalIdleWait (idle-wait.ts:97-103) and its session entry ----
+  // ---- LocalIdleWait (idle-wait.ts:97-110) and its session entry ----
   var iActive: bool       // active (waiting)
   var entryOpen: bool     // the last local-wait entry on the branch is "open"
   var offOpen: bool       // the same, on the other branch that /tree can go back to
   // The wait has its answer (or a model switch) and waits until Pi is idle
-  // (idle-wait.ts:203, :150-157). Its wait line is closed then (:199), so no
+  // (idle-wait.ts:228, :173-181). Its wait line is closed then (:199), so no
   // key reaches it. "none" while the checks go on; else where the answer or
   // the switch came: "run" or "summary" (idleWaitEnds), or "switchRun" or
-  // "switchSummary" (modelSelect). The code keeps no such value: only witnesses read it.
+  // "switchSummary" (modelSelect). Only "none" against the rest changes
+  // behavior (the line is open or closed); the other values are for witnesses.
   var iAnsweredIn: str
+  // The wait started in a run whose agent_settled has not reached our
+  // handler yet (idle-wait.ts:103-106).
+  var iNeedsSettle: bool
   var idleEndedBy: str    // ghost: "none" | "user" | "other" | "context" | "settled" | "treeEsc", what ended an idle wait
   // Ghost: "none" | "fork" | "late" | "tree", the last fix path that closed a
   // stale open entry (a witness reads it).
@@ -140,7 +151,7 @@ module recovery {
     phase' = "idle", aborted' = false, queued' = 0, settleGo' = false, model' = "a1",
     qPending' = "none", qReady' = false, attempts' = 0, spent' = 0, hActive' = false,
     tPending' = "none", tReady' = false, tActive' = false, streak' = 0,
-    iActive' = false, entryOpen' = false, idleEndedBy' = "none", iAnsweredIn' = "none",
+    iActive' = false, entryOpen' = false, idleEndedBy' = "none", iAnsweredIn' = "none", iNeedsSettle' = false,
     owed' = false, badResume' = false, lastKind' = "none", resumes' = 0,
     requests' = 0, inputs' = 0, selects' = 0, cancels' = 0, reloads' = 0, clones' = 0, navs' = 0, offOpen' = false,
     staleClosedBy' = "none", treeBusy' = false, treeKeeps' = false, badMove' = false,
@@ -150,37 +161,42 @@ module recovery {
   action keepPi = all { phase' = phase, aborted' = aborted, queued' = queued, settleGo' = settleGo, model' = model }
   action keepQ = all { qPending' = qPending, qReady' = qReady, attempts' = attempts, spent' = spent, hActive' = hActive }
   action keepT = all { tPending' = tPending, tReady' = tReady, tActive' = tActive, streak' = streak }
-  action keepI = all { iActive' = iActive, entryOpen' = entryOpen, idleEndedBy' = idleEndedBy, iAnsweredIn' = iAnsweredIn }
+  action keepI = all { iActive' = iActive, entryOpen' = entryOpen, idleEndedBy' = idleEndedBy, iAnsweredIn' = iAnsweredIn, iNeedsSettle' = iNeedsSettle }
   action keepGhost = all { owed' = owed, badResume' = badResume, lastKind' = lastKind, resumes' = resumes }
   action keepBounds = all { requests' = requests, inputs' = inputs, selects' = selects, cancels' = cancels, reloads' = reloads, clones' = clones, navs' = navs, offOpen' = offOpen, staleClosedBy' = staleClosedBy, treeBusy' = treeBusy, treeKeeps' = treeKeeps, badMove' = badMove }
 
   // planWait (core.ts:63-71) with one unit per quota wait.
   val planOk = attempts < MAX_RECOVERIES and spent < BUDGET
   val running = phase != "idle"
+  // Pi's isIdle() is false (agent-session.js:1072-1074): a run that has not
+  // reached "settling", or a /tree summary.
+  val piBusy = (running and phase != "settling") or treeBusy
+  // The wait may not resume now (idle-wait.ts readyToResume).
+  val waitHolds = (IDLE_WAIT_WAITS_FOR_IDLE and piBusy) or (WAIT_FOR_OUR_SETTLE and iNeedsSettle)
 
   // ---- A new run: _startRun (AS:1423-1431) emits before_agent_start in
-  // _prepareRun (AS:1488). The Recovery handler: controller.ts:148-159.
+  // _prepareRun (AS:1488). The Recovery handler: controller.ts:149-160.
   // kind: "user" | "other" (a shell job or subagent report) | "resume" (the
   // idle wait's own message).
   // idleBefore and entryBefore: the idle wait and its entry as
   // before_agent_start sees them. The idle wait closes both before it sends
-  // its resume (idle-wait.ts:147-163, :209-213).
+  // its resume (idle-wait.ts:165-187, :234-238).
   action startRun(kind: str, idleBefore: bool, entryBefore: bool): bool = {
     val resumed = kind == "resume"
     val carried = not(resumed) and kind != "user" and idleBefore
     all {
       phase' = "starting", aborted' = false, queued' = queued, settleGo' = false,
-      // controller.ts:149
+      // controller.ts:150
       qPending' = "none", attempts' = 0, spent' = 0, hActive' = hActive,
       // resumed: transient.resume() (transient.ts:291-295); carried:
       // yieldToRun() and resume(); else idleWait.cancel() and transient.reset().
       tPending' = "none", tActive' = tActive,
       qReady' = false, tReady' = false,   // before_agent_start clears ready
       streak' = if (resumed or carried) streak else 0,
-      iActive' = if (resumed) idleBefore else false, iAnsweredIn' = "none",
+      iActive' = if (resumed) idleBefore else false, iAnsweredIn' = "none", iNeedsSettle' = iNeedsSettle,
       // Ghost: which kind of run ended an idle wait (a witness reads it).
       idleEndedBy' = if (not(resumed) and idleBefore) kind else idleEndedBy,
-      // cancel() and yieldToRun() record a closed entry (idle-wait.ts:137-144).
+      // cancel() and yieldToRun() record a closed entry (idle-wait.ts:155-162).
       entryOpen' = if (resumed or not(idleBefore)) entryBefore else false,
     }
   }
@@ -194,7 +210,7 @@ module recovery {
     if (running) all {
       phase' = phase, aborted' = aborted, queued' = queued + 1, settleGo' = settleGo,
       keepQ, tPending' = tPending, tReady' = tReady, tActive' = tActive, streak' = streak,
-      iActive' = false, entryOpen' = false, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none",
+      iActive' = false, entryOpen' = false, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none", iNeedsSettle' = iNeedsSettle,
     } else all {
       startRun("resume", false, false),
     },
@@ -209,6 +225,7 @@ module recovery {
   action userPrompt: bool = all {
     inputs < MAX_INPUTS,
     not(treeBusy),   // assumed: no input during a /tree summary (README.md, bounds)
+    phase != "settling",   // assumed: no input in the short agent_settled gap
     model' = model,
     if (running) all {
       phase' = phase, aborted' = aborted, queued' = queued + 1, settleGo' = settleGo,
@@ -226,6 +243,7 @@ module recovery {
   action otherMessage: bool = all {
     inputs < MAX_INPUTS,
     not(treeBusy),   // assumed: no input during a /tree summary (README.md, bounds)
+    phase != "settling",   // assumed: no input in the short agent_settled gap
     model' = model,
     if (running) all {
       phase' = phase, aborted' = aborted, queued' = queued + 1, settleGo' = settleGo,
@@ -240,7 +258,7 @@ module recovery {
 
   // ---- The request ----
 
-  // The context event before each request (controller.ts:132-139): it clears
+  // The context event before each request (controller.ts:133-140): it clears
   // both ready flags and ends the idle wait with yieldToRun() (F2 fix): the
   // request carries the task on. Pi emits it for each request of a run, also
   // after agent.continue() (AL:124-128 prepareRequest).
@@ -254,23 +272,23 @@ module recovery {
     qPending' = qPending, attempts' = attempts, spent' = spent, hActive' = hActive,
     tPending' = tPending, tActive' = tActive, streak' = streak,
     qReady' = false, tReady' = false,   // context clears ready
-    // yieldToRun() is cancel(): it writes a closed entry only for a wait that is active (idle-wait.ts:138-142).
-    if (CONTEXT_ENDS_IDLE_WAIT) all { iActive' = false, entryOpen' = if (iActive) false else entryOpen, idleEndedBy' = if (iActive) "context" else idleEndedBy, iAnsweredIn' = "none" }
+    // yieldToRun() is cancel(): it writes a closed entry only for a wait that is active (idle-wait.ts:156-160).
+    if (CONTEXT_ENDS_IDLE_WAIT) all { iActive' = false, entryOpen' = if (iActive) false else entryOpen, idleEndedBy' = if (iActive) "context" else idleEndedBy, iAnsweredIn' = "none", iNeedsSettle' = iNeedsSettle }
     else keepI,
     owed' = false, badResume' = badResume, lastKind' = lastKind, resumes' = resumes,
     requests' = requests + 1, inputs' = inputs, selects' = selects, cancels' = cancels, reloads' = reloads, clones' = clones, navs' = navs, offOpen' = offOpen,
     staleClosedBy' = staleClosedBy, treeBusy' = treeBusy, treeKeeps' = treeKeeps, badMove' = badMove,
   }
 
-  // message_end of the reply (controller.ts:248-264 and transient.ts:329-376).
+  // message_end of the reply (controller.ts:249-265 and transient.ts:329-376).
   // An abort during the request gives stopReason "aborted", which neither
-  // backoff takes (transient.ts:336-339, controller.ts:249-253).
+  // backoff takes (transient.ts:336-339, controller.ts:250-254).
   action messageEnd(kind: str): bool = {
     val k = if (aborted) "aborted" else kind
     all {
       phase == "request",
       phase' = "msgDone", aborted' = aborted, queued' = queued, settleGo' = settleGo, model' = model,
-      // controller.ts:250, eligible at :260 (inScope: the limit's scope is the selected model's)
+      // controller.ts:251, eligible at :260 (inScope: the limit's scope is the selected model's)
       qPending' = if (k == "quota") (if (planOk and scopeOf(model) == "anthropic") "eligible" else "ineligible") else "none",
       attempts' = attempts, spent' = spent, hActive' = hActive,
       // transient.ts:355-375: a wait is planned while the streak has budget (planTransient :87-98).
@@ -285,8 +303,8 @@ module recovery {
     }
   }
 
-  // Our turn_end handler up to its first await (controller.ts:308-323,
-  // transient.ts:378-395, controller.ts:279-286). Pi awaits it inside
+  // Our turn_end handler up to its first await (controller.ts:309-324,
+  // transient.ts:378-395, controller.ts:280-287). Pi awaits it inside
   // finishTurn before turn_end and agent_end (AL:148-158, AS:507-523).
   action turnEnd: bool = {
     val candidate = qPending
@@ -299,9 +317,9 @@ module recovery {
       tReady' = tReady, streak' = streak,
       if (transientWait and tPending == "local") all {
         // handedToIdle (transient.ts:440-446) -> LocalIdleWait.start: stop() an
-        // older wait with no record, write the open entry (idle-wait.ts:106-112).
+        // older wait with no record, write the open entry (idle-wait.ts:116-122).
         // The run ends; the idle wait goes on outside it.
-        phase' = "post", tActive' = tActive, iActive' = true, entryOpen' = true, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none",
+        phase' = "post", tActive' = tActive, iActive' = true, entryOpen' = true, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none", iNeedsSettle' = true,
         attempts' = attempts, hActive' = hActive, owed' = true,
       } else if (transientWait) all {
         // The in-run wait starts (transient.ts:396-422).
@@ -309,7 +327,7 @@ module recovery {
       } else if (candidate == "eligible" and lastKind == "quota"
                  and planOk
                  and not(aborted) and scopeOf(model) == "anthropic") all {
-        // hibernate up to its await (controller.ts:279-295).
+        // hibernate up to its await (controller.ts:280-296).
         phase' = "waitH", hActive' = true, attempts' = attempts + 1, tActive' = tActive, keepI, owed' = true,
       } else all {
         phase' = "post", tActive' = tActive, keepI, attempts' = attempts, hActive' = hActive, owed' = owed,
@@ -330,7 +348,7 @@ module recovery {
     keepI, keepGhost, keepBounds,
   }
 
-  // The hibernation's timer ends (controller.ts:297-306): spentMs grows and
+  // The hibernation's timer ends (controller.ts:298-307): spentMs grows and
   // ready is set, unless the wait was cancelled, the run aborted, a session
   // boundary moved the generation, or the model left the scope.
   action hibernateTimer: bool = all {
@@ -349,21 +367,17 @@ module recovery {
   // ---- After turn_end: agent_end, then _handlePostAgentRun (AS:1531-1561)
   // and the loop of _startRun (AS:1440-1460). An abort ends the run; queued
   // messages continue it with agent.continue() and no agent_before_settle;
-  // else agent_before_settle runs. Our handler: controller.ts:325-331.
+  // else agent_before_settle runs. Our handler: controller.ts:326-332.
   action postRun: bool = all {
     phase == "post",
     if (aborted) all {
-      // agent_settled with aborted ends the idle wait (F9 fix, controller.ts:128-130).
-      phase' = "idle", queued' = queued, settleGo' = false, keepQ, keepT, keepGhost,
-      if (SETTLED_ABORT_ENDS_IDLE_WAIT) all {
-        iActive' = false, entryOpen' = if (iActive) false else entryOpen,
-        idleEndedBy' = if (iActive) "settled" else idleEndedBy, iAnsweredIn' = "none",
-      } else keepI,
+      // The run ends: Pi emits agent_settled (ourSettled ends the wait).
+      phase' = "settling", queued' = queued, settleGo' = false, keepQ, keepT, keepGhost, keepI,
     } else if (queued > 0) all {
       // agent.continue() drains the steering queue (AG:254-276, AL:89-90).
       phase' = "starting", queued' = 0, settleGo' = false, keepQ, keepT, keepGhost, keepI,
     } else all {
-      // beforeSettle consumes both flags (controller.ts:325-331).
+      // beforeSettle consumes both flags (controller.ts:326-332).
       val go = qReady or tReady
       all {
         phase' = "settle", queued' = queued, settleGo' = go,
@@ -386,55 +400,65 @@ module recovery {
     otherGo implies OTHER_EXTENSION_CONTINUES,
     val go = not(aborted) and (settleGo or queued > 0 or otherGo)
     all {
-      phase' = if (go) "starting" else "idle",
+      phase' = if (go) "starting" else "settling",
       queued' = if (go) 0 else queued,
     },
     aborted' = aborted, settleGo' = false, model' = model,
+    keepQ, keepT, keepI, keepGhost, keepBounds,
+  }
+
+  // Our agent_settled handler (controller.ts:128-131, idle-wait.ts:124-128).
+  // An aborted run ends the idle wait (F9 fix), also when no wait line heard
+  // the key; any end lets a wait from the run resume (F10 fix).
+  action ourSettled: bool = all {
+    phase == "settling",
+    phase' = "idle", aborted' = aborted, queued' = queued, settleGo' = false, model' = model,
     keepQ, keepT, keepGhost, keepBounds,
-    // A run that ends here after an Esc settles with aborted (F9 fix, as in postRun).
     if (SETTLED_ABORT_ENDS_IDLE_WAIT and aborted) all {
       iActive' = false, entryOpen' = if (iActive) false else entryOpen,
-      idleEndedBy' = if (iActive) "settled" else idleEndedBy, iAnsweredIn' = "none",
-    } else keepI,
+      idleEndedBy' = if (iActive) "settled" else idleEndedBy, iAnsweredIn' = "none", iNeedsSettle' = false,
+    } else all {
+      iActive' = iActive, entryOpen' = entryOpen, idleEndedBy' = idleEndedBy, iAnsweredIn' = iAnsweredIn, iNeedsSettle' = false,
+    },
   }
 
   // ---- The idle wait ends: the server answered, or the 10 min timer ran
-  // out (idle-wait.ts:176-214). It closes its entry, then resumes. With the
-  // F7 fix it first waits until Pi is idle (idle-wait.ts:208): while a run or
+  // out (idle-wait.ts:200-239). It closes its entry, then resumes. With the
+  // F7 fix it first waits until Pi is idle (idle-wait.ts:233): while a run or
   // a /tree summary goes on, the step only marks the wait answered, and it checks
   // again later (one more idleWaitEnds step).
   action idleWaitEnds: bool = all {
     iActive,
-    if (IDLE_WAIT_WAITS_FOR_IDLE and (running or treeBusy)) all {
+    if (waitHolds) all {
       keepPi, keepQ, keepT, keepGhost,
       iActive' = iActive, entryOpen' = entryOpen, idleEndedBy' = idleEndedBy,
-      iAnsweredIn' = if (iAnswered) iAnsweredIn else if (treeBusy) "summary" else "run",
+      iAnsweredIn' = if (iAnswered) iAnsweredIn else if (treeBusy) "summary" else "run", iNeedsSettle' = iNeedsSettle,
     } else sendResume,
     keepBounds,
   }
 
-  // ---- Model switch (controller.ts:140-146). setModel has no streaming
+  // ---- Model switch (controller.ts:141-147). setModel has no streaming
   // guard (AS:2008-2024), so it can come at any time.
   action modelSelect(m: str): bool = all {
     selects < MAX_SELECTS,
     m != model,
     // A hibernation of another scope is cancelled: Recovery.cancel() aborts
-    // the wait and the run (controller.ts:266-271). In the TUI, ctx.abort()
+    // the wait and the run (controller.ts:267-272). In the TUI, ctx.abort()
     // clears the queues first (IM:1478-1480, AS:2819-2824).
     val leftScope = hActive and scopeOf(m) != "anthropic"
     val cancelH = leftScope
     // transient.skip() ends the wait now and resumes (transient.ts:324, :428-451).
     val skipT = tActive and phase == "waitT"
     // idleWait.skip(): a wait for another model ends and resumes
-    // (idle-wait.ts:147-163). While Pi is busy (a run or a /tree summary), the
-    // checks end and the resume waits until Pi is idle (F8 fix, :150-157); a
+    // (idle-wait.ts:165-187). While Pi is busy (a run or a /tree summary), the
+    // checks end and the resume waits until Pi is idle (F8 fix, :173-181); a
     // later idleWaitEnds step sends it.
     val skipI = iActive and m != "loc"
-    val skipNow = skipI and not(SKIP_WAITS_FOR_IDLE and (running or treeBusy))
+    val skipNow = skipI and not(SKIP_WAITS_FOR_IDLE and waitHolds)
     all {
       if (skipI and not(skipNow)) all {
         phase' = phase, aborted' = aborted, queued' = queued, settleGo' = settleGo, keepQ, keepT,
-        iActive' = iActive, entryOpen' = entryOpen, idleEndedBy' = idleEndedBy, iAnsweredIn' = if (treeBusy) "switchSummary" else "switchRun",
+        iActive' = iActive, entryOpen' = entryOpen, idleEndedBy' = idleEndedBy, iAnsweredIn' = if (treeBusy) "switchSummary" else "switchRun", iNeedsSettle' = iNeedsSettle,
         badResume' = badResume, owed' = owed, resumes' = resumes,
       } else if (skipNow) all {
         // The resume of skip() happens after the transient bookkeeping, but
@@ -449,7 +473,7 @@ module recovery {
           tReady' = if (cancelH) false else if (skipT) true else tReady,
           tActive' = if (skipT) false else tActive,
           streak' = if (skipT) streak + 1 else streak,
-          iActive' = false, entryOpen' = false, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none",
+          iActive' = false, entryOpen' = false, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none", iNeedsSettle' = iNeedsSettle,
         } else all {
           startRun("resume", false, false),
         },
@@ -482,10 +506,11 @@ module recovery {
   // hibernation line Recovery.cancel(), the idle line idleWait.cancel() (with
   // an empty editor). Then Pi's onEscape clears the queues and aborts
   // (IM:2377-2379, IM:3852-3869, AS:1971-1981). While idle, only the idle
-  // line acts (controller.ts:44-47, idle-wait.ts:137-144).
+  // line acts (controller.ts:44-47, idle-wait.ts:155-162).
   action esc: bool = all {
     cancels < MAX_CANCELS,
     not(treeBusy),   // Esc during a /tree summary is treeAbort(true)
+    phase != "settling",   // assumed: no Esc in the short agent_settled gap
     running or iActive,
     if (running) all {
       phase' = if (phase == "waitT" or phase == "waitH") "post" else phase,
@@ -500,53 +525,54 @@ module recovery {
     tReady' = if (tActive or hActive) false else tReady,
     tActive' = false, streak' = streak,
     // The idle line hears Esc only while it is open: not after the answer
-    // or a model switch (idle-wait.ts:199). Pi's Esc while idle does nothing.
+    // or a model switch (idle-wait.ts:224). Pi's Esc while idle does nothing.
     iActive' = (iActive and iAnswered), entryOpen' = if (iActive and not(iAnswered)) false else entryOpen,
-    idleEndedBy' = idleEndedBy, iAnsweredIn' = if (iActive) iAnsweredIn else "none",
+    idleEndedBy' = idleEndedBy, iAnsweredIn' = if (iActive) iAnsweredIn else "none", iNeedsSettle' = iNeedsSettle,
     owed' = if (running or (iActive and not(iAnswered))) false else owed,
     badResume' = badResume, lastKind' = lastKind, resumes' = resumes,
     cancels' = cancels + 1, requests' = requests, inputs' = inputs, selects' = selects, reloads' = reloads, clones' = clones, navs' = navs, offOpen' = offOpen,
     staleClosedBy' = staleClosedBy, treeBusy' = treeBusy, treeKeeps' = treeKeeps, badMove' = badMove,
   }
 
-  // /rate-limit-recovery cancel (controller.ts:335). Extension commands run
+  // /rate-limit-recovery cancel (controller.ts:336). Extension commands run
   // at once, also while a run is active (AS:1636-1644). Recovery.cancel()
-  // (controller.ts:266-271) aborts the run only through a hibernation's ctx.
+  // (controller.ts:267-272) aborts the run only through a hibernation's ctx.
   action cancelCommand: bool = all {
     cancels < MAX_CANCELS,
     // Also during a /tree summary: extension commands run then
     // (interactive-mode.js:2665-2669).
+    phase != "settling",   // assumed: no command in the short agent_settled gap
     phase' = if (phase == "waitT" or phase == "waitH") "post" else phase,
     aborted' = (aborted or hActive), queued' = if (hActive) 0 else queued, settleGo' = settleGo, model' = model,
     qPending' = "none", qReady' = false, attempts' = attempts, spent' = spent, hActive' = false,
     tPending' = "none", tReady' = false, tActive' = false, streak' = streak,
-    iActive' = false, entryOpen' = if (iActive) false else entryOpen, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none",
+    iActive' = false, entryOpen' = if (iActive) false else entryOpen, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none", iNeedsSettle' = iNeedsSettle,
     owed' = false, badResume' = badResume, lastKind' = lastKind, resumes' = resumes,
     cancels' = cancels + 1, requests' = requests, inputs' = inputs, selects' = selects, reloads' = reloads, clones' = clones, navs' = navs, offOpen' = offOpen,
     staleClosedBy' = staleClosedBy, treeBusy' = treeBusy, treeKeeps' = treeKeeps, badMove' = badMove,
   }
 
   // ---- /reload. The TUI refuses it while a run is active (IM:5328-5332).
-  // session_shutdown of the old module (controller.ts:174): idleWait.stop(true)
+  // session_shutdown of the old module (controller.ts:175): idleWait.stop(true)
   // keeps the entry open. A new Recovery, then session_start(reload)
-  // (controller.ts:160-166, AS:2998-3030): restoreIdleWait restores an open
-  // entry younger than 48 h (controller.ts:182-194). The model assumes it is.
+  // (controller.ts:161-167, AS:2998-3030): restoreIdleWait restores an open
+  // entry younger than 48 h (controller.ts:183-195). The model assumes it is.
   action reload: bool = all {
     reloads < MAX_RELOADS,
     not(running), not(treeBusy),
     phase' = phase, aborted' = false, queued' = queued, settleGo' = false, model' = model,
     qPending' = "none", qReady' = false, attempts' = 0, spent' = 0, hActive' = false,
     tPending' = "none", tReady' = false, tActive' = false, streak' = 0,
-    // stop(true) writes an open entry for a wait that is active (idle-wait.ts:169-174).
-    iActive' = (entryOpen or iActive), entryOpen' = (entryOpen or iActive), idleEndedBy' = idleEndedBy, iAnsweredIn' = "none",
+    // stop(true) writes an open entry for a wait that is active (idle-wait.ts:193-198).
+    iActive' = (entryOpen or iActive), entryOpen' = (entryOpen or iActive), idleEndedBy' = idleEndedBy, iAnsweredIn' = "none", iNeedsSettle' = false,
     keepGhost,
     reloads' = reloads + 1, requests' = requests, inputs' = inputs, selects' = selects, cancels' = cancels, clones' = clones, navs' = navs, offOpen' = offOpen,
     staleClosedBy' = staleClosedBy, treeBusy' = treeBusy, treeKeeps' = treeKeeps, badMove' = badMove,
   }
 
   // ---- /clone while idle: a new session with a copy of the branch
-  // (ASR:174-235). session_start(fork) restores nothing (controller.ts:164),
-  // so it closes a copied open entry (F1 fix, controller.ts:165-166).
+  // (ASR:174-235). session_start(fork) restores nothing (controller.ts:165),
+  // so it closes a copied open entry (F1 fix, controller.ts:166-167).
   // The failure belongs to the old session, so nothing is owed in the new one.
   action clone: bool = all {
     clones < MAX_CLONES,
@@ -554,7 +580,7 @@ module recovery {
     phase' = phase, aborted' = false, queued' = queued, settleGo' = false, model' = model,
     qPending' = "none", qReady' = false, attempts' = 0, spent' = 0, hActive' = false,
     tPending' = "none", tReady' = false, tActive' = false, streak' = 0,
-    iActive' = false, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none",
+    iActive' = false, idleEndedBy' = idleEndedBy, iAnsweredIn' = "none", iNeedsSettle' = iNeedsSettle,
     entryOpen' = (CLONE_COPIES_ENTRIES and entryOpen and not(START_CLOSES_STALE_ENTRY)),
     owed' = false, badResume' = badResume, lastKind' = lastKind, resumes' = resumes,
     clones' = clones + 1, requests' = requests, inputs' = inputs, selects' = selects, cancels' = cancels, reloads' = reloads, navs' = navs, offOpen' = false,
@@ -565,14 +591,14 @@ module recovery {
   // ---- The user leaves the session while idle and comes back: /resume away
   // and back (ASR newSession, switchSession) or a new `pi --continue`.
   // session_shutdown of the old module: idleWait.stop(true) keeps the entry
-  // open (controller.ts:174). session_start(resume) (controller.ts:160-166):
+  // open (controller.ts:175). session_start(resume) (controller.ts:161-167):
   // restoreIdleWait with RESTART_RESTORE_MAX_AGE_MS, 10 min (idle-wait.ts:20).
   // late: the user came back after that limit. openWait refuses the entry
   // (idle-wait.ts:73-74), so session_start closes it (F3 fix,
-  // controller.ts:165-166). The code gives the failure up on purpose, so no
+  // controller.ts:166-167). The code gives the failure up on purpose, so no
   // resume is owed after a late return.
   action leave(late: bool): bool = {
-    // stop(true) writes an open entry for a wait that is active (idle-wait.ts:169-174).
+    // stop(true) writes an open entry for a wait that is active (idle-wait.ts:193-198).
     val open = entryOpen or iActive
     all {
       navs < MAX_NAVS,
@@ -580,7 +606,7 @@ module recovery {
       phase' = phase, aborted' = false, queued' = queued, settleGo' = false, model' = model,
       qPending' = "none", qReady' = false, attempts' = 0, spent' = 0, hActive' = false,
       tPending' = "none", tReady' = false, tActive' = false, streak' = 0,
-      iActive' = (open and not(late)), iAnsweredIn' = "none",
+      iActive' = (open and not(late)), iAnsweredIn' = "none", iNeedsSettle' = false,
       entryOpen' = (open and not(late and START_CLOSES_STALE_ENTRY)),
       idleEndedBy' = idleEndedBy,
       owed' = (owed and not(late)), badResume' = badResume, lastKind' = lastKind, resumes' = resumes,
@@ -592,7 +618,7 @@ module recovery {
 
   // ---- /tree: AgentSession.navigateTree. Pi refuses it while a run streams
   // (agent-session.js:3262-3264), and the TUI aborts only a run that is
-  // active (IM:4645-4650). Our session_tree handler (controller.ts:168-173)
+  // active (IM:4645-4650). Our session_tree handler (controller.ts:169-174)
   // ends the idle wait and closes a stale open entry at the new leaf (F4 and
   // F5 fix).
   // The model holds two branches: this one and one other.
@@ -606,7 +632,7 @@ module recovery {
   // with a summary: Pi awaits the summary between them (:3331-3343).
   action moveLeaf(keepsEntry: bool, navsAfter: int): bool = {
     // Each fix ends the wait. cancel() writes a closed entry only for a wait
-    // that is active (idle-wait.ts:139-142). TREE_ENDS_IDLE_WAIT writes it at
+    // that is active (idle-wait.ts:157-160). TREE_ENDS_IDLE_WAIT writes it at
     // the new leaf. TREE_CLOSES_BEFORE_MOVE writes it under the old leaf,
     // which neither path sees (round-3 review; the model folds the
     // session_before_tree handler into the move). TREE_CLOSES_ON_ARRIVAL also
@@ -615,7 +641,7 @@ module recovery {
     val target = if (keepsEntry) entryOpen else offOpen
     all {
       keepPi, keepQ, keepT,
-      iActive' = (iActive and not(ends)), iAnsweredIn' = if (ends) "none" else iAnsweredIn,
+      iActive' = (iActive and not(ends)), iAnsweredIn' = if (ends) "none" else iAnsweredIn, iNeedsSettle' = iNeedsSettle,
       entryOpen' = if (TREE_CLOSES_ON_ARRIVAL) false else (target and not(TREE_ENDS_IDLE_WAIT and iActive)),
       offOpen' = if (keepsEntry) offOpen else entryOpen,
       idleEndedBy' = idleEndedBy,
@@ -664,7 +690,7 @@ module recovery {
     val lineHears = byEsc and iActive and not(iAnswered)
     all {
       iActive' = (iActive and not(lineHears)), entryOpen' = (entryOpen and not(lineHears)),
-      idleEndedBy' = if (lineHears) "treeEsc" else idleEndedBy, iAnsweredIn' = iAnsweredIn,
+      idleEndedBy' = if (lineHears) "treeEsc" else idleEndedBy, iAnsweredIn' = iAnsweredIn, iNeedsSettle' = iNeedsSettle,
       owed' = (owed and not(lineHears)), badResume' = badResume, lastKind' = lastKind, resumes' = resumes,
     },
     keepPi, keepQ, keepT,
@@ -691,6 +717,7 @@ module recovery {
     postRun,
     nondet otherGo = Set(true, false).oneOf()
     settleEnd(otherGo),
+    ourSettled,
     idleWaitEnds,
     nondet m = MODELS.oneOf()
     modelSelect(m),
@@ -754,6 +781,8 @@ module recovery {
   val witnessNoSummarySwitch = not(treeBusy and iActive and iAnsweredIn == "switchSummary")
   // The wait has its answer while the failed run is still active (the F9 path).
   val witnessNoRunAnswer = not(running and iActive and iAnsweredIn == "run")
+  // The wait has its answer in the agent_settled gap, where Pi looks idle (the F10 path).
+  val witnessNoSettleGap = not(phase == "settling" and iActive and iAnswered)
   // The aborted run's agent_settled ended the wait (the F9 fix).
   val witnessNoSettledEnds = idleEndedBy != "settled"
   // An Esc during a /tree summary cancelled the open wait.

@@ -275,3 +275,54 @@ test("a context whose isIdle fails is reported and counts as idle, so the owed r
 	assert.equal(failures.length, 1);
 	assert.match(String(failures[0]), /stale context/);
 });
+
+test("a wait that starts in a run resumes only after settled(); settled(true) ends it with no resume", async () => {
+	const f = busyFixture();
+	f.idle.start({ isIdle: () => true } as never, WAIT, true);
+	await f.settle();
+	assert.deepEqual(f.resumed, [], "Pi looks idle, but the run has not settled for us");
+	assert.equal(f.idle.waiting, true);
+	f.idle.settled(false);
+	await f.settle();
+	assert.deepEqual(f.resumed, [resumeText("fw01/qwen")]);
+
+	const g = busyFixture();
+	g.idle.start({ isIdle: () => true } as never, WAIT, true);
+	await g.settle();
+	g.idle.settled(true);
+	await g.settle();
+	assert.deepEqual(g.resumed, [], "an aborted run ends the wait");
+	assert.equal(g.records.at(-1)!.state, "closed");
+	assert.equal(g.idle.waiting, false);
+});
+
+test("a switch away and back to the waited-for model during a deferred resume checks the server again", async () => {
+	const records: LocalWaitEntry[] = [];
+	const resumed: string[] = [];
+	let probes = 0;
+	let idle = false;
+	const wait = new LocalIdleWait({
+		resume: (content) => resumed.push(content), record: (entry) => records.push(entry),
+		probe: async () => { probes++; return false; },
+		// The checks that Pi is idle and a zero delay end on the next macrotask; other waits never end on their own.
+		wait: (ms, signal) => new Promise<boolean>((resolve) => {
+			if (ms === IDLE_CHECK_MS || ms === 0) { setImmediate(() => resolve(!signal.aborted)); return; }
+			signal.addEventListener("abort", () => resolve(false), { once: true });
+		}),
+		now: () => 1_000_000,
+	});
+	const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+	wait.start({ isIdle: () => idle } as never, WAIT);
+	await settle();
+	wait.skip("fw01/other");
+	await settle();
+	const before = probes;
+	wait.skip("fw01/qwen");
+	await settle();
+	idle = true;
+	await settle();
+	assert.deepEqual(resumed, [], "no 'model changed' resume to a server that no check saw answer");
+	assert.equal(wait.waiting, true);
+	assert.equal(records.at(-1)!.state, "open");
+	assert.ok(probes > before, "the server checks run again");
+});

@@ -650,9 +650,10 @@
 			}
 		},
 		"ts-sleep-wait": {
-			"count": 266,
+			"count": 269,
 			"files": {
 				"formal/rate-limit-recovery/check-platform.mts": 3,
+				"formal/rate-limit-recovery/repro-f10.mts": 3,
 				"formal/rate-limit-recovery/repro-f7.mts": 3,
 				"formal/rate-limit-recovery/repro-f8.mts": 3,
 				"formal/rate-limit-recovery/repro-f9.mts": 2,

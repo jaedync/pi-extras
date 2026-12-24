@@ -116,7 +116,7 @@ export class Recovery {
 			// The local wait leaves the run, so updates, shell job reports and typing go on during it.
 			idle: (wait, ctx) => {
 				if (!this.interactiveMain(ctx)) return false;
-				this.idleWait.start(ctx, wait);
+				this.idleWait.start(ctx, wait, true);
 				return true;
 			},
 		});
@@ -144,8 +144,9 @@ export class Recovery {
 		pi.on("turn_end", (event, ctx) => this.turnEnd(event, ctx));
 		pi.on("agent_before_settle", (event) => this.beforeSettle(event));
 		// A stopped run ends the idle wait, also when no wait line heard the key (an RPC abort, or a
-		// wait that has its answer and waits for the run's tail to end).
-		pi.on("agent_settled", (event) => { if (event.aborted) this.idleWait.cancel(); });
+		// wait that has its answer and waits for the run's tail to end). A wait from a run that was
+		// not stopped may resume after this handler.
+		pi.on("agent_settled", (event) => this.idleWait.settled(event.aborted));
 		// Queued work or another extension can already have continued the run.
 		pi.on("context", (event, ctx) => {
 			this.ready = false; this.transient.consumeReady();

@@ -100,14 +100,31 @@ export class LocalIdleWait {
 
 	constructor(deps: IdleWaitDeps) { this.deps = deps; }
 
+	// A wait that starts in a run resumes only after our agent_settled handler for that run: Pi
+	// makes isIdle() true before it awaits the agent_settled handlers, so an aborted run can look
+	// idle while a handler of an extension that loads before this one still runs.
+	private pendingSettle = false;
+	// skip() gave the resume to resumeWhenIdle: the server checks stopped.
+	private deferredSkip = false;
+
 	get waiting(): boolean { return this.active !== undefined; }
 
-	/** Wait for the server while idle. The open entry is written first, so a reload finds it. */
-	start(ctx: ExtensionContext, wait: IdleLocalWait): void {
+	/**
+	 * Wait for the server while idle. The open entry is written first, so a reload finds it.
+	 * `inRun`: the wait starts in a run, so the resume also waits for `settled()`.
+	 */
+	start(ctx: ExtensionContext, wait: IdleLocalWait, inRun = false): void {
 		this.stop();
 		const entry: LocalWaitEntry = { kind: "local-wait", state: "open", who: wait.who, baseUrl: wait.baseUrl, sinceMs: wait.sinceMs, at: this.deps.now() };
 		this.safe(() => this.deps.record(entry));
+		this.pendingSettle = inRun;
 		void this.run(ctx, entry, wait.delayMs);
+	}
+
+	/** Our agent_settled handler ran: an aborted run ends the wait, any other end lets it resume. */
+	settled(aborted: boolean): void {
+		this.pendingSettle = false;
+		if (aborted) this.cancel();
 	}
 
 	/** After a reload or an update restart: go on with an open wait from the branch. */
@@ -116,6 +133,7 @@ export class LocalIdleWait {
 		// A new entry keeps the wait fresh: a long outage with reloads stays under the age limits.
 		const fresh: LocalWaitEntry = { ...entry, state: "open", at: this.deps.now() };
 		this.safe(() => this.deps.record(fresh));
+		this.pendingSettle = false;
 		void this.run(ctx, fresh, 0);
 	}
 
@@ -146,12 +164,18 @@ export class LocalIdleWait {
 	/** The user switched to another model: the run goes on at once with it, or as soon as Pi is idle. */
 	skip(model: string): void {
 		const active = this.active;
-		if (!active || active.entry.who === model) return;
-		if (!this.sessionIdle(active.ctx)) {
+		if (!active) return;
+		if (active.entry.who === model) {
+			// Back to the waited-for model before the deferred resume: check its server again.
+			if (this.deferredSkip) { active.controller.abort(); void this.run(active.ctx, active.entry, 0); }
+			return;
+		}
+		if (!this.readyToResume(active.ctx)) {
 			// The checks end now; the resume waits for the end of the run or of a /tree summary, as in run().
 			active.controller.abort();
 			const controller = new AbortController();
 			this.active = { controller, entry: active.entry, ctx: active.ctx };
+			this.deferredSkip = true;
 			void this.resumeWhenIdle(active.ctx, active.entry, controller, "cancelled", SWITCHED_TEXT);
 			return;
 		}
@@ -176,6 +200,7 @@ export class LocalIdleWait {
 	private async run(ctx: ExtensionContext, entry: LocalWaitEntry, delayMs: number): Promise<void> {
 		const controller = new AbortController();
 		this.active = { controller, entry, ctx };
+		this.deferredSkip = false;
 		const started = this.deps.now();
 		let ui: Ui;
 		let end: LocalWaitEnd = "cancelled";
@@ -219,7 +244,7 @@ export class LocalIdleWait {
 	 * False when something else ended the wait.
 	 */
 	private async untilIdle(ctx: ExtensionContext, entry: LocalWaitEntry, controller: AbortController): Promise<boolean> {
-		while (!this.sessionIdle(ctx)) {
+		while (!this.readyToResume(ctx)) {
 			let checked = false;
 			try { checked = await this.deps.wait(IDLE_CHECK_MS, controller.signal, () => {}); }
 			catch (error) {
@@ -246,6 +271,11 @@ export class LocalIdleWait {
 			this.deps.onFailure?.(error);
 			return true;
 		}
+	}
+
+	/** Pi is idle, and the run in which the wait started has settled. */
+	private readyToResume(ctx: ExtensionContext): boolean {
+		return !this.pendingSettle && this.sessionIdle(ctx);
 	}
 
 	private safe(fn: () => void): void {

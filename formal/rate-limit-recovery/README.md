@@ -2,11 +2,12 @@
 
 This folder holds a Quint model of the wait machines of Rate-limit Recovery,
 the TLC results, a conformance replay against the real code, and live repro
-scripts for nine findings. The model describes the code at commit `7708871`
-(`syncCommit` in `fv.json`), with the fixes of F1 to F5 and F7 to F9.
+scripts for ten findings. The model describes the code at commit `0322e64`
+(`syncCommit` in `fv.json`), with the fixes of F1 to F5 and F7 to F10. The
+fix of F11 is in the code too, but two model switches are outside the bounds.
 
-F1 to F6 came from the code at commit `343e195`, F7 from `7288daf`, and F8
-and F9 from `2f6ddd0`. The section "Fixes"
+F1 to F6 came from the code at commit `343e195`, F7 from `61c2c2e`, F8 and F9
+from `cb01299`, and F10 and F11 from `54acbc2`. The section "Fixes"
 gives, for each finding, the model change, the code change, and the repro
 before and after. Each fix is a mutant check now: a check that removes the
 fix from the model breaks an invariant.
@@ -27,7 +28,7 @@ that does not answer), the controller:
 A model switch during a short-rate-limit wait or a local idle wait ends the
 wait and resumes with the new model: at once when Pi is idle, else when the
 run or the `/tree` summary ends (F8). The code does this on purpose
-(`controller.ts:140-146`, "Switching away from a limited model is a request to
+(`controller.ts:141-147`, "Switching away from a limited model is a request to
 go on with the new one now"). The model counts that resume as the one resume
 of the failure.
 
@@ -78,8 +79,8 @@ Each action is one synchronous segment of the code, with a file:line comment.
 - `lib/rate-limit-recovery/transient.ts`: `TransientBackoff` (`resume`, `reset`,
   `cancel`, `skip`, `messageEnd`, `turnEnd`, `handedToIdle`, `consumeReady`).
 - `lib/rate-limit-recovery/idle-wait.ts`: `LocalIdleWait` (`start`, `restore`,
-  `closeStale`, `yieldToRun`, `cancel`, `skip`, `stop`, `run`,
-  `resumeWhenIdle`, `untilIdle`)
+  `settled`, `closeStale`, `yieldToRun`, `cancel`, `skip`, `stop`, `run`,
+  `resumeWhenIdle`, `untilIdle`, `readyToResume`)
   and its open and closed entries.
 - `lib/rate-limit-recovery/wait.ts`: the cancel keys of `waitUI`.
 - `lib/rate-limit-recovery/core.ts`: the attempt and budget refusals of `planWait`.
@@ -120,8 +121,11 @@ A prompt or a shell job report is possible in Pi (see "Open points"). The model 
 `/tree`: the current one and one other. `faithful-wide` allows one
 navigation only. Quota waits: at most 2 per
 run (`maxRecoveries`) and a budget of 2 waits. Short-rate-limit streak: 2 waits.
-The check `faithful-wide` uses 4 requests and 3 inputs. These are the same
-bounds as before the fixes (`assume-fix` and `assume-fix-wide`).
+The check `faithful-wide` uses 4 requests and 3 inputs. These are the bounds
+of the record before the fixes. In the short `settling` gap (the run ended,
+and Pi awaits the `agent_settled` handlers of extensions that load before
+ours), the model allows the idle wait's poll and a model switch, and no
+other input.
 
 The model leaves out:
 
@@ -139,7 +143,7 @@ The model leaves out:
   enough. The 10 min limit after a return to the session is in the model
   (`leave(late)`).
 - A restore that the config refuses (`localRetry` off, or not an interactive
-  main session, `controller.ts:183`). The config is fixed in the model. The
+  main session, `controller.ts:184`). The config is fixed in the model. The
   code closes the entry in that case too, and a test in
   `tests/rate-limit-resume-sdk.test.mts` checks it.
 - A failure inside the wait UI or in `appendEntry`.
@@ -147,7 +151,7 @@ The model leaves out:
   queued messages. With one-at-a-time, extra messages go to later requests of
   the same run.
 - A process restart (`pi --continue`) is `leave` (reason `startup` has the
-  same code path as `resume`, `controller.ts:164`).
+  same code path as `resume`, `controller.ts:165`).
 - `/fork` from an earlier message, and `/clone` while a run is active (the
   fork aborts the run first, `agent-session-runtime.js:102-105`). A `/fork`
   gives `session_start` with reason `fork`, as `/clone` does, so the F1 fix
@@ -163,50 +167,55 @@ The model leaves out:
 
 | Check | Expected | Result | States |
 |---|---|---|---|
-| faithful | pass | pass | 1280760 |
-| faithful-wide | pass | pass | 4270072 |
-| faithful-no-other-continue | pass | pass | 703656 |
-| mutant-context-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 48206 |
-| mutant-context-keeps-idle-wait-one-wait | violates oneWait | violation of oneWait | 10760 |
-| mutant-context-keeps-idle-wait-no-steer | violates resumeOwed | violation of resumeOwed | 26237 |
-| mutant-fork-keeps-stale-entry | violates resumeOwed | violation of resumeOwed | 11797 |
-| mutant-fork-keeps-stale-entry-open-entry | violates openEntryHasWait | violation of openEntryHasWait | 2773 |
-| mutant-late-return-keeps-stale-entry | violates resumeOwed | violation of resumeOwed | 11857 |
-| mutant-no-tree-handler | violates resumeOwed | violation of resumeOwed | 5922 |
-| mutant-tree-only-ends-wait | violates resumeOwed | violation of resumeOwed | 21511 |
-| mutant-tree-closes-before-move | violates resumeOwed | violation of resumeOwed | 21526 |
-| mutant-tree-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 5927 |
-| mutant-idle-wait-ignores-busy | violates resumeStaysOnBranch | violation of resumeStaysOnBranch | 11895 |
-| mutant-skip-ignores-busy | violates resumeStaysOnBranch | violation of resumeStaysOnBranch | 11897 |
-| mutant-abort-keeps-answered-wait | violates resumeOwed | violation of resumeOwed | 6002 |
-| survivor-user-run-keeps-idle-wait | pass | pass | 1231728 |
-| survivor-carried-run-keeps-idle-wait | pass | pass | 1234312 |
-| mutant-cancel-keeps-entry-open | violates openEntryHasWait | violation of openEntryHasWait | 2765 |
-| mutant-ready-survives-new-run | violates resumeOwed | violation of resumeOwed | 31797 |
-| survivor-context-keeps-ready | pass | pass | 1283080 |
-| survivor-start-keeps-ready | pass | pass | 1282200 |
-| survivor-message-end-keeps-ready | pass | pass | 1280760 |
-| mutant-no-attempt-cap | violates withinBudgets | violation of withinBudgets | 218281 |
-| mutant-no-wait-budget | violates withinBudgets | violation of withinBudgets | 296096 |
-| mutant-no-streak-budget | violates withinBudgets | violation of withinBudgets | 296488 |
-| survivor-transient-wait-ignores-abort | pass | pass | 1342360 |
-| survivor-model-switch-keeps-hibernation | pass | pass | 1438324 |
-| mutant-model-switch-resumes-out-of-scope | violates resumeOwed | violation of resumeOwed | 2672 |
+| faithful | pass | pass | 1599248 |
+| faithful-wide | pass | pass | 5553920 |
+| faithful-no-other-continue | pass | pass | 859144 |
+| mutant-context-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 72436 |
+| mutant-context-keeps-idle-wait-one-wait | violates oneWait | violation of oneWait | 10359 |
+| mutant-context-keeps-idle-wait-no-steer | violates resumeOwed | violation of resumeOwed | 35559 |
+| mutant-fork-keeps-stale-entry | violates resumeOwed | violation of resumeOwed | 19693 |
+| mutant-fork-keeps-stale-entry-open-entry | violates openEntryHasWait | violation of openEntryHasWait | 5687 |
+| mutant-late-return-keeps-stale-entry | violates resumeOwed | violation of resumeOwed | 19753 |
+| mutant-no-tree-handler | violates resumeOwed | violation of resumeOwed | 10928 |
+| mutant-tree-only-ends-wait | violates resumeOwed | violation of resumeOwed | 32769 |
+| mutant-tree-closes-before-move | violates resumeOwed | violation of resumeOwed | 32780 |
+| mutant-tree-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 10933 |
+| mutant-idle-wait-ignores-busy | violates resumeStaysOnBranch | violation of resumeStaysOnBranch | 19775 |
+| mutant-skip-ignores-busy | violates resumeStaysOnBranch | violation of resumeStaysOnBranch | 20136 |
+| mutant-abort-keeps-answered-wait | violates resumeOwed | violation of resumeOwed | 11050 |
+| mutant-resume-before-our-settle | violates resumeOwed | violation of resumeOwed | 5751 |
+| survivor-user-run-keeps-idle-wait | pass | pass | 1562168 |
+| survivor-carried-run-keeps-idle-wait | pass | pass | 1565072 |
+| mutant-cancel-keeps-entry-open | violates openEntryHasWait | violation of openEntryHasWait | 5679 |
+| mutant-ready-survives-new-run | violates resumeOwed | violation of resumeOwed | 30625 |
+| survivor-context-keeps-ready | pass | pass | 1601568 |
+| survivor-start-keeps-ready | pass | pass | 1600688 |
+| survivor-message-end-keeps-ready | pass | pass | 1599248 |
+| mutant-no-attempt-cap | violates withinBudgets | violation of withinBudgets | 208666 |
+| mutant-no-wait-budget | violates withinBudgets | violation of withinBudgets | 290746 |
+| mutant-no-streak-budget | violates withinBudgets | violation of withinBudgets | 291345 |
+| survivor-transient-wait-ignores-abort | pass | pass | 1675352 |
+| survivor-model-switch-keeps-hibernation | pass | pass | 1786812 |
+| mutant-model-switch-resumes-out-of-scope | violates resumeOwed | violation of resumeOwed | 2695 |
 
-All 29 checks give the expected result. In the full run,
-`mutant-idle-wait-ignores-busy` ended with `error` after 22 s. The probable
-cause is the host: it was short of memory (load 50 to 60), and each check asks
-for a 4 GB heap. It gave the expected violation when it ran again with
-`--only`, and the table shows that run. `faithful` is the code with the fixes:
+All 30 checks give the expected result. In the full run, 4 checks
+(`mutant-tree-keeps-idle-wait`, `survivor-user-run-keeps-idle-wait`,
+`mutant-no-wait-budget`, `survivor-transient-wait-ignores-abort`) ended with
+`error` after 9 to 13 s. The probable cause is the host: it was short of
+memory, and each check asks for a 4 GB heap. Each one gave the expected
+result when it ran again alone with `--only`, and the table shows those runs.
+`faithful` is the code with the fixes:
 all five properties hold within the bounds. It has more states than at
-`2f6ddd0` (1280760, not 1053192) because of the new state `iAnsweredIn`, the
+`cb01299` (1599248, not 1053192) because of the new states `iAnsweredIn` and
+`iNeedsSettle`, the phase `settling` with the step `ourSettled`, the
 new ghost values of `idleEndedBy`, `treeAbort(byEsc)`, and the model switch
-and cancel command during a summary. `iAnsweredIn` and the ghosts change no
-behavior; the code has one "answered" state, and `iAnsweredIn` only tells the
-witnesses where the answer came.
+and cancel command during a summary. Only whether `iAnsweredIn` is "none"
+changes behavior (the wait line is open or closed; `esc` and `treeAbort` read
+it). Its other values only tell the witnesses where the answer or the switch
+came. The ghosts change no behavior.
 
 `mutant-user-run-keeps-idle-wait` and `mutant-carried-run-keeps-idle-wait`
-broke `resumeOwed` at `2f6ddd0`. They pass now, so they are survivors (see
+broke `resumeOwed` at `cb01299`. They pass now, so they are survivors (see
 "Survivors"). Their old path was a run of another extension that kept the
 wait, then a model switch that resumed into that run. The F8 fix defers that
 resume, and the new run then ends the wait at `context` (F2 fix) or at its
@@ -221,19 +230,23 @@ test in `tests/rate-limit-resume-sdk.test.mts`. Those tests failed (9 of 14)
 before the code change of F1 to F5 and pass after it. The F7 test failed
 before the F7 fix (1 of 16, the control passed) and passes after it. The F8
 and F9 tests failed before their fix (2 of 20, the two controls passed) and
-pass after it.
+pass after it. The F10 test and the two unit tests of F10 and F11 failed
+before their fix (the F10 repro exited 1, its two controls exited 0) and pass
+after it.
 
 | Bug | Model change | Code change | Mutant check |
 |---|---|---|---|
-| F1 | `clone`: `START_CLOSES_STALE_ENTRY` closes the copied open entry (`FORK_CLOSES_ENTRY` is gone: the one rule of F3 covers it) | `session_start` calls `closeStaleWait` when it does not restore a wait: the reasons `fork` and `new` (`controller.ts:163-166`) | `mutant-fork-keeps-stale-entry` (resumeOwed), `mutant-fork-keeps-stale-entry-open-entry` (openEntryHasWait) |
-| F2 | `context`: `CONTEXT_ENDS_IDLE_WAIT` ends the idle wait and closes its entry | the `context` handler calls `this.idleWait.yieldToRun()` (`controller.ts:135`) | `mutant-context-keeps-idle-wait` (resumeOwed), `-one-wait` (oneWait), `-no-steer` (resumeOwed) |
-| F3 | `leave(late)`: `START_CLOSES_STALE_ENTRY` closes the refused entry | the same `closeStaleWait` call, for a restore that the age limit or the config refuses (`controller.ts:182-194`, `:196-201`) | `mutant-late-return-keeps-stale-entry` (resumeOwed) |
-| F4 | `tree`: `TREE_CLOSES_ON_ARRIVAL` ends the idle wait | a new `session_tree` handler calls `this.idleWait.cancel()` (`controller.ts:168-173`) | `mutant-no-tree-handler`, `mutant-tree-keeps-idle-wait` (resumeOwed) |
-| F5 | `tree`: `TREE_CLOSES_ON_ARRIVAL` also closes an open entry that the new branch ends in | the `session_tree` handler then calls `closeStaleWait`; `LocalIdleWait.closeStale` writes a closed entry when no wait goes on and the last local-wait entry is open (`idle-wait.ts:122-132`) | `mutant-tree-only-ends-wait` (resumeOwed) |
+| F1 | `clone`: `START_CLOSES_STALE_ENTRY` closes the copied open entry (`FORK_CLOSES_ENTRY` is gone: the one rule of F3 covers it) | `session_start` calls `closeStaleWait` when it does not restore a wait: the reasons `fork` and `new` (`controller.ts:164-167`) | `mutant-fork-keeps-stale-entry` (resumeOwed), `mutant-fork-keeps-stale-entry-open-entry` (openEntryHasWait) |
+| F2 | `context`: `CONTEXT_ENDS_IDLE_WAIT` ends the idle wait and closes its entry | the `context` handler calls `this.idleWait.yieldToRun()` (`controller.ts:136`) | `mutant-context-keeps-idle-wait` (resumeOwed), `-one-wait` (oneWait), `-no-steer` (resumeOwed) |
+| F3 | `leave(late)`: `START_CLOSES_STALE_ENTRY` closes the refused entry | the same `closeStaleWait` call, for a restore that the age limit or the config refuses (`controller.ts:183-195`, `:196-201`) | `mutant-late-return-keeps-stale-entry` (resumeOwed) |
+| F4 | `tree`: `TREE_CLOSES_ON_ARRIVAL` ends the idle wait | a new `session_tree` handler calls `this.idleWait.cancel()` (`controller.ts:169-174`) | `mutant-no-tree-handler`, `mutant-tree-keeps-idle-wait` (resumeOwed) |
+| F5 | `tree`: `TREE_CLOSES_ON_ARRIVAL` also closes an open entry that the new branch ends in | the `session_tree` handler then calls `closeStaleWait`; `LocalIdleWait.closeStale` writes a closed entry when no wait goes on and the last local-wait entry is open (`idle-wait.ts:140-150`) | `mutant-tree-only-ends-wait` (resumeOwed) |
 | F6 | none: F6 is a wrong fix, kept as a mutant | none | `mutant-tree-closes-before-move` (resumeOwed) |
-| F7 | `tree` split into `treeBegin`, `treeEnd` and `treeAbort` (a /tree with a summary); `idleWaitEnds` with `IDLE_WAIT_WAITS_FOR_IDLE` only marks the wait answered while a run or a summary goes on; new property `resumeStaysOnBranch` | `LocalIdleWait.run` calls `untilIdle`, which waits until `ctx.isIdle()` (`idle-wait.ts:203`, `:212-219`, `:226-242`) | `mutant-idle-wait-ignores-busy` (resumeStaysOnBranch) |
-| F8 | `modelSelect` has no `not(treeBusy)` guard now; with `SKIP_WAITS_FOR_IDLE`, a switch while Pi is busy sets `iAnsweredIn` and changes nothing else, and a later `idleWaitEnds` sends the resume | `LocalIdleWait.skip` ends the server checks and, when `ctx.isIdle()` is false, resumes through `resumeWhenIdle` (`idle-wait.ts:150-157`, `:212-219`) | `mutant-skip-ignores-busy` (resumeStaysOnBranch) |
-| F9 | new state `iAnsweredIn` (the wait line is closed); `esc` ends only a wait whose line is open; with `SETTLED_ABORT_ENDS_IDLE_WAIT`, `postRun` and `settleEnd` of an aborted run end the wait | a new `agent_settled` handler calls `this.idleWait.cancel()` when `event.aborted` (`controller.ts:128-130`) | `mutant-abort-keeps-answered-wait` (resumeOwed) |
+| F7 | `tree` split into `treeBegin`, `treeEnd` and `treeAbort` (a /tree with a summary); `idleWaitEnds` with `IDLE_WAIT_WAITS_FOR_IDLE` only marks the wait answered while a run or a summary goes on; new property `resumeStaysOnBranch` | `LocalIdleWait.run` calls `untilIdle`, which waits until `ctx.isIdle()` (`idle-wait.ts:228`, `:232-239`, `:246-262`) | `mutant-idle-wait-ignores-busy` (resumeStaysOnBranch) |
+| F8 | `modelSelect` has no `not(treeBusy)` guard now; with `SKIP_WAITS_FOR_IDLE`, a switch while Pi is busy sets `iAnsweredIn` and changes nothing else, and a later `idleWaitEnds` sends the resume | `LocalIdleWait.skip` ends the server checks and, when `ctx.isIdle()` is false, resumes through `resumeWhenIdle` (`idle-wait.ts:173-181`, `:232-239`) | `mutant-skip-ignores-busy` (resumeStaysOnBranch) |
+| F9 | new state `iAnsweredIn` (the wait line is closed); `esc` ends only a wait whose line is open; with `SETTLED_ABORT_ENDS_IDLE_WAIT`, `postRun` and `settleEnd` of an aborted run end the wait | a new `agent_settled` handler calls `this.idleWait.cancel()` when `event.aborted` (`controller.ts:128-131`) | `mutant-abort-keeps-answered-wait` (resumeOwed) |
+| F10 | new phase `settling` (the run ended: Pi is idle, our `agent_settled` handler has not run) and action `ourSettled`; new state `iNeedsSettle`; with `WAIT_FOR_OUR_SETTLE`, a wait from a run does not resume, and a switch in it does not resume at once, before `ourSettled` | `LocalIdleWait.start(ctx, wait, true)` from the run marks the wait (`pendingSettle`, `idle-wait.ts:103-106`); the `agent_settled` handler calls `settled(aborted)` (`controller.ts:131`, `idle-wait.ts:124-128`); `readyToResume` needs the mark clear (`:276-279`), in `untilIdle` and in `skip()` | `mutant-resume-before-our-settle` (resumeOwed) |
+| F11 | none: the bounds allow one model switch (`MAX_SELECTS = 1`) | a switch back to the waited-for model during a deferred resume aborts it and starts the server checks again (`idle-wait.ts:167-171`) | none; the unit test "a switch away and back to the waited-for model during a deferred resume checks the server again" |
 
 All the closed entries that the fixes write have `end: "cancelled"`. Pi moves
 the leaf before it emits `session_tree` (`agent-session.js:3381-3398`, the emit at `:3407-3413`), so
@@ -259,17 +272,20 @@ of each run is in the script header and in "Findings".
 | `repro-f5.mts --fix` | `entriesBackOnX: ["open"]`, 1 run (exit 1) | `entriesBackOnX: ["open","closed"]`, 0 runs (exit 0) |
 | `repro-f6.mts` | `entriesBackOnX: ["open"]`, 1 run (exit 1) | `entriesBackOnX: ["open","closed"]`, 0 runs (exit 0) |
 | `repro-f6.mts --back-to-closed` | 0 runs (exit 0) | 0 runs (exit 0) |
-| `repro-f7.mts` (before: code at `7288daf`) | `runsNothingOwes: 1`, the reply on the new branch (exit 1) | `runsNothingOwes: 0`, the new branch ends in `branch_summary` (exit 0) |
+| `repro-f7.mts` (before: code at `61c2c2e`) | `runsNothingOwes: 1`, the reply on the new branch (exit 1) | `runsNothingOwes: 0`, the new branch ends in `branch_summary` (exit 0) |
 | `repro-f7.mts --no-nav` | 1 owed run on branch X (exit 0) | 1 owed run on branch X (exit 0) |
-| `repro-f8.mts` (before: code at `2f6ddd0`) | `runsNothingOwes: 1`, the branch `[..., "branch_summary", "assistant:I continue the old task."]` (exit 1) | `runsNothingOwes: 0`, the new branch ends in `branch_summary`, `custom:local-wait:closed` (exit 0) |
+| `repro-f8.mts` (before: code at `cb01299`) | `runsNothingOwes: 1`, the branch `[..., "branch_summary", "assistant:I continue the old task."]` (exit 1) | `runsNothingOwes: 0`, the new branch ends in `branch_summary`, `custom:local-wait:closed` (exit 0) |
 | `repro-f8.mts --no-nav` | 1 owed resume with the new model (exit 0) | 1 owed resume with the new model (exit 0) |
-| `repro-f9.mts` (before: code at `2f6ddd0`) | `runsAfterEsc: 1`, `resumeMessages: 1` (exit 1) | `runsAfterEsc: 0`, `resumeMessages: 0`, entries `["open","closed"]` (exit 0) |
+| `repro-f9.mts` (before: code at `cb01299`) | `runsAfterEsc: 1`, `resumeMessages: 1` (exit 1) | `runsAfterEsc: 0`, `resumeMessages: 0`, entries `["open","closed"]` (exit 0) |
 | `repro-f9.mts --no-esc` | 1 owed resume after the tail (exit 0) | 1 owed resume after the tail (exit 0) |
+| `repro-f10.mts` (before: code at `54acbc2`) | `runsAfterEsc: 1`, `resumeMessages: 1` (exit 1) | `runsAfterEsc: 0`, `resumeMessages: 0`, entries `["open","closed"]` (exit 0) |
+| `repro-f10.mts --control` | 0 runs after the Esc (exit 0) | 0 runs after the Esc (exit 0) |
+| `repro-f10.mts --no-esc` | 1 owed resume after the slow handler (exit 0) | 1 owed resume after the slow handler (exit 0) |
 
 ## Findings
 
 F1 to F6 describe the code at commit `343e195`, before the fixes, F7 the
-code at `7288daf`, and F8 and F9 the code at `2f6ddd0`. The check names in
+code at `61c2c2e`, and F8 and F9 the code at `cb01299`. The check names in
 parentheses are the mutant checks that now copy that code. All nine findings
 have a live repro in Pi's real
 `AgentSession`. The repros fake
@@ -515,12 +531,13 @@ at `343e195` has the same window.
 - Model: the model before had `/tree` as one step, so no check could find
   this. `treeBegin` and `treeEnd` now split it, and the invariant
   `resumeStaysOnBranch` states the promise. `mutant-idle-wait-ignores-busy`
-  violates it in 9 steps: `userPrompt`, `context`, `messageEnd("local")`,
-  `turnEnd`, `postRun`, `settleEnd`, `treeBegin`, `idleWaitEnds`, `treeEnd`.
+  violates it in 10 steps: `userPrompt`, `context`, `messageEnd("local")`,
+  `turnEnd`, `postRun`, `settleEnd`, `ourSettled`, `treeBegin`,
+  `idleWaitEnds`, `treeEnd` (`ourSettled` is the F10 model step).
 - Fix: a wait whose server answered resumes only when `ctx.isIdle()` is
   true. `isIdle` is false during a run, a compaction and a `/tree` summary
   (`agent-session.js:1072-1074`, `:1224-1227`). The wait checks again each
-  second (`LocalIdleWait.untilIdle`, `idle-wait.ts:200`, `:213-229` at `2f6ddd0`). A move
+  second (`LocalIdleWait.untilIdle`, `idle-wait.ts:200`, `:213-229` at `cb01299`). A move
   ends the wait through `session_tree`. An aborted summary lets the wait
   resume on X.
 
@@ -545,9 +562,9 @@ Found by the round-5 review, with the F7 fix in the code.
   The control `--no-nav` switches while idle and gets the one owed resume.
 - Model: `modelSelect` had the guard `not(treeBusy)`, with the false
   assumption that no switch comes during a summary. Without the guard,
-  `mutant-skip-ignores-busy` violates `resumeStaysOnBranch` in 9 steps:
+  `mutant-skip-ignores-busy` violates `resumeStaysOnBranch` in 10 steps:
   `userPrompt`, `context`, `messageEnd("local")`, `turnEnd`, `postRun`,
-  `settleEnd`, `treeBegin`, `modelSelect("a2")`, `treeEnd`.
+  `settleEnd`, `ourSettled`, `treeBegin`, `modelSelect("a2")`, `treeEnd`.
 - Fix: when Pi is not idle, `skip()` ends the server checks and gives the
   resume to `resumeWhenIdle`, as `run()` does after an answer. The move then
   ends the wait through `session_tree`, and a new run ends it at `context`.
@@ -560,7 +577,7 @@ Found by the round-5 review. The F7 fix caused it.
 1. A local request fails, and the idle wait starts in the failed run.
 2. The server answers while the run still ends (here another extension's
    slow `agent_end` handler). The wait closes its line (`idle-wait.ts:196` at
-   `2f6ddd0`) and waits in `untilIdle` for the end of the run (`:200`).
+   `cb01299`) and waits in `untilIdle` for the end of the run (`:200`).
 3. The user presses Esc, or an RPC client or an extension aborts. Pi aborts
    the run. No wait line hears the key, so the wait goes on.
 4. The run ends, and the wait sends its resume: a run starts after the user
@@ -572,14 +589,68 @@ Found by the round-5 review. The F7 fix caused it.
   `--no-esc` gets the one owed resume.
 - Model: the model's `esc` ended the wait in every case. The new state
   `iAnsweredIn` says that the line is closed, and `esc` then keeps the wait.
-  `mutant-abort-keeps-answered-wait` violates `resumeOwed` in 8 steps:
+  `mutant-abort-keeps-answered-wait` violates `resumeOwed` in 9 steps:
   `userPrompt`, `context`, `messageEnd("local")`, `turnEnd`,
-  `idleWaitEnds`, `esc`, `postRun`, `idleWaitEnds`.
+  `idleWaitEnds`, `esc`, `postRun`, `ourSettled`, `idleWaitEnds`.
 - Fix: Pi emits `agent_settled` with `aborted: true` after an aborted run
-  (`agent-session.js:683-690`). A new handler then calls
-  `idleWait.cancel()`. This also covers an abort that no wait line hears (an
-  RPC abort). The faithful check first failed on an Esc during the settle
-  step, so `settleEnd` of an aborted run ends the wait too.
+  (`agent-session.js:683-690`). A new handler then ends the wait (now
+  through `settled(true)`, `idle-wait.ts:124-128`). This also covers an abort
+  that no wait line hears (an RPC abort). The round-6 review found a gap:
+  when an extension that loads first has a slow `agent_settled` handler, the
+  resume can come before our handler. That is F10. The faithful check first
+  failed on an Esc during the settle step, so a run that ends at
+  `settleEnd` after an abort ends the wait too.
+
+### F10: an abort in the tail still gives a run when an earlier extension's agent_settled handler is slow
+
+Found by the round-6 review (its H1, medium), with the F9 fix in the code.
+
+1. A local request fails, and the idle wait starts in the failed run. The
+   server answers in the run's tail, so the wait polls `ctx.isIdle()`.
+2. The user presses Esc, or an extension aborts the run.
+3. The run ends. Pi sets the run inactive first, so `isIdle()` is true
+   (`agent-session.js:685`). Then it awaits each extension's `agent_settled`
+   handler in load order (`:689`).
+4. An extension that loads before rate-limit-recovery has a slow
+   `agent_settled` handler. The poll sees `isIdle() === true` in this gap
+   and sends the resume. Our handler comes after it and finds no wait.
+5. Pi starts the resume run after the settle: a run after the Esc.
+
+- Harm: as F9, but only with another extension that loads first and has a
+  slow `agent_settled` handler. No extension of pi-extras does that.
+- Live repro: `node formal/rate-limit-recovery/repro-f10.mts` printed
+  `"runsAfterEsc": 1` and `"resumeMessages": 1` (exit 1). The control
+  `--control` (no slow handler) and `--no-esc` (the one owed resume) exit 0.
+- Model: `postRun` and `settleEnd` made the run idle and ran our handler in
+  one step. They now go to the phase `settling`, where Pi is idle, and the
+  new step `ourSettled` is our handler. `mutant-resume-before-our-settle`
+  violates `resumeOwed` in 8 steps: `userPrompt`, `context`,
+  `messageEnd("local")`, `turnEnd`, `idleWaitEnds`, `esc`, `postRun`,
+  `idleWaitEnds`.
+- Fix: a wait that starts in a run (`start(ctx, wait, true)` from the run's
+  `turn_end`) resumes only after our `agent_settled` handler has called
+  `settled()` for that run. `skip()` uses the same rule. A restored wait has
+  no run, so it needs only `isIdle()`.
+
+### F11: a switch away and back to the local model during a deferred resume still resumes
+
+Found by the round-6 review (its L3, low), with the F8 fix in the code.
+
+1. The idle wait for model A defers its resume after a switch to model B
+   during a `/tree` summary or a run (F8 fix).
+2. The user switches back to model A. `skip()` returned at once for the
+   waited-for model, so the deferred resume stayed.
+3. When Pi is idle, the resume run goes to model A with the text "The model
+   changed during the wait". No check saw A's server answer.
+
+- Harm: one wasted request and a wrong message. If the server is still down,
+  the run fails and a new idle wait starts.
+- Repro: the reviewer's `orders6.mts summary-switch-back-abort`, and the
+  unit test "a switch away and back to the waited-for model during a
+  deferred resume checks the server again", which failed before the fix.
+- Model: none. `MAX_SELECTS = 1` allows one model switch per trace.
+- Fix: a switch back to the waited-for model during a deferred resume aborts
+  it and starts the server checks again (`idle-wait.ts:167-171`).
 
 ## Review (skill step 9)
 
@@ -635,7 +706,7 @@ navigations, two branches and `offOpen`. Other round-2 points:
   (`controller.ts:164-166`), with a real-Pi test for `localRetry` off.
 
 Round 4 (a fourth fresh Opus 5.5 reviewer, on the fixes of F1 to F5 and the
-record at `c51dd38`) found F7 (high, with a live repro in real Pi). It
+record at `a1bd2fc`) found F7 (high, with a live repro in real Pi). It
 confirmed each changed action against the code and Pi, ran all tests,
 repros, platform checks and four TLC checks, and ran the 14 new tests on a
 copy of the code before the fix (9 failed). It also found wrong citations
@@ -643,7 +714,7 @@ and three false statements in the record. The record now has the F7 fix,
 the new actions and property, and the corrections.
 
 Round 5 (a fifth fresh Opus 5.5 reviewer, on the F7 fix and the record at
-`2f6ddd0`) found F8 (high) and F9 (medium, caused by the F7 fix), both with
+`cb01299`) found F8 (high) and F9 (medium, caused by the F7 fix), both with
 live repros in real Pi and TLC repros. It also found 4 loose citations and 7
 false or stale statements: the `modelSelect` assumption of F8, the "Open
 points" text on inputs during a summary, a witness that did not reach an
@@ -655,7 +726,21 @@ citations, and these model changes from its notes: an Esc during a summary
 and the cancel command can come during a summary
 (`interactive-mode.js:2665-2669`).
 
-Round 6 (a sixth fresh Opus 5.5 reviewer) reads this final record: the
+Round 6 (a sixth fresh Opus 5.5 reviewer, on the F8 and F9 fixes and the
+record at `44cd8af`) found 0 critical, 0 high, 1 medium and 3 low problems,
+with live repros: F10 (its H1, medium, also a TLC repro), F11 (its L3), and
+the two lost resumes L1 and L2 (see "Open points"). It confirmed the F8 fix
+for 7 orders of model switches, the 4 TLC checks it ran, the replay, the
+SDK and unit tests, and the fail of the F8 and F9 tests on the old code. It
+also found 3 wrong citations (the F7 and F8 rows of "Fixes", and
+`controller.ts:247` in `fv.json`) and 7 false or stale statements: the RPC
+claim of F9, the "one synchronous segment" of an aborted settle, the
+replay's one-call settle, the open points, the claim that `iAnsweredIn`
+changes no behavior, the stale bound names `assume-fix`, and the test count
+of `rate-limit-idle-wait.test.ts`. The record now has the fixes of F10 and
+F11 and the corrections.
+
+Round 7 (a seventh fresh Opus 5.5 reviewer) reads this final record: the
 model, `fv.json` and this README, after the last change to them. Its result
 is in the task's review note.
 
@@ -667,11 +752,11 @@ is in the task's review note.
 | survivor-start-keeps-ready | The same: the `context` event of the first request clears both flags. |
 | survivor-message-end-keeps-ready | The same: `context` came before the reply. |
 | survivor-transient-wait-ignores-abort | Without the abort check before the transient wait (`transient.ts:390`), the wait runs after an Esc. The check after the wait (`transient.ts:423`) and the end of the aborted run stop the resume. Only a wasted wait is left, and no property states that. The replay of this trace set does not catch this change (see "Conformance replay"). |
-| survivor-user-run-keeps-idle-wait | Without the `idleWait.cancel()` in `before_agent_start` (`controller.ts:157`), the user's new run still ends the wait: at its first request (`context`, F2 fix), or at its aborted `agent_settled` (F9 fix). A model switch in that run now waits for idle (F8 fix), so it no longer resumes into the run. The code still needs the cancel for a run that fails before `context` (an auth or routing failure), which the model leaves out. The replay catches the removal (trace 206). It broke `resumeOwed` at `2f6ddd0`. |
-| survivor-carried-run-keeps-idle-wait | The same for `idleWait.yieldToRun()` (`controller.ts:156`) and a run of another extension (a shell job report). The replay catches the removal (trace 205). |
-| survivor-model-switch-keeps-hibernation | Without the cancel on a switch out of scope (`controller.ts:142`), the scope check after the wait (`controller.ts:298`) still stops the resume. The mutant with both removed breaks `resumeOwed`. |
+| survivor-user-run-keeps-idle-wait | Without the `idleWait.cancel()` in `before_agent_start` (`controller.ts:158`), the user's new run still ends the wait: at its first request (`context`, F2 fix), or at its aborted `agent_settled` (F9 fix). A model switch in that run now waits for idle (F8 fix), so it no longer resumes into the run. The code still needs the cancel for a run that fails before `context` (an auth or routing failure), which the model leaves out. The replay catches the removal (trace 206). It broke `resumeOwed` at `cb01299`. |
+| survivor-carried-run-keeps-idle-wait | The same for `idleWait.yieldToRun()` (`controller.ts:157`) and a run of another extension (a shell job report). The replay catches the removal (trace 123). |
+| survivor-model-switch-keeps-hibernation | Without the cancel on a switch out of scope (`controller.ts:143`), the scope check after the wait (`controller.ts:299`) still stops the resume. The mutant with both removed breaks `resumeOwed`. |
 
-Each invariant breaks on at least one mutant: `resumeOwed` (11 mutants),
+Each invariant breaks on at least one mutant: `resumeOwed` (12 mutants),
 `withinBudgets` (3), `openEntryHasWait` (2: `mutant-cancel-keeps-entry-open`
 and `mutant-fork-keeps-stale-entry-open-entry`), `oneWait` (1:
 `mutant-context-keeps-idle-wait-one-wait`, the code before the F2 fix),
@@ -679,7 +764,7 @@ and `mutant-fork-keeps-stale-entry-open-entry`), `oneWait` (1:
 `mutant-skip-ignores-busy`, the code before the F7 and F8 fixes).
 
 The guard `if (this.active) return;` in `LocalIdleWait.closeStale`
-(`idle-wait.ts:128`) is not in the model as a separate step. Both callers end
+(`idle-wait.ts:146`) is not in the model as a separate step. Both callers end
 the wait first (`stop()` at `session_start`, `cancel()` at `session_tree`), so
 no behavior needs the guard today. It keeps a later caller from closing the
 entry of a wait that goes on. The replay does not catch its removal (see
@@ -697,8 +782,10 @@ model, `pending`, `ready`, `attempts`, `spentMs`, `active`, the transient
 other branch (`offOpen`, new with the fix). The traces come from the fixed
 model. The fake Pi emits `session_tree` after it swaps the branches, as Pi
 does (R13), and its `ctx.isIdle()` is false during a run and during a
-`/tree` summary (`treeBegin` to `treeEnd` or `treeAbort`). It emits
-`agent_settled` when a run ends, with `aborted` as Pi does. The witnesses
+`/tree` summary (`treeBegin` to `treeEnd` or `treeAbort`). A run that ends
+goes to the phase `settling` first, where `ctx.isIdle()` is true and the run
+has no signal, as in Pi's settle (`agent-session.js:685-689`). The step
+`ourSettled` then emits `agent_settled`, with `aborted` as Pi does. The witnesses
 make the traces reach the fix paths: a request that ends the idle wait
 (`witnessNoContextEndsIdle`), a close at `session_start` in a clone
 (`witnessNoForkClose`) and after a late return (`witnessNoLateClose`), a close
@@ -707,7 +794,8 @@ on a `/tree` arrival (`witnessNoTreeClose`), a server that answers during a
 summary (`witnessNoSummarySwitch`, F8), an answer while the failed run is
 active (`witnessNoRunAnswer`), an aborted run whose `agent_settled` ends the
 wait (`witnessNoSettledEnds`, F9), an Esc during a summary that cancels the
-wait (`witnessNoTreeEsc`), a switch out of scope that cancels a hibernation
+wait (`witnessNoTreeEsc`), an answered wait in the `settling` gap
+(`witnessNoSettleGap`, F10), a switch out of scope that cancels a hibernation
 (`witnessNoScopeCancel`), and an Esc between `message_end` and `turn_end`
 (`witnessNoAbortBeforeTurnEnd`).
 
@@ -716,8 +804,13 @@ run or in a summary). Without it, the summary witnesses were reached by an
 answer in the run and a `/tree` before the resume, and no trace had the
 answer or the switch during the summary. In the trace set of this commit, an
 answer during a summary is in trace 213, a switch during a summary in trace
-216, an Esc after the answer and the aborted `settleEnd` in trace 217, and an
-Esc during a summary in trace 218.
+216, an aborted run whose `ourSettled` ends the wait in traces 174 and 217,
+a poll in the `settling` gap in traces 123, 191, 205 and 210, and an Esc
+during a summary in traces 123, 205 and 218.
+
+A gap remains: the traces 213 and 216 end at their witness state, and no
+trace has a step after a deferred answer or switch during a summary (the
+move, or an aborted summary). The live tests of F7 and F8 cover that path.
 
 The fake Pi copies the model's Pi rules. The replay cannot show that those
 rules are true of Pi. `check-platform.mts` and the repros do that.
@@ -727,23 +820,24 @@ restored; after the run, `git diff -- lib extensions` was empty):
 
 | Change | Result |
 |---|---|
-| `controller.ts:135` without `this.idleWait.yieldToRun()` (F2 fix) | caught (trace 10, `context`: `iActive`) |
-| `controller.ts:166` without `closeStaleWait` at `session_start` (F1 and F3 fix) | caught (trace 3, `clone`: `entryOpen`) |
-| `controller.ts:166` `closeStaleWait` only for the reasons `fork` and `new` (F3 fix) | caught (trace 210, `leave`: `entryOpen`) |
-| `controller.ts:166` `closeStaleWait` not for the reason `fork` (F1 fix) | caught (trace 3, `clone`: `entryOpen`) |
-| `controller.ts:171` without `this.idleWait.cancel()` in `session_tree` (F4 fix) | caught (trace 113, `tree`: `iActive`) |
-| `controller.ts:172` without `closeStaleWait` in `session_tree` (F5 fix) | caught (trace 113, `tree`: `entryOpen`) |
-| `idle-wait.ts:208` without `untilIdle` (F7 fix) | caught (trace 3, `idleWaitEnds`: `queued`) |
-| `idle-wait.ts:150-157` `skip()` without the busy branch (F8 fix) | caught (trace 39, `modelSelect`: `queued`) |
-| `controller.ts:130` without the `agent_settled` handler (F9 fix) | caught (trace 217, `settleEnd`: `iActive`) |
-| `idle-wait.ts:128` `closeStale` without the active guard | missed: both callers end the wait first, so no trace reaches the guard (see "Survivors") |
-| `controller.ts:157` without `this.idleWait.cancel()` | caught (trace 206, `userPrompt`: `iActive`) |
-| `controller.ts:156` without `this.idleWait.yieldToRun()` | caught (trace 205, `otherMessage`: `iActive`) |
-| `controller.ts:133` without the `ready` resets in `context` | caught (trace 29, `context`: `tReady`) |
-| `controller.ts:330` continue without `shouldResume` | caught (trace 3, `settleEnd`: `phase`) |
-| `controller.ts:142` without the cancel on a switch out of scope | caught (trace 212, `modelSelect`: `phase`) |
-| `transient.ts:390` without `runSignal.aborted` | caught by chance (random trace 168, `turnEnd`: `iActive`). The trace set before missed it. A witness trace ends at its witness state, so `witnessNoAbortBeforeTurnEnd` reaches the Esc but not the `turnEnd` after it. The model mutant is a survivor (`survivor-transient-wait-ignores-abort`). |
-| `idle-wait.ts:142` `cancel()` writes no closed entry | caught (trace 10, `context`: `entryOpen`) |
+| `controller.ts:136` without `this.idleWait.yieldToRun()` (F2 fix) | caught (trace 18, `context`: `iActive`) |
+| `controller.ts:167` without `closeStaleWait` at `session_start` (F1 and F3 fix) | caught (trace 209, `clone`: `entryOpen`) |
+| `controller.ts:167` `closeStaleWait` only for the reasons `fork` and `new` (F3 fix) | caught (trace 210, `leave`: `entryOpen`) |
+| `controller.ts:167` `closeStaleWait` not for the reason `fork` (F1 fix) | caught (trace 209, `clone`: `entryOpen`) |
+| `controller.ts:172` without `this.idleWait.cancel()` in `session_tree` (F4 fix) | caught (trace 78, `tree`: `iActive`) |
+| `controller.ts:173` without `closeStaleWait` in `session_tree` (F5 fix) | caught (trace 211, `tree`: `entryOpen`) |
+| `idle-wait.ts:233` without `untilIdle` (F7 fix) | caught (trace 2, `idleWaitEnds`: `queued`) |
+| `idle-wait.ts:173-181` `skip()` without the busy branch (F8 fix) | caught (trace 41, `modelSelect`: `queued`) |
+| `idle-wait.ts:127` `settled()` without the cancel of an aborted run (F9 fix) | caught (trace 174, `ourSettled`: `iActive`) |
+| `idle-wait.ts:278` `readyToResume()` without `!this.pendingSettle` (F10 fix) | caught (trace 123, `idleWaitEnds`: `queued`) |
+| `idle-wait.ts:146` `closeStale` without the active guard | missed: both callers end the wait first, so no trace reaches the guard (see "Survivors") |
+| `controller.ts:158` without `this.idleWait.cancel()` | caught (trace 206, `userPrompt`: `iActive`) |
+| `controller.ts:157` without `this.idleWait.yieldToRun()` | caught (trace 123, `otherMessage`: `iActive`) |
+| `controller.ts:134` without the `ready` resets in `context` | caught (trace 2, `context`: `tReady`) |
+| `controller.ts:331` continue without `shouldResume` | caught (trace 7, `settleEnd`: `phase`) |
+| `controller.ts:143` without the cancel on a switch out of scope | caught (trace 194, `modelSelect`: `phase`) |
+| `transient.ts:390` without `runSignal.aborted` | caught by chance (random trace 30, `turnEnd`: `iActive`). Older trace sets missed it. A witness trace ends at its witness state, so `witnessNoAbortBeforeTurnEnd` reaches the Esc but not the `turnEnd` after it. The model mutant is a survivor (`survivor-transient-wait-ignores-abort`). |
+| `idle-wait.ts:160` `cancel()` writes no closed entry | caught (trace 18, `context`: `entryOpen`) |
 | `core.ts:65` without the attempt cap | not run again. On the first trace set it was missed: in the traced bounds the wait budget (2 waits) refuses the third wait at the same point. The model mutant `mutant-no-attempt-cap` uses a budget of 3 to show it. |
 
 ## Pi rules in the model
@@ -773,8 +867,9 @@ Pi's real `AgentSession`. All 7 rules print `ok`:
 
 Input for a later task that removes tests after mutation testing. No test was
 removed or weakened. The fixes added `tests/rate-limit-resume-sdk.test.mts` and
-five tests in `rate-limit-idle-wait.test.ts`, and the replay compares one more
-field.
+eight tests in `rate-limit-idle-wait.test.ts`, and the replay compares one more
+field. Two tests in `rate-limit-extension.test.ts` now emit `agent_settled`
+after the run, as Pi does (F10).
 
 | Test file (or test) | Covered by | Verdict |
 |---|---|---|
@@ -785,7 +880,7 @@ field.
 | rate-limit-extension.test.ts: "switching out of provider scope aborts without a stale resume" | survivor-model-switch-keeps-hibernation, mutant-model-switch-resumes-out-of-scope; replay | covered by the model |
 | rate-limit-extension.test.ts: "limits cannot produce an unbounded retry loop or excessive aggregate wait" | `withinBudgets`; mutant-no-attempt-cap, mutant-no-wait-budget | covered by the model for the counts; keeps value for the refusal text (review) |
 | rate-limit-extension.test.ts: "session_start/session_shutdown cancels an active wait without stale continuation" | not in the model (`reload` only while idle; `generation` epoch not modeled) | keeps value: it tests the epoch guard, which the model leaves out |
-| rate-limit-extension.test.ts: "cancellation winning the deadline race never injects a resumed notice" | `esc`, `cancelCommand` | keeps value: the model folds the timer's end and the check at `controller.ts:298` into one step, so it cannot reach the race. This is the only test of `signal.aborted` at `controller.ts:298` (review) |
+| rate-limit-extension.test.ts: "cancellation winning the deadline race never injects a resumed notice" | `esc`, `cancelCommand` | keeps value: the model folds the timer's end and the check at `controller.ts:299` into one step, so it cannot reach the race. This is the only test of `signal.aborted` at `controller.ts:299` (review) |
 | rate-limit-extension.test.ts: "a local server's wait leaves the run ..." | `turnEnd` local branch, `idleWaitEnds`; replay | covered by the model; keeps value for the live line text and the probe URL (fix: c9279cb) |
 | rate-limit-extension.test.ts: "the resumed run keeps the outage ..." | not in the model (outage counts left out) | keeps value: guards fix: 72d7077 |
 | rate-limit-extension.test.ts: "a message from the user ends the idle wait: nothing starts on its own" | survivor-user-run-keeps-idle-wait; replay (trace 206) | keeps value: the guard is a survivor in the model (needed only for a run that fails before `context`), and this test checks it directly |
@@ -793,13 +888,16 @@ field.
 | rate-limit-extension.test.ts: "a new process goes on with a wait only right after the old one stopped" | `leave(late)` models the 10 min limit after a return; the update restart path and the stop time are not in the model | keeps value: guards fix: e4c71a8 (review) |
 | rate-limit-extension.test.ts: "a shutdown during the wait writes the stop time for the next process" | not in the model (`at` time) | keeps value: guards fix: e4c71a8 |
 | rate-limit-extension.test.ts: "with a draft in the editor, Esc and Ctrl+C belong to the editor" | not in the model (the model assumes an empty editor) | keeps value: guards fix: e4c71a8 |
-| rate-limit-extension.test.ts: "a shell job report during the wait keeps the outage" | survivor-carried-run-keeps-idle-wait; replay (trace 205) | keeps value: the guard is a survivor in the model, and this test checks it directly; also the outage start time (fix: e4c71a8) |
+| rate-limit-extension.test.ts: "a shell job report during the wait keeps the outage" | survivor-carried-run-keeps-idle-wait; replay (trace 123) | keeps value: the guard is a survivor in the model, and this test checks it directly; also the outage start time (fix: e4c71a8) |
 | rate-limit-extension.test.ts: "the cancel command ends the idle wait, and status shows it" | `cancelCommand` | covered by the model; keeps value for the status text |
 | rate-limit-extension.test.ts: transport tests (provider guards, legacy API warning, disposal failure, setup failure), "detection defaults to fail-fast", "print/json/rpc sessions never auto-wait", "append-entry setup failure", "clock rollback", "overslept elapsed time", "UI setup failure", "/rate-limit-recovery on|off", "shutdown clears an active wait and commands preserve unrelated config", "a print-mode main session keeps the budget", "the context hook keeps only the last resume message" | not in the model | keeps value: transport, modes, faults, clock arithmetic, config and text are left out |
-| rate-limit-idle-wait.test.ts: "Esc ends the wait: no run starts", "a second start replaces the first wait" | `esc`, `turnEnd` local branch; replay | partly covered: "Esc ends the wait" is covered by the model. "A second start replaces the first wait" keeps value: it tests the guard at `idle-wait.ts:202` (and `:234`), which one boolean in the model cannot express (review) |
-| rate-limit-resume-sdk.test.mts (20 tests: F1 to F9 in real Pi, their controls, a restore that the config refuses) | `faithful`, the F mutants | keeps value: real Pi, the regression tests of F1 to F6; the model cannot show the Pi rules R13 and R14 |
+| rate-limit-idle-wait.test.ts: "Esc ends the wait: no run starts", "a second start replaces the first wait" | `esc`, `turnEnd` local branch; replay | partly covered: "Esc ends the wait" is covered by the model. "A second start replaces the first wait" keeps value: it tests the guard at `idle-wait.ts:227` (and `:259`), which one boolean in the model cannot express (review) |
+| rate-limit-resume-sdk.test.mts (22 tests: F1 to F10 in real Pi, their controls, a restore that the config refuses) | `faithful`, the F mutants | keeps value: real Pi, the regression tests of F1 to F6; the model cannot show the Pi rules R13 and R14 |
 | rate-limit-idle-wait.test.ts: "closeStale closes only an open last entry, and only with no wait going on" | `clone`, `leave`, `tree` (the close only) | keeps value: the active guard and entries of other extensions are not in the model |
 | rate-limit-idle-wait.test.ts: the 4 tests of a wait while Pi is busy (resume when idle, cancel, a failed check, a model switch) | `idleWaitEnds` with `IDLE_WAIT_WAITS_FOR_IDLE`, `modelSelect` with `SKIP_WAITS_FOR_IDLE` | keeps value: the failed check and the poll are not in the model |
+| rate-limit-idle-wait.test.ts: "a wait that starts in a run resumes only after settled()" (F10) | `ourSettled` with `WAIT_FOR_OUR_SETTLE`; mutant-resume-before-our-settle | covered by the model; keeps value as a unit test of `settled()` |
+| rate-limit-idle-wait.test.ts: "a switch away and back to the waited-for model during a deferred resume checks the server again" (F11) | not in the model (`MAX_SELECTS = 1`) | keeps value: the only test of F11 |
+| rate-limit-idle-wait.test.ts: "a context whose isIdle fails is reported and counts as idle", the 2 tests "a failure of the live line (ui, tick)" | not in the model (faults) | keeps value |
 | rate-limit-idle-wait.test.ts: the other 7 tests (entry fields, stop and suspend records, restore checks at once, fallback timer, fresh entry, last resume message) | partly `reload` | keeps value: entry fields, timers and the stop time are left out (fix: e4c71a8, c9279cb) |
 | rate-limit-transient.test.ts: "cancelling during the wait ends the run without resuming", "skipping the wait (a model switch) resumes at once and releases the timer" | `esc`, `cancelCommand`, `modelSelect`; replay | covered by the model; keeps value for the timer release |
 | rate-limit-transient.test.ts: "an exhausted budget ends the run with a non-retryable message and no wait" | mutant-no-streak-budget | covered by the model for the count; keeps value for the message text |
@@ -838,6 +936,7 @@ node formal/rate-limit-recovery/repro-f6.mts      # and --back-to-closed
 node formal/rate-limit-recovery/repro-f7.mts      # and --no-nav
 node formal/rate-limit-recovery/repro-f8.mts      # and --no-nav
 node formal/rate-limit-recovery/repro-f9.mts      # and --no-esc
+node formal/rate-limit-recovery/repro-f10.mts     # and --control, --no-esc
 node skills/formal-verification/scripts/fv.mjs drift formal/rate-limit-recovery
 ```
 
@@ -854,6 +953,20 @@ node skills/formal-verification/scripts/fv.mjs drift formal/rate-limit-recovery
   first request reaches our `context` handler, which ends the idle wait
   (F2 fix), so no resume of ours comes after it. The model switch (F8), the
   cancel command and Esc during a summary are in the model now.
+- Two lost owed resumes, caused by the F9 fix (round 6, L1 and L2, low, live
+  repros by the reviewer in `orders6.mts`). The TUI aborts the failed run
+  before a session switch (`agent-session-runtime.js:102-105`) and before
+  `/tree` (`interactive-mode.js:4646-4650`). The aborted `agent_settled` then
+  ends the wait. After a return within 10 min (L1), or after a `/tree`
+  summary that fails or is aborted (L2), no resume comes, and the user must
+  type "continue". This is a liveness loss: the model checks only safety,
+  and its `leave` and `treeBegin` need an idle Pi, so it cannot reach these
+  orders. Not fixed on purpose: our handler cannot tell these aborts from a
+  user's Esc or an RPC abort, and keeping the wait would bring back the F9
+  run after a stop.
+- In the short `settling` gap the model allows only the idle wait's poll and
+  a model switch. Pi also allows other inputs then. They are out of the
+  model.
 - R9 to R12 are from the Pi source only. No script runs the TUI.
 - The model has no failure before `context` (auth or routing). A test in
   rate-limit-sdk.test.mts covers that case.

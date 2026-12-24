@@ -13,7 +13,7 @@
  * provider), the server check and the timers. It exits 1 when a run starts
  * that nothing owes.
  *
- * The results in parentheses are for the code at 2f6ddd0, before the F8 fix.
+ * The results in parentheses are for the code at 3080f8e, before the F8 fix.
  * With the fix, no run or message comes that nothing owes, and the script
  * exits 0. tests/rate-limit-resume-sdk.test.mts runs it as a regression test.
  */
