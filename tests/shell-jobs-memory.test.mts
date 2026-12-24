@@ -6,7 +6,7 @@
  */
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { scopeSlice } from "../lib/process-tree.ts";
 import { type Job, isJobScope } from "../lib/shell-jobs-process.ts";
@@ -15,7 +15,7 @@ import { treeShellOperations } from "../lib/process-tree.ts";
 import { parseHandover } from "../lib/shell-jobs-handover.ts";
 import { WORK_SLICE, WorkScope } from "../lib/work-memory.ts";
 import { cappedSlice } from "./support/capped-slice.ts";
-import { __testing, cleanup, createFakePi, fire, shellJobs, sleep } from "./support/shell-jobs-harness.mts";
+import { __testing, cleanup, createFakePi, fire, loadFreshShellJobs, shellJobs, sleep } from "./support/shell-jobs-harness.mts";
 
 const capped = cappedSlice();
 const skip = capped ? false : "no systemd user scope with a memory controller here";
@@ -83,6 +83,26 @@ describe("a shell job in the memory group", { skip }, () => {
 		].join("\n"));
 		assert.ok((await completion(app, job.details.id)).includes("warning: The agent jobs on this machine together hit their memory limit"));
 		assert.equal(told().length, 1);
+	});
+
+	test("tells the model of a kill during a reload once, after it, and the limit still follows", { timeout: 20_000 }, async () => {
+		const app = await started();
+		const job = await start(app, `echo go; ${HOG}; sleep 6`, "Hog, then wait");
+		await fire(app.handlers, "session_shutdown", app.ctx, { reason: "reload" });
+		// With no session attached, the message waits.
+		const waits = () => [...__testing.getRuntimes()][0]?.killed?.size === 1;
+		for (let waited = 0; waited < 5000 && !waits(); waited += 50) await sleep(50);
+		assert.ok(waits());
+		const next = createFakePi();
+		next.ctx.sessionManager = app.ctx.sessionManager;
+		(await loadFreshShellJobs()).default(next.pi as any);
+		await fire(next.handlers, "session_start", next.ctx, { reason: "reload" });
+		const max = join(capped!.dir, "memory.max");
+		writeFileSync(max, "max");
+		for (let waited = 0; waited < 3000 && readFileSync(max, "utf8") === "max\n"; waited += 50) await sleep(50);
+		assert.notEqual(readFileSync(max, "utf8"), "max\n");
+		await completion(next, job.details.id);
+		assert.deepEqual([...app.messages, ...next.messages].map((sent: any) => sent.message.customType), ["shell-job-killed", "shell-job-complete"]);
 	});
 
 	test("sends no message of its own for a job that the kill ends", { timeout: 20_000 }, async () => {
