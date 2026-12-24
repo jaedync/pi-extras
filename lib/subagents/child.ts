@@ -57,6 +57,8 @@ export const CHILD_TOOL_EXCLUDE: readonly string[] = [
 	"tool_loadout",
 	// Only the main session starts a swarm (lib/swarm/gate.ts): a child never gets the tool.
 	"swarm",
+	// Reads main's session and those of all agents, which the read guard hides from a child (hidden.ts).
+	"session_log",
 ];
 /** The calls the edit guard checks; `bash` can change files too, but its targets can't be read from its input (bash-guard.ts checks after it). */
 const EDIT_TOOLS = new Set(["edit", "write"]);

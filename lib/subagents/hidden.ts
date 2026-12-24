@@ -99,7 +99,7 @@ export function hiddenReason(hidden: HiddenPaths, tool: string, input: unknown, 
 		const refused = hiddenPath(hidden, logins, place, shown);
 		if (refused) return refused;
 		if (!SEARCH_TOOLS.has(tool)) continue;
-		if (hidden.dirs.some((dir) => within(dir, target) && dir !== target)) return `${shown} holds a folder hidden from subagents (other agents' sessions and reports). Search a narrower folder.`;
+		if (hidden.dirs.some((dir) => within(dir, target) && dir !== target && existsSync(dir))) return `${shown} holds a folder hidden from subagents (other agents' sessions and reports). Search a narrower folder.`;
 		if (hidden.files.some((file) => within(file, target))) return `${shown} holds a file hidden from subagents (main's session). Search a narrower folder.`;
 		if (hidden.secrets && within(PROGRAMS, target)) return `${shown} holds the environment of other programs, which is hidden from you. Search a narrower folder.`;
 		if (logins.some((path) => within(path, target) && existsSync(path))) return `${shown} holds logins or keys, which are hidden from you. Search a narrower folder, or use grep in bash if you have it: there they are left out.`;
@@ -143,15 +143,15 @@ export function ownsFile(sessionFile: string, path: string): boolean {
 }
 
 /**
- * What a child may not read: every session's subagent folder (`folder`) and
- * main's session file. It may read its own files, those of agents under it,
+ * What a child may not read: `folders` (every session's subagent folder, and
+ * the index of all sessions that session_log keeps) and main's session file. It may read its own files, those of agents under it,
  * and the reports of the agents it started after, unless it was told not to
  * get them (afterReports: false) or its parent may not read them either: a
  * subagent's `after` can't reach past what its spawner sees. Read from the
  * team at each call, so a subagent it starts later counts.
  */
-export function hiddenFrom(folder: string, mainSession: string | undefined, team: () => Pick<HostTeam, "get" | "list" | "under">): (record: AgentRecord) => HiddenPaths {
-	const dirs = [realTarget(folder)];
+export function hiddenFrom(folders: readonly string[], mainSession: string | undefined, team: () => Pick<HostTeam, "get" | "list" | "under">): (record: AgentRecord) => HiddenPaths {
+	const dirs = folders.map(realTarget);
 	const files = mainSession ? [realTarget(mainSession)] : [];
 	return (record) => ({
 		dirs, files,

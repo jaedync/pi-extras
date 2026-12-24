@@ -19,6 +19,8 @@ const FILES = [".ssh/id_ed25519", ".gnupg/key", ".aws/credentials", ".config/gh/
 	".claude/.credentials.json", ".codex/auth.json", ".cache/huggingface/token", ".docker/config.json", ".pi/agent/auth.json", ".pi/agent/models.json", ".config/mine/any",
 	// Copies that programs and people leave beside them, and names that say what they hold.
 	".pi/agent/auth.json.bak-pre-ocgo-20261018", ".pi/agent/models.json.bak-1", ".bash_history-95583.tmp", ".claude.json.backup", ".pi/web-search.json", ".config/some-api-key", ".config/relay-token", ".config/tool/token", "elsewhere/kagi",
+	// What was said in every session (lib/session-log).
+	".cache/pi-extras/session-log/0123456789ab-v1.db", ".cache/pi-extras/session-log/0123456789ab-v1.db-wal",
 	".ssh.bak/id", ".config/gh-old/hosts.yml", ".pi/agent/.auth.json.swp", ".config/linked/token", ".config/pi/web-search.json"];
 
 function place() {

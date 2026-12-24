@@ -45,6 +45,7 @@
       "extensions/tool-feedback.ts",
       "extensions/kagi-search.ts",
       "extensions/gov-search.ts",
+      "extensions/session-log.ts",
       "extensions/voice.ts",
       "extensions/computer-use.ts",
       "extensions/tool-display.ts",

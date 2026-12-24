@@ -1,6 +1,6 @@
 /**
- * The user's logins, keys and shell histories, which no swarm worker and no
- * read-only shell may read. Such an agent has nothing to log in to: its shell
+ * The user's logins, keys and shell histories, and the index of all sessions
+ * (lib/session-log), which no swarm worker and no read-only shell may read. Such an agent has nothing to log in to: its shell
  * has no network. What it reads goes to its model's provider, and a page that
  * misleads a worker with web tools could have it put a key into an address.
  * Other subagents keep them, since their work can need `ssh` or `gh`.
@@ -13,6 +13,7 @@
 import { type Dirent, existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { indexFolder } from "../session-log/place.ts";
 import type { AgentRecord } from "./types.ts";
 import type { Hiding } from "./sandbox.ts";
 import { errorCode, realTarget, within } from "./worktree.ts";
@@ -123,7 +124,7 @@ function look({ agentDir, more = [], home = homedir(), env = process.env }: Secr
 	const own = more.filter(isPlace).map((path) => (path.startsWith("~") ? join(home, path.slice(1)) : path));
 	const fromEnv = Object.entries(env).flatMap(([name, value]) => (value && SECRET_NAME.test(name) && isAbsolute(value) && existsSync(value) && statSync(value, { throwIfNoEntry: false })?.isFile() ? [value] : []));
 	return {
-		folders: [...withCopies(FOLDERS.map((path) => join(home, path)), isFolderCopy), ...own].map(realTarget),
+		folders: [...withCopies(FOLDERS.map((path) => join(home, path)), isFolderCopy), indexFolder(env, home), ...own].map(realTarget),
 		files: withCopies([...FILES.map((path) => join(home, path)), ...AGENT_FILES.map((name) => join(agentDir, name))], isFileCopy).map(login),
 		guessed: [...namedLogins(join(home, ".config")), ...fromEnv].map(realTarget),
 	};

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as tick } from "node:timers/promises";
 import { allowedTools, checkAllowlist } from "../lib/subagents/allowlist.ts";
-import { childToolNames } from "../lib/subagents/child.ts";
+import { childToolNames, swarmToolNames } from "../lib/subagents/child.ts";
 import { ChildIndex } from "../lib/subagents/restore.ts";
 import { subagentTool, type ToolContext } from "../lib/subagents/tools.ts";
 import { teamHarness } from "./support/team-harness.ts";
@@ -99,6 +99,16 @@ test("a read-only child's own subagents are read-only too, whatever its spawn as
 	const free = h.spawn("Unrelated work", { name: "free", readOnly: false });
 	assert.equal(h.team.get(free)?.readOnly, false);
 	await h.team.close();
+});
+
+test("no child gets session_log, which reads the sessions that the read guard hides from it", () => {
+	const parent = [...ACTIVE, "session_log"];
+	for (const [readOnly, shell] of [[false, false], [true, false], [true, true]] as const) {
+		const names = childToolNames(parent, readOnly, [], shell);
+		assert.ok(!names.includes("session_log"));
+		for (const web of [false, true]) assert.ok(!swarmToolNames([...names, "session_log"], readOnly, web).includes("session_log"));
+		assert.equal(checkAllowlist(["session_log"], names, readOnly, shell).ok, false);
+	}
 });
 
 test("tool_feedback stays with every child whose parent has it: with an allowlist and when read-only", () => {

@@ -25,6 +25,7 @@ import { childInstructions, conversationDigest, entriesUntil, rosterText } from 
 import { childView } from "./child-view.ts";
 import { covered, hiddenFrom, type HiddenPaths } from "./hidden.ts";
 import { savedPages } from "./reach.ts";
+import { indexFolder } from "../session-log/place.ts";
 import { hidePathsProblem, loginsIn } from "./secrets.ts";
 import { readOnlyShellProblem } from "./sandbox.ts";
 import { liveWindowReading } from "./windows.ts";
@@ -270,7 +271,7 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 	const agentDir = sdk.getAgentDir();
 	// Read now: a launch can end after a /reload, and `ctx` is stale then.
 	const { cwd } = ctx;
-	const sessions = scope.config.hideSessions ? hiddenFrom(join(agentDir, "sessions", "subagents"), ctx.sessionManager.getSessionFile?.(), team) : undefined;
+	const sessions = scope.config.hideSessions ? hiddenFrom([join(agentDir, "sessions", "subagents"), indexFolder()], ctx.sessionManager.getSessionFile?.(), team) : undefined;
 	const problem = hidePathsProblem(scope.config.hidePaths);
 	if (problem) inputs.warn(problem);
 	const view = childView({ cwd, sessions, logins: loginsIn({ agentDir, more: scope.config.hidePaths }), get: (name) => team().get(name) });

@@ -124,7 +124,7 @@ test("a child may read its own files, its subagents' and the reports of the agen
 		];
 		const byName = new Map(records.map((record) => [record.name, record]));
 		const team = { get: (name: string) => byName.get(name), list: () => records, under: (name: string, ancestor: string) => byName.get(name)?.parent === ancestor };
-		const hidden = hiddenFrom(p.dir, p.main, () => team);
+		const hidden = hiddenFrom([p.dir], p.main, () => team);
 		const report = (name: string) => file(name).replace(".jsonl", ".run-1.report.md");
 		const may = (who: string, path: string) => hidden(byName.get(who)!).readable(path);
 		assert.equal(may("lead", report("lead")), true, "its own report");
@@ -135,6 +135,21 @@ test("a child may read its own files, its subagents' and the reports of the agen
 		assert.equal(may("blind", report("impl")), false, "afterReports: false");
 		assert.equal(may("blind", report("blind")), true);
 		assert.deepEqual(hidden(byName.get("peer")!).files, [p.main]);
+	} finally { p.done(); }
+});
+
+test("the index of all sessions (session_log) is hidden as the sessions are, and a missing one is in no search's way", () => {
+	const p = place();
+	try {
+		const cache = join(p.root, "cache"), index = join(cache, "pi-extras", "session-log");
+		mkdirSync(cache);
+		const hidden = hiddenFrom([p.dir, index], p.main, () => ({ get: () => undefined, list: () => [], under: () => false }))(agent("scout"));
+		assert.equal(hiddenReason(hidden, "grep", { path: cache }, p.project), undefined);
+		assert.match(hiddenReason(hidden, "read", { path: join(index, "a.db") }, p.project) ?? "", HIDDEN);
+		mkdirSync(index, { recursive: true });
+		assert.match(hiddenReason(hidden, "grep", { path: cache }, p.project) ?? "", /holds a folder hidden from subagents/);
+		assert.match(hiddenEdit(hidden, join(index, "a.db"), p.project) ?? "", HIDDEN);
+		assert.ok(bwrapHiding(hidden).join(" ").includes(`--tmpfs ${index}`));
 	} finally { p.done(); }
 });
 
@@ -153,7 +168,7 @@ test("an after report reaches a subagent only when its spawner may read it too",
 		];
 		const byName = new Map(records.map((record) => [record.name, record]));
 		const team = { get: (name: string) => byName.get(name), list: () => records, under: (name: string, ancestor: string) => byName.get(name)?.parent === ancestor };
-		const hidden = hiddenFrom(p.dir, p.main, () => team);
+		const hidden = hiddenFrom([p.dir], p.main, () => team);
 		assert.equal(hidden(byName.get("helper")!).readable(file("other")), false);
 		assert.equal(hidden(byName.get("fan")!).readable(file("sibling")), true, "its spawner's own subagent");
 	} finally { p.done(); }
