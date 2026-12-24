@@ -2666,7 +2666,8 @@ When `~/.pi/agent/AGENTS.child.md` exists, a child gets it in place of
 `~/.pi/agent/AGENTS.md`, and it drops the `AGENTS.md` files above its project
 root (the git root of its `cwd`). Put there the rules a worker needs: safety
 limits, how to report, language. Without that file, or with
-`fullInstructions: true` on a spawn, the child gets main's context files.
+`fullInstructions: true` on a spawn, the child gets main's context files. It
+gets them also when the file can't be read, and then a warning says why.
 
 Each launch of a child reads Pi's `settings.json`, the project's
 `.pi/settings.json` and `models.json` again. It also reads the context files
@@ -3033,7 +3034,7 @@ and `git diff`, `rg`, and builds or tests that write only to `/tmp`. It works on
 command runs under bwrap with:
 
 - every file read-only (a write fails with "Read-only file system"),
-- an empty, private `/tmp` for each command, and a new `/dev` and `/proc`,
+- an empty, private `/tmp` for each command, which `TMPDIR` names, and a new `/dev` and `/proc`,
 - no network, no view of other processes, and no shared System V or POSIX IPC
   of the host,
 - a seccomp filter that refuses to make Unix sockets or an io_uring.

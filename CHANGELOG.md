@@ -4,6 +4,31 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+### Fixed
+
+- Subagents: when a finished agent can't start again, main gets that report
+  once. Before, a parent that waited for the agent got it twice, and a report for
+  a parent that had stopped was lost. It now goes to the nearest agent above that
+  still runs, or to main.
+- Subagents: an agent is no longer told that it changed files which another
+  agent's shell changed at the same time. Before, this happened when the other
+  one held the edit lock, and the report named files that the agent never touched.
+- Subagents: a question to an agent that waits on a paused or stopped one goes
+  through. Before, after a restart, the team could refuse it as a loop.
+- Subagents: an agent in a worktree whose source checkout is gone no longer
+  reads other agents' sessions from its shell. Before, nothing hid them and no
+  warning said so.
+- Subagents: a warning says when `AGENTS.child.md` is there but can't be read.
+  Before, subagents got main's `AGENTS.md` files with no word about it.
+- Subagents: `mktemp` and other tools that need a temporary folder work in a
+  read-only shell when your `TMPDIR` is not `/tmp`. Before, they failed with
+  `Read-only file system`.
+- Subagents: the plain `/subagents` list keeps its columns in line when an
+  agent is `interrupted` or `stopped (orphan)`.
+- Tool rows: the preview of a call that the model still writes, and of a
+  running compaction, drops characters that reorder or hide text. Before, only the
+  finished row did, so a command could look different while it was written.
+
 ## 0.54.0 - 2026-12-23
 
 ### Added
