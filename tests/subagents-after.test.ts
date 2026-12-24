@@ -235,6 +235,23 @@ test("a question to an agent that waits for the asker through a held spawn is re
 	await h.team.close();
 });
 
+test("a question is not refused for a held spawn under an agent that owes an answer but no longer runs", async () => {
+	const h = teamHarness({ maxDepth: 2 });
+	const base = { parent: "main", depth: 1, model: "m", readOnly: false, fork: false, blocking: false, createdAt: 1, activity: null, toolCalls: 0,
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, runs: 1 } as const;
+	// b asked c before a restart; c is paused, so b no longer waits for it (team.ts waitsFor). c's subagent q starts after a ends.
+	h.team.restore([
+		{ ...base, name: "a", task: "a", state: "running" },
+		{ ...base, name: "b", task: "b", state: "running", owed: ["c"] },
+		{ ...base, name: "c", task: "c", state: "interrupted" },
+		{ ...base, name: "q", task: "q", parent: "c", depth: 2, state: "queued", runs: 0, after: ["a"] },
+	]);
+	const asked = h.team.send("a", "b", "Which file?", { expectReply: true });
+	const early = await Promise.race([asked, new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), 50))]);
+	assert.ok(early === "waiting" || early.ok, early === "waiting" || early.ok ? "" : early.error);
+	await h.team.close();
+});
+
 test("a spawn waiting for its after agents does not keep its group's reports waiting", () => {
 	const base = { parent: "main", depth: 1, task: "t", model: "m", readOnly: false, fork: false, blocking: false, createdAt: 0, activity: null, toolCalls: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, runs: 0, group: "g" } as const;
 	const records: AgentRecord[] = [

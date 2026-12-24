@@ -62,7 +62,7 @@ test("the Linux prefix: read-only root, fresh /dev, /proc and /tmp, no network, 
 	assert.deepEqual(prefix.slice(0, 2), ["/bin/sh", "-c"]);
 	assert.match(prefix[2]!, /^exec 4<&0; printf '(\\[0-7]{3}){80}' \| \{ exec "\$0" "\$@" 3<&0 0<&4 4<&-; \}$/, "the filter is in the command line, not in a file");
 	assert.deepEqual(prefix.slice(3), ["bwrap", "--seccomp", "3", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--unshare-ipc", "--proc", "/proc", "--tmpfs", "/tmp",
-		"--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"]);
+		"--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--setenv", "TMPDIR", "/tmp"]);
 	assert.equal(readOnlyShellPrefix(NO_HIDING, "win32"), undefined);
 	assert.equal(readOnlyShellPrefix(NO_HIDING, "linux", undefined, "riscv64"), undefined, "no filter, no shell");
 	// The literal /tmp, not tmpdir(): bwrap's --tmpfs covers /tmp itself whatever TMPDIR says, and the prefix binds back
@@ -147,4 +147,12 @@ test("a real read-only shell: reads and git work; writes, the network and the hi
 		assert.equal(stdin.stdout, "from stdin", "the command keeps its own stdin");
 		assert.equal(run("ls /dev/mqueue 2>/dev/null; ipcs -m 2>/dev/null | grep -c '^0x' || true").stdout.trim().split("\n").at(-1), "0", "no host shared memory");
 	} finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a real read-only shell puts temp files in its private /tmp, whatever TMPDIR main has", { skip: !bwrapWorks && "needs a working bwrap" }, () => {
+	const prefix = readOnlyShellFor(NO_HIDING, (why) => assert.fail(why))?.();
+	assert.ok(prefix);
+	const run = spawnSync(prefix[0]!, [...prefix.slice(1), "/bin/sh", "-c", "mktemp && echo $TMPDIR"], { encoding: "utf8", env: { ...process.env, TMPDIR: "/var/tmp" } });
+	assert.equal(run.status, 0, run.stderr);
+	assert.match(run.stdout, /^\/tmp\/tmp\.\w+\n\/tmp\n$/);
 });

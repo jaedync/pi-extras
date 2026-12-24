@@ -24,6 +24,8 @@ test("a cache compaction shows the tokens so far and the newest 2 summary lines"
 	assert.ok(liveCompactionLines(live, 40, theme, 3_000, "full").every((line) => visibleWidth(line) <= 40));
 	const hostile = noteProgress(startLive("manual", 1, 0), "a\x1b[2Jb", 7, 10);
 	assert.ok(!liveCompactionLines(hostile, 40, theme, 10, "full").slice(1).join("").includes("\x1b[2J"), "model text cannot move the cursor");
+	const reordered = noteProgress(startLive("manual", 1, 0), "Delete \u202enothing\u200b.", 18, 10);
+	assert.deepEqual(plain(liveCompactionLines(reordered, 40, theme, 10, "full")).slice(1), ["    Delete nothing.▍"], "nor reorder or hide text");
 });
 
 test("a cancelled compaction turns gray, says so, and goes after a moment", () => {

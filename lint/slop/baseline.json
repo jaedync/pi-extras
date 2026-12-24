@@ -123,7 +123,7 @@
 			}
 		},
 		"ts-catch-returns-default": {
-			"count": 140,
+			"count": 139,
 			"files": {
 				"extensions/auto-update.ts": 1,
 				"extensions/release-notes.ts": 1,
@@ -185,7 +185,6 @@
 				"lib/status-plus-evidence.ts": 1,
 				"lib/status-plus-logic.ts": 2,
 				"lib/subagents/after.ts": 1,
-				"lib/subagents/child-context.ts": 1,
 				"lib/subagents/child.ts": 1,
 				"lib/subagents/config.ts": 1,
 				"lib/subagents/host-state.ts": 1,
@@ -652,9 +651,13 @@
 			}
 		},
 		"ts-sleep-wait": {
-			"count": 256,
+			"count": 269,
 			"files": {
 				"formal/rate-limit-recovery/check-platform.mts": 3,
+				"formal/rate-limit-recovery/repro-f10.mts": 3,
+				"formal/rate-limit-recovery/repro-f7.mts": 3,
+				"formal/rate-limit-recovery/repro-f8.mts": 3,
+				"formal/rate-limit-recovery/repro-f9.mts": 2,
 				"formal/shell-jobs-delivery/pi-probe.mts": 8,
 				"formal/shell-jobs-delivery/repro-f1.mts": 4,
 				"formal/shell-jobs-delivery/repro-f2.mts": 4,
@@ -707,6 +710,7 @@
 				"tests/status-plus-family.test.mjs": 1,
 				"tests/status-plus-selected.test.mjs": 1,
 				"tests/status-plus-share.test.mjs": 1,
+				"tests/subagents-bash-changes.test.ts": 1,
 				"tests/subagents-budget.test.ts": 2,
 				"tests/subagents-checks.test.ts": 1,
 				"tests/subagents-deliver.test.ts": 14,
@@ -717,6 +721,7 @@
 				"tests/subagents-main-mail-sdk.test.mts": 8,
 				"tests/subagents-main-watch.test.ts": 3,
 				"tests/subagents-peer-runs.test.ts": 1,
+				"tests/subagents-relaunch-failure.test.ts": 1,
 				"tests/subagents-reload-parked-sdk.test.mts": 2,
 				"tests/subagents-review-loop.test.ts": 1,
 				"tests/subagents-saved-state.test.ts": 2,

@@ -50,8 +50,9 @@ export function handUp(host: HandUpHost, record: AgentRecord, silent: boolean): 
 }
 
 /**
- * A resume that could not launch: its parent, and main when main asked it,
- * get the failure; anyone else it owed an answer hears that none will come.
+ * A resume that could not launch: its failure goes where a report would
+ * (reportUp), and also to main when main asked it; anyone else it owed an
+ * answer hears that none will come.
  */
 export function handUpFailure(host: HandUpHost, failure: AgentRecord, owedMain: boolean): void {
 	const text = reportText(failure, host.now());
@@ -59,9 +60,8 @@ export function handUpFailure(host: HandUpHost, failure: AgentRecord, owedMain: 
 	const asked = parentQuestion(host, failure);
 	if (asked) asked.resolve(text);
 	else if (failure.swarm !== undefined) return;
-	else if (failure.parent === MAIN) host.deliverToMain({ kind: "report", record: failure });
-	else host.routing.deliver(failure.name, failure.parent, text, true);
-	if (owedMain && failure.parent !== MAIN) host.deliverToMain({ kind: "report", record: failure });
+	else reportUp(host, failure, false);
+	if (owedMain && reportTarget(host, failure) !== MAIN) host.deliverToMain({ kind: "report", record: failure });
 	tellUnanswered(host, failure.name, unanswered, text);
 	endOtherQuestions(host, failure);
 }

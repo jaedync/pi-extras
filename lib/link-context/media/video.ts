@@ -17,6 +17,7 @@ import { fetchImages } from "./images.ts";
 import { ensureAsr, ensureMedia, type Toolchain } from "./provision.ts";
 import { runHelper } from "./run.ts";
 import { getJson, PLAIN_UA } from "../http.ts";
+import { tiktokComments, tiktokVideoId, type TiktokRead } from "./tiktok.ts";
 import { parseUrl } from "../url.ts";
 
 const KEEP_PULLS_MS = 2 * 86_400_000;
@@ -53,8 +54,20 @@ export interface VideoInfo {
 	has_video?: boolean;
 	subtitles?: string[];
 	automatic_captions?: string[];
-	comments?: { id?: string; parent?: string; author?: string; text?: string; likes?: number; timestamp?: number; pinned?: boolean }[];
+	comments?: VideoComment[];
 	warnings?: string[];
+}
+
+export interface VideoComment {
+	id?: string;
+	parent?: string;
+	author?: string;
+	handle?: string;
+	text?: string;
+	likes?: number;
+	replies?: number;
+	timestamp?: number;
+	pinned?: boolean;
 }
 
 export interface Segment { start: number; end: number; text: string }
@@ -133,14 +146,14 @@ export function formatTranscript(transcript: Transcript, chapters: VideoInfo["ch
 	return out.join("\n\n");
 }
 
-export function videoComments(info: VideoInfo, limit: number): string {
+export function videoComments(info: Pick<VideoInfo, "comments" | "comment_count">, limit: number): string {
 	const all = info.comments ?? [];
 	const replies: Reply[] = [];
 	const children = new Map<string, typeof all>();
 	for (const c of all) if (c.parent && c.parent !== "root") children.set(c.parent, [...(children.get(c.parent) ?? []), c]);
 	for (const root of all.filter((c) => !c.parent || c.parent === "root")) {
 		if (replies.length >= limit) break;
-		const post = (c: (typeof all)[number]) => ({ author: c.author ?? "unknown", date: isoDate(c.timestamp), text: c.text ?? "", stats: [stats([["likes", c.likes]]), c.pinned ? "pinned" : ""].filter(Boolean).join(" · ") });
+		const post = (c: VideoComment) => ({ author: c.author ?? "unknown", handle: c.handle, date: isoDate(c.timestamp), text: c.text ?? "", stats: [stats([["likes", c.likes], ["replies", c.replies]]), c.pinned ? "pinned" : ""].filter(Boolean).join(" · ") });
 		replies.push({ post: post(root), depth: 0 });
 		for (const child of children.get(root.id ?? "") ?? []) if (replies.length < limit) replies.push({ post: post(child), depth: 1 });
 	}
@@ -172,6 +185,13 @@ function cached<T>(file: string): T | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/** The smallest `<prefix>-<n>.json` read for at least `count` comments: a read with more comments serves a call that wants fewer. */
+function widerRead<T>(dir: string, prefix: string, count: number): T | undefined {
+	const pattern = new RegExp(`^${prefix}-(\\d+)\\.json$`);
+	const wider = readdirSync(dir).map((name) => pattern.exec(name)).filter((m): m is RegExpExecArray => !!m && Number(m[1]) >= count).sort((a, b) => Number(a[1]) - Number(b[1]))[0];
+	return wider ? cached<T>(join(dir, wider[0])) : undefined;
 }
 
 /** A download folder's files, when its record names files that are all still there. */
@@ -257,14 +277,28 @@ class VideoJob {
 	async info(): Promise<VideoInfo> {
 		const comments = this.ctx.options.comments;
 		const file = join(this.dir, `info-${comments}.json`);
-		// Details read with more comments serve a call that wants fewer.
-		const wider = readdirSync(this.dir).map((name) => /^info-(\d+)\.json$/.exec(name)).filter((m): m is RegExpExecArray => !!m && Number(m[1]) >= comments).sort((a, b) => Number(a[1]) - Number(b[1]))[0];
-		const hit = wider ? cached<VideoInfo>(join(this.dir, wider[0])) : undefined;
-		if (hit) return comments < Number(wider?.[1]) ? { ...hit, comments: hit.comments?.slice(0, comments) } : hit;
+		const hit = widerRead<VideoInfo>(this.dir, "info", comments);
+		if (hit) return { ...hit, comments: hit.comments?.slice(0, comments) };
 		this.ctx.progress(comments ? "reading video details and comments" : "reading video details");
 		const info = await this.run<VideoInfo>("info", { url: this.url, comments }, comments ? 240_000 : 120_000);
 		writeFileSync(file, JSON.stringify(info));
 		return info;
+	}
+
+	/** TikTok's web comment list, kept per count like the details; a failed or empty read is not kept, so the next call tries again. */
+	async tiktokComments(id: string): Promise<TiktokRead> {
+		const limit = this.ctx.options.comments;
+		const hit = widerRead<TiktokRead>(this.dir, "tiktok-comments", limit);
+		if (Array.isArray(hit?.comments)) return { ...hit, comments: hit.comments.slice(0, limit) };
+		this.ctx.progress("reading TikTok comments");
+		const read = await tiktokComments(id, limit, this.ctx);
+		if (!read.error && read.comments.length) {
+			const file = join(this.dir, `tiktok-comments-${limit}.json`);
+			const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+			writeFileSync(temporary, JSON.stringify(read));
+			renameSync(temporary, file);
+		}
+		return read;
 	}
 
 	/**
@@ -378,6 +412,29 @@ async function transcriptSection(job: VideoJob, info: VideoInfo, ctx: AdapterCon
 	return { text: `## Transcript${span}${label ? `\n_${label}_` : ""}\n\n${body}${info.has_video === false ? "" : `\n\n${AT_HINT}`}`, ...skipped };
 }
 
+const NO_COMMENTS = "## Comments\n\nNo comments were returned.";
+
+/**
+ * yt-dlp's comments; for TikTok, where yt-dlp gives the count but no
+ * comments, the most liked comments from TikTok's web comment list, with how
+ * many were read and why the reads stopped early.
+ */
+async function commentsSection(job: VideoJob, info: VideoInfo, site: string): Promise<string> {
+	const limit = job.ctx.options.comments;
+	const id = site === "tiktok" && !info.comments?.length && info.comment_count !== 0 ? tiktokVideoId(info, job.url) : undefined;
+	if (!id) return videoComments(info, limit) || NO_COMMENTS;
+	const read = await job.tiktokComments(id);
+	const total = read.total ?? info.comment_count;
+	const list = videoComments({ comments: read.comments, comment_count: total }, limit);
+	if (!list && read.error) return `## Comments\n\n${read.error}`;
+	// An empty list for a video that has comments is TikTok holding them back, not a video without comments.
+	if (!list) return total ? `## Comments\n\nTikTok sent an empty comment list (${total.toLocaleString("en-US")} comments reported).` : NO_COMMENTS;
+	// The heading gives the count shown and the total; this line adds the comments read when only the most liked are shown.
+	const line = read.read > read.comments.length ? `The ${read.comments.length} most liked of ${read.read.toLocaleString("en-US")} comments read.` : undefined;
+	const tail = [line, read.error].filter(Boolean).join(" ");
+	return tail ? `${list}\n\n${tail}` : list;
+}
+
 /** The sample times for `frames`: evenly over the range, or the whole video. */
 export function sampleFor(count: number, duration: number | undefined, range: Range | undefined): number[] {
 	const end = Math.min(range?.end ?? Number.POSITIVE_INFINITY, duration || Number.POSITIVE_INFINITY);
@@ -473,10 +530,7 @@ export async function pullVideo(url: string, site: string, ctx: AdapterContext, 
 			}
 		}
 	}
-	if (ctx.options.comments > 0) {
-		const rendered = videoComments(info, ctx.options.comments);
-		parts.push(rendered || "## Comments\n\nNo comments were returned.");
-	}
+	if (ctx.options.comments > 0) parts.push(await commentsSection(job, info, site));
 	if (!tools.serverHome && site === "youtube") notes.push("The YouTube PO-token provider is not installed, so YouTube may refuse downloads. See provision.log in the media folder.");
 	if (notes.length) parts.push(notes.map((note) => `_${note}_`).join("\n"));
 	return { platform: site === "file" ? "video" : site, title: info.title ?? url, url: info.webpage_url ?? url, markdown: parts.join("\n\n"), summary: videoSummary(info), images, files, ...(transcript?.speechSkipped ? { speechSkipped: true } : {}) };

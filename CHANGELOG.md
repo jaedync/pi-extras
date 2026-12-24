@@ -21,6 +21,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   goes on. A call that starts while memory is short gets a short note.
   `shellMemory.reserveGB` in `pi-extras.json` sets the reserve, and `0` turns
   this off. See Shell memory in the README.
+- Pull Link: `comments` works for TikTok videos. The result shows the most liked
+  comments with their author, likes and replies, and the number of comments
+  read. The list needs no login. It often ends before the video's total, and
+  when TikTok refuses it, one line says why. Before, the result said
+  `No comments were returned.` for every TikTok video.
 
 ### Fixed
 
@@ -34,6 +39,39 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Pull Link: a large page no longer stops the session while its text is made. A
   1.3 MB page held the TUI and all other agents for about 0.6 seconds; now a
   worker thread reads it. An abort also stops such a read at once.
+- Rate-limit recovery: after a local model server was down, Pi continues the
+  task only when that is still due. Before, a "continue the task" run that nobody
+  asked for could start in these cases:
+  - after a reload in a `/clone` or `/fork`, or in a session that you came back
+    to more than 10 minutes later,
+  - after a message that you sent during the failing request had already carried
+    the task on,
+  - after `/tree`, on a branch without the task.
+- Rate-limit recovery: when the local server answers, or you switch the model,
+  during a `/tree` summary, the task continues only if you stay on its branch.
+  Before, the run started at once, and its reply landed on the new branch.
+- Subagents: when a finished agent can't start again, main gets that report
+  once. Before, a parent that waited for the agent got it twice, and a report for
+  a parent that had stopped was lost. It now goes to the nearest agent above that
+  still runs, or to main.
+- Subagents: an agent is no longer told that it changed files which another
+  agent's shell changed at the same time. Before, this happened when the other
+  one held the edit lock, and the report named files that the agent never touched.
+- Subagents: a question to an agent that waits on a paused or stopped one goes
+  through. Before, after a restart, the team could refuse it as a loop.
+- Subagents: an agent in a worktree whose source checkout is gone no longer
+  reads other agents' sessions from its shell. Before, nothing hid them and no
+  warning said so.
+- Subagents: a warning says when `AGENTS.child.md` is there but can't be read.
+  Before, subagents got main's `AGENTS.md` files with no word about it.
+- Subagents: `mktemp` and other tools that need a temporary folder work in a
+  read-only shell when your `TMPDIR` is not `/tmp`. Before, they failed with
+  `Read-only file system`.
+- Subagents: the plain `/subagents` list keeps its columns in line when an
+  agent is `interrupted` or `stopped (orphan)`.
+- Tool rows: the preview of a call that the model still writes, and of a
+  running compaction, drops characters that reorder or hide text. Before, only the
+  finished row did, so a command could look different while it was written.
 
 ## 0.54.0 - 2026-12-23
 

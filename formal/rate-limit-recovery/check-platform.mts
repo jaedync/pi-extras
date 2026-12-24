@@ -1,6 +1,6 @@
 /**
  * Checks the Pi rules that recovery.qnt uses, in Pi's real AgentSession
- * (Pi 1.4.0), with a probe extension that records events and a faux model.
+ * (Pi 1.6.0), with a probe extension that records events and a faux model.
  *
  *   node formal/rate-limit-recovery/check-platform.mts
  *

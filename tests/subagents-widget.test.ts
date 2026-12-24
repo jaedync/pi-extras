@@ -3,7 +3,7 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { quiet } from "./support/quiet-theme.ts";
 import assert from "node:assert/strict";
 import { createAgentsWidget, pendingLines } from "../lib/subagents/widget.ts";
-import { agentRows, contextFigures, costText, listLabel, nameSegs, rowColumns, runTime, presenceLine, rowSegs, modelWithoutProvider } from "../lib/subagents/rows.ts";
+import { agentRows, contextFigures, costText, listLabel, listing, nameSegs, rowColumns, runTime, presenceLine, rowSegs, modelWithoutProvider } from "../lib/subagents/rows.ts";
 import { contextHeat } from "../lib/status-plus-render.ts";
 import { COLLAPSED_ROWS, controlLine, expandedBudget, fitRows, shownCount } from "../lib/subagents/overflow.ts";
 import { AGENT_HUE, agentHue, doingGlyph, doingOf } from "../lib/band/agent-look.ts";
@@ -229,6 +229,13 @@ test("the /subagents picker says what each agent is, did and cost", () => {
 	assert.equal(listLabel(done, 8, 20_000), "reader    finished  gpt-6-luna  $0.0012  11.0s  Report the value of REPORT_MAX_CHARS in format.ts");
 	assert.equal(listLabel(record("scan", { state: "queued", startedAt: undefined }), 4, 20_000), "scan  queued    gpt-6-luna  t");
 	assert.equal(listLabel(record("big", { state: "idle", endedAt: 12_000, contextTokens: 48_200, contextWindow: 200_000 }), 3, 20_000), "big  finished  gpt-6-luna  11.0s  48k 24%  t");
+});
+
+test("the /subagents list keeps the model column lined up for every state", () => {
+	const rows = listing([record("alpha", { state: "running" }), record("beta", { state: "interrupted" }), record("gamma", { state: "stopped", orphaned: true })], 20_000).split("\n");
+	const columns = rows.map((row) => row.indexOf("gpt-6-luna"));
+	assert.deepEqual(columns, [columns[0], columns[0], columns[0]], rows.join("\n"));
+	assert.equal(listing([record("big", { state: "idle", endedAt: 12_000 })], 20_000), "big  finished  gpt-6-luna  11.0s  t", "a list without longer states keeps its width");
 });
 
 test("an agent that compacted shows how often next to its context, and the column opens no hole for others", () => {

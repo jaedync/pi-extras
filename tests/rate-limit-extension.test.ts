@@ -426,6 +426,8 @@ test("a local server's wait leaves the run: the session goes idle, a live line s
 		assert.deepEqual(result.entries, [{ type: "context_edit", targetId: "failure", replacement: null }]);
 		// The run ends, so the session is idle: auto-update and shell job reports can go on.
 		assert.equal(await f.emit("agent_before_settle", { context: { canContinue: true } }), undefined);
+		// Pi ends each run with agent_settled; a wait from the run resumes only after it (finding F10).
+		await f.emit("agent_settled", { type: "agent_settled", aborted: false });
 		assert.ok(f.entries.some((e) => e.data?.kind === "local-wait" && e.data.state === "open"), "the open wait is saved for a reload");
 		const widget = f.widgets.find((w) => typeof w === "function") as (tui: unknown, theme: unknown) => { render(width: number): string[] };
 		const line = widget({ requestRender() {} }, { fg: (_color: string, text: string) => text }).render(200).join("");
@@ -448,6 +450,7 @@ test("the resumed run keeps the outage, so failures while the server answers sti
 			text = (await f.emit("message_end", { message: LOCAL_FAILURE })).message.errorMessage;
 			if (/at most 3 min/.test(text)) break;
 			await f.emit("turn_end", { message: LOCAL_FAILURE, messageEntryId: `f${i}`, entries: [], context: { canContinue: true } });
+			await f.emit("agent_settled", { type: "agent_settled", aborted: false });
 			await settle();
 			await f.emit("before_agent_start", { messageType: "custom", message: { customType: "rate-limit-recovery-local-resume" } });
 		}

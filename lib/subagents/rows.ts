@@ -189,9 +189,22 @@ const STATE_WORDS: Record<AgentState, string> = {
 	queued: "queued", starting: "starting", running: "running", asking: "asking", waiting: "waiting", idle: "finished", failed: "failed", stopped: "stopped", interrupted: "interrupted",
 };
 
+/** The state column's least width: that of "finished", the longest usual word. */
+const STATE_WIDTH = 8;
+
+const stateLabel = (record: AgentRecord): string => `${STATE_WORDS[record.state]}${record.orphaned ? " (orphan)" : ""}`;
+
+/** The plain list `/subagents` prints where there is no full-terminal view: one line for each agent, in columns. */
+export function listing(records: readonly AgentRecord[], now: number): string {
+	if (records.length === 0) return "No subagents in this session.";
+	const width = Math.max(...records.map((record) => record.name.length));
+	const stateWidth = Math.max(STATE_WIDTH, ...records.map((record) => stateLabel(record).length));
+	return records.map((record) => listLabel(record, width, now, Number.POSITIVE_INFINITY, stateWidth)).join("\n");
+}
+
 /** One line of the plain list `/subagents` prints where there is no full-terminal view, cut to `maxWidth`. */
-export function listLabel(record: AgentRecord, nameWidth: number, now: number, maxWidth = Number.POSITIVE_INFINITY): string {
-	const parts = [record.name.padEnd(nameWidth), `${STATE_WORDS[record.state]}${record.orphaned ? " (orphan)" : ""}`.padEnd(8), modelWithoutProvider(record.model)];
+export function listLabel(record: AgentRecord, nameWidth: number, now: number, maxWidth = Number.POSITIVE_INFINITY, stateWidth = STATE_WIDTH): string {
+	const parts = [record.name.padEnd(nameWidth), stateLabel(record).padEnd(stateWidth), modelWithoutProvider(record.model)];
 	if (record.usage.cost > 0) parts.push(`$${formatMoney(record.usage.cost)}`);
 	if (record.state !== "queued") parts.push(formatTime((record.endedAt ?? now) - (record.startedAt ?? record.createdAt)));
 	const context = contextFigures(record);

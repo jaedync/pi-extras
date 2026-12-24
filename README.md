@@ -1527,10 +1527,14 @@ empty; with a draft in the editor, they work on the draft as usual.
 `/rate-limit-recovery cancel` ends it too. A message that you send ends it, and
 your message goes to the model. A shell job or subagent report starts a run that
 carries the task on; if that run fails on the same server, the wait starts again
-and keeps its start time. A model switch starts the run at once with the new
-model. The open wait is saved in the session. It goes on after a reload, and
+and keeps its start time. A message that joins the failing run
+before it ends carries the task on in the same way. A model switch starts the run
+at once with the new model. While Pi is busy, for example with a `/tree` summary, a run waits until Pi
+is idle. A move with `/tree` ends the wait, since the new branch may not hold the
+task. The open wait is saved in the session. It goes on after a reload, and
 after an update restart or `pi --continue` within 10 min of the old process
-stopping. It does not go on in a fork or a new session. A server whose `/models`
+stopping. It does not go on in a fork or a new session, or after a later return,
+and a reload there does not start it again. A server whose `/models`
 lists no model while chat works (rare) waits until you send a message or press
 Esc.
 
@@ -2349,7 +2353,7 @@ the full result.
 | Hacker News | The story or comment and its comment tree, through the Algolia API. |
 | LinkedIn | The post and its top comments from the page's JSON-LD. |
 | GitHub | A repository and its README, issues and pull requests with comments, files, folders, commits, releases and gists. Set `GITHUB_TOKEN` or `GH_TOKEN` for more than 60 requests an hour. |
-| YouTube, TikTok, Instagram, Vimeo, Twitch and [other yt-dlp sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) | Title, channel, date, counts, description, chapters, the thumbnail, a transcript with time stamps, top comments (`comments`) and frames on request (`at`, `frames`). |
+| YouTube, TikTok, Instagram, Vimeo, Twitch and [other yt-dlp sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) | Title, channel, date, counts, description, chapters, the thumbnail, a transcript with time stamps, top comments (`comments`) and frames on request (`at`, `frames`). TikTok comments come from TikTok's web comment list (no login), most liked first. The Comments heading gives the number shown and the total comment count. When the tool shows only the most liked of the comments it read, a line gives the number read. This list often ends before the total, so expect a partial list. When TikTok refuses the list, or sends an empty list for a video with comments, the Comments section gives the reason. |
 | An image (`.jpg`, `.png`, `.webp`, `.gif`, imgur, `i.redd.it`, or a link whose server sends an image content-type) | The image. |
 | Any other page | Title, author, date, description and the readable text of the page. |
 
@@ -2735,7 +2739,8 @@ When `~/.pi/agent/AGENTS.child.md` exists, a child gets it in place of
 `~/.pi/agent/AGENTS.md`, and it drops the `AGENTS.md` files above its project
 root (the git root of its `cwd`). Put there the rules a worker needs: safety
 limits, how to report, language. Without that file, or with
-`fullInstructions: true` on a spawn, the child gets main's context files.
+`fullInstructions: true` on a spawn, the child gets main's context files. It
+gets them also when the file can't be read, and then a warning says why.
 
 Each launch of a child reads Pi's `settings.json`, the project's
 `.pi/settings.json` and `models.json` again. It also reads the context files
@@ -3102,7 +3107,7 @@ and `git diff`, `rg`, and builds or tests that write only to `/tmp`. It works on
 command runs under bwrap with:
 
 - every file read-only (a write fails with "Read-only file system"),
-- an empty, private `/tmp` for each command, and a new `/dev` and `/proc`,
+- an empty, private `/tmp` for each command, which `TMPDIR` names, and a new `/dev` and `/proc`,
 - no network, no view of other processes, and no shared System V or POSIX IPC
   of the host,
 - a seccomp filter that refuses to make Unix sockets or an io_uring.

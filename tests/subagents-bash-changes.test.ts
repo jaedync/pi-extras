@@ -216,6 +216,28 @@ test("a shell in the same work tree started from another directory makes the cha
 	await team.close();
 });
 
+test("the lock holder's bash call at the same time makes another child's changes unattributable", async (t) => {
+	const root = repository(t);
+	const { team, warnings, activity } = harness(root);
+	const deferred = () => { let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { promise, resolve }; };
+	const tool = (name: string, run: () => Promise<void>) => guardBash({ name: "bash", label: "bash", description: "", parameters: {} as never,
+		async execute(_id: string, _params: unknown, _signal?: unknown, _onUpdate?: unknown, _ctx?: unknown) { await run(); return { content: [{ type: "text" as const, text: "ok" }], details: undefined }; } },
+	{ changes: { cwd: root, agent: name, activity, mayEdit: (top) => team.mayEdit(name, top), changed: (paths, top) => team.bashChanged(name, paths, top), warn: (message) => warnings.push(message) } });
+	assert.equal(team.claimEdit("holder", join(root, "held.txt")), undefined, "holder takes the lock");
+	const go = deferred();
+	const wrote = deferred();
+	// holder's command (say, a build) writes a file while writer's command, which only reads, runs.
+	const held = tool("holder", async () => { await go.promise; writeFileSync(join(root, "built.txt"), "holder's output\n"); wrote.resolve(); })
+		.execute("h1", { command: "make" } as never, undefined, undefined, {} as never);
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	const result = await tool("writer", async () => { go.resolve(); await wrote.promise; }).execute("w1", { command: "cat tracked.txt" } as never, undefined, undefined, {} as never);
+	await held;
+	assert.equal(result.content.map((part) => (part.type === "text" ? part.text : "")).join(""), "ok", "writer only read; the file is holder's");
+	assert.deepEqual(warnings, []);
+	assert.equal(team.get("writer")!.changedRun, undefined, "writer's report must not say it changed files");
+	await team.close();
+});
+
 test("a child that already holds the lock, or works for its holder, is not fingerprinted", async (t) => {
 	const root = repository(t);
 	const { team, warnings, activity, bash } = harness(root);
