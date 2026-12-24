@@ -277,10 +277,10 @@ class Refresh {
 	}
 
 	private save(work: () => void): void {
-		const { since, found, files, bytes, out, ofOut } = this;
 		atomically(this.db, () => {
 			work();
 			this.writer.settle();
+			const { since, found, files, bytes, out, ofOut } = this;
 			writeMeta(this.db, "progress", JSON.stringify({ since, now: Date.now(), files, ofFiles: found.changed.length, bytes, ofBytes: found.bytes, out, ofOut }));
 		});
 	}

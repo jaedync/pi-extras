@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import test from "node:test";
 import { refresh, type Refreshed, type Source, survey } from "../lib/session-log/refresh.ts";
-import { closeIndex, openIndex } from "../lib/session-log/store.ts";
+import { closeIndex, openIndex, readMeta } from "../lib/session-log/store.ts";
 import { assistant, at, header, injected, named, said, type SessionPlace, sessionPlace, toolResult, user } from "./support/session-files.ts";
 
 /** Every fact the agent can see, without the row ids, which depend on the order of the work. */
@@ -306,6 +306,7 @@ test("a stopped build goes on where it was, and says how far it is", (t) => {
 	const seen: number[] = [];
 	assert.throws(() => refresh(log.db, { root: log.root, exclude: [] }, { commitEvery: 1, onCommit: ({ files }) => { seen.push(files); if (files === 3) throw stop; } }), stop);
 	assert.deepEqual(seen, [1, 2, 3]);
+	assert.equal(JSON.parse(readMeta(log.db, "progress") ?? "{}").files, 3);
 	const left = survey(log.db, { root: log.root, exclude: [] });
 	assert.deepEqual([left.complete, left.changed.length], [false, 3]);
 	log.refresh();
