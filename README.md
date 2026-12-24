@@ -2208,8 +2208,9 @@ These stay outside the limit, and count as memory that others hold:
 - Units that an agent starts itself with `systemd-run --user`.
 - Commands that another program starts for the model, such as the `agy` ACP
   helper with its own shell tool.
-- Your own `!` commands, the VMs of a swarm, and bash calls with Tool Display
-  off.
+- Your own `!` commands and the VMs of a swarm.
+- The main session's bash calls when Tool Display is off, and in print, JSON
+  and RPC runs. Shell jobs and subagents are in the limit there too.
 
 All scopes are in `app-piwork.slice` of your user systemd.
 `systemctl --user status app-piwork.slice` lists them. Nothing changes on macOS,
