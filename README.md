@@ -1519,10 +1519,14 @@ empty; with a draft in the editor, they work on the draft as usual.
 `/rate-limit-recovery cancel` ends it too. A message that you send ends it, and
 your message goes to the model. A shell job or subagent report starts a run that
 carries the task on; if that run fails on the same server, the wait starts again
-and keeps its start time. A model switch starts the run at once with the new
-model. The open wait is saved in the session. It goes on after a reload, and
+and keeps its start time. A message that joins the failing run
+before it ends carries the task on in the same way. A model switch starts the run
+at once with the new model. While Pi is busy, for example with a `/tree` summary, a run waits until Pi
+is idle. A move with `/tree` ends the wait, since the new branch may not hold the
+task. The open wait is saved in the session. It goes on after a reload, and
 after an update restart or `pi --continue` within 10 min of the old process
-stopping. It does not go on in a fork or a new session. A server whose `/models`
+stopping. It does not go on in a fork or a new session, or after a later return,
+and a reload there does not start it again. A server whose `/models`
 lists no model while chat works (rare) waits until you send a message or press
 Esc.
 

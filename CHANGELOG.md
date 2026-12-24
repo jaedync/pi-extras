@@ -4,8 +4,27 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- Pull Link: `comments` works for TikTok videos. The result shows the most liked
+  comments with their author, likes and replies, and the number of comments
+  read. The list needs no login. It often ends before the video's total, and
+  when TikTok refuses it, one line says why. Before, the result said
+  `No comments were returned.` for every TikTok video.
+
 ### Fixed
 
+- Rate-limit recovery: after a local model server was down, Pi continues the
+  task only when that is still due. Before, a "continue the task" run that nobody
+  asked for could start in these cases:
+  - after a reload in a `/clone` or `/fork`, or in a session that you came back
+    to more than 10 minutes later,
+  - after a message that you sent during the failing request had already carried
+    the task on,
+  - after `/tree`, on a branch without the task.
+- Rate-limit recovery: when the local server answers, or you switch the model,
+  during a `/tree` summary, the task continues only if you stay on its branch.
+  Before, the run started at once, and its reply landed on the new branch.
 - Subagents: when a finished agent can't start again, main gets that report
   once. Before, a parent that waited for the agent got it twice, and a report for
   a parent that had stopped was lost. It now goes to the nearest agent above that
