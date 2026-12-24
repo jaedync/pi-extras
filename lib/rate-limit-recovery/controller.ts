@@ -145,7 +145,10 @@ export class Recovery {
 		pi.on("agent_before_settle", (event) => this.beforeSettle(event));
 		// Queued work or another extension can already have continued the run.
 		pi.on("context", (event, ctx) => {
-			this.ready = false; this.transient.consumeReady(); this.protectTransport(ctx, ctx.model, true);
+			this.ready = false; this.transient.consumeReady();
+			// A request of the same run (a steer, or another extension's continue) carries the task on, as a new run does.
+			this.idleWait.yieldToRun();
+			this.protectTransport(ctx, ctx.model, true);
 			const messages = Array.isArray(event.messages) ? dropOldResumes(event.messages) : undefined;
 			return messages ? { messages } : undefined;
 		});
@@ -173,7 +176,15 @@ export class Recovery {
 			this.stopped = false; this.cancel(); this.idleWait.stop(); this.transient.reset(); this.releaseTransport();
 			this.config = loadConfig(this.file, this.env); this.generation++; this.limited = undefined; this.protectTransport(ctx);
 			// A fork or a new session copies entries but not the wait: only the same session goes on.
-			if (event.reason !== "fork" && event.reason !== "new") this.restoreIdleWait(ctx, event.reason === "reload" ? RESTORE_MAX_AGE_MS : RESTART_RESTORE_MAX_AGE_MS);
+			const restored = event.reason !== "fork" && event.reason !== "new" && this.restoreIdleWait(ctx, event.reason === "reload" ? RESTORE_MAX_AGE_MS : RESTART_RESTORE_MAX_AGE_MS);
+			// An open entry that no wait goes on from would start a run at a later reload.
+			if (!restored) this.closeStaleWait(ctx);
+		});
+		// A move in the tree leaves the failed run. Pi moves the leaf before this event, so both closed
+		// entries go to the new branch: the wait's, and one for an open entry that the new branch ends in.
+		pi.on("session_tree", (_event, ctx) => {
+			this.idleWait.cancel();
+			this.closeStaleWait(ctx);
 		});
 		pi.on("session_shutdown", () => { this.stopped = true; this.cancel(); this.idleWait.stop(true); this.generation++; this.limited = undefined; this.releaseTransport(); });
 		if (this.role !== "subagent") pi.registerCommand("rate-limit-recovery", {
@@ -182,16 +193,25 @@ export class Recovery {
 		});
 	}
 
-	/** A reload or an update restart during a local wait: the wait goes on from its entry. */
-	private restoreIdleWait(ctx: ExtensionContext, maxAgeMs: number): void {
-		if (!this.config.localRetry || !this.interactiveMain(ctx)) return;
+	/** A reload or an update restart during a local wait: the wait goes on from its entry. True when it does. */
+	private restoreIdleWait(ctx: ExtensionContext, maxAgeMs: number): boolean {
+		if (!this.config.localRetry || !this.interactiveMain(ctx)) return false;
 		try {
 			const open = openWait(ctx.sessionManager.getBranch() as never, RECOVERY_TYPE, this.now(), maxAgeMs);
-			if (!open) return;
+			if (!open) return false;
 			this.transient.seedOutage(open.who, open.sinceMs);
 			this.idleWait.restore(ctx, open);
+			return true;
 		} catch (error) {
 			operationalError(join(dirname(this.file), "rate-limit-recovery.log"), RECOVERY_TYPE, `local idle wait restore failed (${error instanceof Error ? error.name : "unknown error"})`);
+			return false;
+		}
+	}
+
+	private closeStaleWait(ctx: ExtensionContext): void {
+		try { this.idleWait.closeStale(ctx.sessionManager.getBranch(), RECOVERY_TYPE); }
+		catch (error) {
+			operationalError(join(dirname(this.file), "rate-limit-recovery.log"), RECOVERY_TYPE, `local wait entry close failed (${error instanceof Error ? error.name : "unknown error"})`);
 		}
 	}
 

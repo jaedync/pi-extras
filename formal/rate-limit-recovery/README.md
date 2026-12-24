@@ -2,8 +2,13 @@
 
 This folder holds a Quint model of the wait machines of Rate-limit Recovery,
 the TLC results, a conformance replay against the real code, and live repro
-scripts for six findings. The model describes the code at commit `343e195`
-(`syncCommit` in `fv.json`).
+scripts for six findings. The model describes the code at commit `7a4c117`
+(`syncCommit` in `fv.json`), with the fixes of F1 to F5.
+
+The findings came from the code at commit `343e195`. The section "Fixes"
+gives, for each finding, the model change, the code change, and the repro
+before and after. Each fix is a mutant check now: a check that removes the
+fix from the model breaks an invariant.
 
 ## The promise
 
@@ -63,13 +68,15 @@ that the user or another extension starts, a cancel, an Esc and a fork clear it.
 Each action is one synchronous segment of the code, with a file:line comment.
 
 - `lib/rate-limit-recovery/controller.ts`: the `context`, `model_select`,
-  `before_agent_start`, `session_start` and `session_shutdown` handlers,
-  `messageEnd`, `cancel`, `hibernate`, `turnEnd`, `beforeSettle`, the `cancel`
-  command, `restoreIdleWait`.
+  `before_agent_start`, `session_start`, `session_tree` and
+  `session_shutdown` handlers, `messageEnd`, `cancel`, `hibernate`,
+  `turnEnd`, `beforeSettle`, the `cancel` command, `restoreIdleWait`,
+  `closeStaleWait`.
 - `lib/rate-limit-recovery/transient.ts`: `TransientBackoff` (`resume`, `reset`,
   `cancel`, `skip`, `messageEnd`, `turnEnd`, `handedToIdle`, `consumeReady`).
 - `lib/rate-limit-recovery/idle-wait.ts`: `LocalIdleWait` (`start`, `restore`,
-  `yieldToRun`, `cancel`, `skip`, `stop`, `run`) and its open and closed entries.
+  `closeStale`, `yieldToRun`, `cancel`, `skip`, `stop`, `run`) and its open
+  and closed entries.
 - `lib/rate-limit-recovery/wait.ts`: the cancel keys of `waitUI`.
 - `lib/rate-limit-recovery/core.ts`: the attempt and budget refusals of `planWait`.
 - `lib/rate-limit-recovery/local.ts`: only the end values of `waitUntilAnswering`.
@@ -101,10 +108,11 @@ Bounds: 3 model requests, 2 user prompts or extension messages, 1 model switch,
 1 Esc or cancel command, 1 `/reload`, 1 `/clone`, and 2 navigations (a
 return to the session through `session_start(resume)`, or a `/tree` while
 idle). The two kinds share one counter. The model holds two branches for
-`/tree`: the current one and one other. `assume-fix-wide` allows one
+`/tree`: the current one and one other. `faithful-wide` allows one
 navigation only. Quota waits: at most 2 per
 run (`maxRecoveries`) and a budget of 2 waits. Short-rate-limit streak: 2 waits.
-The check `assume-fix-wide` uses 4 requests and 3 inputs.
+The check `faithful-wide` uses 4 requests and 3 inputs. These are the same
+bounds as before the fixes (`assume-fix` and `assume-fix-wide`).
 
 The model leaves out:
 
@@ -121,14 +129,20 @@ The model leaves out:
 - The 48 h age limit after a reload: the model assumes that the entry is young
   enough. The 10 min limit after a return to the session is in the model
   (`leave(late)`).
+- A restore that the config refuses (`localRetry` off, or not an interactive
+  main session, `controller.ts:180`). The config is fixed in the model. The
+  code closes the entry in that case too, and a test in
+  `tests/rate-limit-resume-sdk.test.mts` checks it.
 - A failure inside the wait UI or in `appendEntry`.
 - Pi's one-at-a-time steering mode: the model lets one request take all
   queued messages. With one-at-a-time, extra messages go to later requests of
   the same run.
 - A process restart (`pi --continue`) is `leave` (reason `startup` has the
-  same code path as `resume`, `controller.ts:158`).
+  same code path as `resume`, `controller.ts:161`).
 - `/fork` from an earlier message, and `/clone` while a run is active (the
-  fork aborts the run first, `agent-session-runtime.js:102-105`).
+  fork aborts the run first, `agent-session-runtime.js:102-105`). A `/fork`
+  gives `session_start` with reason `fork`, as `/clone` does, so the F1 fix
+  covers it in the code. No check or test covers it.
 - The window in `_prepareRun` before `before_agent_start` (a compaction
   before the prompt, `agent-session.js:1424-1488`). The model makes the run
   start and our handler one step. See "Review (skill step 9)".
@@ -140,48 +154,98 @@ The model leaves out:
 
 | Check | Expected | Result | States |
 |---|---|---|---|
-| faithful | violates resumeOwed | violation of resumeOwed | 4482 |
-| faithful-one-wait | violates oneWait | violation of oneWait | 8304 |
-| faithful-open-entry | violates openEntryHasWait | violation of openEntryHasWait | 2343 |
-| f1-clone-reload | violates resumeOwed | violation of resumeOwed | 8824 |
-| f2-run-continues | violates resumeOwed | violation of resumeOwed | 4484 |
-| f2-run-continues-one-wait | violates oneWait | violation of oneWait | 8286 |
-| f2-no-steer | violates resumeOwed | violation of resumeOwed | 2451 |
-| f3-late-return | violates resumeOwed | violation of resumeOwed | 8849 |
-| f4-tree-away | violates resumeOwed | violation of resumeOwed | 4830 |
-| f5-tree-back-reload | violates resumeOwed | violation of resumeOwed | 14453 |
-| f6-close-before-move | violates resumeOwed | violation of resumeOwed | 14493 |
-| assume-fix | pass | pass | 408654 |
-| assume-fix-wide | pass | pass | 1486106 |
-| assume-fix-no-other-continue | pass | pass | 257852 |
-| mutant-user-run-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 4793 |
-| mutant-carried-run-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 4799 |
+| faithful | pass | pass | 584624 |
+| faithful-wide | pass | pass | 2300470 |
+| faithful-no-other-continue | pass | pass | 314036 |
+| mutant-context-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 4484 |
+| mutant-context-keeps-idle-wait-one-wait | violates oneWait | violation of oneWait | 8299 |
+| mutant-context-keeps-idle-wait-no-steer | violates resumeOwed | violation of resumeOwed | 2458 |
+| mutant-fork-keeps-stale-entry | violates resumeOwed | violation of resumeOwed | 8908 |
+| mutant-fork-keeps-stale-entry-open-entry | violates openEntryHasWait | violation of openEntryHasWait | 2343 |
+| mutant-late-return-keeps-stale-entry | violates resumeOwed | violation of resumeOwed | 8934 |
+| mutant-no-tree-handler | violates resumeOwed | violation of resumeOwed | 4840 |
+| mutant-tree-only-ends-wait | violates resumeOwed | violation of resumeOwed | 14869 |
+| mutant-tree-closes-before-move | violates resumeOwed | violation of resumeOwed | 14879 |
+| mutant-tree-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 4845 |
+| mutant-user-run-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 4799 |
+| mutant-carried-run-keeps-idle-wait | violates resumeOwed | violation of resumeOwed | 4805 |
 | mutant-cancel-keeps-entry-open | violates openEntryHasWait | violation of openEntryHasWait | 2338 |
-| mutant-ready-survives-new-run | violates resumeOwed | violation of resumeOwed | 19955 |
-| survivor-context-keeps-ready | pass | pass | 409950 |
-| survivor-start-keeps-ready | pass | pass | 409230 |
-| survivor-message-end-keeps-ready | pass | pass | 408654 |
-| mutant-no-attempt-cap | violates withinBudgets | violation of withinBudgets | 108640 |
-| mutant-no-wait-budget | violates withinBudgets | violation of withinBudgets | 138254 |
-| mutant-no-streak-budget | violates withinBudgets | violation of withinBudgets | 138500 |
-| survivor-transient-wait-ignores-abort | pass | pass | 433870 |
-| survivor-model-switch-keeps-hibernation | pass | pass | 471202 |
+| mutant-ready-survives-new-run | violates resumeOwed | violation of resumeOwed | 20917 |
+| survivor-context-keeps-ready | pass | pass | 586016 |
+| survivor-start-keeps-ready | pass | pass | 585488 |
+| survivor-message-end-keeps-ready | pass | pass | 584624 |
+| mutant-no-attempt-cap | violates withinBudgets | violation of withinBudgets | 135955 |
+| mutant-no-wait-budget | violates withinBudgets | violation of withinBudgets | 177279 |
+| mutant-no-streak-budget | violates withinBudgets | violation of withinBudgets | 177634 |
+| survivor-transient-wait-ignores-abort | pass | pass | 622244 |
+| survivor-model-switch-keeps-hibernation | pass | pass | 664842 |
 | mutant-model-switch-resumes-out-of-scope | violates resumeOwed | violation of resumeOwed | 2255 |
 
-All 27 checks give the expected result, with no `error` results. `assume-fix`
-assumes the fixes `CONTEXT_ENDS_IDLE_WAIT`, `FORK_CLOSES_ENTRY`,
-`START_CLOSES_STALE_ENTRY` and `TREE_CLOSES_ON_ARRIVAL`. Under those fixes,
-all four properties hold within the bounds.
+All 26 checks give the expected result. In the full run, two checks
+(`faithful-wide` and `mutant-no-wait-budget`) ended with `error` after a few
+seconds. The probable cause is the host: it had about 3 GB of free memory, and
+each check asks for a 4 GB heap. Both gave the expected result when they ran
+again with `--only`. Their state counts in the table come from an earlier full
+run. That run had the same model, less the witness `witnessNoScopeCancel`,
+which does not change the state space. `faithful` is the code with the fixes: all four properties hold within
+the bounds, as `assume-fix` did before. It has more states than `assume-fix`
+(584624, not 408654) because of the ghost `staleClosedBy` and the value
+`"context"` of the ghost `idleEndedBy`. They change no behavior; the witnesses
+read them.
+
+## Fixes
+
+The fixes went into the model first (the fix switches are `true` now), then
+into the code. The mutant check of each fix sets its switch back, or puts back
+the code before the fix, and breaks an invariant. Each repro is a regression
+test in `tests/rate-limit-resume-sdk.test.mts`. Those tests failed (9 of 14)
+before the code change and pass after it.
+
+| Bug | Model change | Code change | Mutant check |
+|---|---|---|---|
+| F1 | `clone`: `START_CLOSES_STALE_ENTRY` closes the copied open entry (`FORK_CLOSES_ENTRY` is gone: the one rule of F3 covers it) | `session_start` calls `closeStaleWait` when it does not restore a wait: the reasons `fork` and `new` (`controller.ts:160-163`) | `mutant-fork-keeps-stale-entry` (resumeOwed), `mutant-fork-keeps-stale-entry-open-entry` (openEntryHasWait) |
+| F2 | `context`: `CONTEXT_ENDS_IDLE_WAIT` ends the idle wait and closes its entry | the `context` handler calls `this.idleWait.yieldToRun()` (`controller.ts:132`) | `mutant-context-keeps-idle-wait` (resumeOwed), `-one-wait` (oneWait), `-no-steer` (resumeOwed) |
+| F3 | `leave(late)`: `START_CLOSES_STALE_ENTRY` closes the refused entry | the same `closeStaleWait` call, for a restore that the age limit or the config refuses (`controller.ts:179-191`, `:193-198`) | `mutant-late-return-keeps-stale-entry` (resumeOwed) |
+| F4 | `tree`: `TREE_CLOSES_ON_ARRIVAL` ends the idle wait | a new `session_tree` handler calls `this.idleWait.cancel()` (`controller.ts:165-170`) | `mutant-no-tree-handler`, `mutant-tree-keeps-idle-wait` (resumeOwed) |
+| F5 | `tree`: `TREE_CLOSES_ON_ARRIVAL` also closes an open entry that the new branch ends in | the `session_tree` handler then calls `closeStaleWait`; `LocalIdleWait.closeStale` writes a closed entry when no wait goes on and the last local-wait entry is open (`idle-wait.ts:120-130`) | `mutant-tree-only-ends-wait` (resumeOwed) |
+| F6 | none: F6 is a wrong fix, kept as a mutant | none | `mutant-tree-closes-before-move` (resumeOwed) |
+
+All the closed entries that the fixes write have `end: "cancelled"`. Pi moves
+the leaf before it emits `session_tree` (`agent-session.js:3379-3410`), so
+both closed entries of a `/tree` go to the new branch. A `/tree` back to the
+failed branch arrives at its open entry and closes it there. That is why a
+`session_before_tree` handler (F6) is not enough and the arrival close is.
+
+Repros before (code at `343e195`) and after (this commit). The full output
+of each run is in the script header and in "Findings".
+
+| Command | Before | After |
+|---|---|---|
+| `repro-f1.mts` | `runsStartedOnTheirOwn: 1`, entries before reload `["open"]` (exit 1) | `runsStartedOnTheirOwn: 0`, entries `["open","closed"]` (exit 0) |
+| `repro-f1.mts --no-clone` | 0 runs (exit 0) | 0 runs (exit 0) |
+| `repro-f2.mts` | 3 model calls, `resumeMessages: 1`, `runsAfterTheTaskWentOn: 1` (exit 1) | 2 model calls, `resumeMessages: 0`, entries `["open","closed"]` (exit 0) |
+| `repro-f2.mts --report` | the same as `repro-f2.mts` (exit 1) | the same as `repro-f2.mts` (exit 0) |
+| `repro-f2.mts --no-steer` | `resumeMessages: 1`, the owed resume (exit 0) | `resumeMessages: 1`, the owed resume (exit 0) |
+| `repro-f3.mts` | entries after the return `["open","open"]`, 1 run (exit 1) | entries `["open","open","closed"]`, 0 runs (exit 0) |
+| `repro-f3.mts --soon` | the wait goes on, 0 runs (exit 0) | the wait goes on, 0 runs (exit 0) |
+| `repro-f4.mts` | `runsStartedOnTheirOwn: 1` on a branch with no task (exit 1) | 0 runs; the new branch ends in the closed entry (exit 0) |
+| `repro-f4.mts --no-nav` | 1 run, the owed resume (exit 0) | 1 run, the owed resume (exit 0) |
+| `repro-f5.mts` | `entriesBackOnX: ["open"]`, 1 run after the reload (exit 1) | `entriesBackOnX: ["open","closed"]`, 0 runs; no run on Y either (exit 0) |
+| `repro-f5.mts --fix` | `entriesBackOnX: ["open"]`, 1 run (exit 1) | `entriesBackOnX: ["open","closed"]`, 0 runs (exit 0) |
+| `repro-f6.mts` | `entriesBackOnX: ["open"]`, 1 run (exit 1) | `entriesBackOnX: ["open","closed"]`, 0 runs (exit 0) |
+| `repro-f6.mts --back-to-closed` | 0 runs (exit 0) | 0 runs (exit 0) |
 
 ## Findings
 
+These findings describe the code at commit `343e195`, before the fixes. The
+check names in parentheses are the mutant checks that now copy that code.
 All six findings have a live repro in Pi's real `AgentSession`. The repros fake
 only the model (a faux provider at `http://localhost:0`), the server check and
 the timers.
 
 ### F1: a /clone during an idle wait starts a run on its own after a /reload in the clone
 
-Steps (`f1-clone-reload`, 9 steps):
+Steps (`mutant-fork-keeps-stale-entry`):
 
 1. The user sends a prompt. The request to the local server fails with
    `Connection error.`
@@ -220,15 +284,15 @@ $ node formal/rate-limit-recovery/repro-f1.mts --no-clone
 Fix options:
 
 1. At `session_start` with reason `fork` or `new`, write a closed entry when the
-   last `local-wait` entry on the branch is open. This is `FORK_CLOSES_ENTRY` in
-   the model.
+   last `local-wait` entry on the branch is open. The fix uses this option,
+   through the one rule of the F3 fix.
 2. Put the session id in the entry, and restore only an entry of the same session.
 3. Restore only an entry that this process or the process before it suspended
    (the `stop(true)` record), not the first open entry of `start`.
 
 ### F2: a message that steers into the failing run leaves the idle wait running, and it resumes a second time
 
-Steps (`faithful`, 9 steps):
+Steps (`mutant-context-keeps-idle-wait`):
 
 1. The user sends a prompt. The request to the local server is in flight.
 2. The user types a second message, or a shell job report arrives. Pi queues it
@@ -245,10 +309,11 @@ Steps (`faithful`, 9 steps):
    `triggerTurn: true` (`idle-wait.ts:172-178`). If the run still streams, the
    message steers into it. If not, a new run starts on its own.
 
-The same root gives two waits at once (`faithful-one-wait`): the continued
+The same root gives two waits at once (`mutant-context-keeps-idle-wait-one-wait`): the continued
 request fails with a quota error or a short rate limit, and an in-run wait
 starts while the idle wait goes on. Another extension's `agent_before_settle`
-continue gives the same path with no steer (`f2-no-steer`).
+continue gives the same path with no steer
+(`mutant-context-keeps-idle-wait-no-steer`).
 
 Harm: a second "continue the task from where it stopped" for one failure. The
 model gets an extra run or an extra message after the task already went on.
@@ -302,11 +367,11 @@ has the action `leave(late)`.
   (exit 1). The control `--soon` (back at once) restores the wait at the
   return, the next prompt closes the entry, and no run starts (exit 0). The
   11 min gap is a patch of `Date.now`.
-- Model: `f3-late-return` violates `resumeOwed` with the F1, F2 and F4 fixes on.
+- Model: `mutant-late-return-keeps-stale-entry` violates `resumeOwed`.
 - Fix: at each `session_start` that does not restore an open entry (reason
   `fork` or `new`, or a restore that the age limit refuses), write a closed
   entry when the last entry is open (`START_CLOSES_STALE_ENTRY`). This also
-  fixes F1, in place of `FORK_CLOSES_ENTRY`.
+  fixes F1. The code uses this fix.
 
 ### F4: /tree while idle does not end the idle wait, and it resumes a task that is not on the branch
 
@@ -327,8 +392,8 @@ Found by the step-9 review. The model now has the action `tree(keepsEntry)`.
   `branchAfterNavigation: ["model_change","thinking_level_change","message:system"]`
   and `runsStartedOnTheirOwn: 1` (exit 1). The control `--no-nav` also makes
   one run, but that run is the resume that the failure is owed (exit 0).
-- Model: `f4-tree-away` violates `resumeOwed` with the F1, F2 and F3 fixes on.
-- Fix (not checked in Pi): in a `session_tree` handler, end the wait and
+- Model: `mutant-no-tree-handler` violates `resumeOwed`.
+- Fix (now in the code, checked in Pi): in a `session_tree` handler, end the wait and
   call `transient.reset()`, and when the new branch ends in an open entry
   and no wait goes on, write a closed entry at the new leaf
   (`TREE_CLOSES_ON_ARRIVAL`). A handler that only ends the wait is not
@@ -357,8 +422,8 @@ Found by the round-2 review. It also breaks the F4 fix as first proposed.
   `"entriesOnYAfterNav":["closed"]`, `"entriesBackOnX":["open"]` and
   `"runsStartedOnTheirOwnAfterReload":1` (exit 1). There is no control that
   passes, because the sound fix needs a product change.
-- Model: `f5-tree-back-reload` (all fixes on, the /tree fix only ends the
-  wait in `session_tree`) violates `resumeOwed`. `assume-fix` uses
+- Model: `mutant-tree-only-ends-wait` (the /tree fix only ends the wait in
+  `session_tree`) violates `resumeOwed`. `faithful` uses
   `TREE_CLOSES_ON_ARRIVAL` and passes.
 - Fix: `TREE_CLOSES_ON_ARRIVAL` (see F4).
 - Reach: in Pi's default tree view, the custom entries and the
@@ -384,7 +449,7 @@ Found by the round-3 review.
   `"entriesBackOnX":["open"]` and `"runsStartedOnTheirOwnAfterReload":1`
   (exit 1). The control `--back-to-closed` (back to the closed entry itself)
   prints `"entriesBackOnX":["open","closed"]` and 0 runs (exit 0).
-- Model: `f6-close-before-move` violates `resumeOwed`.
+- Model: `mutant-tree-closes-before-move` violates `resumeOwed`.
 - More harm of that fix (medium, no failing property): it ends the wait
   also when the navigation does not occur (a later extension cancels, Esc
   during the summary, or the summary fails). The user stays on the failed
@@ -393,6 +458,9 @@ Found by the round-3 review.
   problem, because Pi emits `session_tree` only after a move.
 
 ## Review (skill step 9)
+
+Rounds 1 to 3 read the record of the code at `343e195`. Their line numbers
+refer to that commit.
 
 A fresh Opus 5.5 reviewer read each action against the code and Pi. It ran
 the repros, the platform checks and the replay. It found F3 and F4 (both
@@ -432,12 +500,17 @@ navigations, two branches and `offOpen`. Other round-2 points:
 - Round 3 (a third fresh Opus 5.5 reviewer, on the changes after round 2)
   found F6 (high, with a live repro and a Quint repro): the round-2 fix
   `TREE_CLOSES_BEFORE_MOVE` was wrong, and the model step for it was wrong.
-  The record now models it as Pi does, `f6-close-before-move` shows it, and
-  `assume-fix` uses `TREE_CLOSES_ON_ARRIVAL`. No fourth review read this
-  change. The review loop stops after 3 rounds.
+  The record now models it as Pi does, `mutant-tree-closes-before-move`
+  shows it, and `faithful` uses `TREE_CLOSES_ON_ARRIVAL`. The owner accepted
+  F6 as it is.
 - Medium: the F3 fix text says that `START_CLOSES_STALE_ENTRY` also fixes F1.
   No check tests that claim. The fix also does not cover a restore that
-  `!localRetry` or `!interactiveMain` refuses (`controller.ts:169`).
+  `!localRetry` or `!interactiveMain` refuses. Both points are closed now:
+  `faithful` has only the one rule (no `FORK_CLOSES_ENTRY`) and passes, and
+  the code closes the entry after each restore that it does not do
+  (`controller.ts:161-163`), with a real-Pi test for `localRetry` off.
+
+REVIEW_ROUND_4
 
 ## Survivors
 
@@ -447,42 +520,61 @@ navigations, two branches and `offOpen`. Other round-2 points:
 | survivor-start-keeps-ready | The same: the `context` event of the first request clears both flags. |
 | survivor-message-end-keeps-ready | The same: `context` came before the reply. |
 | survivor-transient-wait-ignores-abort | Without the abort check before the transient wait (`transient.ts:390`), the wait runs after an Esc. The check after the wait (`transient.ts:423`) and the end of the aborted run stop the resume. Only a wasted wait is left, and no property states that. The replay catches this change. |
-| survivor-model-switch-keeps-hibernation | Without the cancel on a switch out of scope (`controller.ts:136`), the scope check after the wait (`controller.ts:275`) still stops the resume. The mutant with both removed breaks `resumeOwed`. |
+| survivor-model-switch-keeps-hibernation | Without the cancel on a switch out of scope (`controller.ts:139`), the scope check after the wait (`controller.ts:295`) still stops the resume. The mutant with both removed breaks `resumeOwed`. |
 
-Each invariant breaks on at least one mutant: `resumeOwed` (5 mutants),
-`withinBudgets` (3), `openEntryHasWait` (1), `oneWait` (the F2 variant
-`f2-run-continues-one-wait`; under the fixes, no single code change that we
-tried gives two waits at once without also breaking `resumeOwed` first).
+Each invariant breaks on at least one mutant: `resumeOwed` (13 mutants),
+`withinBudgets` (3), `openEntryHasWait` (2: `mutant-cancel-keeps-entry-open`
+and `mutant-fork-keeps-stale-entry-open-entry`), `oneWait` (1:
+`mutant-context-keeps-idle-wait-one-wait`, the code before the F2 fix).
+
+The guard `if (this.active) return;` in `LocalIdleWait.closeStale`
+(`idle-wait.ts:126`) is not in the model as a separate step. Both callers end
+the wait first (`stop()` at `session_start`, `cancel()` at `session_tree`), so
+no behavior needs the guard today. It keeps a later caller from closing the
+entry of a wait that goes on. The replay does not catch its removal (see
+"Conformance replay").
 
 ## Conformance replay
 
 `tests/rate-limit-recovery-conformance.test.mts` replays all 213 traces
 (200 random, 13 witnesses) from `traces.itf.jsonl.gz` against the real
 `Recovery` class, with its real `TransientBackoff` and `LocalIdleWait`. After
-each step it compares 15 fields: the fake Pi's phase, queue, abort flag and
+each step it compares 16 fields: the fake Pi's phase, queue, abort flag and
 model, `pending`, `ready`, `attempts`, `spentMs`, `active`, the transient
-`pending`, `ready`, `waiting` and rate-limit streak, the idle wait, and the
-last `local-wait` entry. The traces come from the faithful model, so they
-include the paths of F1 to F5.
+`pending`, `ready`, `waiting` and rate-limit streak, the idle wait, the last
+`local-wait` entry of the branch, and the last `local-wait` entry of the
+other branch (`offOpen`, new with the fix). The traces come from the fixed
+model. The fake Pi emits `session_tree` after it swaps the branches, as Pi
+does (R13). The witnesses make the traces reach the fix paths: a request that
+ends the idle wait (`witnessNoContextEndsIdle`), a close at `session_start`
+in a clone (`witnessNoForkClose`) and after a late return
+(`witnessNoLateClose`), a close on a `/tree` arrival (`witnessNoTreeClose`),
+and a switch out of scope that cancels a hibernation
+(`witnessNoScopeCancel`).
 
 The fake Pi copies the model's Pi rules. The replay cannot show that those
 rules are true of Pi. `check-platform.mts` and the repros do that.
 
-One-guard changes to the real code (each restored, `git diff -- lib extensions`
-empty after each). These ran against the first trace set (209 traces, before
-the review added `leave` and `tree`), and the trace numbers refer to that set. They were not run again on
-the new set:
+One-guard changes to the real code, on the trace set of this commit (each
+restored, `git diff -- lib extensions` empty after each):
 
 | Change | Result |
 |---|---|
-| `controller.ts:151` without `this.idleWait.cancel()` | caught (trace 206, `userPrompt`: `iActive`) |
-| `controller.ts:150` without `this.idleWait.yieldToRun()` | caught (trace 205, `otherMessage`: `iActive`) |
-| `controller.ts:130` without the `ready` resets in `context` | caught (trace 9, `context`: `tReady`) |
-| `controller.ts:307` continue without `shouldResume` | caught (trace 0, `settleEnd`: `phase`) |
-| `controller.ts:136` without the cancel on a switch out of scope | caught (trace 101, `modelSelect`: `phase`) |
-| `transient.ts:390` without `runSignal.aborted` | caught (trace 67, `turnEnd`: `iActive`) |
-| `idle-wait.ts:121` `cancel()` writes no closed entry | caught (trace 33, `esc`: `entryOpen`) |
-| `core.ts:65` without the attempt cap | missed: in the traced bounds the wait budget (2 waits) refuses the third wait at the same point. The model mutant `mutant-no-attempt-cap` uses a budget of 3 to show it. |
+| `controller.ts:132` without `this.idleWait.yieldToRun()` (F2 fix) | caught (trace 63, `context`: `iActive`) |
+| `controller.ts:163` without `closeStaleWait` at `session_start` (F1 and F3 fix) | caught (trace 197, `leave`: `entryOpen`) |
+| `controller.ts:163` `closeStaleWait` only for the reasons `fork` and `new` (F3 fix) | caught (trace 197, `leave`: `entryOpen`) |
+| `controller.ts:163` `closeStaleWait` not for the reason `fork` (F1 fix) | caught (trace 209, `clone`: `entryOpen`) |
+| `controller.ts:168` without `this.idleWait.cancel()` in `session_tree` (F4 fix) | caught (trace 207, `tree`: `iActive`) |
+| `controller.ts:169` without `closeStaleWait` in `session_tree` (F5 fix) | caught (trace 211, `tree`: `entryOpen`) |
+| `idle-wait.ts:126` `closeStale` without the active guard | missed: both callers end the wait first, so no trace reaches the guard (see "Survivors") |
+| `controller.ts:154` without `this.idleWait.cancel()` | caught (trace 206, `userPrompt`: `iActive`) |
+| `controller.ts:153` without `this.idleWait.yieldToRun()` | caught (trace 205, `otherMessage`: `iActive`) |
+| `controller.ts:130` without the `ready` resets in `context` | caught (trace 18, `context`: `qReady`) |
+| `controller.ts:327` continue without `shouldResume` | caught (trace 0, `settleEnd`: `phase`) |
+| `controller.ts:139` without the cancel on a switch out of scope | caught (trace 212, `modelSelect`: `phase`) |
+| `transient.ts:390` without `runSignal.aborted` | caught (trace 36, `turnEnd`: `iActive`) |
+| `idle-wait.ts:140` `cancel()` writes no closed entry | caught (trace 62, `esc`: `entryOpen`) |
+| `core.ts:65` without the attempt cap | not run again. On the first trace set it was missed: in the traced bounds the wait budget (2 waits) refuses the third wait at the same point. The model mutant `mutant-no-attempt-cap` uses a budget of 3 to show it. |
 
 ## Pi rules in the model
 
@@ -503,11 +595,15 @@ Pi's real `AgentSession`. All 7 rules print `ok`:
 | R10 The TUI refuses `/reload` while a run streams (`interactive-mode.js:5328-5332`). | source only |
 | R11 `setModel` has no streaming guard, so `model_select` can come during a run (`agent-session.js:2008-2024`). | source only |
 | R12 Extension commands run at once, also while a run streams (`agent-session.js:1636-1644`). | source only |
+| R13 `navigateTree` moves the leaf, then emits `session_tree`, so an entry that a `session_tree` handler appends goes on the new branch (`agent-session.js:3379-3410`). | repro-f4.mts and repro-f5.mts after the fix (the new branch ends in the closed entry) |
+| R14 At `session_start` with reason `fork`, `ctx.sessionManager.getBranch()` is the new session's branch, and an appended entry goes there. | repro-f1.mts after the fix (the clone's branch ends in the closed entry) |
 
 ## Test coverage table
 
 Input for a later task that removes tests after mutation testing. No test was
-removed or changed.
+removed or weakened. The fix added `tests/rate-limit-resume-sdk.test.mts` and
+one test in `rate-limit-idle-wait.test.ts`, and the replay compares one more
+field.
 
 | Test file (or test) | Covered by | Verdict |
 |---|---|---|
@@ -530,6 +626,8 @@ removed or changed.
 | rate-limit-extension.test.ts: "the cancel command ends the idle wait, and status shows it" | `cancelCommand` | covered by the model; keeps value for the status text |
 | rate-limit-extension.test.ts: transport tests (provider guards, legacy API warning, disposal failure, setup failure), "detection defaults to fail-fast", "print/json/rpc sessions never auto-wait", "append-entry setup failure", "clock rollback", "overslept elapsed time", "UI setup failure", "/rate-limit-recovery on|off", "shutdown clears an active wait and commands preserve unrelated config", "a print-mode main session keeps the budget", "the context hook keeps only the last resume message" | not in the model | keeps value: transport, modes, faults, clock arithmetic, config and text are left out |
 | rate-limit-idle-wait.test.ts: "Esc ends the wait: no run starts", "a second start replaces the first wait" | `esc`, `turnEnd` local branch; replay | partly covered: "Esc ends the wait" is covered by the model. "A second start replaces the first wait" keeps value: it tests the guard at `idle-wait.ts:170`, which one boolean in the model cannot express (review) |
+| rate-limit-resume-sdk.test.mts (14 tests: F1 to F6 in real Pi, their controls, a restore that the config refuses) | `faithful`, the F mutants | keeps value: real Pi, the regression tests of F1 to F6; the model cannot show the Pi rules R13 and R14 |
+| rate-limit-idle-wait.test.ts: "closeStale closes only an open last entry, and only with no wait going on" | `clone`, `leave`, `tree` (the close only) | keeps value: the active guard and entries of other extensions are not in the model |
 | rate-limit-idle-wait.test.ts: the other 7 tests (entry fields, stop and suspend records, restore checks at once, fallback timer, fresh entry, last resume message) | partly `reload` | keeps value: entry fields, timers and the stop time are left out (fix: e4c71a8, c9279cb) |
 | rate-limit-transient.test.ts: "cancelling during the wait ends the run without resuming", "skipping the wait (a model switch) resumes at once and releases the timer" | `esc`, `cancelCommand`, `modelSelect`; replay | covered by the model; keeps value for the timer release |
 | rate-limit-transient.test.ts: "an exhausted budget ends the run with a non-retryable message and no wait" | mutant-no-streak-budget | covered by the model for the count; keeps value for the message text |
@@ -557,6 +655,7 @@ node skills/formal-verification/scripts/fv.mjs check formal/rate-limit-recovery 
 node skills/formal-verification/scripts/fv.mjs check formal/rate-limit-recovery --only faithful --trace
 node skills/formal-verification/scripts/fv.mjs traces formal/rate-limit-recovery
 node --test tests/rate-limit-recovery-conformance.test.mts
+node --test tests/rate-limit-resume-sdk.test.mts
 node formal/rate-limit-recovery/check-platform.mts
 node formal/rate-limit-recovery/repro-f1.mts      # and --no-clone
 node formal/rate-limit-recovery/repro-f2.mts      # and --no-steer, --report
@@ -570,6 +669,9 @@ node skills/formal-verification/scripts/fv.mjs drift formal/rate-limit-recovery
 ## Open points
 
 - The `_prepareRun` window (medium, no repro). See "Review (skill step 9)".
+- The `/tree` summary window (medium, no repro): an idle wait that answers
+  while Pi makes the branch summary starts a run on the old branch. The fix
+  does not change this. See round 2 of the review.
 - R9 to R12 are from the Pi source only. No script runs the TUI.
 - The model has no failure before `context` (auth or routing). A test in
   rate-limit-sdk.test.mts covers that case.

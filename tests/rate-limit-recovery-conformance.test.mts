@@ -5,7 +5,8 @@
  * (lib/rate-limit-recovery/controller.ts) with its real TransientBackoff and
  * LocalIdleWait. After each step the code's state must equal the model's:
  * pending, ready, attempts, spentMs, the active hibernation, the transient
- * pending, ready, wait and streak, the idle wait and its session entry, and
+ * pending, ready, wait and streak, the idle wait, its session entry and the
+ * last local-wait entry of the other branch that /tree can go to, and
  * the fake Pi's phase, queue and abort flag (the code moves them through
  * ctx.abort() and pi.sendMessage()).
  *
@@ -279,18 +280,19 @@ function makeWorld() {
 			await settle();
 		},
 		async tree(s) {
-			// AgentSession.navigateTree while idle: no handler of ours runs (controller.ts:123-165).
+			// AgentSession.navigateTree while idle: Pi moves the leaf, then emits session_tree (agent-session.js:3379-3410).
 			// keepsEntry: the target keeps the branch. Else the user goes to the other branch (first the root, later back).
 			if (picked(s, "keepsEntry") !== true) [branch, other] = [other, branch];
+			emit("session_tree", { type: "session_tree", newLeafId: null, oldLeafId: null });
 			await settle();
 		},
 		stutter() {},
 	};
 
-	const entryOpen = () => {
-		for (let i = branch.length - 1; i >= 0; i--) {
-			const data = branch[i].data;
-			if (branch[i].customType === RECOVERY_TYPE && data?.kind === "local-wait") return data.state === "open";
+	const entryOpen = (entries = branch) => {
+		for (let i = entries.length - 1; i >= 0; i--) {
+			const data = entries[i].data;
+			if (entries[i].customType === RECOVERY_TYPE && data?.kind === "local-wait") return data.state === "open";
 		}
 		return false;
 	};
@@ -304,7 +306,7 @@ function makeWorld() {
 			qReady: recovery.ready, attempts: recovery.attempts, spent: recovery.spentMs / UNIT_MS, hActive: recovery.active !== undefined,
 			tPending: tPending ? (tPending.local ? "local" : "cloud") : "none",
 			tReady: recovery.transient.ready, tActive: recovery.transient.waiting, streak: recovery.transient.streaks["rate-limit"].attempts,
-			iActive: recovery.idleWait.waiting, entryOpen: entryOpen(),
+			iActive: recovery.idleWait.waiting, entryOpen: entryOpen(), offOpen: entryOpen(other),
 		};
 	};
 	return {
@@ -318,7 +320,7 @@ function makeWorld() {
 	};
 }
 
-const COMPARED = ["phase", "aborted", "queued", "model", "qPending", "qReady", "attempts", "spent", "hActive", "tPending", "tReady", "tActive", "streak", "iActive", "entryOpen"] as const;
+const COMPARED = ["phase", "aborted", "queued", "model", "qPending", "qReady", "attempts", "spent", "hActive", "tPending", "tReady", "tActive", "streak", "iActive", "entryOpen", "offOpen"] as const;
 
 test("every model trace replays on the real recovery controller with equal state after each step", async () => {
 	const traces = loadTraces();

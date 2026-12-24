@@ -1,7 +1,8 @@
 /**
  * A real Pi AgentSessionRuntime (Pi 1.4.0) with the real rate-limit-recovery
- * extension, a faux provider and no network. Shared by repro-f1.mts and
- * repro-f2.mts. The faux model's base URL is http://localhost:0 at no cost, so
+ * extension, a faux provider and no network. Shared by the repro-f*.mts
+ * scripts and tests/rate-limit-resume-sdk.test.mts. Each world has its own
+ * folder, so one process can run several. The faux model's base URL is http://localhost:0 at no cost, so
  * the extension treats it as a local server (local.ts localTarget). The waits
  * and the server check are the only fakes: a wait blocks until release(), and
  * the check always says that the server answers.
@@ -19,15 +20,17 @@ const agentDir = join(scratch, "agent");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_OFFLINE = "1";
 mkdirSync(agentDir, { recursive: true });
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 const sdk = await import(pathToFileURL(join(agentRoot, "dist/bundle/index.js")).href) as any;
 export const ai = await import(pathToFileURL(join(piAiRoot, "dist/index.js")).href) as any;
 const { default: recovery } = await import("../../extensions/rate-limit-recovery.ts");
 
 export const LOCAL_FAILURE = () => ai.fauxAssistantMessage("", { stopReason: "error", errorMessage: "Connection error." });
 
-export async function world() {
-	const configFile = join(agentDir, "pi-extras.json");
-	writeFileSync(configFile, JSON.stringify({ rateLimitRecovery: { autoWait: true, localRetry: true } }));
+export async function world(config: Record<string, unknown> = {}) {
+	const home = mkdtempSync(join(scratch, "world-"));
+	const configFile = join(home, "pi-extras.json");
+	writeFileSync(configFile, JSON.stringify({ rateLimitRecovery: { autoWait: true, localRetry: true, ...config } }));
 	const runtimeModels = await sdk.ModelRuntime.create({ allowModelNetwork: false });
 	const faux = ai.fauxProvider({ provider: "kiln", models: [{ id: "qwen-local" }] });
 	runtimeModels.registerNativeProvider(faux.provider);
@@ -41,7 +44,7 @@ export async function world() {
 	});
 	const errors: unknown[] = [];
 	const uiContext = { notify() {}, setWidget() {}, getEditorText: () => "", onTerminalInput: () => () => {} };
-	const createRuntime = async (options: any) => {
+	const createRuntime = async (options: { sessionManager: unknown; sessionStartEvent?: unknown }) => {
 		const loader = new sdk.DefaultResourceLoader({
 			cwd: scratch, agentDir, settingsManager,
 			noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -55,12 +58,12 @@ export async function world() {
 		return { session, services: { cwd: scratch, agentDir }, diagnostics: [] };
 	};
 	const bind = (session: any) => session.bindExtensions({ mode: "tui", uiContext, onError: (error: unknown) => errors.push(error) });
-	const sessionManager = sdk.SessionManager.create(scratch, join(scratch, "sessions"));
+	const sessionManager = sdk.SessionManager.create(scratch, join(home, "sessions"));
 	const host = await sdk.createAgentSessionRuntime(createRuntime, { cwd: scratch, agentDir, sessionManager });
 	host.setRebindSession(async (session: any) => { await bind(session); });
 	await bind(host.session);
 	return {
-		host, faux, errors,
+		host, faux, errors, configFile,
 		/** Let every wait end now and later ones end at once. */
 		release() { open = true; for (const resolve of blocked.splice(0)) resolve(true); },
 		/** Local-wait entries on the branch, oldest first. */
@@ -70,7 +73,14 @@ export async function world() {
 		async close() {
 			await host.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			host.session.dispose();
-			rmSync(scratch, { recursive: true, force: true });
+			rmSync(home, { recursive: true, force: true });
 		},
 	};
+}
+
+/** Runs a repro from the command line: print its result, exit 1 when the bug shows. */
+export async function cli(result: Promise<Record<string, unknown>>, bug: (r: any) => boolean): Promise<void> {
+	const r = await result;
+	console.log(JSON.stringify(r, null, 2));
+	process.exit(bug(r) ? 1 : 0);
 }

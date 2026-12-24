@@ -52,18 +52,25 @@ export interface IdleWaitDeps {
 	readonly onFailure?: (error: unknown) => void;
 }
 
-/** The last local-wait entry on the branch when it is still open and recent enough to go on. */
-export function openWait(entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>, type: string, now: number, maxAgeMs = RESTORE_MAX_AGE_MS): LocalWaitEntry | undefined {
+type BranchEntry = { type: string; customType?: string; data?: unknown };
+
+/** The last local-wait entry on the branch, open or closed, at any age. */
+function lastWait(entries: ReadonlyArray<BranchEntry>, type: string): Partial<LocalWaitEntry> | undefined {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
 		if (entry?.type !== "custom" || entry.customType !== type) continue;
 		const data = entry.data as Partial<LocalWaitEntry> | undefined;
-		if (data?.kind !== "local-wait") continue;
-		const valid = data.state === "open" && typeof data.who === "string" && typeof data.baseUrl === "string"
-			&& typeof data.sinceMs === "number" && typeof data.at === "number" && now - data.at < maxAgeMs;
-		return valid ? data as LocalWaitEntry : undefined;
+		if (data?.kind === "local-wait") return data;
 	}
 	return undefined;
+}
+
+/** The last local-wait entry on the branch when it is still open and recent enough to go on. */
+export function openWait(entries: ReadonlyArray<BranchEntry>, type: string, now: number, maxAgeMs = RESTORE_MAX_AGE_MS): LocalWaitEntry | undefined {
+	const data = lastWait(entries, type);
+	const valid = data?.state === "open" && typeof data.who === "string" && typeof data.baseUrl === "string"
+		&& typeof data.sinceMs === "number" && typeof data.at === "number" && now - data.at < maxAgeMs;
+	return valid ? data as LocalWaitEntry : undefined;
 }
 
 const SWITCHED_TEXT = "The model changed during the wait for the local server. Continue the task from where it stopped.";
@@ -108,6 +115,18 @@ export class LocalIdleWait {
 		const fresh: LocalWaitEntry = { ...entry, state: "open", at: this.deps.now() };
 		this.safe(() => this.deps.record(fresh));
 		void this.run(ctx, fresh, 0);
+	}
+
+	/**
+	 * With no wait going on, close the branch's last local-wait entry when it is still open: a fork,
+	 * a late return or a move in the tree gives the failure up, and a later reload must not start a
+	 * run from that entry.
+	 */
+	closeStale(entries: ReadonlyArray<BranchEntry>, type: string): void {
+		if (this.active) return;
+		const last = lastWait(entries, type);
+		if (last?.state !== "open") return;
+		this.safe(() => this.deps.record({ ...last, state: "closed", end: "cancelled", at: this.deps.now() } as LocalWaitEntry));
 	}
 
 	/** Another run (a shell job report, a subagent report) took over: it carries the task on. */

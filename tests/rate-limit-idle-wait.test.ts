@@ -151,3 +151,26 @@ test("only the last resume message stays in the model's context", () => {
 	assert.equal(dropOldResumes([user, other]), undefined);
 	assert.deepEqual(dropOldResumes([user, resume(1), other, resume(2), resume(3)]), [user, other, resume(3)]);
 });
+
+test("closeStale closes only an open last entry, and only with no wait going on", async () => {
+	const custom = (data: unknown) => ({ type: "custom", customType: "rate-limit-recovery", data });
+	const open: LocalWaitEntry = { kind: "local-wait", state: "open", who: WAIT.who, baseUrl: WAIT.baseUrl, sinceMs: WAIT.sinceMs, at: 1 };
+	const closed: LocalWaitEntry = { ...open, state: "closed", end: "answered", at: 2 };
+	const f = fixture();
+	// The last local-wait entry decides; other entries in between do not.
+	f.idle.closeStale([custom(open), custom({ kind: "paused" }), { type: "message" }], "rate-limit-recovery");
+	assert.deepEqual(f.records, [{ ...open, state: "closed", end: "cancelled", at: f.now() }]);
+	f.idle.closeStale([custom(open), custom(closed)], "rate-limit-recovery");
+	f.idle.closeStale([], "rate-limit-recovery");
+	f.idle.closeStale([{ type: "custom", customType: "other-extension", data: open }], "rate-limit-recovery");
+	assert.equal(f.records.length, 1, "a closed last entry, no entry, or another extension's entry writes nothing");
+	// A wait that goes on owns its open entry.
+	f.hold();
+	f.idle.start(ctx, WAIT);
+	await f.settle();
+	const before = f.records.length;
+	f.idle.closeStale([custom(f.records.at(-1))], "rate-limit-recovery");
+	assert.equal(f.records.length, before);
+	assert.equal(f.idle.waiting, true);
+	f.idle.cancel();
+});
