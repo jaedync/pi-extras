@@ -32,7 +32,7 @@ export async function world(config: Record<string, unknown> = {}) {
 	const configFile = join(home, "pi-extras.json");
 	writeFileSync(configFile, JSON.stringify({ rateLimitRecovery: { autoWait: true, localRetry: true, ...config } }));
 	const runtimeModels = await sdk.ModelRuntime.create({ allowModelNetwork: false });
-	const faux = ai.fauxProvider({ provider: "kiln", models: [{ id: "qwen-local" }] });
+	const faux = ai.fauxProvider({ provider: "kiln", models: [{ id: "qwen-local" }, { id: "qwen-other" }] });
 	runtimeModels.registerNativeProvider(faux.provider);
 	const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
 	const blocked: Array<(finished: boolean) => void> = [];
@@ -43,12 +43,17 @@ export async function world(config: Record<string, unknown> = {}) {
 		if (open) setImmediate(() => resolve(true)); else blocked.push(resolve);
 	});
 	const errors: unknown[] = [];
+	// Another extension's slow agent_end handler: the failed run's tail lasts tail.ms (repro-f9.mts).
+	const tail = { ms: 0, inside: false };
 	const uiContext = { notify() {}, setWidget() {}, getEditorText: () => "", onTerminalInput: () => () => {} };
 	const createRuntime = async (options: { sessionManager: unknown; sessionStartEvent?: unknown }) => {
 		const loader = new sdk.DefaultResourceLoader({
 			cwd: scratch, agentDir, settingsManager,
 			noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-			extensionFactories: [{ name: "rate-limit-recovery", factory: (pi: any) => recovery(pi, { configFile, env: {}, wait, probe: async () => true, random: () => 0.5 }) }],
+			extensionFactories: [
+				{ name: "rate-limit-recovery", factory: (pi: any) => recovery(pi, { configFile, env: {}, wait, probe: async () => true, random: () => 0.5 }) },
+				{ name: "slow-agent-end", factory: (pi: { on(event: "agent_end", handler: () => Promise<void>): void }) => pi.on("agent_end", async () => { if (tail.ms) { tail.inside = true; await sleep(tail.ms); tail.inside = false; } }) },
+			],
 		});
 		await loader.reload();
 		const { session } = await sdk.createAgentSession({
@@ -63,7 +68,7 @@ export async function world(config: Record<string, unknown> = {}) {
 	host.setRebindSession(async (session: any) => { await bind(session); });
 	await bind(host.session);
 	return {
-		host, faux, errors, configFile,
+		host, faux, errors, configFile, tail,
 		/** Let every wait end now and later ones end at once. */
 		release() { open = true; for (const resolve of blocked.splice(0)) resolve(true); },
 		/** Local-wait entries on the branch, oldest first. */

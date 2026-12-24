@@ -96,7 +96,7 @@ export function dropOldResumes<T>(messages: readonly T[]): T[] | undefined {
 
 export class LocalIdleWait {
 	private readonly deps: IdleWaitDeps;
-	private active: { readonly controller: AbortController; readonly entry: LocalWaitEntry } | undefined;
+	private active: { readonly controller: AbortController; readonly entry: LocalWaitEntry; readonly ctx: ExtensionContext } | undefined;
 
 	constructor(deps: IdleWaitDeps) { this.deps = deps; }
 
@@ -143,10 +143,18 @@ export class LocalIdleWait {
 		active.controller.abort();
 	}
 
-	/** The user switched to another model: the run goes on at once with it. */
+	/** The user switched to another model: the run goes on at once with it, or as soon as Pi is idle. */
 	skip(model: string): void {
 		const active = this.active;
 		if (!active || active.entry.who === model) return;
+		if (!this.sessionIdle(active.ctx)) {
+			// The checks end now; the resume waits for the end of the run or of a /tree summary, as in run().
+			active.controller.abort();
+			const controller = new AbortController();
+			this.active = { controller, entry: active.entry, ctx: active.ctx };
+			void this.resumeWhenIdle(active.ctx, active.entry, controller, "cancelled", SWITCHED_TEXT);
+			return;
+		}
 		this.active = undefined;
 		const closed: LocalWaitEntry = { ...active.entry, state: "closed", end: "cancelled", at: this.deps.now() };
 		this.safe(() => this.deps.record(closed));
@@ -167,7 +175,7 @@ export class LocalIdleWait {
 
 	private async run(ctx: ExtensionContext, entry: LocalWaitEntry, delayMs: number): Promise<void> {
 		const controller = new AbortController();
-		this.active = { controller, entry };
+		this.active = { controller, entry, ctx };
 		const started = this.deps.now();
 		let ui: Ui;
 		let end: LocalWaitEnd = "cancelled";
@@ -192,12 +200,17 @@ export class LocalIdleWait {
 		}
 		// Another start, a stop or a cancel took over: that one decides what happens next.
 		if (end === "cancelled" || controller.signal.aborted || this.active?.controller !== controller) return;
+		await this.resumeWhenIdle(ctx, entry, controller, end, resumeText(entry.who, end), () => this.deps.ended?.(entry.who, end, this.deps.now() - started));
+	}
+
+	/** Close the entry and resume, once Pi is idle and nothing else ended the wait. */
+	private async resumeWhenIdle(ctx: ExtensionContext, entry: LocalWaitEntry, controller: AbortController, end: LocalWaitEnd, text: string, onEnd?: () => void): Promise<void> {
 		if (!await this.untilIdle(ctx, entry, controller)) return;
 		this.active = undefined;
 		const closed: LocalWaitEntry = { ...entry, state: "closed", end, at: this.deps.now() };
-		this.safe(() => this.deps.ended?.(entry.who, end, this.deps.now() - started));
+		if (onEnd) this.safe(onEnd);
 		this.safe(() => this.deps.record(closed));
-		this.safe(() => this.deps.resume(resumeText(entry.who, end), closed));
+		this.safe(() => this.deps.resume(text, closed));
 	}
 
 	/**

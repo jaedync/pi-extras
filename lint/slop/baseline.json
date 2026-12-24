@@ -650,10 +650,12 @@
 			}
 		},
 		"ts-sleep-wait": {
-			"count": 261,
+			"count": 266,
 			"files": {
 				"formal/rate-limit-recovery/check-platform.mts": 3,
 				"formal/rate-limit-recovery/repro-f7.mts": 3,
+				"formal/rate-limit-recovery/repro-f8.mts": 3,
+				"formal/rate-limit-recovery/repro-f9.mts": 2,
 				"formal/shell-jobs-delivery/pi-probe.mts": 8,
 				"formal/shell-jobs-delivery/repro-f1.mts": 4,
 				"formal/shell-jobs-delivery/repro-f2.mts": 4,

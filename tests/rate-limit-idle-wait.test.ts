@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dropOldResumes, LOCAL_RESUME_TYPE, LocalIdleWait, openWait, RESTORE_MAX_AGE_MS, resumeText, type LocalWaitEntry } from "../lib/rate-limit-recovery/idle-wait.ts";
+import { dropOldResumes, IDLE_CHECK_MS, LOCAL_RESUME_TYPE, LocalIdleWait, openWait, RESTORE_MAX_AGE_MS, resumeText, type LocalWaitEntry } from "../lib/rate-limit-recovery/idle-wait.ts";
 import { FALLBACK_RESEND_MS } from "../lib/rate-limit-recovery/local.ts";
 
 function fixture(answers: boolean[] = [true], fault: "ui" | "tick" | undefined = undefined) {
@@ -231,6 +231,35 @@ test("a failed wait while Pi is busy closes the entry and starts nothing", async
 	assert.equal(records.at(-1)!.state, "closed");
 	assert.equal(idle.waiting, false);
 	assert.equal(failures.length, 1);
+});
+
+test("a model switch while Pi is busy resumes with the new model only when Pi is idle", async () => {
+	const records: LocalWaitEntry[] = [];
+	const resumed: string[] = [];
+	let idle = false;
+	const wait = new LocalIdleWait({
+		resume: (content) => resumed.push(content), record: (entry) => records.push(entry), probe: async () => false,
+		// The server checks never end on their own; the checks that Pi is idle end on the next macrotask.
+		wait: (ms, signal) => new Promise<boolean>((resolve) => {
+			if (ms === IDLE_CHECK_MS) { setImmediate(() => resolve(!signal.aborted)); return; }
+			signal.addEventListener("abort", () => resolve(false), { once: true });
+		}),
+		now: () => 1_000_000,
+	});
+	const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+	wait.start({ isIdle: () => idle } as never, WAIT);
+	await settle();
+	wait.skip("fw01/other");
+	await settle();
+	assert.deepEqual(resumed, [], "no resume while Pi is busy");
+	assert.equal(wait.waiting, true, "session_tree or a new run can still end the wait");
+	assert.equal(records.at(-1)!.state, "open");
+	idle = true;
+	await settle();
+	assert.equal(resumed.length, 1);
+	assert.match(resumed[0]!, /model changed/);
+	assert.equal(records.at(-1)!.state, "closed");
+	assert.equal(wait.waiting, false);
 });
 
 test("a context whose isIdle fails is reported and counts as idle, so the owed resume still comes", async () => {

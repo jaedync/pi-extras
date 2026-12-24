@@ -143,6 +143,9 @@ export class Recovery {
 		pi.on("message_end", (event, ctx) => this.messageEnd(event, ctx));
 		pi.on("turn_end", (event, ctx) => this.turnEnd(event, ctx));
 		pi.on("agent_before_settle", (event) => this.beforeSettle(event));
+		// A stopped run ends the idle wait, also when no wait line heard the key (an RPC abort, or a
+		// wait that has its answer and waits for the run's tail to end).
+		pi.on("agent_settled", (event) => { if (event.aborted) this.idleWait.cancel(); });
 		// Queued work or another extension can already have continued the run.
 		pi.on("context", (event, ctx) => {
 			this.ready = false; this.transient.consumeReady();

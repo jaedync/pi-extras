@@ -220,7 +220,8 @@ function makeWorld() {
 		},
 		postRun() {
 			// _handlePostAgentRun and the loop of _startRun (agent-session.js:1440-1460, :1531-1561).
-			if (pi.aborted) { pi.phase = "idle"; return; }
+			// An aborted run settles with aborted: true (agent-session.js:683-690).
+			if (pi.aborted) { pi.phase = "idle"; emit("agent_settled", { type: "agent_settled", aborted: true }); return; }
 			if (pi.queued > 0) { pi.queued = 0; pi.phase = "starting"; return; }
 			const result = emit("agent_before_settle", { outcome: "error", context: { canContinue: true } });
 			pi.settleGo = result?.continue === true;
@@ -229,7 +230,7 @@ function makeWorld() {
 		settleEnd(s) {
 			const go = !pi.aborted && (pi.settleGo || pi.queued > 0 || picked(s, "otherGo") === true);
 			pi.settleGo = false;
-			if (go) { pi.queued = 0; pi.phase = "starting"; } else pi.phase = "idle";
+			if (go) { pi.queued = 0; pi.phase = "starting"; } else { pi.phase = "idle"; emit("agent_settled", { type: "agent_settled", aborted: pi.aborted }); }
 		},
 		async idleWaitEnds() {
 			const idle = idleSignal();
@@ -285,7 +286,7 @@ function makeWorld() {
 			await settle();
 		},
 		async tree(s) {
-			// AgentSession.navigateTree while idle: Pi moves the leaf, then emits session_tree (agent-session.js:3379-3410).
+			// AgentSession.navigateTree while idle: Pi moves the leaf, then emits session_tree (agent-session.js:3381-3398, :3407-3413).
 			// keepsEntry: the target keeps the branch. Else the user goes to the other branch (first the root, later back).
 			if (picked(s, "keepsEntry") !== true) [branch, other] = [other, branch];
 			emit("session_tree", { type: "session_tree", newLeafId: null, oldLeafId: null });
@@ -296,13 +297,18 @@ function makeWorld() {
 			treeKeeps = picked(s, "summaryKeeps") === true;
 		},
 		async treeEnd() {
-			// The summary is done: Pi moves the leaf with no streaming check, then emits session_tree (agent-session.js:3381-3412).
+			// The summary is done: Pi moves the leaf with no streaming check, then emits session_tree (agent-session.js:3381-3398, :3407-3413).
 			if (!treeKeeps) [branch, other] = [other, branch];
 			treeBusy = false;
 			emit("session_tree", { type: "session_tree", newLeafId: null, oldLeafId: null });
 			await settle();
 		},
-		treeAbort() { treeBusy = false; },
+		async treeAbort(s) {
+			// Esc aborts the summary (interactive-mode.js:4659-4661); an open wait line hears it first (wait.ts:52-57).
+			if (picked(s, "abortByEsc") === true) for (const callback of [...terminal]) callback("\x1b");
+			treeBusy = false;
+			await settle(); afterWait();
+		},
 		stutter() {},
 	};
 

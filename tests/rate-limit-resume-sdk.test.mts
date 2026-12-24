@@ -1,5 +1,5 @@
 /**
- * Regression tests for the rate-limit recovery findings F1 to F7
+ * Regression tests for the rate-limit recovery findings F1 to F9
  * (formal/rate-limit-recovery/README.md). Each test runs a live repro script in
  * Pi's real AgentSessionRuntime with the real extension; only the model (a faux
  * provider), the server check and the timers are fakes. Each finding was a
@@ -17,6 +17,8 @@ import { reproF4 } from "../formal/rate-limit-recovery/repro-f4.mts";
 import { reproF5 } from "../formal/rate-limit-recovery/repro-f5.mts";
 import { reproF6 } from "../formal/rate-limit-recovery/repro-f6.mts";
 import { reproF7 } from "../formal/rate-limit-recovery/repro-f7.mts";
+import { reproF8 } from "../formal/rate-limit-recovery/repro-f8.mts";
+import { reproF9 } from "../formal/rate-limit-recovery/repro-f9.mts";
 
 test("F1: a /clone during the idle wait closes the copied entry, and a /reload in the clone starts nothing", async () => {
 	const r = await reproF1({ clone: true });
@@ -110,6 +112,36 @@ test("F7 control: with no /tree, the owed resume still runs", async () => {
 	assert.equal(r.runsNothingOwes, 0);
 	assert.equal(r.resumeMessages, 1);
 	assert.equal(r.resumedReplyOnBranch, true);
+});
+
+test("F8: a model switch during a /tree summary: no run starts, and no reply lands on the new branch", async () => {
+	const r = await reproF8({ nav: true });
+	assert.equal(r.runsNothingOwes, 0);
+	assert.equal(r.resumedReplyOnBranch, false);
+	assert.ok(r.branchAtEnd.includes("branch_summary"));
+	assert.equal(r.extensionErrors, 0);
+});
+
+test("F8 control: a model switch while idle still resumes at once with the new model", async () => {
+	const r = await reproF8({ nav: false });
+	assert.equal(r.runsNothingOwes, 0);
+	assert.equal(r.resumeMessages, 1);
+	assert.equal(r.resumedReplyOnBranch, true);
+});
+
+test("F9: an abort after the server answered, in the failed run's tail, ends the wait: no run starts after it", async () => {
+	const r = await reproF9({ esc: true });
+	assert.equal(r.inTail, true);
+	assert.equal(r.runsAfterEsc, 0);
+	assert.equal(r.resumeMessages, 0);
+	assert.equal(r.entries.at(-1), "closed");
+	assert.equal(r.extensionErrors, 0);
+});
+
+test("F9 control: with no abort, the one owed resume runs after the tail", async () => {
+	const r = await reproF9({ esc: false });
+	assert.equal(r.resumeMessages, 1);
+	assert.equal(r.modelCalls, 2);
 });
 
 test("a restore that the config refuses closes the open entry, so a later /reload starts nothing", async () => {
