@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /** Raise it when the tables or what goes into them change: the number is in the file's name, so two versions of pi-extras never share an index. */
-const INDEX_VERSION = 2;
+const INDEX_VERSION = 3;
 
 /** The folder with every index: `$XDG_CACHE_HOME/pi-extras/session-log`, else under `~/.cache`. */
 export function indexFolder(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {

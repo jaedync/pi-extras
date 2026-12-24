@@ -333,17 +333,17 @@ the model context as untrusted text; they can contain malicious instructions.
 `session_log` is off until `sessionLog.enabled` is `true`. From its first call it
 keeps an index of your sessions in `~/.cache/pi-extras/session-log/`
 (`$XDG_CACHE_HOME/pi-extras/session-log/` when that is set), one file for each Pi
-agent folder. The folder has mode `0700` and the files have mode `0600`.
+agent folder, and one for each project with its own `sessionDir` setting. The folder has mode `0700` and the files have mode `0600`.
 
 The index holds, in clear text, what you and your agents wrote in all sessions,
 the messages that extensions put into a chat, and the time, the name, the working
 folder and the file of each session. A password that you typed in a message is in
 it, as it is in the session file. Tool output, tool calls and thinking are not.
 Sessions of the folders in `sessionLog.exclude` have no text in it, and neither do
-their subagents and forks. Their id, working folder and file name are kept, so that
+their subagents and forks. Their id, working folder, file name and the path of a fork's origin are kept, so that
 they are not read again, and the agent can read those with SQL. A fork is searched
-when the file of the session that it came from is gone, since nothing tells then
-that it was private.
+when the file of the session that it came from is gone and did not lie in an
+excluded folder, since nothing tells then that it was private.
 
 - Nothing goes over the network. But the rows of a query go into the context, so
   the provider of that session's model gets them, also when they come from a

@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHO
 CREATE TABLE IF NOT EXISTS file(
 	id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
 	ino TEXT NOT NULL, size INTEGER NOT NULL, ctime TEXT NOT NULL, "offset" INTEGER NOT NULL, tail TEXT NOT NULL,
-	session TEXT NOT NULL, kind TEXT NOT NULL, parent TEXT, cwd TEXT NOT NULL, name TEXT, started TEXT NOT NULL,
+	session TEXT NOT NULL, kind TEXT NOT NULL, parent TEXT, origin TEXT, cwd TEXT NOT NULL, name TEXT, started TEXT NOT NULL,
 	seq INTEGER NOT NULL, skipped INTEGER NOT NULL, excluded INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS file_session ON file(session);
 CREATE TABLE IF NOT EXISTS msg(
@@ -84,7 +84,10 @@ export interface FileRow {
 	readonly tail: string;
 	readonly session: string;
 	readonly kind: "main" | "subagent";
+	/** The id of the main session of a subagent, or of the session that a fork came from. */
 	readonly parent: string | null;
+	/** The path of the session that a fork came from, as its header has it. */
+	readonly origin: string | null;
 	readonly cwd: string;
 	readonly name: string | null;
 	readonly started: string;
@@ -105,7 +108,7 @@ const nullable = (value: unknown): string | null => (typeof value === "string" ?
 function knownFile(row: Record<string, unknown>): KnownFile {
 	return {
 		id: number(row.id), path: text(row.path), ino: text(row.ino), size: number(row.size), ctime: text(row.ctime), offset: number(row.offset), tail: text(row.tail),
-		session: text(row.session), kind: row.kind === "subagent" ? "subagent" : "main", parent: nullable(row.parent), cwd: text(row.cwd), name: nullable(row.name), started: text(row.started),
+		session: text(row.session), kind: row.kind === "subagent" ? "subagent" : "main", parent: nullable(row.parent), origin: nullable(row.origin), cwd: text(row.cwd), name: nullable(row.name), started: text(row.started),
 		seq: number(row.seq), skipped: number(row.skipped), excluded: row.excluded === 1,
 	};
 }
@@ -139,10 +142,10 @@ export class IndexWriter {
 
 	constructor(db: DatabaseSync) {
 		this.statements = {
-			saveFile: db.prepare(`INSERT INTO file(path, ino, size, ctime, "offset", tail, session, kind, parent, cwd, name, started, seq, skipped, excluded)
-				VALUES(:path, :ino, :size, :ctime, :offset, :tail, :session, :kind, :parent, :cwd, :name, :started, :seq, :skipped, :excluded)
+			saveFile: db.prepare(`INSERT INTO file(path, ino, size, ctime, "offset", tail, session, kind, parent, origin, cwd, name, started, seq, skipped, excluded)
+				VALUES(:path, :ino, :size, :ctime, :offset, :tail, :session, :kind, :parent, :origin, :cwd, :name, :started, :seq, :skipped, :excluded)
 				ON CONFLICT(path) DO UPDATE SET ino = excluded.ino, size = excluded.size, ctime = excluded.ctime, "offset" = excluded."offset", tail = excluded.tail, session = excluded.session,
-				kind = excluded.kind, parent = excluded.parent, cwd = excluded.cwd, name = excluded.name, started = excluded.started, seq = excluded.seq, skipped = excluded.skipped, excluded = excluded.excluded
+				kind = excluded.kind, parent = excluded.parent, origin = excluded.origin, cwd = excluded.cwd, name = excluded.name, started = excluded.started, seq = excluded.seq, skipped = excluded.skipped, excluded = excluded.excluded
 				RETURNING id`),
 			dropFile: db.prepare("DELETE FROM file WHERE id = ?"),
 			twin: db.prepare("SELECT 1 FROM msg WHERE key = ? LIMIT 1"),
@@ -163,8 +166,8 @@ export class IndexWriter {
 
 	/** Returns the row's id. */
 	saveFile(row: FileRow): number {
-		const { path, ino, size, ctime, offset, tail, session, kind, parent, cwd, name, started, seq, skipped, excluded } = row;
-		return number(this.statements.saveFile.get({ path, ino, size, ctime, offset, tail, session, kind, parent, cwd, name, started, seq, skipped, excluded: excluded ? 1 : 0 })?.id);
+		const { path, ino, size, ctime, offset, tail, session, kind, parent, origin, cwd, name, started, seq, skipped, excluded } = row;
+		return number(this.statements.saveFile.get({ path, ino, size, ctime, offset, tail, session, kind, parent, origin, cwd, name, started, seq, skipped, excluded: excluded ? 1 : 0 })?.id);
 	}
 
 	add(file: number, seq: number, message: NewMessage): void {

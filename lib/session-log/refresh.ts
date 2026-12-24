@@ -13,7 +13,7 @@ import { accessSync, closeSync, constants, type Dirent, fstatSync, openSync, rea
 import { basename, join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { errorCode } from "../real-path.ts";
-import { excludedFiles, within } from "./exclusion.ts";
+import { excludedFiles, type Placed, within } from "./exclusion.ts";
 import { type Entry, entryOf, firstLine, hashTail, NO_BYTES, readLines, readTail } from "./lines.ts";
 import { PlainError } from "./protocol.ts";
 import { type FileRow, IndexWriter, type KnownFile, knownFiles, readMeta, writeMeta } from "./store.ts";
@@ -106,26 +106,28 @@ const isSame = (row: FileRow, stamp: Stamp): boolean => row.ino === stamp.ino &&
 const mayHaveGrown = (row: FileRow, stamp: Stamp): boolean => row.offset > 0 && row.ino === stamp.ino && stamp.size >= row.offset && (stamp.size !== row.size || row.ctime === stamp.ctime);
 
 const exclusionKey = (source: Source): string => JSON.stringify([...source.exclude].sort());
+const isDirty = (db: DatabaseSync): boolean => readMeta(db, "dirty") === "yes";
 const messagesOf = (rows: readonly FileRow[]): number => rows.reduce((sum, { seq }) => sum + seq, 0);
 
 export function survey(db: DatabaseSync, source: Source): Survey {
 	const { files, unread } = sessionFiles(source);
 	const known = knownFiles(db);
 	const rows = new Map(known.map((row) => [row.path, row]));
-	const excluded = excludedFiles(source.exclude, known.filter(({ path }) => files.has(path)));
-	const out = known.filter((row) => {
+	const excluded = excludedFiles(source.exclude, known.filter(({ path }) => files.has(path)), (path) => readHeader(source, path));
+	/** Those whose messages here are still in the file. */
+	const good = new Set(known.filter((row) => {
 		const stamp = files.get(row.path);
-		if (!stamp) return true;
-		return excluded.has(row.path) ? row.seq > 0 || !row.excluded : row.seq > 0 && !mayHaveGrown(row, stamp);
-	});
+		return stamp && (isSame(row, stamp) || (mayHaveGrown(row, stamp) && withFile(row.path, (fd, now) => sameTail(fd, row, now) !== undefined)));
+	}).map(({ path }) => path));
+	const out = known.filter(({ path, seq, excluded: was }) => !files.has(path) || (excluded.has(path) ? seq > 0 || !was : seq > 0 && !good.has(path)));
 	const changed = [...files].flatMap(([path, stamp]): Change[] => {
 		const row = rows.get(path), isOut = excluded.has(path);
 		if (row && isSame(row, stamp) && isOut === row.excluded) return [];
-		return [{ path, bytes: isOut ? 0 : row && mayHaveGrown(row, stamp) ? stamp.size - row.offset : stamp.size }];
+		return [{ path, bytes: isOut ? 0 : row && good.has(path) ? stamp.size - row.offset : stamp.size }];
 	});
 	const complete = readMeta(db, "complete") === exclusionKey(source);
 	return {
-		changed, out, unread, complete, isDirty: readMeta(db, "dirty") === "yes", bytes: changed.reduce((sum, { bytes }) => sum + bytes, 0), messagesOut: messagesOf(out),
+		changed, out, unread, complete, isDirty: isDirty(db), bytes: changed.reduce((sum, { bytes }) => sum + bytes, 0), messagesOut: messagesOf(out),
 		stale: !complete || changed.length > 0 || out.length > 0,
 	};
 }
@@ -136,6 +138,9 @@ export interface Refreshed {
 	readonly out: number;
 	/** What was read. */
 	readonly bytes: number;
+	readonly unread: Unread;
+	/** As in `Survey`, now. */
+	readonly isDirty: boolean;
 }
 
 export interface RefreshOptions {
@@ -211,8 +216,8 @@ class Refresh {
 	}
 
 	done(): Refreshed {
-		const { files, out, bytes } = this;
-		return { files, out, bytes };
+		const { files, out, bytes, found: { unread } } = this;
+		return { files, out, bytes, unread, isDirty: isDirty(this.db) };
 	}
 
 	/** Until all of it follows the exclusions of now, it answers nobody, also not one who sets the old ones again. */
@@ -251,7 +256,7 @@ class Refresh {
 			if (row) placed.set(path, row);
 		};
 		for (const { path } of this.found.changed) place(path);
-		const excluded = excludedFiles(source.exclude, new Map<string, FileRow>([...known, ...placed]).values());
+		const excluded = excludedFiles(source.exclude, new Map<string, FileRow>([...known, ...placed]).values(), (path) => readHeader(source, path));
 		for (const { path, excluded: was } of known.values()) if (!placed.has(path) && excluded.has(path) !== was) place(path);
 		const again = [...known.values()].filter(({ path, seq }) => seq > 0 && (excluded.has(path) || placed.get(path)?.offset === 0));
 		this.ofOut += messagesOf(again);
@@ -304,7 +309,7 @@ export function refresh(db: DatabaseSync, source: Source, options: RefreshOption
 		work.bringIn();
 		work.end();
 	}
-	if (!quick && readMeta(db, "dirty") === "yes") work.clean();
+	if (!quick && isDirty(db)) work.clean();
 	return work.done();
 }
 
@@ -315,9 +320,9 @@ const idInName = (path: string): string => basename(path, ".jsonl").replace(/^[^
 function newRow({ root }: Source, path: string, stamp: Stamp, first: Entry | undefined): FileRow {
 	const subagents = join(root, SUBAGENTS), isSubagent = within(path, subagents);
 	const header = first?.type === "header" ? first : undefined;
-	const origin = header?.parentSession ? idInName(header.parentSession.replaceAll("\\", "/")) : null;
+	const origin = header?.parentSession ?? null;
 	return {
-		...stamp, path, kind: isSubagent ? "subagent" : "main", parent: isSubagent ? relative(subagents, path).split(sep)[0] ?? null : origin,
+		...stamp, path, kind: isSubagent ? "subagent" : "main", parent: isSubagent ? relative(subagents, path).split(sep)[0] ?? null : origin && idInName(origin.replaceAll("\\", "/")), origin,
 		session: header?.session || idInName(path), started: header?.started ?? "", cwd: header?.cwd ?? "", name: null, offset: 0, tail: "", seq: 0, skipped: 0, excluded: false,
 	};
 }
@@ -339,12 +344,22 @@ function sameTail(fd: number, row: FileRow, stamp: Stamp): Buffer | undefined {
 	return tail && hashTail(tail) === row.tail ? tail : undefined;
 }
 
-/** Where the reading of a file starts: at the end of what `known` has of it, or at its beginning. */
-const placeFile = (source: Source, path: string, known: FileRow | undefined): FileRow | undefined => withFile(path, (fd, stamp) => {
-	if (known && sameTail(fd, known, stamp)) return { ...known, ...stamp };
+function readFirst(source: Source, path: string, fd: number, stamp: Stamp): FileRow {
 	const line = firstLine(fd, stamp.size);
 	return newRow(source, path, stamp, line && entryOf(line));
-});
+}
+
+/** The header of a session outside the folders of sessions, which another names. One that is there and can't be read counts as one that does not say where it ran. */
+function readHeader(source: Source, path: string): Placed | undefined {
+	let isClosed = false;
+	const isFile = reached(() => { const stats = statSync(path); accessSync(path, constants.R_OK); return stats.isFile(); }, () => { isClosed = true; });
+	if (isClosed) return { path, session: idInName(path), kind: "main", cwd: "", parent: null, origin: null };
+	return isFile ? withFile(path, (fd, stamp) => readFirst(source, path, fd, stamp)) : undefined;
+}
+
+/** Where the reading of a file starts: at the end of what `known` has of it, or at its beginning. */
+const placeFile = (source: Source, path: string, known: FileRow | undefined): FileRow | undefined =>
+	withFile(path, (fd, stamp) => (known && sameTail(fd, known, stamp) ? { ...known, ...stamp } : readFirst(source, path, fd, stamp)));
 
 /** Reads what is new in a file into the index, and returns how many bytes that was. A file that was written again since `placeFile` is left to the next refresh. */
 const readFile = (writer: IndexWriter, source: Source, from: FileRow): number => withFile(from.path, (fd, stamp) => {

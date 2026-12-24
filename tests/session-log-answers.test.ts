@@ -5,11 +5,12 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { tryLock } from "../lib/file-lock.ts";
 import { ask, startBuild } from "../lib/session-log/client.ts";
-import { type Job, LIMITS } from "../lib/session-log/protocol.ts";
+import { type Answer, type Job, LIMITS } from "../lib/session-log/protocol.ts";
 import { closeIndex, openIndex } from "../lib/session-log/store.ts";
 import { openForReading } from "../lib/session-log/query.ts";
 import { assistant, header, user } from "./support/session-files.ts";
@@ -26,7 +27,7 @@ test("more messages to take out than a call has time for go in the background, a
 	rmSync(join(log.root, "--old--"), { recursive: true });
 	const status = await log.op("status");
 	assert.ok(status.kind === "status" && status.behind.messages === 20, JSON.stringify(status));
-	assert.equal((await log.query(TEXTS, { limits })).kind, "building");
+	assert.deepEqual(await log.query(TEXTS, { limits }), { kind: "building" }, "the progress of the last build is not that of the next");
 	startBuild(log.place);
 	assert.equal(rowsOf(await untilRows(() => log.query(TEXTS, { limits }))).length, 3);
 });
@@ -158,15 +159,24 @@ test("an abort ends a call that still waits for its turn", async (t) => {
 	assert.deepEqual(rowsOf(await log.query("SELECT 1 AS a")), [{ a: 1 }], "the turns are given back");
 });
 
-test("delete works when nothing can be written", { skip: process.platform === "win32" }, async (t) => {
+test("on a full disk a query still answers, and delete works", { skip: process.platform === "win32" }, async (t) => {
 	const log = helperPlace(t);
 	await log.query("SELECT 1");
+	// What a reader was in the way of moving into the index file.
+	const writer = new DatabaseSync(log.place.index);
+	t.after(() => writer.close());
+	writer.exec("INSERT INTO meta VALUES('test', 'test')");
+	assert.ok(statSync(`${log.place.index}-wal`).size > 0);
 	const helper = fileURLToPath(new URL("../lib/session-log/helper.ts", import.meta.url));
 	// No file may grow, as on a full disk.
-	const child = spawn("sh", ["-c", 'ulimit -f 0; exec "$0" --disable-warning=ExperimentalWarning "$1"', process.execPath, helper], { stdio: ["pipe", "pipe", "ignore"] });
-	child.stdin.write(`${JSON.stringify({ job: { ...log.place, op: "delete" } satisfies Job, limits: LIMITS })}\n`);
-	const [line] = await once(child.stdout.setEncoding("utf8"), "data");
-	assert.deepEqual(JSON.parse(line), { kind: "done" });
+	const ask = async (job: Job): Promise<Answer> => {
+		const child = spawn("sh", ["-c", 'ulimit -f 0; exec "$0" --disable-warning=ExperimentalWarning "$1"', process.execPath, helper], { stdio: ["pipe", "pipe", "ignore"] });
+		child.stdin.write(`${JSON.stringify({ job, limits: LIMITS })}\n`);
+		const [line] = await once(child.stdout.setEncoding("utf8"), "data");
+		return JSON.parse(line);
+	};
+	assert.equal(rowsOf(await ask({ ...log.place, op: "query", sql: TEXTS })).length, 3);
+	assert.deepEqual(await ask({ ...log.place, op: "delete" }), { kind: "done" });
 	assert.ok(!existsSync(log.place.index));
 	assert.deepEqual(readdirSync(dirname(log.place.index)), []);
 });

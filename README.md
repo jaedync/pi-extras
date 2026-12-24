@@ -3831,7 +3831,8 @@ sessions said, and send that to its model's provider. To turn it on, put this in
 With an `exclude` list, what can't be told stays out too: a subagent whose main
 session is not there any more, and a session file that does not say where it ran.
 One gap is left: a fork names only the session that it came from. When that file
-is gone, nothing tells that it was private, and the fork is searched.
+is gone, and did not lie in an excluded folder, nothing tells that it was private,
+and the fork is searched.
 
 **What is in it.** The text of your messages and the agents' replies, in main
 sessions and in subagent sessions, and the messages that extensions put into a
@@ -3890,10 +3891,11 @@ Each call runs in a process of its own, so a slow query does not hold Pi. A quer
 stops after 10 seconds, at 768 MB of memory, or when you press Esc. Two calls
 run at the same time; more wait for their turn.
 
-`/session-log` shows the size and the state of the index. `/session-log delete`
-deletes it. Both work when the tool is off too. The index is in
+`/session-log` shows the size and the state of the index. Both this and
+`/session-log delete` work when the tool is off too. The index is in
 `~/.cache/pi-extras/session-log/` (`$XDG_CACHE_HOME/pi-extras/session-log/` when
-that is set).
+that is set). Each Pi agent folder has an index of its own there, and so has a
+project with its own `sessionDir`. `/session-log delete` deletes all of them.
 
 **Subagents.** No subagent and no swarm worker gets the tool, since it would show
 them main's session and those of other agents. Their file tools refuse the index,

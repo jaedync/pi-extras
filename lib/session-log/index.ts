@@ -104,7 +104,7 @@ export function registerCommand(pi: ExtensionAPI, file = CONFIG_FILE, { source =
 		else ctx.ui.notify(`The index is deleted. Your sessions are as they were.${isOn ? " The next call of session_log makes a new one." : ""}`, "info");
 	};
 	pi.registerCommand(COMMAND, {
-		description: "Session Log: show the size and state of the index of past sessions; delete removes it",
+		description: "Session Log: show the size and state of the index of past sessions; delete removes every index",
 		getArgumentCompletions: (prefix) => ("delete".startsWith(prefix.trim().toLowerCase()) ? [{ value: "delete", label: "delete", description: "Delete the index" }] : null),
 		handler: async (args, ctx) => {
 			const word = args.trim().toLowerCase();

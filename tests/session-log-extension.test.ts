@@ -157,5 +157,5 @@ test("the index is in the cache folder, one for each folder of sessions", () => 
 	assert.equal(indexFolder({ XDG_CACHE_HOME: "/c" }, "/home/me"), "/c/pi-extras/session-log");
 	const files = [{ root: "/a" }, { root: "/b" }, { root: "/a", sessionDir: "/b" }].map((place) => indexFile(place, "/c"));
 	assert.equal(new Set(files).size, 3);
-	assert.match(files[0] ?? "", /^\/c\/[0-9a-f]{12}-v2\.db$/);
+	assert.match(files[0] ?? "", /^\/c\/[0-9a-f]{12}-v3\.db$/);
 });

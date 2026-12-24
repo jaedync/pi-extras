@@ -19,7 +19,7 @@ export function contents(db: DatabaseSync) {
 
 interface Index extends SessionPlace {
 	readonly db: DatabaseSync;
-	refresh(exclude?: readonly string[]): Refreshed | undefined;
+	refresh(exclude?: readonly string[]): Pick<Refreshed, "files" | "out" | "bytes"> | undefined;
 	texts(where?: string): unknown[];
 	hits(words: string): unknown[];
 }
@@ -31,7 +31,10 @@ function index(t: { after(done: () => void): void }): Index {
 	const source = (exclude: readonly string[] = []): Source => ({ root: place.root, exclude });
 	return {
 		...place, db,
-		refresh: (exclude) => refresh(db, source(exclude)),
+		refresh: (exclude) => {
+			const done = refresh(db, source(exclude));
+			return done && { files: done.files, out: done.out, bytes: done.bytes };
+		},
 		texts: (where = "1") => db.prepare(`SELECT text FROM messages WHERE ${where} ORDER BY session, seq`).all().map((row) => row.text),
 		hits: (words) => db.prepare("SELECT m.session, m.text FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid WHERE messages_fts MATCH ? ORDER BY m.session, m.seq").all(words).map((row) => [row.session, row.text]),
 	};
@@ -219,6 +222,48 @@ test("a fork of an excluded session stays out, through any number of forks", (t)
 	rmSync(origin);
 	log.refresh(["/private"]);
 	assert.deepEqual(log.hits("private").length, 2, "nothing tells any more where the fork came from");
+});
+
+test("a fork stays out also when its origin was renamed, lies elsewhere or can't be read", { skip: process.getuid?.() === 0 || process.platform === "win32" }, (t) => {
+	const log = index(t);
+	const PRIVATE = { cwd: "/private" }, exclude = ["/private", join(log.dir, "vault")];
+	const fork = (id: string, parentSession: string): void => { log.write(`--work-app--/2026_${id}.jsonl`, header(id, 2, { parentSession }) + user("a", 1, "private words")); };
+	fork("renamed", log.write("--private--/private notes.jsonl", header("priv", 0, PRIVATE) + user("a", 1, "private words")));
+	const elsewhere = join(log.dir, "elsewhere"), vault = join(log.dir, "vault");
+	for (const folder of [elsewhere, vault]) mkdirSync(folder);
+	writeFileSync(join(elsewhere, "2026_far.jsonl"), header("far", 0, PRIVATE));
+	fork("far-fork", join(elsewhere, "2026_far.jsonl"));
+	writeFileSync(join(elsewhere, "2026_between.jsonl"), header("between", 0, { parentSession: join(elsewhere, "2026_far.jsonl") }));
+	fork("far-fork-of-fork", join(elsewhere, "2026_between.jsonl"));
+	fork("vault-fork", join(vault, "2026_gone.jsonl"));
+	symlinkSync(vault, join(log.dir, "link"));
+	fork("link-fork", join(log.dir, "link", "2026_gone.jsonl"));
+	const closed = log.write("--private--/2026_closed.jsonl", header("closed", 0, PRIVATE));
+	fork("closed-fork", closed);
+	writeFileSync(join(elsewhere, "2026_public.jsonl"), header("public"));
+	fork("public-fork", join(elsewhere, "2026_public.jsonl"));
+	const sessions = (): unknown[] => log.db.prepare("SELECT session FROM sessions").all().map(({ session }) => session);
+	log.refresh(exclude);
+	assert.deepEqual(sessions(), ["public-fork"]);
+	chmodSync(closed, 0);
+	log.refresh(exclude);
+	assert.deepEqual(sessions(), ["public-fork"]);
+	assert.equal(survey(log.db, { root: log.root, exclude }).stale, false);
+	log.refresh();
+	assert.equal(sessions().length, 8);
+});
+
+test("a file that was written again and is longer than before counts as old text to take out", (t) => {
+	const log = index(t);
+	const file = log.write(MAIN, header("main") + user("a", 1, "marzipan password"));
+	log.refresh();
+	writeFileSync(file, header("main") + user("a", 1, "REDACTED ".repeat(50)));
+	const source: Source = { root: log.root, exclude: [] };
+	assert.equal(survey(log.db, source).messagesOut, 1);
+	log.append(MAIN, "");
+	log.write("--work-app--/2026_new.jsonl", header("new") + user("b", 1, "new"));
+	assert.equal(refresh(log.db, source, { quick: { bytes: 10, messages: 10 } }), undefined);
+	assert.deepEqual(log.texts(), []);
 });
 
 test("a folder that was reached through a link is excluded by its real path too, also when it is away", { skip: process.platform === "win32" }, (t) => {

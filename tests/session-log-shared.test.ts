@@ -5,7 +5,7 @@ import { closeSync, openSync, readdirSync, rmSync, statSync, utimesSync, writeFi
 import { join } from "node:path";
 import test from "node:test";
 import { tryLock } from "../lib/file-lock.ts";
-import { startBuild } from "../lib/session-log/client.ts";
+import { ask, startBuild } from "../lib/session-log/client.ts";
 import { refresh } from "../lib/session-log/refresh.ts";
 import { openIndex } from "../lib/session-log/store.ts";
 import { user } from "./support/session-files.ts";
@@ -58,7 +58,7 @@ test("while another process holds the lock, a complete index answers with a note
 	const answer = await log.query("SELECT count(*) AS n FROM messages", { limits });
 	assert.deepEqual(rowsOf(answer), [{ n: 6 }]);
 	assert.ok(answer.kind === "rows" && !answer.build && /behind by 1/.test(answer.note ?? ""));
-	assert.match(errorOf(await log.op("delete", { limits })), /Another Pi session is building/);
+	assert.match(errorOf(await log.op("delete", { limits })), /Another Pi session is building an index/);
 	lock.release();
 	assert.deepEqual(await log.op("delete"), { kind: "done" });
 	const again = hold();
@@ -70,6 +70,8 @@ test("delete removes every file of the index", async (t) => {
 	const log = helperPlace(t);
 	assert.deepEqual(await log.op("delete"), { kind: "done" }, "there is none yet");
 	await log.query("SELECT 1");
+	// The index of a project with a `sessionDir` of its own has the same sessions too.
+	await ask({ index: join(log.place.index, "..", "other.db"), source: { ...log.place.source, sessionDir: log.root }, op: "build" });
 	assert.deepEqual(await log.op("delete"), { kind: "done" });
 	assert.deepEqual(readdirSync(join(log.place.index, "..")), []);
 	assert.equal(rowsOf(await log.query("SELECT text FROM messages")).length, 6, "the next call makes a new one");
