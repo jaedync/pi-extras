@@ -47,7 +47,7 @@ test("anything else is refused before SQLite sees it", () => {
 test("plain search words become a safe FTS5 query: all words, phrases and prefixes", () => {
 	assert.equal(searchMatch("rate limit"), '"rate" "limit"');
 	assert.equal(searchMatch('  "rate limit"  retry* '), '"rate limit" "retry"*');
-	assert.equal(searchMatch("op01-host foo.ts:12 don't"), '"op01-host" "foo.ts:12" "don\'t"');
+	assert.equal(searchMatch("web-host foo.ts:12 don't"), '"web-host" "foo.ts:12" "don\'t"');
 	assert.equal(searchMatch('5" screen'), '"5" "screen"');
 	assert.equal(searchMatch("AND NOT ( - *"), '"AND" "NOT"', "operators are words, and marks alone are dropped");
 	assert.equal(searchMatch(" - * "), undefined);
@@ -56,9 +56,9 @@ test("plain search words become a safe FTS5 query: all words, phrases and prefix
 
 test("SQLite accepts every query that searchMatch makes", () => {
 	const db = new DatabaseSync(":memory:");
-	db.exec("CREATE VIRTUAL TABLE t USING fts5(text); INSERT INTO t VALUES ('we set the rate limit in op01-host for don''t')");
+	db.exec("CREATE VIRTUAL TABLE t USING fts5(text); INSERT INTO t VALUES ('we set the rate limit in web-host for don''t')");
 	const count = (words: string) => db.prepare("SELECT count(*) AS n FROM t WHERE t MATCH ?").get(searchMatch(words) ?? "")?.n;
-	assert.equal(count("op01-host rate"), 1);
+	assert.equal(count("web-host rate"), 1);
 	assert.equal(count('"rate limit" ho*'), 1);
 	assert.equal(count("limit rate"), 1);
 	assert.equal(count('"limit rate"'), 0);

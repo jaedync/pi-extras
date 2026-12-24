@@ -74,7 +74,7 @@ export function sqlProblem(sql: string): string | undefined {
 
 /**
  * Plain words as an FTS5 query: every word must match. Each is quoted, since a
- * bare `op01-host` or `foo.ts` is a syntax error in FTS5. A part in double
+ * bare `web-host` or `foo.ts` is a syntax error in FTS5. A part in double
  * quotes stays one phrase, and a `*` at the end of a word asks for a prefix.
  * Undefined when no letter or digit is left.
  */

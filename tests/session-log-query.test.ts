@@ -13,7 +13,7 @@ import { assistant, header, sessionPlace, user } from "./support/session-files.t
 
 function setup(t: { after(done: () => void): void }): { dir: string; db: DatabaseSync } {
 	const { dir, root, write, done } = sessionPlace();
-	write("--work-app--/2026_s1.jsonl", header("s1") + user("a", 1, 'We hit the "rate limit" on op01-host again.') + assistant("b", 2, "Then we retry with a longer pause.") + user("c", 3, "No, the rate limit is per key; retries make it worse."));
+	write("--work-app--/2026_s1.jsonl", header("s1") + user("a", 1, 'We hit the "rate limit" on web-host again.') + assistant("b", 2, "Then we retry with a longer pause.") + user("c", 3, "No, the rate limit is per key; retries make it worse."));
 	const index = join(dir, "index.db"), writer = openIndex(index);
 	refresh(writer, { root, exclude: [] });
 	closeIndex(writer);
@@ -54,17 +54,17 @@ test("mistakes in the SQL say what to do", (t) => {
 	const { db } = setup(t);
 	const mistake = (sql: string, reason: RegExp): void => assert.throws(() => runSql(db, sql), (error) => error instanceof PlainError && reason.test(error.message), sql);
 	const match = (terms: string) => `SELECT rowid FROM messages_fts WHERE messages_fts MATCH '${terms}'`;
-	mistake(match("op01-host"), /MATCH '"op01-host" AND retr\*'/);
+	mistake(match("web-host"), /MATCH '"web-host" AND retr\*'/);
 	mistake(match("AND ("), /double quotes/);
 	mistake("SELECT body FROM messages", /no such column: body.*description/);
 	mistake("SELECT * FROM events", /no such table: events.*description/);
-	assert.equal(runSql(db, match('"op01-host"')).rows.length, 1);
+	assert.equal(runSql(db, match('"web-host"')).rows.length, 1);
 });
 
 test("plain words find the messages that have all of them", (t) => {
 	const { db } = setup(t);
 	assert.deepEqual(runSearch(db, '"rate limit" retr*').rows.map((row) => row.seq), [3]);
-	assert.match(String(runSearch(db, "op01-host").rows[0]?.hit), /\[op01-host\]/);
+	assert.match(String(runSearch(db, "web-host").rows[0]?.hit), /\[web-host\]/);
 	assert.match(runSearch(db, "rate zebra").text, /all of these words/);
 	assert.throws(() => runSearch(db, "-"), /no word/);
 });

@@ -14,7 +14,7 @@ const ENDLESS = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
 test("the first query of a small collection makes the index and answers; its files are the user's alone", async (t) => {
 	const log = helperPlace(t);
 	assert.deepEqual(rowsOf(await log.query("SELECT session, seq, role, text FROM messages WHERE session = 's1' ORDER BY seq")), [
-		{ session: "s1", seq: 1, role: "user", text: "question 1 about op01-host" }, { session: "s1", seq: 2, role: "assistant", text: "answer 1" },
+		{ session: "s1", seq: 1, role: "user", text: "question 1 about web-host" }, { session: "s1", seq: 2, role: "assistant", text: "answer 1" },
 	]);
 	const folder = join(log.place.index, "..");
 	if (process.platform !== "win32") {

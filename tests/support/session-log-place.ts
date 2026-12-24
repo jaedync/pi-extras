@@ -14,7 +14,7 @@ export interface HelperPlace extends SessionPlace {
 export function helperPlace(t: { after(done: () => Promise<void>): void }, files = 3): HelperPlace {
 	const world = sessionPlace();
 	const place = { index: join(world.dir, "cache", "session-log", "index.db"), source: { root: world.root, exclude: [] } };
-	for (let i = 0; i < files; i++) world.write(`--work-app--/2026_s${i}.jsonl`, header(`s${i}`, i) + user(`u${i}`, 10 + i, `question ${i} about op01-host`) + assistant(`a${i}`, 20 + i, `answer ${i}`));
+	for (let i = 0; i < files; i++) world.write(`--work-app--/2026_s${i}.jsonl`, header(`s${i}`, i) + user(`u${i}`, 10 + i, `question ${i} about web-host`) + assistant(`a${i}`, 20 + i, `answer ${i}`));
 	t.after(async () => { await stopBuild(place.index); world.done(); });
 	return { ...world, place, query: (sql, options) => ask({ ...place, op: "query", sql }, options), op: (op, options) => ask({ ...place, op }, options) };
 }

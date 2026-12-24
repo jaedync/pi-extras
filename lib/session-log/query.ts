@@ -19,9 +19,9 @@ export function openForReading(index: string): DatabaseSync {
 
 /** What SQLite's message leaves unsaid. */
 function hint(message: string, sql: string): string {
-	// FTS5 takes `op01-host` for a column and a word, and then says that there is no such column.
+	// FTS5 takes `web-host` for a column and a word, and then says that there is no such column.
 	if (/^fts5: |^unterminated string/.test(message) || (/^no such column/.test(message) && /\bMATCH\b/i.test(sql))) {
-		return "In MATCH, put a term with punctuation in double quotes inside the single quotes: MATCH '\"op01-host\" AND retr*'. Text values take single quotes.";
+		return "In MATCH, put a term with punctuation in double quotes inside the single quotes: MATCH '\"web-host\" AND retr*'. Text values take single quotes.";
 	}
 	return /^no such (?:table|column)/.test(message) ? "The tables are messages, sessions and messages_fts; the tool's description has their columns." : "";
 }

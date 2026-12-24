@@ -39,7 +39,7 @@ test("a deleted or excluded session does not answer, also when much is new", asy
 	rmSync(join(log.root, "--work-app--/2026_s1.jsonl"));
 	log.write("--work-app--/2026_new.jsonl", header("new") + user("n", 1, "new ".repeat(1_000)));
 	const answer = await log.query(TEXTS, { limits });
-	assert.deepEqual(rowsOf(answer), [{ text: "question 0 about op01-host" }, { text: "question 2 about op01-host" }]);
+	assert.deepEqual(rowsOf(answer), [{ text: "question 0 about web-host" }, { text: "question 2 about web-host" }]);
 	assert.ok(answer.kind === "rows" && answer.build && /behind by 1 session file/.test(answer.note ?? ""));
 });
 
