@@ -211,7 +211,9 @@ The model leaves out:
 | mutant-model-switch-resumes-out-of-scope | violates resumeOwed | violation of resumeOwed | 2695 |
 
 The table is from the run before the fixes moved onto 0.54.0. Since then, only
-comments of `recovery.qnt` and texts of `fv.json` changed.
+comments of `recovery.qnt` and texts of `fv.json` changed. The first 18 rows
+ran again after the move, with the same results and state counts. The other 12
+rows did not run again: the host was out of memory.
 
 All 30 checks give the expected result. In the full run, 4 checks
 (`mutant-tree-keeps-idle-wait`, `survivor-user-run-keeps-idle-wait`,
