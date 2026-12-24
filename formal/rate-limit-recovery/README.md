@@ -210,13 +210,16 @@ The model leaves out:
 | survivor-model-switch-keeps-hibernation | pass | pass | 1786812 |
 | mutant-model-switch-resumes-out-of-scope | violates resumeOwed | violation of resumeOwed | 2695 |
 
-The table is from the run before the fixes moved onto 0.54.0. Since then, only
-comments of `recovery.qnt` and texts of `fv.json` changed. The first 18 rows
-ran again after the move, with the same results and state counts. The other 12
-rows did not run again: the host was out of memory.
+The table is from the earlier branch `numbrone/fix-rate-limit-resume`, before
+the fixes moved onto 0.54.0: all 30 checks ran there. The move changed only
+comments of `recovery.qnt` and texts of `fv.json`, so the model text of each
+check is the same. After the move, the first 18 rows of the table, from
+`faithful` to `survivor-user-run-keeps-idle-wait`, ran again with the same
+results and state counts. The last 12 rows, from
+`survivor-carried-run-keeps-idle-wait` on, did not run again.
 
-All 30 checks give the expected result. In the full run, 4 checks
-(`mutant-tree-keeps-idle-wait`, `survivor-user-run-keeps-idle-wait`,
+On the earlier branch, all 30 checks gave the expected result. In its full
+run, 4 checks (`mutant-tree-keeps-idle-wait`, `survivor-user-run-keeps-idle-wait`,
 `mutant-no-wait-budget`, `survivor-transient-wait-ignores-abort`) ended with
 `error` after 9 to 13 s. The probable cause is the host: it was short of
 memory, and each check asks for a 4 GB heap. Each one gave the expected
