@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -40,12 +40,13 @@ const whole = (data: Buffer) => (request: IncomingMessage, answer: ServerRespons
 	const from = startOf(request);
 	answer.writeHead(from ? 206 : 200, from ? { "content-range": `bytes ${from}-${data.length - 1}/${data.length}` } : {}).end(data.subarray(from));
 };
-/** Sends `length` bytes and breaks the connection. */
-const cut = (data: Buffer, length: number) => (request: IncomingMessage, answer: ServerResponse): void => {
+/** Sends `length` bytes and breaks the connection, once some of them are in `file`: a break can drop those still on their way there. */
+const cut = (data: Buffer, length: number, file: string) => (request: IncomingMessage, answer: ServerResponse): void => {
 	const from = startOf(request);
 	answer.writeHead(from ? 206 : 200, { "content-length": data.length - from, ...(from ? { "content-range": `bytes ${from}-${data.length - 1}/${data.length}` } : {}) });
 	// The end of the stream, and no reset: a reset can also drop the bytes that were sent.
-	answer.write(data.subarray(from, from + length), () => answer.socket?.end());
+	const end = (): void => { if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > from) answer.socket?.end(); else if (!answer.destroyed) setImmediate(end); };
+	answer.write(data.subarray(from, from + length), end);
 };
 const status = (code: number) => (_request: IncomingMessage, answer: ServerResponse): void => { answer.writeHead(code).end("no"); };
 
@@ -53,8 +54,8 @@ const data = Buffer.from(Array.from({ length: 300_000 }, (_, index) => (index * 
 const file = { sha256: sha256(data), bytes: data.length };
 
 test("a download that breaks goes on where it was, also one of an earlier session", async (t) => {
-	const { url, ranges } = await serve(t, cut(data, 100_000), status(503), cut(data, 100_000), whole(data));
 	const to = join(fresh(), "part");
+	const { url, ranges } = await serve(t, cut(data, 100_000, to), status(503), cut(data, 100_000, to), whole(data));
 	await download({ url, to, ...file, signal: never, pauseMs: 1 });
 	assert.deepEqual(readFileSync(to), data);
 	assert.equal(ranges[0], undefined);
