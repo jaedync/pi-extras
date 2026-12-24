@@ -3832,7 +3832,8 @@ With an `exclude` list, what can't be told stays out too: a subagent whose main
 session is not there any more, and a session file that does not say where it ran.
 One gap is left: a fork names only the session that it came from. When that file
 is gone, and did not lie in an excluded folder, nothing tells that it was private,
-and the fork is searched.
+and the fork is searched. The same is true when that file was renamed after the
+fork and its name never had the session's id, which the names that Pi gives have.
 
 **What is in it.** The text of your messages and the agents' replies, in main
 sessions and in subagent sessions, and the messages that extensions put into a

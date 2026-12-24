@@ -53,7 +53,7 @@ function howFar({ since, now, files, ofFiles, bytes, ofBytes, out, ofOut }: Buil
 
 function buildingText(progress: BuildProgress | undefined, problem: string | undefined): string {
 	return ["Nothing was searched: session_log is making its index of the past sessions, or taking deleted and excluded ones out of it, in the background.",
-		problem ? `The last try failed: ${problem}` : progress ? `So far ${howFar(progress)}.` : "The first build can take a minute or two.",
+		problem ? `The last try failed: ${problem}` : progress ? `So far ${howFar(progress)}.` : "That can take a minute or two.",
 		"Call again later."].join(" ");
 }
 
