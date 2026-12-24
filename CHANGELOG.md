@@ -4,6 +4,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+## 0.54.0 - 2026-12-23
+
 ### Added
 
 - Swarm (experimental): `/swarm vm setup` installs a small Linux VM, and from
