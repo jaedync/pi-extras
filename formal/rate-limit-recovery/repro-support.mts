@@ -1,5 +1,5 @@
 /**
- * A real Pi AgentSessionRuntime (Pi 1.4.0) with the real rate-limit-recovery
+ * A real Pi AgentSessionRuntime (Pi 1.6.0) with the real rate-limit-recovery
  * extension, a faux provider and no network. Shared by the repro-f*.mts
  * scripts and tests/rate-limit-resume-sdk.test.mts. Each world has its own
  * folder, so one process can run several. The faux model's base URL is http://localhost:0 at no cost, so
