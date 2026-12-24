@@ -3407,6 +3407,10 @@ These hold what a run can reach:
   reach the network, unless `swarm.allowReducedSandbox` is true);
 - read-only workers by default, and writers only in their own git worktrees.
 
+`/swarm vm setup` (experimental) gives runs a small Linux VM, where workers can
+also write, build and test: see
+[docs/swarm.md](docs/swarm.md#one-vm-for-a-run-experimental).
+
 The call returns the run id and the run's plan at once: the phases, the agent
 estimate, each model with how full its provider's 5-hour window is, the limits,
 the args, the file mode, web on or off, the sandbox level and warnings

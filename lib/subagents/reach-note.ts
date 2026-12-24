@@ -18,9 +18,9 @@ const BARE_FOLDER = /(?<=^|[\s;&|(])(\.\.|~|\$HOME)\/?(?=$|[\s;&|)])/g;
 const listed = (paths: readonly string[], home: string): string => `${paths.slice(0, MAX_SHOWN).map((path) => shownPath(path, home)).join(", ")}${paths.length > MAX_SHOWN ? ` and ${paths.length - MAX_SHOWN} more` : ""}`;
 
 /** The lines for a command that names existing places outside, or a folder that its shell has only a part of; or undefined. */
-export function outsideNote(command: unknown, { only, outside: tell }: HiddenPaths, cwd: string, home = homedir()): string | undefined {
+export function outsideNote(command: unknown, { only, outside: tell }: HiddenPaths, cwd: string, home = homedir(), own = home): string | undefined {
 	if (!only || typeof command !== "string") return undefined;
-	const { outside, partial } = namedPlaces(command.replace(BARE_FOLDER, "$1/."), only, { cwd, home });
+	const { outside, partial } = namedPlaces(command.replace(BARE_FOLDER, "$1/."), only, { cwd, home: own });
 	// The report suggests these for `read`, which is no place for the whole home folder.
 	for (const path of [...outside, ...partial.filter((folder) => !isWide(folder, home))]) tell?.(path);
 	const one = outside.length === 1;
@@ -31,12 +31,13 @@ export function outsideNote(command: unknown, { only, outside: tell }: HiddenPat
 	return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
-export function withOutsideNotes(definition: ToolDefinition, hidden: HiddenPaths, cwd: string): ToolDefinition {
+/** `own` is the home folder of the shell itself, when it is not the user's. */
+export function withOutsideNotes(definition: ToolDefinition, hidden: HiddenPaths, cwd: string, own?: string): ToolDefinition {
 	if (!hidden.only) return definition;
 	return {
 		...definition,
 		async execute(id, params, signal, onUpdate, ctx) {
-			const note = () => outsideNote((params as { command?: unknown }).command, hidden, cwd);
+			const note = () => outsideNote((params as { command?: unknown }).command, hidden, cwd, homedir(), own);
 			try {
 				const result = await definition.execute(id, params, signal, onUpdate, ctx);
 				const line = note();

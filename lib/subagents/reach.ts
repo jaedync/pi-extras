@@ -102,7 +102,7 @@ function workplace(cwd: string, home: string): string[] {
 }
 
 /** What the web tools save for an agent to read: long pages, PDF texts, cloned repositories. */
-const savedPages = (): string[] => [join(mediaHome(), "full-text"), join(tmpdir(), "pi-web-pdf"), "/tmp/pi-github-repos"];
+export const savedPages = (): string[] => [join(mediaHome(), "full-text"), join(tmpdir(), "pi-web-pdf"), "/tmp/pi-github-repos"];
 
 /** How long one look at the folders serves: a swarm's workers read many files a second. */
 const LOOK_MS = 1_000;

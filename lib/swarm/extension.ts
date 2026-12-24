@@ -29,6 +29,8 @@ import { LocalSlots, localSlotsDir, type SlotsFor } from "./local-slots.ts";
 import { scriptIsolation } from "./sandbox.ts";
 import { type SandboxLevel, sandboxLevel } from "./sandbox-level.ts";
 import { swarmTool } from "./tool.ts";
+import { swarmMachines } from "../swarm-vm/machines.ts";
+import { VmCommand } from "./vm-command.ts";
 import type { ShownOverlay } from "../band/modal.ts";
 import type { WorkerPlace } from "../subagents/inspect-team.ts";
 import { openSwarmView, type ViewHost } from "./view.ts";
@@ -98,6 +100,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 	const launch = (input: Launch): string => {
 		const id = freshId(input.script.name, input.sessionFile);
 		const journalFile = journalPath(input.sessionFile, access.agentDir(), id);
+		if (input.config.vm) swarmMachines.begin(id, input.config.vm, warn);
 		registry.add(new SwarmRun({
 			id, script: input.script, args: input.args, config: input.config, mainModel: input.mainModel, team, goWindow: input.goWindow, plan: input.plan, ...(input.read ? { read: input.read } : {}), ...(input.replay ? { replay: input.replay } : {}),
 			windowPct: readPct, resetOf: access.resetOf ?? ((model, now) => limitReset(model, now, undefined, warn)), now: Date.now, expected: input.expected, ...(input.planned === undefined ? {} : { planned: input.planned }), warn, localSlots,
@@ -112,6 +115,7 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 			tell: (text) => { if (!closed) access.host()?.mail.deliver({ kind: "note", from: `swarm ${id}`, text }); }, mainProvider: () => fromMain("model", (main) => main.model?.provider),
 			changed: () => band.update(), journalFile, resultRoom: () => room.left(contextUsage()),
 		}));
+		void registry.ended(id)?.then(() => swarmMachines.end(id));
 		return id;
 	};
 	// A print or JSON command waits for its run, then for its report to leave the mail; the mail tries again every 250 ms (review M4 round 3, M1).
@@ -152,7 +156,8 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		ui.addAutocompleteProvider((base) => withSavedSwarms(base, () => places()));
 	};
 	openView = viewOpener(registry, band, team, warn, save, access.inspect);
-	registerSwarmCommand(pi, { registry, start, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView });
+	const vm = new VmCommand({ busy: () => registry.live().length > 0 });
+	registerSwarmCommand(pi, { vm, registry, start, journal, journalIds: () => journalIds(session.file, access.agentDir()), places, openView });
 	if (typeof pi.registerShortcut === "function") {
 		pi.registerShortcut("alt+s", {
 			description: "Open the /swarm workflow inspector",
@@ -186,8 +191,9 @@ export function installSwarm(pi: ExtensionAPI, access: SwarmAccess) {
 		/** Interrupts every run (a /reload too) and gives their reports to main, before the host parks or closes; each offers /swarm resume (M3). */
 		async close(reason: string): Promise<void> {
 			try {
-				await registry.stopAll(reason === "reload" ? "Pi reloaded" : "the session ended", STOP_GRACE_MS, true);
+				await Promise.all([vm.stop(), registry.stopAll(reason === "reload" ? "Pi reloaded" : "the session ended", STOP_GRACE_MS, true)]);
 			} finally {
+				await swarmMachines.endAll();
 				closed = true;
 				activeUi = undefined;
 				band.detach();

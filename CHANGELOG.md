@@ -4,6 +4,14 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- Swarm (experimental): `/swarm vm setup` installs a small Linux VM, and from
+  then on each run gets one for its workers' shells and read tools. Workers can
+  write, build and test there, and the VM has only copies of the repositories.
+  `/swarm vm off` turns it off, and `/swarm vm remove` deletes its files. For
+  Linux, and Macs with Apple silicon. See docs/swarm.md.
+
 ## 0.53.0 - 2026-12-23
 
 ### Added

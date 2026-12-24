@@ -1,0 +1,8 @@
+{
+  "name": "pi-extras-swarm-vm",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@earendil-works/gondolin": "0.15.0"
+  }
+}

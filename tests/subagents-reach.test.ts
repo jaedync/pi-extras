@@ -37,7 +37,7 @@ const may = (reach: ReturnType<typeof reachOf>, path: string): boolean => inReac
 test("a worker reads its whole repository, the system and toolchains, and nothing else in the home folder", () => {
 	const { home, repo } = place();
 	const reach = reachOf({ cwd: join(repo, "src"), home });
-	for (const path of [join(repo, "src", "a.ts"), join(repo, ".git", "HEAD"), repo, "/usr/bin/env", "/etc/passwd", join(home, ".cargo", "bin", "tool")]) assert.ok(may(reach, path), path);
+	for (const path of [join(repo, "src", "a.ts"), join(repo, ".git", "HEAD"), repo, "/usr/bin/env", realpathSync("/etc/passwd"), join(home, ".cargo", "bin", "tool")]) assert.ok(may(reach, path), path);
 	for (const path of [home, join(home, "dev"), join(home, "dev", "other", "b.ts"), join(home, "notes", "private.md"), join(home, ".cargo-old"), "/", `${repo}-2`]) assert.ok(!may(reach, path), path);
 	assert.deepEqual(reach.work, [repo]);
 });
@@ -174,6 +174,7 @@ test("a folder that holds what it may read is named as shown in part", () => {
 	const asked: string[] = [];
 	const hidden = withReach(undefined, reach, (path) => asked.push(path));
 	const note = (command: string) => outsideNote(command, hidden, repo, home) ?? "";
+	assert.equal(outsideNote("ls ~ ~/notes; echo x > ~/t", hidden, repo, home, "/w/w1"), undefined, "~ is the home folder of a shell in a VM");
 	for (const command of ["ls ~/dev", "ls $HOME/dev", "cd .. && ls", "ls ..", "(cd ..; ls)"]) assert.match(note(command), /^~\/dev is shown only in part: your sandbox has ~\/dev\/repo of it/, command);
 	assert.match(note("ls ~/dev; cat ~/notes/private.md"), /~\/notes\/private\.md is there, but outside[^]*~\/dev is shown only in part/);
 	assert.equal(note("ls src; echo ...; git log a..b; cat ../repo/src/a.ts"), "");

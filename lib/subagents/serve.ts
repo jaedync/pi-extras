@@ -19,9 +19,12 @@ import { HOST_VERSION, type HostActivity, type HostPorts, type HostState, type H
 import type { Route } from "./contract.ts";
 import type { AgentRecord, Launcher } from "./types.ts";
 import { swarmWorkerInstructions } from "../swarm/preamble.ts";
+import { swarmMachines } from "../swarm-vm/machines.ts";
+import { vmPlace } from "../swarm-vm/place.ts";
 import { childInstructions, conversationDigest, entriesUntil, rosterText } from "./format.ts";
 import { childView } from "./child-view.ts";
-import { hiddenFrom } from "./hidden.ts";
+import { covered, hiddenFrom, type HiddenPaths } from "./hidden.ts";
+import { savedPages } from "./reach.ts";
 import { hidePathsProblem, loginsIn } from "./secrets.ts";
 import { readOnlyShellProblem } from "./sandbox.ts";
 import { liveWindowReading } from "./windows.ts";
@@ -32,6 +35,7 @@ import { effectiveScoped, liveModelScope, reloadOverride, type ScopedLike, type 
 import { recoveryOwner } from "./recovery.ts";
 import { createSessionScanner } from "./session-scan.ts";
 import { ToolActivity } from "./tool-activity.ts";
+import { within } from "./worktree.ts";
 import { childClockTool, childMessageTool, stopTool, subagentTool, type ToolContext } from "./tools.ts";
 
 type Sdk = typeof import("@earendil-works/pi-coding-agent");
@@ -284,12 +288,13 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		bashChanged: (name, paths, root) => team().bashChanged(name, paths, root),
 		codemode: (record) => codemodeFor(scope.config, record.model),
 		hidden: (record, side) => view.hidden(record, side),
+		place: (record, at, hidden, onHost) => swarmPlace(sdk, record, at, hidden, onHost),
 		toolsFor: (record) => {
 			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
 			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly, record.swarmWeb === true) : offered;
 			return { tools: names, extensionPaths: childExtensionPaths(live.allTools(), names), customTools: teamToolsFor(record, tools, scope.config.maxDepth, names) };
 		},
-		instructions: (record) => record.swarm !== undefined ? swarmWorkerInstructions({ ...record, reads: view.reads(record) }) : childInstructions({
+		instructions: (record, place) => record.swarm !== undefined ? swarmWorkerInstructions({ ...record, reads: view.reads(record), ...(place ? { vmHome: place.home } : {}) }) : childInstructions({
 			name: record.name, parent: record.parent, readOnly: record.readOnly, ...(record.readOnlyShell ? { readOnlyShell: true } : {}), canSpawn: record.depth < scope.config.maxDepth,
 			...(record.worktree ? { worktree: record.worktree } : {}),
 			budget: { ...(record.maxMinutes !== undefined ? { minutes: record.maxMinutes } : {}), ...(record.maxCost !== undefined ? { cost: record.maxCost } : {}) },
@@ -298,6 +303,17 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 			...(record.fork ? { conversation: conversationDigest(entriesUntil(live.branch(), record.createdAt), describeTool) } : {}),
 		}),
 	});
+}
+
+/** A read-only swarm worker's place in its run's VM, when the run has one (swarm-vm/machines.ts) and the worker reads only some folders. */
+async function swarmPlace(sdk: Sdk, record: AgentRecord, cwd: string, hidden: HiddenPaths | undefined, onHost: (path: string) => boolean) {
+	if (record.swarm === undefined || !record.readOnlyShell || record.worktree || !hidden?.only) return undefined;
+	const { dirs, files } = covered(hidden), { work } = hidden.only;
+	const worker = await swarmMachines.worker(record.swarm, record.name, {
+		work, cwd, live: savedPages(),
+		hides: (path) => files.includes(path) || dirs.some((dir) => within(dir, path)),
+	});
+	return worker && vmPlace(sdk, worker, { cwd, work, onHost });
 }
 
 /**

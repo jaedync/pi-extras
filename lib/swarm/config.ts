@@ -13,6 +13,10 @@
  */
 import { readSection } from "../extras-config.ts";
 import { MAX_RUN_MINUTES } from "../subagents/budget.ts";
+import type { SwarmVmConfig } from "../swarm-vm/machines.ts";
+import { installedVm, type VmFolders } from "../swarm-vm/release.ts";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 
 /** A local model (swarm.localModels): free, held to a limit on the machine, and run only in its hours. */
 export interface LocalModel {
@@ -46,6 +50,8 @@ export interface SwarmConfig {
 	readonly goWindowUnits?: number;
 	/** The local models, by reference: the machine's slot lock and the hours check apply to each (owner, 2026-12-17). */
 	readonly localModels: Readonly<Record<string, LocalModel>>;
+	/** Experimental: the workers' shells and read tools work in one small VM for each run (swarm-vm/machines.ts). */
+	readonly vm?: SwarmVmConfig;
 	/** Run scripts even below Node 25.3, where nothing keeps the network and local sockets from the script's process. */
 	readonly allowReducedSandbox: boolean;
 	/** Go allowance units this run may use, when its script's meta.caps set a cap (M4); never from pi-extras.json. */
@@ -169,8 +175,36 @@ function validZone(zone: string): boolean {
 	}
 }
 
+const MIN_VM_MB = 512;
+
+/** swarm.vm: `true` or its memory, for the VM that `/swarm vm setup` installed, or folders of the user's own. Undefined, with a warning, when it can't be used. */
+function parseVm(value: unknown, warnings: string[], installed: () => VmFolders | undefined): SwarmVmConfig | undefined {
+	if (value === undefined || value === false) return undefined;
+	const { gondolin, image, memoryMb, enabled } = isRecord(value) ? value : {};
+	if (enabled === false) return undefined;
+	const enough = positiveInt(memoryMb) && memoryMb >= MIN_VM_MB;
+	const memory = enough ? { memoryMb } : {};
+	if (memoryMb !== undefined && !enough) warnings.push(`swarm.vm.memoryMb must be a whole number of ${MIN_VM_MB} or more; the VM gets its usual memory.`);
+	if (value === true || (isRecord(value) && gondolin === undefined && image === undefined)) {
+		const found = installed();
+		if (found) return { ...found, ...memory };
+		warnings.push("swarm.vm is on, but the VM of this version of pi-extras is not installed, so runs get none. Run /swarm vm setup.");
+		return undefined;
+	}
+	const folder = (path: unknown): string | undefined => {
+		const whole = typeof path === "string" ? path.trim().replace(/^~(?=\/)/, homedir()) : "";
+		return isAbsolute(whole) ? join(whole) : undefined;
+	};
+	const [program, disk] = [folder(gondolin), folder(image)];
+	if (!program || !disk) {
+		warnings.push("swarm.vm must be true, or have both `gondolin` and `image`, each the whole path of a folder; so no run gets a VM.");
+		return undefined;
+	}
+	return { gondolin: program, image: disk, ...memory };
+}
+
 /** Invalid values fall back to defaults rather than failing the call. */
-export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig {
+export function parseSwarmConfig(section: Record<string, unknown>, installed: () => VmFolders | undefined = installedVm): SwarmConfig {
 	const warnings: string[] = [];
 	const { localModels, bad } = parseLocalModels(section.localModels, warnings);
 	const listed = parseModels(section.models, warnings).filter((ref) => !bad.includes(ref));
@@ -180,8 +214,9 @@ export function parseSwarmConfig(section: Record<string, unknown>): SwarmConfig 
 	const aliases = parseAliases(section.aliases, models);
 	const defaultModel = typeof section.defaultModel === "string" && section.defaultModel.trim() ? section.defaultModel.trim() : SWARM_DEFAULTS.defaultModel;
 	for (const key of GONE.filter((name) => section[name] !== undefined)) warnings.push(`swarm.${key} is no longer read: a run does not stop at a share of a usage window; its agents wait when their provider refuses them, and go on after its reset.`);
+	const vm = parseVm(section.vm, warnings, installed);
 	return {
-		models, aliases, defaultModel,
+		models, aliases, defaultModel, ...(vm ? { vm } : {}),
 		...limit(section, "maxAgents"),
 		maxConcurrent: positiveInt(section.maxConcurrent) ? section.maxConcurrent : SWARM_DEFAULTS.maxConcurrent,
 		...limit(section, "maxWallMinutes", MAX_WALL_MINUTES), ...limit(section, "maxTurns"), ...limit(section, "workerMaxMinutes", MAX_RUN_MINUTES),

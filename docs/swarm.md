@@ -248,6 +248,73 @@ above many projects, name the one that the work is about:
   tool clones with your `gh` login.
 - Git in the shell has your global ignore list, not your `~/.gitconfig`.
 
+### One VM for a run (experimental)
+
+With a VM the shells and read tools of a run's read-only workers work in one
+small Linux VM ([Gondolin](https://github.com/earendil-works/gondolin)). Pi, the
+model calls, the web tools and your logins stay on the host. It is off until you
+set it up:
+
+| Command | What it does |
+|---|---|
+| `/swarm vm` | shows whether runs get a VM |
+| `/swarm vm setup` | installs the VM, starts it once as a trial, and turns it on |
+| `/swarm vm off` | turns it off and keeps the files; `setup` turns it on again |
+| `/swarm vm remove` | turns it off and deletes the files |
+
+The setup downloads about 260 MB. The files then take about 1.1 GB in
+`~/.cache/pi-extras/swarm-vm` (or below `XDG_CACHE_HOME`); while it unpacks them,
+it needs about 1.6 GB of free space. It needs npm and tar, and no root or
+container program. A download that breaks goes on where it was when you run the
+setup again.
+
+| Machine | What it needs |
+|---|---|
+| Linux on x64 | `/dev/kvm` open to your user; without it QEMU, which is slow |
+| Mac with Apple silicon | nothing more |
+| Linux on arm64 | QEMU, and `/dev/kvm` open to your user to be fast |
+| Mac with an Intel processor | QEMU |
+
+The image is Debian with Node.js, npm, Python, a C and C++ compiler, make, git,
+ripgrep, fd, jq and curl. [scripts/swarm-image](../scripts/swarm-image) builds
+it, and the release has the list of its packages with links to their sources.
+`PI_EXTRAS_SWARM_VM_URL` names a copy of the release's files on another server;
+the setup checks their SHA-256 all the same.
+
+The setup writes `"vm": true` in the `swarm` section of `pi-extras.json`. For
+another amount of memory than 4096 MB, write `"vm": { "memoryMb": 8192 }`;
+`/swarm vm off` then adds `"enabled": false` to it and so keeps the number. To
+use a Gondolin and an image of your own, name both folders; `/swarm vm` then
+changes nothing:
+
+```json
+{
+  "swarm": {
+    "vm": {
+      "gondolin": "~/vm/node_modules/@earendil-works/gondolin",
+      "image": "~/vm/image",
+      "memoryMb": 4096
+    }
+  }
+}
+```
+
+Such an image needs bash, coreutils, findutils, util-linux, git, ripgrep and fd.
+
+- The VM starts with the run's first worker that has a shell, and closes when
+  the run has ended.
+- It has a copy of each repository that the workers read, at its usual path and
+  read-only: the files as they are at that moment, uncommitted ones too, without
+  those that git ignores. A script with `web: false` and no `read` gets this
+  session's repository.
+- Each worker is its own user, with a home folder that lasts for its whole task.
+  There it can write scripts, and change, build and test a copy of the repository.
+  It can't read another worker's folder.
+- The VM has no internet. Servers on `127.0.0.1` work, for all workers of the run.
+- When the VM can't start, or a place in `read` is not a whole git repository,
+  the plan goes on with the host's read-only sandbox and you get a warning.
+- Writers with a worktree work on the host, as without this setting.
+
 ### Turn limit
 
 A worker has a turn limit only when `swarm.maxTurns` or the script's `maxTurns`

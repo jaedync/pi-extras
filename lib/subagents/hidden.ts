@@ -36,6 +36,8 @@ export interface HiddenPaths {
 	secrets?(): Hiding;
 	/** The only places that the child may read beside its own files; unset, it may read all that is not hidden. */
 	readonly only?: Reach;
+	/** Whether a read tool's path names a place on a machine of the agent's own (swarm-vm/place.ts), where nothing of the host is. */
+	apart?(path: string): boolean;
 	/** Hears of each existing place outside them that the child asked for. */
 	outside?(path: string): void;
 }
@@ -90,6 +92,7 @@ export function hiddenReason(hidden: HiddenPaths, tool: string, input: unknown, 
 	// A malformed path fails in the tool itself.
 	if (raw !== undefined && typeof raw !== "string") return undefined;
 	const shown = raw ?? ".";
+	if (hidden.apart?.(shown)) return undefined;
 	const logins = loginsOf(hidden);
 	for (const place of toolPlaces(cwd, shown)) {
 		const target = realTarget(place);

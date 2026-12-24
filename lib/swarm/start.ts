@@ -101,7 +101,7 @@ export async function startRun(deps: StartDeps, request: StartRequest, signal: A
 	// Fail closed: no run where the script's process could reach the network (M2).
 	const reduced = reducedSandboxRefusal(sandbox, config.allowReducedSandbox);
 	if (reduced) throw new Error(reduced);
-	const reading = ctx.cwd === undefined ? undefined : readingOf({ script: request.script, args: request.args, cwd: ctx.cwd });
+	const reading = ctx.cwd === undefined ? undefined : readingOf({ script: request.script, args: request.args, cwd: ctx.cwd, vm: config.vm !== undefined });
 	const now = deps.now();
 	// Before the wait: main's session can go on meanwhile.
 	const startedOn = startEntry(ctx);
@@ -156,13 +156,15 @@ export interface ResumeInput {
 	readonly edited?: string | undefined;
 	/** Where main works. */
 	readonly cwd?: string | undefined;
+	/** The run gets a VM (reads.ts). */
+	readonly vm?: boolean;
 	readonly home?: string;
 }
 
 /** Which places the resumed run's workers read; throws why it can't start, with how to resume it all the same. */
-function resumedReader(id: string, script: ParsedScript, args: unknown, { edited, cwd, home }: ResumeInput): (path: string) => boolean {
+function resumedReader(id: string, script: ParsedScript, args: unknown, { edited, cwd, vm = false, home }: ResumeInput): (path: string) => boolean {
 	if (cwd === undefined) return () => false;
-	const input = { script, args, cwd, ...(home === undefined ? {} : { home }) };
+	const input = { script, args, cwd, vm, ...(home === undefined ? {} : { home }) };
 	try { readingOf(input); }
 	catch (error) {
 		if (edited !== undefined || !(error instanceof Error)) throw error;

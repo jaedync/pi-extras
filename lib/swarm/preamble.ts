@@ -14,6 +14,8 @@ export interface WorkerPreambleInput {
 	readonly swarmWeb?: boolean;
 	/** What it reads of the user's files, when it may read no others. */
 	readonly reads?: readonly string[] | undefined;
+	/** Its home folder in the run's VM, when its shell and read tools work there. */
+	readonly vmHome?: string;
 }
 
 export function swarmWorkerInstructions(input: WorkerPreambleInput): string {
@@ -29,6 +31,7 @@ export function swarmWorkerInstructions(input: WorkerPreambleInput): string {
 	];
 	if (input.reads) lines.push(`- Of the user's files you can read ${input.reads.length > 0 ? `only ${input.reads.join(", ")}` : "none"}; the system and its tools are there too. Another path is refused, or looks missing in bash. If your task needs one, say so in your reply, with its path; never report it as missing.`);
 	if (input.worktree) lines.push(`- Edit files only inside your worktree, ${input.worktree.path}, with the edit and write tools. You have no shell. Do not commit, push or publish.`);
+	else if (input.vmHome) lines.push(`- Your bash and read tools work in a small Linux VM that you share with the other workers of this run. The folders above are there read-only, without the files that git ignores, as they were when the run began. Your home folder, ${input.vmHome} (~), is yours to write and lasts for the whole task: write scripts there, and copy a repository there to change, build or test it. The VM has no internet; servers on 127.0.0.1 work, and the other workers can reach them.`);
 	else if (input.readOnlyShell) lines.push("- Read-only: your bash runs in a sandbox with read-only files, a private /tmp and no network. Do not try to change files.");
 	else if (input.readOnly) lines.push("- Read-only: you have only tools that read. Do not try to change files or state.");
 	return lines.join("\n");

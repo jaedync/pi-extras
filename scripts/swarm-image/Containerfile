@@ -1,0 +1,10 @@
+# The disk of the swarm VM's image (build.sh). The digest pins the base for both processors.
+ARG BASE
+FROM ${BASE}
+RUN apt-get -o Acquire::http::Dl-Limit=50000 update \
+ && apt-get -o Acquire::http::Dl-Limit=50000 install -y --no-install-recommends \
+    bash ca-certificates curl e2fsprogs git iproute2 jq less make gcc g++ libc6-dev pkg-config procps python3 python3-venv ripgrep fd-find sqlite3 util-linux \
+ && dpkg-query -W -f '${source:Package}\t${source:Version}\t${binary:Package}\t${Version}\n' | sort > /usr/share/swarm-image-packages.tsv \
+ && find /usr/share/doc -type f ! -name copyright -delete && find /usr/share/doc -type d -empty -delete \
+ && rm -rf /var/lib/apt/lists/* /usr/share/man /usr/share/locale \
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd && mkdir -p /w && git config --system --add safe.directory '*'

@@ -18,6 +18,7 @@ import type { SwarmRegistry } from "./registry.ts";
 import { listSaved, readSaved, type SavedPlaces } from "./saved.ts";
 import { parseScript } from "./script.ts";
 import { plainText } from "./text.ts";
+import { VM_VERBS, type VmCommand, type VmContext } from "./vm-command.ts";
 
 export interface CommandDeps {
 	readonly registry: SwarmRegistry;
@@ -28,6 +29,7 @@ export interface CommandDeps {
 	/** Where saved scripts load from: the person's folder, and a trusted project's; a command's own context when it has one. */
 	readonly places: (ctx?: PlaceContext) => SavedPlaces;
 	readonly openView?: (ui: ExtensionCommandContext["ui"], run: string | undefined) => void;
+	readonly vm: Pick<VmCommand, "run">;
 }
 
 type Notify = Pick<ExtensionCommandContext, "ui">;
@@ -68,7 +70,7 @@ async function resumeCommand(deps: CommandDeps, id: string | undefined, ctx: Sta
 	if (commandRefusal(ctx)) return;
 	if (!id) return ctx.ui.notify("Usage: /swarm resume <id>. It starts a stopped or interrupted run of this session again; finished agents give their saved results.", "info");
 	let request: StartRequest;
-	try { request = resumeRequest(id, deps.journal(id, sessionFileOf(ctx)), () => deps.registry.list(), { cwd: ctx.cwd }); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
+	try { request = resumeRequest(id, deps.journal(id, sessionFileOf(ctx)), () => deps.registry.list(), { cwd: ctx.cwd, vm: deps.start.config().vm !== undefined }); } catch (error) { return ctx.ui.notify(message(error), "warning"); }
 	return startFromCommand(deps.start, request, ctx);
 }
 
@@ -100,7 +102,12 @@ export function swarmCompletions(deps: Pick<CommandDeps, "registry" | "journalId
 		const shown = items.filter((item) => item.label.startsWith(word));
 		return shown.length ? shown : null;
 	}
-	const words = ["stop", "drain", "log", "script", "resume", "run", ...deps.registry.list().map((run) => run.id)];
+	const vm = /^vm\s+(\S*)$/.exec(text);
+	if (vm) {
+		const shown = VM_VERBS.filter((verb) => verb.startsWith(vm[1] ?? "")).map((verb) => ({ value: `vm ${verb}`, label: verb }));
+		return shown.length ? shown : null;
+	}
+	const words = ["stop", "drain", "log", "script", "resume", "run", "vm", ...deps.registry.list().map((run) => run.id)];
 	return words.filter((word) => word.startsWith(text.trim())).map((word) => ({ value: word, label: word }));
 }
 
@@ -136,11 +143,12 @@ export function withSavedSwarms(base: AutocompleteProvider, places: () => SavedP
 
 export function registerSwarmCommand(pi: ExtensionAPI, deps: CommandDeps): void {
 	pi.registerCommand("swarm", {
-		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), let one finish what is at work (drain <id>), read its log or script (log <id>, script <id>), resume one (resume <id>), or run a saved swarm (run <name> [args as JSON])",
+		description: "Watch this session's swarm runs (/swarm or /swarm <id>), stop one (stop <id> | stop all), let one finish what is at work (drain <id>), read its log or script (log <id>, script <id>), resume one (resume <id>), run a saved swarm (run <name> [args as JSON]), or give runs a VM of their own (vm setup)",
 		getArgumentCompletions: (prefix: string) => swarmCompletions(deps, prefix),
 		handler: (args: string, ctx: ExtensionCommandContext) => swarmCommand(deps.registry, args, ctx, ctx.hasUI && ctx.mode === "tui" && deps.openView ? (run) => deps.openView?.(ctx.ui, run) : undefined, {
 			resume: (id) => resumeCommand(deps, id, ctx as StartContext & Notify),
 			run: (rest) => runCommand(deps, rest, ctx as StartContext & Notify & PlaceContext),
+			vm: async (what) => { if (!commandRefusal(ctx as StartContext & Notify)) await deps.vm.run(what, ctx as VmContext); },
 		}),
 	});
 }
@@ -148,6 +156,7 @@ export function registerSwarmCommand(pi: ExtensionAPI, deps: CommandDeps): void 
 export interface MoreVerbs {
 	resume(id: string | undefined): Promise<void>;
 	run(rest: string): Promise<void>;
+	vm(what: string | undefined): Promise<void>;
 }
 
 export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" | "stop" | "stopAll">, args: string, ctx: Notify, view?: (run: string | undefined) => void, more?: MoreVerbs): Promise<void> {
@@ -178,7 +187,8 @@ export async function swarmCommand(registry: Pick<SwarmRegistry, "list" | "get" 
 	}
 	if (verb === "resume" && more) return more.resume(id);
 	if (verb === "run" && more) return more.run(args.trim().slice("run".length));
-	if (verb) return ctx.ui.notify(`Unknown /swarm command ${verb}. Use /swarm, /swarm stop <id>, /swarm drain <id>, /swarm log <id>, /swarm script <id>, /swarm resume <id>, or /swarm run <name>.`, "warning");
+	if (verb === "vm" && more) return more.vm(id);
+	if (verb) return ctx.ui.notify(`Unknown /swarm command ${verb}. Use /swarm, /swarm stop <id>, /swarm drain <id>, /swarm log <id>, /swarm script <id>, /swarm resume <id>, /swarm run <name>, or /swarm vm.`, "warning");
 	const runs = registry.list();
 	ctx.ui.notify(runs.length ? runs.map((run) => statusText(run, Date.now())).join("\n\n") : "No swarm runs in this session. The model starts one with the swarm tool; /swarm run <name> starts a saved one.", "info");
 }

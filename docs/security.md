@@ -886,6 +886,24 @@ vote()'s voter count itself.
 
 Workers are subagents with the same guards as any child, and these limits:
 
+- With `swarm.vm` (experimental) a read-only worker's shell and read tools work
+  in a VM with its own kernel. The VM gets copies of the repositories,
+  without the files that git ignores and those that hold your logins, and the folders where the
+  web tools save pages, all read-only. It gets no environment of the host and an
+  empty list of allowed hosts. The copies have the whole git history, so a
+  secret that was ever committed is there, as it is in the host's sandbox. Each worker is a user with no capabilities, and
+  the VM's root is not for workers. Skills are read on the host, behind the same
+  read guard. The web tools run on the host, so what a worker sends to them can
+  leave the machine.
+- Only `/swarm vm setup` installs the VM. No tool of the model and no swarm
+  worker can start it; an agent with a shell on the host can, as it can run any
+  command of yours. It runs `npm ci` with a lock file that pins each package and its
+  checksum, and with no install scripts. The image comes from this project's
+  GitHub releases, or from the address in `PI_EXTRAS_SWARM_VM_URL`. Its SHA-256
+  is in pi-extras itself, so a file that anyone changed later is deleted
+  unopened. The VM is turned on only after a trial VM has worked.
+- The program that runs the VM is the one that npm installs with Gondolin, or
+  QEMU from your `PATH`.
 - Read-only by default. A writer must use its own git worktree. It gets only
   the read-only tools and `edit` and `write`: no shell and no MCP or extension
   tool, so it can't push or publish. The report lists the worktree for one

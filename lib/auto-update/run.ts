@@ -11,6 +11,8 @@ export interface RunOptions {
 	readonly cwd?: string;
 	readonly timeoutMs: number;
 	readonly env?: Readonly<Record<string, string | undefined>>;
+	/** Stops the command and all that it started. */
+	readonly signal?: AbortSignal;
 }
 
 export interface RunResult {
@@ -81,11 +83,20 @@ export const runCommand: Runner = (command, args, options) =>
 			detached: process.platform !== "win32",
 		});
 		trackChild(child, process.platform !== "win32");
-		const timer = setTimeout(() => {
-			timedOut = true;
+		const stop = (): void => {
 			killGroup(child.pid, "SIGTERM");
 			setTimeout(() => killGroup(child.pid, "SIGKILL"), KILL_GRACE_MS).unref();
+		};
+		const timer = setTimeout(() => {
+			timedOut = true;
+			stop();
 		}, options.timeoutMs);
+		const settle = (): void => {
+			clearTimeout(timer);
+			options.signal?.removeEventListener("abort", stop);
+		};
+		if (options.signal?.aborted) stop();
+		else options.signal?.addEventListener("abort", stop, { once: true });
 		child.stdout.on("data", (chunk: Buffer) => {
 			if (stdout.length < OUTPUT_MAX) stdout += chunk.toString("utf8");
 		});
@@ -93,11 +104,11 @@ export const runCommand: Runner = (command, args, options) =>
 			if (stderr.length < OUTPUT_MAX) stderr += chunk.toString("utf8");
 		});
 		child.on("error", (error) => {
-			clearTimeout(timer);
+			settle();
 			resolveResult({ code: null, stdout, stderr, timedOut, error: `${(error as NodeJS.ErrnoException).code ?? "error"}: ${sanitize(error.message)}` });
 		});
 		child.on("close", (code, signal) => {
-			clearTimeout(timer);
+			settle();
 			resolveResult({ code: code ?? (signal ? 128 : 1), stdout, stderr, timedOut });
 		});
 	});

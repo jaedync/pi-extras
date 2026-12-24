@@ -72,6 +72,8 @@ test("a resume runs an agent again that could not read a place which it can read
 	assert.equal(reused(', read: ["."]', 'export const meta = { name: "x", read: [".", "~/data"] }\nreturn agent("Look at src")'), 1);
 	assert.equal(reused(", web: false"), 1, "it reads everything now");
 	const old = { ...lookup(""), journal: { ...(lookup("") as { journal: object }).journal, script: 'export const meta = { name: "x" }\nreturn agent("Look at ~/data")' } } as unknown as JournalLookup;
+	const offline = (vm: boolean) => resumeRequest("x-1", lookup(", web: false"), () => [], { cwd: repo, home, vm }).resume?.reusable;
+	assert.deepEqual([offline(false), offline(true)], [1, 2], "a VM still has no more than the repository, so nothing changed for that agent");
 	assert.throws(() => resumeRequest("x-1", old, () => [], { cwd: repo, home }), /Add what they need to meta[^]*action resume, id x-1 and the edited script/);
 });
 
@@ -97,6 +99,9 @@ test("meta.read is a list of paths", () => {
 	assert.ok(research.ok);
 	assert.deepEqual(readingOf({ script: research.script, args: { question: "why?" }, cwd: home, home })?.shown, [], "the bundled research starts anywhere");
 	assert.deepEqual(readingOf({ script: research.script, args: { question: "why?" }, cwd: repo, home })?.shown, ["~/dev/repo"]);
+	const offline = { script: script(", web: false"), args: undefined, cwd: repo, home };
+	assert.equal(readingOf(offline), undefined, "without the web they read all of it");
+	assert.deepEqual(readingOf({ ...offline, vm: true }), { read: [repo], shown: ["~/dev/repo"], warnings: [] }, "a VM has only this session's repository");
 });
 
 function deps() {

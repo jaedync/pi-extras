@@ -17,6 +17,7 @@ import { errorText, operationalError } from "../operational-log.ts";
 import { isVirtualModel } from "../routed-model.ts";
 import { CHILD_GUARD_NAME, CHILD_GUARD_PATH, createChildRateLimitGuard } from "../rate-limit-recovery/child.ts";
 import { callPhrase } from "../tool-phrase.ts";
+import type { VmPlace } from "../swarm-vm/place.ts";
 import { treeBashOperations, withTreeGuideline } from "../tree-bash.ts";
 import { PI_READ_TOOLS, READ_ONLY_TOOLS, readOnlyTools } from "./allowlist.ts";
 import { guardBash } from "./bash-guard.ts";
@@ -24,7 +25,7 @@ import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
 import { callId, type HostActivity } from "./contract.ts";
 import { type ChildSide, outsideList, skillPlaces } from "./child-view.ts";
-import type { Place } from "./reach.ts";
+import { inReach, type Place } from "./reach.ts";
 import { withOutsideNotes } from "./reach-note.ts";
 import { onlyPublicRepos, type RepoCheck } from "./public-repos.ts";
 import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
@@ -34,7 +35,7 @@ import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
 import { NO_USAGE, WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type ModelShare, type Usage } from "./types.ts";
-import { editTarget, outsideWorktree, realTarget, sourcePlace, workspaceError } from "./worktree.ts";
+import { editTarget, outsideWorktree, realTarget, sourcePlace, toolPlaces, workspaceError } from "./worktree.ts";
 import { childContextFiles } from "./child-context.ts";
 import type { ChildCodemode } from "./config.ts";
 import { promptGate, type GateError, type PromptGate } from "./child-prompt.ts";
@@ -227,7 +228,7 @@ export interface LauncherDeps {
 	modelAllowed?(model: string): boolean;
 	/** Tool names and custom tools for this child. */
 	toolsFor(record: AgentRecord): { tools: string[]; customTools: ToolDefinition[]; extensionPaths?: readonly string[] };
-	instructions(record: AgentRecord): string;
+	instructions(record: AgentRecord, place?: VmPlace): string;
 	onExtensionError?(error: unknown): void;
 	/** Before each `edit` or `write` call of the resolved `target`: takes its workspace's lock, or says why the child can't edit now. */
 	claimEdit?(name: string, target?: string): string | undefined;
@@ -239,6 +240,8 @@ export interface LauncherDeps {
 	mayEdit?(name: string, root: string): boolean;
 	/** After a bash call changed files in the work tree `root`: takes its lock, or returns a note for the call's result. */
 	bashChanged?(name: string, paths: readonly string[], root: string): string | undefined;
+	/** This child's shell and read tools on a machine of its own, such as its swarm's VM; undefined leaves them on the host. `onHost` names what only the host has for it. */
+	place?(record: AgentRecord, cwd: string, hidden: HiddenPaths | undefined, onHost: (path: string) => boolean): Promise<VmPlace | undefined>;
 	/** What this child may not read (child-view.ts); undefined hides nothing. */
 	hidden?(record: AgentRecord, side: ChildSide): HiddenPaths | undefined;
 	/** Whether this child gets Pi's `codemode` tool, and its `codemode.mode` (config.ts `codemodeFor`); unset is off. */
@@ -250,12 +253,12 @@ export interface LauncherDeps {
  * unless a spawn named one), replacing whichever bash the child would get. A spawn hook confines a worktree child's commands, so
  * its transcript keeps the command it wrote.
  */
-export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, deps: LauncherDeps, hidden: HiddenPaths | undefined): ToolDefinition {
+export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, deps: LauncherDeps, hidden: HiddenPaths | undefined, place?: VmPlace): ToolDefinition {
 	const warn = (message: string) => deps.warn?.(message);
 	const hiding = hidden ? () => covered(hidden) : undefined;
 	if (record.readOnlyShell) {
-		const shell = readOnlyBash(sdk, cwd, settings, record, warn, hiding);
-		return hidden ? withOutsideNotes(shell, hidden, cwd) : shell;
+		const shell = place ? place.bash : readOnlyBash(sdk, cwd, settings, record, warn, hiding);
+		return hidden ? withOutsideNotes(shell, hidden, cwd, place?.home) : shell;
 	}
 	const sandbox = record.worktree
 		? sandboxFor(record.worktree, (why) => warn(`subagents: bash in worktrees runs without a sandbox, so it can write into your checkout. ${why}`),
@@ -464,17 +467,19 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const settingsManager = childSettings(deps, cwd, record);
 			// An SDK tool wins over a built-in or extension tool of the same name.
 			let skills: readonly Place[] = [];
-			const hidden = deps.hidden?.(record, { skills: () => skills, outside: outsideList(record.outside, (outside) => hooks.update({ outside })) });
-			const shell = wanted.has("bash") ? childBash(sdk, cwd, settingsManager, record, deps, hidden) : undefined;
+			const seen = deps.hidden?.(record, { skills: () => skills, outside: outsideList(record.outside, (outside) => hooks.update({ outside })) });
+			const place = await deps.place?.(record, cwd, seen, (path) => toolPlaces(cwd, path).some((each) => inReach(skills, realTarget(each))));
+			const hidden = seen && place ? { ...seen, apart: place.holds } : seen;
+			const shell = wanted.has("bash") ? childBash(sdk, cwd, settingsManager, record, deps, hidden, place) : undefined;
 			// The session comes later; until it does, no call runs.
 			let alone = () => false;
 			const bash = shell && hooks.rest ? restingBash(shell, hooks.rest, () => alone()) : shell;
 			const editCheck = childEditCheck(deps, record, cwd, hidden);
-			const customTools = [...listed, ...(bash ? [bash] : []), ...childEdits(sdk, cwd, wanted, editCheck)];
+			const customTools = [...listed, ...(bash ? [bash] : []), ...(place?.tools(wanted) ?? []), ...childEdits(sdk, cwd, wanted, editCheck)];
 			// A check runs as the child's own bash would; a child without bash gets one made the same way when it needs it.
 			let checkBash = bash;
-			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden), command, options);
-			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }) });
+			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden, place), command, options);
+			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, place, codemode, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }) });
 			await loader.reload();
 			skills = skillPlaces(loader);
 			const stamp = withFiles(settled, resourceFiles(loader), begun);
@@ -557,6 +562,7 @@ interface LoaderInputs {
 	readonly loaded: readonly string[];
 	readonly editCheck: (path: unknown) => string | undefined;
 	readonly hidden: HiddenPaths | undefined;
+	readonly place: VmPlace | undefined;
 	/** The child's codemode mode; its scripts' calls pass the same guards as direct calls (Pi runs tool_call handlers for them). */
 	readonly codemode: ChildCodemode;
 	/** Why every tool call is blocked now (types.ts `ChildHooks.wrapUp`). */
@@ -566,7 +572,7 @@ interface LoaderInputs {
 }
 
 function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInputs) {
-	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, codemode, blocked, allowance } = inputs;
+	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, place, codemode, blocked, allowance } = inputs;
 	// Read at each launch, as main reads it at each session start.
 	const timeout = resolveDefaultSeconds(process.env.PI_BASH_DEFAULT_TIMEOUT);
 	return new deps.sdk.DefaultResourceLoader({
@@ -577,7 +583,7 @@ function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInpu
 		noExtensions: true, additionalExtensionPaths: [...loaded],
 		// After APPEND_SYSTEM.md, which Pi finds as it finds SYSTEM.md, project trust and all; a plain
 		// appendSystemPrompt would take its place.
-		appendSystemPromptOverride: (base) => [...base, deps.instructions(record)],
+		appendSystemPromptOverride: (base) => [...base, deps.instructions(record, place)],
 		agentsFilesOverride: (base) => ({ agentsFiles: childContextFiles(base.agentsFiles, { agentDir: deps.agentDir, cwd, full: record.fullInstructions === true }) }),
 		// The budget guard comes first: a call it blocks takes no edit lock.
 		extensionFactories: [budgetGuard(blocked), guard.extension, editGuard(editCheck, editTracker(deps.activity, record.name, cwd)),

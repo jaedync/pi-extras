@@ -30,6 +30,17 @@ https://github.com/AnswerDotAI/gh-social-preview (ISC, Jeremy Howard), whose
 renewal of the saved session after each upload is followed here too. The due
 check, rendering, confirmation and session file handling here are new.
 
+# Swarm VM
+
+pi-extras bundles none of these. `/swarm vm setup` installs
+`@earendil-works/gondolin` 0.15.0 (Apache-2.0, Earendil Works) and its
+dependencies from npm, and downloads a VM image from this project's GitHub
+releases. The image has the official Node.js container image (Debian 13), more
+Debian packages, and the kernels of Alpine Linux and libkrunfw, each under its
+own license. The list of its packages, with their versions and links to their
+sources, is beside the image in the release; the license texts are in the image,
+in `/usr/share/doc`.
+
 # Walkthrough video runtime packages
 
 The `walkthrough-video` skill bundles none of these. `wv setup` installs pinned
