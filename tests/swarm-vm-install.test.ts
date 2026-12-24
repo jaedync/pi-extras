@@ -141,6 +141,20 @@ test("the setup installs both parts once, tries a VM, and clears what an older v
 	assert.deepEqual([readdirSync(store).sort(), readdirSync(join(store, "downloads"))], [["downloads", "gondolin-fork", "photos"], ["mine"]]);
 });
 
+test("a tar that has the whole archive may close its input before the last bytes", async (t) => {
+	const folder = fresh(), bin = fresh(), store = join(fresh(), "store"), path = process.env.PATH ?? "";
+	writeFileSync(join(folder, "manifest.json"), "the image");
+	const archive = execFileSync("tar", ["-C", folder, "-cf", "-", "manifest.json"]);
+	// More zeros after the end mark than a pipe holds, and a tar that ends at the mark: writing the rest then fails.
+	const packed = zstdCompressSync(Buffer.concat([archive, Buffer.alloc(4_000_000)]));
+	writeFileSync(join(bin, "tar"), `#!/bin/sh\nPATH='${path}'\nhead -c ${archive.length} | tar "$@"\n`, { mode: 0o755 });
+	t.after(() => { process.env.PATH = path; });
+	process.env.PATH = `${bin}:${path}`;
+	const { runner } = parts();
+	const vm = await setupVm(base({ store, url: (await serve(t, whole(packed))).url, images: { x64: { sha256: sha256(packed), bytes: packed.length, disk: 9 } }, runner }));
+	assert.equal(readFileSync(join(vm.image, "manifest.json"), "utf8"), "the image");
+});
+
 test("a setup that fails says why and leaves no half install", async (t) => {
 	const { packed, runner, images } = parts();
 	const { url } = await serve(t, whole(packed));

@@ -104,8 +104,9 @@ test("a drain of a paused run ends it, also when a worker is turned away then", 
 		s.run.controls.pause();
 		assert.equal(s.run.drain("the user asked it to finish"), true);
 		assert.equal(s.run.controls.paused, false, "a hold on new starts has nothing left to hold");
-		await s.settled();
-		assert.equal(s.run.agents[1]?.state, "not-run", "and it starts nobody");
+		// The script's process sends its second call in its own time.
+		await until(() => s.run.agents[1]?.state === "not-run", "the second agent, which must not start");
+		assert.equal(s.live().length, 1, "and it starts nobody");
 		await s.refuse(s.live()[0], new Error(OVERLOADED));
 		for (let look = 0; look < 40 && s.live().length === 0; look++) { s.pass(60_000); await s.settled(); }
 		await s.finishAll();
