@@ -41,6 +41,14 @@ test("the preview is the newest lines of the text, with a caret after the last",
 	assert.equal(draftPreview(noteDraft(undefined, { task: "a\x1b[2Jb\tc" }, 0), 40, 0, theme, "full")[0], "ab  c▍", "control characters go");
 });
 
+test("the preview drops the characters that reorder or hide text, as a finished row does", () => {
+	const shown = (command: string) => draftPreview(noteDraft(undefined, { command }, 0), 60, 5000, theme, "full").map(stripTerminalSequences).join("\n");
+	const hidden = { "a right-to-left override": "\u202e", "an isolate": "\u2066", "a zero-width space": "\u200b", "a byte order mark": "\ufeff", "tag characters": "\u{e0072}\u{e006d}" };
+	for (const [what, characters] of Object.entries(hidden)) assert.equal(shown(`rm -rf ${characters}build`), "rm -rf build▍", what);
+	const kept = "echo \u{1f468}\u200d\u{1f469}\u200d\u{1f467} \u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+	assert.equal(shown(kept), `${kept}▍`, "an emoji sequence keeps its joiners, and a subdivision flag its tags");
+});
+
 test("a long text wraps only its tail, and every preview line fits", () => {
 	const long = "word ".repeat(40_000) + "end";
 	const draft = noteDraft(undefined, { content: long }, 0);

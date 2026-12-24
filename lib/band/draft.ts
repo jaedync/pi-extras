@@ -9,6 +9,7 @@
 import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatTime, type Seg } from "./band.ts";
 import { glowLines, noteText, type GlowTheme, type Trail } from "./glow.ts";
+import { stripInvisible } from "../invisible.ts";
 
 /** Arguments that grew this recently still flow; after it, the pen slows and dims. */
 export const FLOWING_MS = 400;
@@ -48,8 +49,9 @@ const pick = (args: unknown): Leaf | undefined => {
 /** The string being written: the last value when it is a string, else the last long one. Partial JSON keeps key order. */
 export const writingText = (args: unknown): string => pick(args)?.text ?? "";
 
-/** Model text made safe to paint: no escapes or control characters, tabs as spaces. */
-export const cleanText = (text: string): string => text.replace(ESCAPES, "").replace(/\r\n?/g, "\n").replace(/\t/g, "  ").replace(CONTROL, "");
+/** Model text made safe to paint: no escapes, control or invisible characters, tabs as spaces. */
+export const cleanText = (text: string): string =>
+	stripInvisible(text.replace(ESCAPES, "").replace(/\r\n?/g, "\n").replace(/\t/g, "  ").replace(CONTROL, ""));
 const clean = cleanText;
 
 export function noteDraft(prev: Draft | undefined, args: unknown, now: number): Draft {
