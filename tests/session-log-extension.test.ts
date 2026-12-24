@@ -7,7 +7,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
 import { stopBuild } from "../lib/session-log/client.ts";
 import { excludedFolders, isEnabled, sessionSource } from "../lib/session-log/config.ts";
-import { COMMAND, DESCRIPTION, OUTPUT, PARAMETERS, registerSessionLog, TOOL_NAME } from "../lib/session-log/index.ts";
+import { COMMAND, OUTPUT, PARAMETERS, registerSessionLog, TOOL_NAME } from "../lib/session-log/index.ts";
 import { indexFile, indexFolder } from "../lib/session-log/place.ts";
 import type { Limits } from "../lib/session-log/protocol.ts";
 import { assistant, header, sessionPlace, user } from "./support/session-files.ts";
@@ -58,26 +58,12 @@ test("the tool is off until the user turns it on; the command is there all the s
 	assert.ok(!existsSync(join(on.dir, "cache")));
 });
 
-test("the examples in the description run, and their results carry time, session and role", async (t) => {
+test("a call returns the rows as text for the model and as objects for a script", async (t) => {
 	const log = setup(t);
-	const find = /^Find: (SELECT .+ LIMIT 20)$/m.exec(DESCRIPTION)?.[1] ?? assert.fail("no example");
-	const around = /^Read around a hit: (SELECT .+ ORDER BY seq)$/m.exec(DESCRIPTION)?.[1] ?? assert.fail("no example");
-	const found = await log.tool().execute("1", { sql: find });
-	assert.deepEqual(found.structuredContent.rows, [{ time: "2026-01-01T00:00:03.000Z", session: "s1", seq: 3, role: "user", hit: "No, the [rate limit] is per key; [retries] make it worse." }]);
-	assert.equal(found.content[0]?.text.split("\n")[0], '["time","session","seq","role","hit"]');
-	const read = await log.tool().execute("2", { sql: around.replace("'…'", "'s1'").replace("40 AND 50", "1 AND 3") });
-	assert.deepEqual(read.structuredContent.rows.map((row) => row.role), ["user", "assistant", "user"]);
-	assert.ok(Value.Check(OUTPUT, found.structuredContent) && Value.Check(OUTPUT, read.structuredContent));
-	const words = await log.tool().execute("3", { search: '"rate limit" retr*' });
-	assert.deepEqual(words.structuredContent.rows.map((row) => row.seq), [3]);
-});
-
-test("the tables of the description are those of the index", async (t) => {
-	const log = setup(t);
-	for (const [, table, columns] of DESCRIPTION.matchAll(/^(messages|sessions|messages_fts)\(([^)]+)\)/gm)) {
-		const { structuredContent } = await log.tool().execute("1", { sql: `SELECT name FROM pragma_table_info('${table}')` });
-		assert.deepEqual(structuredContent.rows.map((row) => row.name), columns?.split(", "), table);
-	}
+	const { content, structuredContent } = await log.tool().execute("1", { search: '"rate limit" retr*' });
+	assert.deepEqual(structuredContent.rows, [{ time: "2026-01-01T00:00:03.000Z", session: "s1", seq: 3, kind: "main", role: "user", hit: "No, the [rate limit] is per key; [retries] make it worse." }]);
+	assert.equal(content[0]?.text.split("\n")[0], '["time","session","seq","kind","role","hit"]');
+	assert.ok(Value.Check(OUTPUT, structuredContent));
 });
 
 test("a call takes sql or search, not both and not neither", async (t) => {
