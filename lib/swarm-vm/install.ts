@@ -169,6 +169,9 @@ async function getImage({ folder, file, image, url, store, signal, say, free, pa
 	await rm(file);
 }
 
+/** tar may end at the archive's end mark, before it read the last bytes; the write of those then fails. Its exit code says whether it has the files. */
+const CLOSED_EARLY = new Set(["ERR_STREAM_PREMATURE_CLOSE", "EPIPE"]);
+
 async function unpack(file: string, folder: string, signal: AbortSignal): Promise<void> {
 	const tar = spawn("tar", ["-xf", "-", "-C", folder], { stdio: ["pipe", "ignore", "pipe"], signal });
 	const ended = new Promise<number | null>((resolve, reject) => { tar.once("error", reject); tar.once("close", resolve); });
@@ -176,7 +179,7 @@ async function unpack(file: string, folder: string, signal: AbortSignal): Promis
 	signal.throwIfAborted();
 	if (code.status === "rejected") throw errorCode(code.reason) === "ENOENT" ? new Error("The setup needs the program tar, and there is none on the PATH.") : code.reason;
 	if (code.value !== 0) throw new Error(`tar could not unpack the VM's image: ${said.status === "fulfilled" ? firstLine(said.value) : ""}`);
-	if (wrote.status === "rejected") throw wrote.reason;
+	if (wrote.status === "rejected" && !CLOSED_EARLY.has(errorCode(wrote.reason) ?? "")) throw wrote.reason;
 }
 
 /** Deletes all that setup installed; gives false when another session sets it up now. */
