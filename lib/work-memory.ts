@@ -15,7 +15,7 @@
  * the kernel's own figures, so it follows what others take and free. Any
  * number of Pi sessions can do so at once: they all write nearly the same value.
  */
-import { constants, existsSync, type FSWatcher, watch, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, type FSWatcher, openSync, watch, writeSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { errorCode, GONE, readIfThere } from "./read-if-there.ts";
@@ -60,10 +60,11 @@ export function groupDir(parent: string, group: WorkGroup): string | undefined {
 
 /** What the kernel says of the host and the slice, in bytes. */
 export interface Memory {
-	/** Each limit that the work is under (the RAM, every memory.max above), and what the kernel cannot take back of it. */
-	readonly levels: readonly { readonly limit: number; readonly held: number }[];
-	/** Free swap that the work may use. */
-	readonly swap: number;
+	/**
+	 * Each limit that the work is under (the RAM, every memory.max above), and what the kernel cannot
+	 * take back of it. `zram`: free swap in zram, which takes RAM when it fills, and is charged to no cgroup.
+	 */
+	readonly levels: readonly { readonly limit: number; readonly held: number; readonly zram?: number }[];
 	/** What the work itself holds and the kernel cannot take back: programs, tmpfs files and the kernel's own. */
 	readonly held: number;
 	/** Its file cache that must go to the disk first. */
@@ -74,21 +75,29 @@ export interface Memory {
 	readonly last: number;
 }
 
-/** On a smaller machine a quarter does not hold one node process (about 128 MB), so a limit would only end work that fits. */
-const SMALLEST = 512 * MB;
+/**
+ * Without a setting there is a limit from here on. On a smaller machine idle programs can hold most of
+ * the RAM, and a build that pushed them to swap before would swap itself. A machine with 16 GB shows a little less.
+ */
+const SMALLEST = 15 * GB;
 /** A shell with an `rm` or `git` starts in 2 MB. */
 const LEAST = 4 * MB;
 
-/** The limit for the slice, Infinity for none, and the reserve that it leaves. The rules are in tests/work-memory-limit.test.ts. */
-export function limitOf({ levels, swap, held, unwritten, stuck, last }: Memory, asked?: number): { limit: number; reserve: number } {
+/**
+ * The limit for the slice, Infinity for none, and the reserve that it leaves. Free swap does not count:
+ * at the limit the work swaps its own pages. The rules are in tests/work-memory-limit.test.ts.
+ */
+export function limitOf({ levels, held, unwritten, stuck, last }: Memory, asked?: number): { limit: number; reserve: number } {
 	const lowest = Math.min(...levels.map((level) => level.limit));
 	if (lowest === Infinity || (asked === undefined && lowest < SMALLEST)) return { limit: Infinity, reserve: 0 };
 	const reserve = Math.min(asked ?? Math.min(4 * GB, lowest / 10), lowest / 2);
-	// Half of the swap: in zram it takes RAM itself (here 3.4 GB for 7.7), and a disk swap that is nearly full is slow.
-	const left = Math.min(...levels.map((level) => level.limit - level.held)) + swap / 2;
+	const left = Math.min(...levels.map((level) => level.limit - level.held));
+	// The RAM for what zram may still take in: about half (3.4 GB for 7.7 on one machine). As it fills, this
+	// falls as fast as the free RAM, so the limit stays, and the reserve is there when swap is full.
+	const share = Math.min(...levels.map((level) => level.limit - level.held - (level.zram ?? 0) / 2)) - reserve;
 	// The work always gets this much, also out of the reserve.
 	const floor = Math.min(GB, lowest / 4);
-	const fair = Math.max(held + left - reserve, floor);
+	const fair = Math.max(held + share, floor);
 	const room = floor / 4;
 	// When others take memory, a running job keeps what it holds and the room. But not more than the last
 	// limit, or a job that grows would get the room again at each step. Files alone are no running job.
@@ -138,21 +147,26 @@ function zfsCache(host: Host): number {
 	return Math.max(0, (cache("size") ?? 0) - (cache("c_min") ?? 0));
 }
 
+/** Swap in zram that is not used yet. */
+function freeZram(host: Host): number {
+	const swaps = (readIfThere(join(host.proc, "swaps")) ?? "").matchAll(/^\/dev\/zram\d+\s+\S+\s+(\d+)\s+(\d+)/gm);
+	return [...swaps].reduce((free, [, size, used]) => free + (Number(size) - Number(used)) * 1024, 0);
+}
+
 function memoryOf(dir: string, host: Host): Memory & { readonly current: number } {
-	const levels: { limit: number; held: number }[] = [];
+	const levels: Memory["levels"][number][] = [];
 	const ram = figures(join(host.proc, "meminfo"));
 	const total = ram("MemTotal");
-	if (total !== undefined) levels.push({ limit: total * 1024, held: (total - (ram("MemAvailable") ?? total)) * 1024 - zfsCache(host) });
-	let swap = (ram("SwapFree") ?? 0) * 1024;
+	if (total !== undefined) {
+		levels.push({ limit: total * 1024, held: (total - (ram("MemAvailable") ?? total)) * 1024 - zfsCache(host), zram: freeZram(host) });
+	}
 	// With the top folder: in a container it has the container's own limit.
 	for (let above = dirname(dir); above.startsWith(host.cgroup); above = dirname(above)) {
 		const limit = bytesIn(join(above, "memory.max")) ?? Infinity;
 		if (limit !== Infinity) levels.push({ limit, held: useOf(above).held });
-		const swapMax = swap > 0 ? bytesIn(join(above, "memory.swap.max")) ?? Infinity : Infinity;
-		if (swapMax !== Infinity) swap = Math.min(swap, Math.max(0, swapMax - (bytesIn(join(above, "memory.swap.current")) ?? 0)));
 	}
 	const { current, held, unwritten, anon } = useOf(dir);
-	return { levels, swap, held, unwritten, stuck: Math.max(0, held - anon), last: bytesIn(join(dir, "memory.max")) ?? Infinity, current };
+	return { levels, held, unwritten, stuck: Math.max(0, held - anon), last: bytesIn(join(dir, "memory.max")) ?? Infinity, current };
 }
 
 /** The note comes when programs waited for memory for more than this part of the last 10 seconds, in percent. */
@@ -194,9 +208,13 @@ export function setLimit(dir: string, group: WorkGroup, host: Host = HOST): Grou
 		const { limit, memory } = now;
 		const file = join(dir, "memory.max");
 		const text = limit === Infinity ? "max" : String(limit);
+		const waits = lowering.has(file);
+		if (waits) lowering.set(file, true);
 		if (limit === memory.last) return now;
-		if (limit < memory.current) takeBack(file, text).catch(failed);
-		else writeFileSync(file, text, { flag: "r+" });
+		if (limit >= memory.current || !reclaimsInWrite(host)) {
+			const fd = openSync(file, constants.O_WRONLY | constants.O_NONBLOCK);
+			try { writeSync(fd, text); } finally { closeSync(fd); }
+		} else if (!waits) lower(file, text, () => setLimit(dir, group, host)).catch(failed);
 	} catch (error) {
 		failed(error);
 	}
@@ -204,15 +222,31 @@ export function setLimit(dir: string, group: WorkGroup, host: Host = HOST): Grou
 }
 
 /**
- * A limit below what the slice holds makes the kernel take file cache back. With O_NONBLOCK the work
- * does that itself. A kernel before 6.16 does it in the write, so that write is not on Pi's own thread.
+ * A limit below what the slice holds makes the kernel take file cache back. From Linux 6.16 the work does
+ * that itself, with O_NONBLOCK. Before, the write waits for it, so it must not be on Pi's own thread.
  */
-async function takeBack(file: string, text: string): Promise<void> {
-	const handle = await open(file, constants.O_WRONLY | constants.O_NONBLOCK);
+function reclaimsInWrite(host: Host): boolean {
+	const [, major, minor] = /^(\d+)\.(\d+)/.exec(readIfThere(join(host.proc, "sys", "kernel", "osrelease")) ?? "") ?? [];
+	return Number(major ?? 0) * 1000 + Number(minor ?? 0) < 6016;
+}
+
+/** The files that a thread of the pool lowers, one write for each at a time; true when a newer step ran since. */
+const lowering = new Map<string, boolean>();
+
+/** Lower a limit on a thread of the pool. A newer step may have raised it before that thread was free: then `again` decides. */
+async function lower(file: string, text: string, again: () => void): Promise<void> {
+	lowering.set(file, false);
 	try {
-		await handle.writeFile(text);
+		const handle = await open(file, constants.O_WRONLY);
+		try {
+			if (!lowering.get(file)) await handle.writeFile(text);
+		} finally {
+			await handle.close();
+		}
 	} finally {
-		await handle.close();
+		const newer = lowering.get(file);
+		lowering.delete(file);
+		if (newer) again();
 	}
 }
 
@@ -226,25 +260,38 @@ function failed(error: unknown): void {
 }
 
 const STEP_MS = 2000;
-/** The calls and jobs of this Pi that run in a group. */
-const live = new Set<WorkScope>();
-let timer: ReturnType<typeof setInterval> | undefined;
+
+/**
+ * On the process, not in this module: Pi loads it once for each extension, and again at a /reload while jobs
+ * run on. So there is one timer, and the newest setting holds for all.
+ */
+interface Shared {
+	/** The calls and jobs of this Pi that run in a group. */
+	readonly live: Set<WorkScope>;
+	/** By slice folder. */
+	readonly groups: Map<string, WorkGroup>;
+	timer?: ReturnType<typeof setInterval> | undefined;
+}
+const SHARED = Symbol.for("pi-extras.work-memory.v1");
+const shared: Shared = (globalThis as { [SHARED]?: Shared })[SHARED] ??= { live: new Set(), groups: new Map() };
 
 function step(): void {
-	for (const [slice, group] of new Map([...live].map((scope) => [scope.slice, scope.group]))) {
+	const { live, groups } = shared;
+	for (const slice of new Set([...live].map((scope) => scope.slice))) {
 		const counts = countsOf(slice);
 		for (const scope of live) {
 			if (scope.slice === slice && !scope.look(false, counts) && !existsSync(scope.dir)) live.delete(scope);
 		}
-		setLimit(slice, group);
+		const group = groups.get(slice);
+		if (group) setLimit(slice, group);
 	}
 	stopWhenIdle();
 }
 
 function stopWhenIdle(): void {
-	if (live.size > 0) return;
-	clearInterval(timer);
-	timer = undefined;
+	if (shared.live.size > 0) return;
+	clearInterval(shared.timer);
+	shared.timer = undefined;
 }
 
 // ---------------------------------------------------------------- one call or job
@@ -281,7 +328,6 @@ function countsOf(slice: string): Counts {
 export class WorkScope {
 	readonly dir: string;
 	readonly slice: string;
-	readonly group: WorkGroup;
 	private readonly events: string;
 	/** The slice's counts at the last look. */
 	private counts: Counts;
@@ -297,7 +343,7 @@ export class WorkScope {
 		this.dir = dir;
 		this.events = join(dir, "memory.events");
 		this.slice = dirname(dir);
-		this.group = group;
+		shared.groups.set(this.slice, group);
 		this.counts = countsOf(this.slice);
 		this.killed = countIn(this.events, "oom_kill") ?? 0;
 		// A kill before now: nothing tells which limit it was.
@@ -307,12 +353,13 @@ export class WorkScope {
 	/** Once the scope is there: count its kills, and let the limit follow until it ends. */
 	start(): void {
 		if (!this.look()) return;
-		live.add(this);
-		timer ??= setInterval(step, STEP_MS);
-		timer.unref?.();
+		shared.live.add(this);
+		shared.timer ??= setInterval(step, STEP_MS);
+		shared.timer.unref?.();
 		try {
 			// systemd takes the limit away from a slice with no scope, so the first one starts without.
-			if (bytesIn(join(this.slice, "memory.max")) === Infinity) setLimit(this.slice, this.group);
+			const group = shared.groups.get(this.slice);
+			if (group && bytesIn(join(this.slice, "memory.max")) === Infinity) setLimit(this.slice, group);
 			this.watcher = watch(this.events, { persistent: false }, () => this.look());
 			this.watcher.on("error", () => this.watcher?.close());
 		} catch (error) {
@@ -349,7 +396,7 @@ export class WorkScope {
 	close(): void {
 		this.watcher?.close();
 		this.watcher = undefined;
-		live.delete(this);
+		shared.live.delete(this);
 		stopWhenIdle();
 	}
 

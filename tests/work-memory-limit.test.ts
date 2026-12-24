@@ -6,12 +6,15 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { limitOf } from "../lib/work-memory.ts";
+import { limitOf, type Memory } from "../lib/work-memory.ts";
 
 const GB = 2 ** 30;
 const MB = 2 ** 20;
 /** The room that is always there, for a shell with an rm. */
 const LEAST = 4 * MB;
+
+/** The RAM that a byte in zram takes, as measured: 3.4 GB for 7.7. */
+const ZRAM_COST = 0.44;
 
 /** Numbers in [0, 1) that a seed gives again (mulberry32). */
 function randomOf(seed: number): () => number {
@@ -32,7 +35,11 @@ class Machine {
 	/** A memory.max above the work, on some hosts. */
 	readonly cap: number | undefined;
 	readonly reserve: number | undefined;
+	/** Swap, in zram or on a disk. */
 	swapFree: number;
+	readonly zram: boolean;
+	/** The RAM that zram takes for what is in it. */
+	zramHolds = 0;
 	/** What others hold, under the cap and outside it. */
 	inside = 0;
 	outside = 0;
@@ -46,7 +53,8 @@ class Machine {
 		this.random = randomOf(seed);
 		this.ram = Math.floor(2 ** (29 + this.random() * 8));
 		this.cap = this.random() < 0.5 ? undefined : Math.max(512 * MB, Math.floor(this.ram * (0.3 + this.random())));
-		this.reserve = this.random() < 0.7 ? undefined : Math.floor(this.ram * this.random() * 0.3);
+		this.reserve = this.lowest >= 16 * GB && this.random() < 0.7 ? undefined : Math.floor(this.ram * this.random() * 0.3);
+		this.zram = this.random() < 0.5;
 		this.swapFree = this.random() < 0.5 ? 0 : Math.floor(this.ram * this.random());
 		this.othersMove();
 	}
@@ -55,20 +63,25 @@ class Machine {
 	get held(): number { return this.files + this.jobs.reduce((sum, job) => sum + job.anon, 0); }
 	/** What the machine has left, swap not counted. */
 	get free(): number {
-		return Math.min(this.ram - this.inside - this.outside - this.held, (this.cap ?? Infinity) - this.inside - this.held);
+		return Math.min(this.ram - this.inside - this.outside - this.zramHolds - this.held, (this.cap ?? Infinity) - this.inside - this.held);
 	}
 	get lowest(): number { return Math.min(this.ram, this.cap ?? Infinity); }
 	get kept(): number { return Math.min(this.reserve ?? Math.min(4 * GB, this.lowest / 10), this.lowest / 2); }
 	get floor(): number { return Math.min(GB, this.lowest / 4); }
 	/** What the work may hold in all, by the rule: all but the reserve, and at least the floor. */
-	get fair(): number { return Math.max(this.held + this.free + this.swapFree / 2 - this.kept, this.floor); }
+	get fair(): number {
+		const ram = this.ram - this.inside - this.outside - this.zramHolds - (this.zram ? this.swapFree / 2 : 0);
+		return Math.max(Math.min(ram, (this.cap ?? Infinity) - this.inside) - this.kept, this.floor);
+	}
 
 	some(most: number): number { return Math.floor(this.random() * Math.max(0, most)); }
 
 	step(): void {
-		const levels = [{ limit: this.ram, held: this.inside + this.outside + this.held }];
-		if (this.cap !== undefined) levels.push({ limit: this.cap, held: this.inside + this.held });
-		this.limit = limitOf({ levels, swap: this.swapFree, held: this.held, unwritten: this.unwritten, stuck: this.files, last: this.limit }, this.reserve).limit;
+		const levels: Memory["levels"] = [
+			{ limit: this.ram, held: this.inside + this.outside + this.zramHolds + this.held, zram: this.zram ? this.swapFree : 0 },
+			...(this.cap === undefined ? [] : [{ limit: this.cap, held: this.inside + this.held }]),
+		];
+		this.limit = limitOf({ levels, held: this.held, unwritten: this.unwritten, stuck: this.files, last: this.limit }, this.reserve).limit;
 	}
 
 	/** The kernel takes swap first, and then ends the largest job. False when it did. */
@@ -78,6 +91,7 @@ class Machine {
 		const swapped = Math.min(over, this.swapFree, this.jobs.reduce((sum, job) => sum + job.anon, 0));
 		if (swapped < over) { this.end(this.jobs.indexOf(this.jobs.reduce((most, job) => job.anon > most.anon ? job : most))); return false; }
 		this.swapFree -= swapped;
+		if (this.zram) this.zramHolds += Math.floor(swapped * ZRAM_COST);
 		let rest = swapped;
 		for (const job of this.jobs) { const part = Math.min(rest, job.anon); job.anon -= part; rest -= part; }
 		return true;
@@ -85,8 +99,9 @@ class Machine {
 
 	end(index: number): void { this.left += this.jobs.splice(index, 1)[0]?.files ?? 0; }
 	othersMove(): void {
-		this.inside = this.some(Math.min((this.cap ?? this.ram) - this.held, this.ram - this.held));
-		this.outside = this.some(this.ram - this.held - this.inside);
+		const ram = this.ram - this.zramHolds - this.held;
+		this.inside = this.some(Math.min((this.cap ?? this.ram) - this.held, ram));
+		this.outside = this.some(ram - this.inside);
 	}
 
 	/** One event of a host that lives. */
@@ -107,11 +122,11 @@ class Machine {
 
 /** Every rule that one step keeps, whatever came before it. */
 function check(host: Machine, last: number): void {
-	const { limit, held, unwritten, files, fair, free, swapFree, floor } = host;
+	const { limit, held, unwritten, files, fair, free, floor } = host;
 	const room = floor / 4;
 	assert.ok(Number.isSafeInteger(limit) && limit > 0, "a whole positive number");
 	assert.ok(limit >= Math.floor(held + unwritten), "not below what the slice holds");
-	const machine = held + Math.max(free + swapFree / 2, LEAST);
+	const machine = held + Math.max(free, LEAST);
 	assert.ok(limit <= Math.max(machine, held + unwritten), "not above what the machine has left");
 	assert.ok(limit >= Math.floor(Math.min(fair, machine)), "work that fits may run");
 	assert.ok(limit >= Math.floor(Math.min(files + LEAST, machine)), "a shell starts over any files");
@@ -158,5 +173,58 @@ test("when no step can free memory, the limit does not rise from step to step, d
 			host.step();
 			assert.ok(host.limit <= last, `seed ${seed}, step ${i}: ${last} to ${host.limit}`);
 		}
+	}
+});
+
+/**
+ * The RAM that is left at the least, in GB, while work grows to `want`: it swaps its own pages at the limit, and is
+ * killed there once swap is full. Not by the formula of limitOf, but by what a machine has.
+ */
+function leastLeft({ ram, cap, inside, outside = 0, swap, zram, want }: { ram: number; cap?: number; inside: number; outside?: number; swap: number; zram: boolean; want: number }) {
+	const grow = 0.125;
+	let held = 0;
+	let swapped = 0;
+	let last = Infinity;
+	let least = Infinity;
+	let killed = false;
+	for (let step = 0; step < 4 * want / grow && !killed; step++) {
+		const holds = zram ? swapped * ZRAM_COST : 0;
+		const levels = [
+			{ limit: ram * GB, held: (inside + outside + holds + held) * GB, zram: zram ? (swap - swapped) * GB : 0 },
+			...(cap === undefined ? [] : [{ limit: cap * GB, held: (inside + held) * GB }]),
+		];
+		last = limitOf({ levels, held: held * GB, unwritten: 0, stuck: 0, last }).limit;
+		if (held + swapped < want) held += grow;
+		const over = Math.max(0, held - last / GB);
+		killed = over > swap - swapped;
+		if (!killed) { swapped += over; held -= over; } else held -= grow;
+		least = Math.min(least, ram - inside - outside - (zram ? swapped * ZRAM_COST : 0) - held, (cap ?? Infinity) - inside - held);
+	}
+	return { least, killed };
+}
+
+test("the reserve is left while the work fills swap, also in zram, and when it is then killed", () => {
+	for (const zram of [true, false]) {
+		for (const [want, ends] of [[10, true], [12, true], [20, false]] as const) {
+			const { least, killed } = leastLeft({ ram: 16, inside: 6, swap: 8, zram, want });
+			assert.ok(least >= 1.6 - 0.001, `16 GB, work wants ${want}: ${least}`);
+			assert.equal(killed, !ends, `${want}`);
+		}
+		// A host with 40 GB, a user limit of 30, and all of its swap free after a restart.
+		for (const want of [10, 16, 30]) {
+			const { least } = leastLeft({ ram: 40, cap: 30, inside: 17, outside: 8, swap: 8, zram, want });
+			assert.ok(least >= 3 - 0.001, `40 GB, work wants ${want}: ${least}`);
+		}
+	}
+	for (let seed = 1; seed <= 1000; seed++) {
+		const random = randomOf(seed);
+		const ram = 16 + 100 * random();
+		const inside = ram * 0.5 * random();
+		const swap = ram * 0.4 * random();
+		const reserve = Math.min(4, ram / 10);
+		// Where the floor does not take from the reserve.
+		if (ram - inside - swap / 2 - reserve < 1) continue;
+		const { least } = leastLeft({ ram, inside, swap, zram: random() < 0.7, want: ram * random() });
+		assert.ok(least >= reserve - 0.001, `seed ${seed}: ${least} of ${reserve}`);
 	}
 });

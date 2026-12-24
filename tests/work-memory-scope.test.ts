@@ -16,7 +16,12 @@ import { CAP, cappedSlice, RESERVE } from "./support/capped-slice.ts";
 const capped = cappedSlice();
 const files: string[] = [];
 afterEach(() => { for (const file of files.splice(0)) rmSync(file, { force: true }); });
-after(() => capped?.remove());
+/** The calls of a failed test too: one that starts after the clean-up would make the slice again. */
+const calls: Promise<unknown>[] = [];
+after(async () => {
+	await Promise.all(calls);
+	capped?.remove();
+});
 
 const MB = 2 ** 20;
 /** Takes 200 MB, more than the group has, in one process; a little later, since Pi sets the limit when the first call runs. */
@@ -36,7 +41,15 @@ function assertLimit(text: string | undefined): void {
 
 interface Ran { output: string; exitCode: number | null; error?: string }
 
-async function run(command: string, options: { group?: WorkGroup | undefined; timeout?: number; onText?: (text: string) => void } = {}): Promise<Ran> {
+interface Options { group?: WorkGroup | undefined; timeout?: number; onText?: (text: string) => void }
+
+function run(command: string, options: Options = {}): Promise<Ran> {
+	const call = ran(command, options);
+	calls.push(call);
+	return call;
+}
+
+async function ran(command: string, options: Options): Promise<Ran> {
 	const group = "group" in options ? options.group : capped?.group;
 	const operations = treeShellOperations(() => ({ shell: "/bin/bash", args: ["-c"] }), { graceMs: 300, mode: "scope", group });
 	let output = "";
@@ -162,6 +175,20 @@ describe("a bash call in the memory group", { skip: capped ? false : "no systemd
 		} finally { free?.(); }
 	});
 
+	test("after a reload, the newest setting holds for the calls that still run too", { timeout: 20_000 }, async () => {
+		const { running } = await begin("sleep 6");
+		assert.ok(limit() < CAP - RESERVE + 10 * MB);
+		// As Pi does at a /reload: the module again, and a call with the new setting that ends at once.
+		const copy = "../lib/work-memory.ts?reloaded";
+		const again = await import(copy) as typeof import("../lib/work-memory.ts");
+		new again.WorkScope(join(dir, "none.scope"), { ...group, reserve: 10 * MB }).close();
+		await until(() => limit() > 230 * MB, "the new reserve holds");
+		let lowest = Infinity;
+		for (let waited = 0; waited < 3000; waited += 25) { lowest = Math.min(lowest, limit()); await sleep(25); }
+		assert.ok(lowest > 230 * MB, `${lowest / MB} MB`);
+		await running;
+	});
+
 	test("leaves the slice alone once the last call of this Pi has ended", { timeout: 20_000 }, async () => {
 		// Work of another Pi: with none at all, systemd clears the limit.
 		const other = spawn("systemd-run", ["--user", "--scope", "--collect", "--quiet", `--slice=${group.slice}`, "--", "sh", "-c", `sleep 4; cat ${dir}/memory.max`], { stdio: ["ignore", "pipe", "ignore"] });
@@ -195,7 +222,7 @@ describe("a bash call in the memory group", { skip: capped ? false : "no systemd
 
 	test("runs small commands of others while the files of a running call fill the limit, and that call goes on", { timeout: 20_000 }, async () => {
 		const file = shm("live");
-		const { running, said } = await begin(`n=$(( $(cat ${dir}/memory.max) - $(cat ${dir}/memory.current) - ${MB} )); head -c $n /dev/zero > ${file}; echo written; sleep 3; echo slept`);
+		const { running, said } = await begin(`n=$(( $(cat ${dir}/memory.max) - $(cat ${dir}/memory.current) - ${6 * MB} )); head -c $n /dev/zero > ${file}; echo written; sleep 3; echo slept`);
 		await said("written");
 		assert.ok(statSync(file).size > 110 * MB);
 		for (let i = 0; i < 4; i++) {

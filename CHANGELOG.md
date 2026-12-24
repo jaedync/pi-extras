@@ -13,9 +13,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   the size and state of the index, and `/session-log delete` deletes it. Subagents
   and swarm workers get neither the tool nor the index.
 - Shell memory: on Linux, the bash calls and shell jobs of all your Pi sessions
-  now share one memory limit. They may take all free memory and half of the free
-  swap but a reserve, by default a tenth of the machine's memory, at most 4 GB.
-  The limit follows every 2 seconds while they run. Before, agents that
+  now share one memory limit. They may take all free memory but a reserve, by
+  default a tenth of the machine's memory, at most 4 GB. The limit follows every
+  2 seconds while they run. It is on where there is 16 GB of memory or more, and
+  elsewhere when you set a reserve. Before, agents that
   built and tested at the same time could take all memory, and then every
   session stood still for up to 41 seconds at a time. When the kernel ends one
   of their processes for memory, the result says so, and the rest of the command

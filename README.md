@@ -443,7 +443,8 @@ it is lower. The model guide is
   [Gov Search](#gov-search).
 - `shellMemory.reserveGB` in `pi-extras.json`: the memory in GB that bash calls
   and shell jobs leave free on Linux (default: a tenth of the memory, at most
-  4); `0` turns off their shared limit. See [Shell memory](#shell-memory).
+  4, from 16 GB of memory on); `0` turns off their shared limit. See
+  [Shell memory](#shell-memory).
 - `toolFeedback.enabled: false` in `pi-extras.json` leaves `tool_feedback` out.
   `PI_EXTRAS_TOOL_FEEDBACK_FILE` sets another record file. See
   [Tool Feedback](#tool-feedback).
@@ -2146,14 +2147,13 @@ a reserve:
   memory of programs, files in `/tmp` and other tmpfs folders, and the
   kernel's own. File cache does not count, and neither does the cache of ZFS
   above its minimum.
-- Add half of the free swap. Only half, because swap in zram takes RAM itself,
-  and a disk swap that is nearly full is slow.
-- Take away the reserve.
+- Take away the reserve. With swap in zram, the limit also leaves room for the
+  memory that the zram itself needs.
 
 While a call or job runs, Pi works the limit out again every 2 seconds. So the
 limit rises when others free memory, falls when they need it, and comes back
 after a `systemctl --user daemon-reload`, which clears it. Work that takes more
-between two steps is stopped at the last limit. Four rules hold for each step:
+between two steps is stopped at the last limit. Three rules hold for each step:
 
 - The work always gets a quarter of the machine's memory, at most 1 GB, also
   out of the reserve. But it never gets more than the machine has left.
@@ -2163,18 +2163,22 @@ between two steps is stopped at the last limit. Four rules hold for each step:
   The same room stays over them, once, so that they do not stop the small
   commands of other agents. When files fill that too, 4 MB are left for a
   shell and the `rm` that frees them.
-- A machine with less than 512 MB gets no limit, unless you set a reserve. A
-  quarter of it does not hold one Node process.
 
-At the limit, the work first uses free swap. When swap is full, the kernel ends
-a process.
+Free swap does not count as free memory, but the work may use it: at the limit
+it swaps its own pages. So work that does not fit gets slower, and your sessions
+stay fast. When swap is full, the kernel ends a process.
+
+Without a setting, the limit is on only where the lowest `memory.max` or the RAM
+is 16 GB or more. On a smaller machine idle programs can hold most of the
+memory, and a build could then get too little.
 
 The model hears about memory in three cases:
 
 - The kernel ended a process of the call or job: "The agent jobs on this
   machine together hit their memory limit, so the kernel killed a process of
   this call: run fewer things in parallel." The rest of the command goes on.
-  It says "may have killed" when Pi was too busy to see whose process it was.
+  It says "may have killed" when Pi could not see whose process it was, for
+  example for a very short call while the kernel killed one of another call.
 - The kernel ended a process of a job, and the job still runs 2 seconds later.
   Then a message says so at once, one time for each job.
 - Memory was short when the call started: less than a third of the reserve was
@@ -2182,9 +2186,12 @@ The model hears about memory in three cases:
   10 seconds. The call runs all the same.
 
 `shellMemory.reserveGB` in `pi-extras.json` sets the reserve in GB (1 GB is
-1024 MB); `/reload` applies it. The default is a tenth of the machine's memory
+1024 MB). `/reload` applies it from the next call or job on; reload every open
+session, or their values take turns. A value turns the limit on also on a
+machine with less than 16 GB. The default is a tenth of the machine's memory
 or of the lowest `memory.max`, at most 4 GB. A larger value than half of that
-memory counts as half. `0` turns off the limit and these messages. The default
+memory counts as half. `0` turns off the limit and these messages; jobs that
+already run keep their limit until they end. The default
 comes from a measurement on a busy machine with a 30 GB limit, where it gives
 3 GB:
 
