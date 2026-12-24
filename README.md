@@ -442,8 +442,8 @@ it is lower. The model guide is
   `govSearch.enabled: false` in `pi-extras.json` leaves `gov_search` out. See
   [Gov Search](#gov-search).
 - `shellMemory.reserveGB` in `pi-extras.json`: the memory in GB that bash calls
-  and shell jobs leave free on Linux (default: a tenth of the memory, from 0.5
-  to 4); `0` turns off their shared limit. See [Shell memory](#shell-memory).
+  and shell jobs leave free on Linux (default: a tenth of the memory, at most
+  4); `0` turns off their shared limit. See [Shell memory](#shell-memory).
 - `toolFeedback.enabled: false` in `pi-extras.json` leaves `tool_feedback` out.
   `PI_EXTRAS_TOOL_FEEDBACK_FILE` sets another record file. See
   [Tool Feedback](#tool-feedback).
@@ -2144,35 +2144,52 @@ a reserve:
   leaves less.
 - Take away what everything else holds and the kernel cannot take back: the
   memory of programs, files in `/tmp` and other tmpfs folders, and the
-  kernel's own. File cache does not count.
+  kernel's own. File cache does not count, and neither does the cache of ZFS
+  above its minimum.
+- Add half of the free swap. Only half, because swap in zram takes RAM itself,
+  and a disk swap that is nearly full is slow.
 - Take away the reserve.
 
-Each start of a call or job works the limit out again. A file in `/tmp` counts
-as used, also after the call that wrote it has ended. The limit never goes
-below what the running jobs hold, so a start does not end a running job. Files
-that ended calls left in `/tmp` cannot block the work: a little room stays
-above them (an eighth of the reserve), for example to delete them. At the
-limit, the work first uses free swap. When swap is full, the kernel ends a
-process.
+While a call or job runs, Pi works the limit out again every 2 seconds. So the
+limit rises when others free memory, falls when they need it, and comes back
+after a `systemctl --user daemon-reload`, which clears it. Work that takes more
+between two steps is stopped at the last limit. Four rules hold for each step:
 
-The result of a call tells the model about memory in two cases:
+- The work always gets a quarter of the machine's memory, at most 1 GB, also
+  out of the reserve. But it never gets more than the machine has left.
+- The limit does not fall below what the running jobs hold, and leaves them
+  some room (a quarter of the memory in the first rule, at most 256 MB).
+- Files in `/tmp` count as used, also after the call that wrote them has ended.
+  The same room stays over them, once, so that they do not stop the small
+  commands of other agents. When files fill that too, 4 MB are left for a
+  shell and the `rm` that frees them.
+- A machine with less than 512 MB gets no limit, unless you set a reserve. A
+  quarter of it does not hold one Node process.
+
+At the limit, the work first uses free swap. When swap is full, the kernel ends
+a process.
+
+The model hears about memory in three cases:
 
 - The kernel ended a process of the call or job: "The agent jobs on this
   machine together hit their memory limit, so the kernel killed a process of
   this call: run fewer things in parallel." The rest of the command goes on.
+  It says "may have killed" when Pi was too busy to see whose process it was.
+- The kernel ended a process of a job, and the job still runs 2 seconds later.
+  Then a message says so at once, one time for each job.
 - Memory was short when the call started: less than a third of the reserve was
   left for the work, or programs waited for memory for 10% or more of the last
   10 seconds. The call runs all the same.
 
 `shellMemory.reserveGB` in `pi-extras.json` sets the reserve in GB (1 GB is
 1024 MB); `/reload` applies it. The default is a tenth of the machine's memory
-or of the lowest `memory.max`, from 0.5 to 4 GB. `0` turns off the limit and
-both lines. The default comes from a measurement on a busy machine with a 30 GB
-limit, where it gives 3 GB:
+or of the lowest `memory.max`, at most 4 GB. A larger value than half of that
+memory counts as half. `0` turns off the limit and these messages. The default
+comes from a measurement on a busy machine with a 30 GB limit, where it gives
+3 GB:
 
 - The program code in use took up to 0.8 GB.
-- Everything outside the agents' work grew by up to 2 GB in 30 seconds, and
-  the limit follows only at the next start.
+- Everything outside the agents' work grew by up to 2 GB in 30 seconds.
 - With less than 1 GB of file cache, programs waited for memory 13% of the
   time. With 2 GB or more it was below 1%.
 

@@ -11,10 +11,15 @@ import { scopeSlice } from "../../lib/process-tree.ts";
 
 const MB = 2 ** 20;
 export const CAP = 280 * MB;
-/** An eighth of it is the room over files of ended calls: 18 MB, enough for a shell on a machine with many CPUs, where each keeps some memory in hand. */
 export const RESERVE = 144 * MB;
 
-export interface CappedSlice { readonly group: WorkGroup; readonly dir: string; remove(): void }
+export interface CappedSlice {
+	readonly group: WorkGroup;
+	readonly dir: string;
+	/** Others in the outer slice take this much, in a file in tmpfs, until the returned function frees it. */
+	hold(megabytes: number): () => void;
+	remove(): void;
+}
 
 const systemctl = (...args: string[]) => spawnSync("systemctl", ["--user", ...args], { encoding: "utf8" });
 
@@ -30,8 +35,18 @@ export function cappedSlice(): CappedSlice | undefined {
 	if (set.status !== 0) throw new Error(`no capped slice: ${set.stderr}`);
 	const started = systemctl("start", outer);
 	if (started.status !== 0) throw new Error(`no capped slice: ${started.stderr}`);
+	const held = `/dev/shm/pi-capped-${process.pid}`;
 	return {
 		group, dir,
+		hold(megabytes) {
+			const file = `${held}-${megabytes}`;
+			const wrote = spawnSync("systemd-run", ["--user", "--scope", "--collect", "--quiet", `--slice=${outer}`, "--", "sh", "-c", 'head -c "$1M" /dev/zero > "$2"', "sh", String(megabytes), file], { encoding: "utf8" });
+			if (wrote.status !== 0) {
+				rmSync(file, { force: true });
+				throw new Error(`could not hold ${megabytes} MB: ${wrote.stderr}`);
+			}
+			return () => rmSync(file, { force: true });
+		},
 		remove() {
 			systemctl("stop", outer);
 			// The set-property above left its value there; the user manager reads the folder again only at a reload.

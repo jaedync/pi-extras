@@ -24,7 +24,7 @@ import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import type { ShellOperations } from "./chain/exec.ts";
 import { errorCode, GONE, readIfThere } from "./read-if-there.ts";
-import { groupDir, groupStart, KillWatch, raiseLimit, type WorkGroup } from "./work-memory.ts";
+import { groupDir, setLimit, type WorkGroup, WorkScope } from "./work-memory.ts";
 
 export { readIfThere } from "./read-if-there.ts";
 
@@ -89,15 +89,21 @@ export function signal(pid: number, name: NodeJS.Signals | 0): boolean {
  */
 const SCOPE_FLAGS = ["--user", "--scope", "--collect", "--quiet", "--expand-environment=no"];
 
+/** A user manager that did not answer may do so later. Not at each call: a probe can hold Pi for 5 s. */
+export const PROBE_AGAIN_MS = 5 * 60_000;
+
 let sliceDir: string | null | undefined;
+let probedAt = 0;
 
 /**
  * The cgroup folder that holds this user's transient scopes, or null when no
- * scope can start here. One probe per process, which costs about 10 ms.
+ * scope can start here. One probe, which costs about 10 ms; a failed one is
+ * tried again after a while.
  */
 export function scopeSlice(): string | null {
-	if (sliceDir !== undefined) return sliceDir;
+	if (sliceDir !== undefined && (sliceDir !== null || Date.now() - probedAt < PROBE_AGAIN_MS)) return sliceDir;
 	sliceDir = null;
+	probedAt = Date.now();
 	if (process.platform !== "linux") return sliceDir;
 	// A missing systemd-run is an error in the result, not a throw.
 	const probe = spawnSync("systemd-run", [...SCOPE_FLAGS, `--unit=${unitName("pi-probe")}`, "--", "cat", "/proc/self/cgroup"],
@@ -137,19 +143,6 @@ function unitName(prefix: string): string {
 const STARTED = 'printf x >&3; exec "$@" 3>&-';
 
 /**
- * In a memory group, the scope first sets the slice's limit: $1 bytes for the
- * folder $2. Swap stays as it is: a build that fits only with swap must still
- * end, and with swap full the kernel kills at the limit all the same.
- *
- * Pi's own write before the start (raiseLimit) is not enough: systemd puts its
- * own value (none) back when a scope starts in a slice that had none. And not a
- * systemd property: that takes a second program and a wait at each call, and
- * the user manager would stand still while the kernel takes file cache back. A
- * write that fails leaves the slice as it is, and the command runs.
- */
-const SET_LIMIT = '{ echo "$1" > "$2/memory.max"; } 2>/dev/null; shift 2; ';
-
-/**
  * A process that the kernel kills for memory ends alone. By systemd's default
  * (stop) the rest of the call then gets SIGTERM, so the command cannot tell
  * what failed, and a job's exit code is lost.
@@ -163,8 +156,8 @@ export interface Scope {
 	readonly dir: string;
 	/** The line for the result when memory is short at the start. */
 	readonly note?: string | undefined;
-	/** In a memory group: what the kernel killed. Start it once the scope runs. */
-	readonly kills?: KillWatch;
+	/** In a memory group: it keeps the group's limit up to date and counts kills. Start it once the scope runs. */
+	readonly work?: WorkScope;
 }
 
 /**
@@ -180,12 +173,12 @@ export function newScope(prefix: string, command: readonly string[], group?: Wor
 	try {
 		const parent = groupDir(slice, group);
 		if (parent === undefined) return plain;
-		const { limit, note } = groupStart(parent, group);
-		raiseLimit(parent, limit);
 		const dir = join(parent, `${unit}.scope`);
+		// The start takes memory itself: with a full limit, the kernel would end a process for it.
+		const note = setLimit(parent, group)?.note();
 		return {
-			argv: ["systemd-run", ...SCOPE_FLAGS, `--slice=${group.slice}`, ...GROUP_FLAGS, `--unit=${unit}`, "--", "/bin/sh", "-c", SET_LIMIT + STARTED, "sh", String(limit), parent, ...command],
-			dir, note, kills: new KillWatch(dir),
+			argv: ["systemd-run", ...SCOPE_FLAGS, `--slice=${group.slice}`, ...GROUP_FLAGS, `--unit=${unit}`, "--", "/bin/sh", "-c", STARTED, "sh", ...command],
+			dir, note, work: new WorkScope(dir, group),
 		};
 	} catch (error) {
 		// The limit must never stop a call.
@@ -202,7 +195,7 @@ export function newScope(prefix: string, command: readonly string[], group?: Wor
 export function* scopeTries(prefix: string, command: readonly string[], group?: WorkGroup): Generator<Scope | undefined> {
 	const first = newScope(prefix, command, group);
 	if (first) yield first;
-	if (first?.kills) {
+	if (first?.work) {
 		forgetScopeProbe();
 		const plain = newScope(prefix, command);
 		if (plain) yield plain;
@@ -614,7 +607,7 @@ async function runCall(call: Call, scope: Scope | undefined): Promise<{ exitCode
 	void exited.then(() => {
 		tree.markExited();
 		// Now: systemd removes the scope, and its count, within milliseconds of its last process.
-		scope?.kills?.look();
+		scope?.work?.look(true);
 	});
 	let reason: "timeout" | "aborted" | undefined;
 	let stop!: () => void;
@@ -634,7 +627,7 @@ async function runCall(call: Call, scope: Scope | undefined): Promise<{ exitCode
 				await tree.end(call.graceMs);
 				return NO_SCOPE;
 			}
-			scope.kills?.start();
+			scope.work?.start();
 			const chunks = held ?? [];
 			held = undefined;
 			for (const chunk of chunks) deliver(chunk);
@@ -653,7 +646,7 @@ async function runCall(call: Call, scope: Scope | undefined): Promise<{ exitCode
 			if (text) onData(Buffer.from(`${lastByte === 0x0a ? "" : "\n"}${text}\n`));
 		};
 		if (reason === "aborted" || abort?.aborted) throw new Error("aborted");
-		const killed = scope?.kills?.end("call", result.signal === "SIGKILL" || result.code === 128 + osConstants.signals.SIGKILL);
+		const killed = scope?.work?.end("call");
 		const memory = [killed && `[${killed}]`, scope?.note];
 		if (reason === "timeout") {
 			// A command can wait for a process that the kernel killed until its time is up.
@@ -666,7 +659,7 @@ async function runCall(call: Call, scope: Scope | undefined): Promise<{ exitCode
 	} finally {
 		if (timer) clearTimeout(timer);
 		abort?.removeEventListener("abort", onAbort);
-		scope?.kills?.close();
+		scope?.work?.close();
 		tree.dispose();
 	}
 }

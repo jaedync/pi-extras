@@ -1,9 +1,11 @@
 /** Reloadable delivery adapter. Process callbacks retain the runtime, never a Pi API. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { capPayload, commandPreview, formatDuration, NOTIFY_TAIL_BYTES, NOTIFY_TAIL_LINES, readLogTail } from "./shell-jobs-core.ts";
-import { type Delivery, type HeldCompletion, type Job, type Runtime, jobStatusText } from "./shell-jobs-process.ts";
+import { type Delivery, type HeldCompletion, type Job, type Runtime, jobStatusText, workOf } from "./shell-jobs-process.ts";
 
 export const COMPLETION_CUSTOM_TYPE = "shell-job-complete";
+/** Not a completion: the job runs on, and its completion still comes. */
+export const KILL_CUSTOM_TYPE = "shell-job-killed";
 const MAX_COMPLETION_ATTEMPTS = 3;
 const COMMAND_PREVIEW_BYTES = 120;
 /** How soon a send that waited in a gap of a run tries again. */
@@ -122,10 +124,32 @@ export function attachDelivery(
 				return sent;
 			});
 			await Promise.all(pending);
+			if (runtime.delivery === binding && !sendKills(runtime, pi, probe)) waitForGap();
 		},
 	};
 	runtime.delivery = binding;
 	return binding;
+}
+
+/**
+ * Tell the model, once for a job, that the kernel killed a process of it for
+ * memory while the job runs on: it may wait for that process for good. A message
+ * that Pi drops is not sent again, since the completion says it too. False when
+ * it must wait for the end of a gap.
+ */
+function sendKills(runtime: Runtime, pi: ExtensionAPI, probe: SessionProbe): boolean {
+	for (const id of runtime.killed ?? []) {
+		if (sendPlace(probe) === "gap") return false;
+		runtime.killed?.delete(id);
+		const job = runtime.jobs.get(id);
+		const note = job && workOf(job.pid)?.killNote("job");
+		if (job?.state !== "running" || job.memoryNote !== undefined || note === undefined) continue;
+		runtime.jobs.set(id, { ...job, memoryNote: note });
+		const lines = [`Job ${id} still runs, but it lost a process.`, ...(typeof job.title === "string" ? [`title: ${job.title}`] : []), `log: ${job.logPath}`, `warning: ${note}`,
+			"If the job only waits for that process, kill it with shell_job. If not, its completion still arrives."];
+		pi.sendMessage({ customType: KILL_CUSTOM_TYPE, display: true, content: capPayload(lines.join("\n")), details: { id, runtimeId: runtime.runtimeId } }, { triggerTurn: true, deliverAs: "steer" });
+	}
+	return true;
 }
 
 async function sendCompletion(

@@ -659,8 +659,9 @@ from its title or command. `/reload` retains managed jobs; leaving the
 session stops them according to the extension lifecycle.
 
 On Linux with a user systemd, bash calls and shell jobs of all your Pi sessions
-run in one slice, `app-piwork.slice`, with a shared memory limit. Each start
-writes the slice's `memory.max`. The limit protects the
+run in one slice, `app-piwork.slice`, with a shared memory limit. Pi writes the
+slice's `memory.max` at each start, and every 2 seconds while a call or job
+runs. The limit protects the
 machine from too much work at once. It does not contain a command: a command
 runs as you, so it can change the limit or start a unit outside the slice. See
 [Shell memory](../README.md#shell-memory).

@@ -161,7 +161,7 @@ export function toHandoverJob(job: Job): HandoverJob {
 		claimed: job.claimed, attempts: job.attempts, delivered: job.delivered, deliveryFailed: job.deliveryFailed,
 		cleanupError: done ? job.cleanupError : null, stoppedBackground: job.stoppedBackground ?? 0,
 		...(job.codeUnknown === true ? { codeUnknown: true } : {}),
-		...(done && typeof job.memoryNote === "string" ? { memoryNote: job.memoryNote } : {}),
+		...(typeof job.memoryNote === "string" ? { memoryNote: job.memoryNote } : {}),
 		scope: scopeOf(job.pid) ?? null,
 	};
 }

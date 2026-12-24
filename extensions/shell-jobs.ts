@@ -63,10 +63,10 @@ import {
 	scheduleResidualReaper,
 	sleep,
 	forgetScope,
-	memoryNoteOf,
 	rememberScope,
 	stopGroup,
 	takeReload,
+	workOf,
 } from "../lib/shell-jobs-process.ts";
 import { acknowledgeCompletion, attachDelivery, COMPLETION_CUSTOM_TYPE, noteRunStart, reconcileDeliveries, settleDeliveries } from "../lib/shell-jobs-delivery.ts";
 import { commandEnv, jobEnv, type Launch, launchArgs, type SessionFacts, withExitFile } from "../lib/shell-jobs-launch.ts";
@@ -183,8 +183,18 @@ function rememberInspect(context: RowContext, details: unknown): void {
 }
 
 
-/** A shell's exit code for a command that SIGKILL ended. */
-const SIGKILL_CODE = 137;
+/** Most jobs end when the kernel kills a process of theirs, and then the completion says so. One that still runs after this gets a message of its own. */
+const RUNS_ON_MS = 2000;
+
+/** Tell the model when the kernel kills a process of this job for memory and the job runs on. */
+function watchKills(runtime: Runtime, id: string, pid: number): void {
+	workOf(pid)?.onKill(() => {
+		setTimeout(() => {
+			(runtime.killed ??= new Set()).add(id);
+			runtime.delivery?.flush().catch((error: unknown) => logError("could not tell of a killed process", error));
+		}, RUNS_ON_MS).unref?.();
+	});
+}
 
 /** How a job ended, as an adopted job's checks tell it; a child of this process ends with its exit event and passes none. */
 type Outcome = Partial<Pick<Ending, "codeUnknown" | "endedAt" | "touchGroup">>;
@@ -197,8 +207,8 @@ async function finalize(runtime: Runtime, id: string, code: number | null, signa
 	// started. It is stopped below, as it always was; the completion now says so.
 	// A job that ended while no Pi watched it keeps its group: nothing confirms the group is still its own.
 	const touch = outcome.touchGroup !== false;
-	// First: systemd removes the scope, and the kernel's count, soon after its last process. A SIGKILL by shell_job is not the kernel's.
-	const memoryNote = touch ? memoryNoteOf(current.pid, !current.claimed && (signal === "SIGKILL" || code === SIGKILL_CODE)) : undefined;
+	// First: systemd removes the scope, and the kernel's count, soon after its last process.
+	const memoryNote = (touch ? workOf(current.pid)?.end("job") : undefined) ?? current.memoryNote;
 	const left = touch && treeAlive(current.pid) ? await groupSize(current.pid) : 0;
 	const cleanup = touch ? await stopGroup(current.pid) : { cleaned: true, denied: false };
 	if (!touch) forgetScope(current.pid);
@@ -301,14 +311,14 @@ type SpawnedJob = {
 function spawnJob(launch: Launch, cwd: string, fd: number, id: string, scope: Scope | undefined): SpawnedJob {
 	const [file = launch.shell, ...args] = scope?.argv ?? [launch.shell, ...launch.args];
 	const child = spawn(file, args, { cwd, env: launch.env, detached: true, stdio: scope ? ["ignore", fd, fd, "pipe"] : ["ignore", fd, fd] });
-	if (scope !== undefined && typeof child.pid === "number") rememberScope(child.pid, scope.dir, scope.kills);
+	if (scope !== undefined && typeof child.pid === "number") rememberScope(child.pid, scope.dir, scope.work);
 	let spawned = false;
 	child.on("error", (error) => {
 		if (spawned) logError(`job ${id} process error`, error);
 	});
 	const pipe = scope ? child.stdio[3] as Readable | null : undefined;
 	const begun = scope ? scopeStarted(pipe).finally(() => pipe?.destroy()) : Promise.resolve(true);
-	if (scope?.kills) void begun.then((ran) => { if (ran) scope.kills?.start(); });
+	if (scope?.work) void begun.then((ran) => { if (ran) scope.work?.start(); });
 	return { child, scoped: scope !== undefined, begun, started: () => { spawned = true; } };
 }
 
@@ -459,6 +469,7 @@ async function startJob(
 			runtime.pendingPids.delete(pendingPid);
 			pendingPid = null;
 		}
+		watchKills(runtime, id, pid);
 		trimRetained(runtime);
 		runtime.widget.update();
 		exitPromise.then(({ code, signal }) => {
@@ -611,6 +622,7 @@ async function adopt(runtime: Runtime, record: Handover): Promise<void> {
 		runtime.jobs.set(job.id, look.unverified ? { ...job, unverified: true } : job);
 		runtime.finals.set(job.id, defer<Job>());
 		if (look.ending) ended.push([job.id, look.ending]);
+		else watchKills(runtime, job.id, job.pid);
 	}
 	for (const [id, ending] of ended) await finalize(runtime, id, ending.code, null, ending);
 	watchAdopted(runtime, (id, ending) => finalize(runtime, id, ending.code, null, ending), logError);

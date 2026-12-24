@@ -10,40 +10,31 @@
  * to 41 s at a time while they read it back from the disk.
  *
  * The limit is not a fixed share. The work may take all memory that is free
- * but a reserve: the lowest memory.max above (or the RAM), less what all else
- * holds, less the reserve. The reserve stays for the file cache, which holds
- * the program code. Each start works the limit out again from the kernel's own
- * figures, so any number of Pi sessions can set it at once: they all write
- * nearly the same value, and a lost race lasts until the next start.
+ * but a reserve, which stays for the file cache: that holds the program code.
+ * While a call or job of this Pi runs, a timer works the limit out again from
+ * the kernel's own figures, so it follows what others take and free. Any
+ * number of Pi sessions can do so at once: they all write nearly the same value.
  */
-import { existsSync, type FSWatcher, readdirSync, watch, writeFileSync } from "node:fs";
+import { constants, existsSync, type FSWatcher, watch, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { errorCode, GONE, readIfThere } from "./read-if-there.ts";
 
 const GB = 2 ** 30;
+const MB = 2 ** 20;
 
 /** The slice that holds the work of all Pi sessions of this user. It is in app.slice, where the scopes were before. */
 export const WORK_SLICE = "app-piwork.slice";
 
 export interface WorkGroup {
 	readonly slice: string;
-	/** Bytes that the work leaves free; by default `defaultReserve`. */
+	/** Bytes that the work leaves free; by default a tenth of the host's limit, at most 4 GB. */
 	readonly reserve?: number;
 }
 
 /** Where the kernel's files are; a test gives a folder of its own. */
 export interface Host { readonly cgroup: string; readonly proc: string }
 const HOST: Host = { cgroup: "/sys/fs/cgroup", proc: "/proc" };
-
-// ---------------------------------------------------------------- the setting
-
-/**
- * The reserve on a host where `limit` bytes is all there is: a tenth, from
- * 0.5 to 4 GB. The measurement behind it is in the README under Shell memory.
- */
-export function defaultReserve(limit: number): number {
-	return Math.min(4 * GB, Math.max(GB / 2, limit / 10));
-}
 
 /** The group that the `shellMemory` section of pi-extras.json asks for; undefined with `reserveGB: 0`, which turns the limit off. */
 export function workGroup(section: Record<string, unknown>): WorkGroup | undefined {
@@ -65,110 +56,121 @@ export function groupDir(parent: string, group: WorkGroup): string | undefined {
 	return join(dirname(parent), ...parts.map((_, index) => `${parts.slice(0, index + 1).join("-")}.slice`));
 }
 
+// ---------------------------------------------------------------- the arithmetic
+
+/** What the kernel says of the host and the slice, in bytes. */
+export interface Memory {
+	/** Each limit that the work is under (the RAM, every memory.max above), and what the kernel cannot take back of it. */
+	readonly levels: readonly { readonly limit: number; readonly held: number }[];
+	/** Free swap that the work may use. */
+	readonly swap: number;
+	/** What the work itself holds and the kernel cannot take back: programs, tmpfs files and the kernel's own. */
+	readonly held: number;
+	/** Its file cache that must go to the disk first. */
+	readonly unwritten: number;
+	/** The part of `held` that no kill frees: files in tmpfs, of live jobs and of ended calls. */
+	readonly stuck: number;
+	/** The limit that the slice has now. */
+	readonly last: number;
+}
+
+/** On a smaller machine a quarter does not hold one node process (about 128 MB), so a limit would only end work that fits. */
+const SMALLEST = 512 * MB;
+/** A shell with an `rm` or `git` starts in 2 MB. */
+const LEAST = 4 * MB;
+
+/** The limit for the slice, Infinity for none, and the reserve that it leaves. The rules are in tests/work-memory-limit.test.ts. */
+export function limitOf({ levels, swap, held, unwritten, stuck, last }: Memory, asked?: number): { limit: number; reserve: number } {
+	const lowest = Math.min(...levels.map((level) => level.limit));
+	if (lowest === Infinity || (asked === undefined && lowest < SMALLEST)) return { limit: Infinity, reserve: 0 };
+	const reserve = Math.min(asked ?? Math.min(4 * GB, lowest / 10), lowest / 2);
+	// Half of the swap: in zram it takes RAM itself (here 3.4 GB for 7.7), and a disk swap that is nearly full is slow.
+	const left = Math.min(...levels.map((level) => level.limit - level.held)) + swap / 2;
+	// The work always gets this much, also out of the reserve.
+	const floor = Math.min(GB, lowest / 4);
+	const fair = Math.max(held + left - reserve, floor);
+	const room = floor / 4;
+	// When others take memory, a running job keeps what it holds and the room. But not more than the last
+	// limit, or a job that grows would get the room again at each step. Files alone are no running job.
+	const running = Math.min(last, held + unwritten + Math.min(room, held - stuck));
+	// Files in tmpfs must not end the small commands of others. The room over them is there once; after
+	// that only enough for the `rm` that frees them, or calls that each leave files would use up the reserve.
+	const files = Math.max(Math.min(stuck, fair) + room, stuck + LEAST);
+	const most = held + Math.max(left, LEAST);
+	return { limit: Math.floor(Math.max(held + unwritten, Math.min(most, Math.max(fair, running, files)))), reserve };
+}
+
 // ---------------------------------------------------------------- the kernel's figures
 
-/** A file of "name value" lines, as memory.stat is; empty when it is gone. */
-function figures(path: string): Map<string, number> {
-	const lines = (readIfThere(path) ?? "").split("\n").filter(Boolean);
-	return new Map(lines.map((line) => {
-		const [name = "", value] = line.split(/:?\s+/);
-		return [name, Number(value)];
-	}));
-}
-
-/** A memory.max in bytes: Infinity for "max", undefined when the file is gone. */
-function maxOf(dir: string): number | undefined {
-	const text = readIfThere(join(dir, "memory.max"))?.trim();
-	return text === undefined ? undefined : text === "max" ? Infinity : Number(text);
-}
-
-interface Use {
-	/** Memory that the kernel cannot take back while swap is full: anon, tmpfs and the kernel's own. */
-	readonly held: number;
-	/** File cache that must go to the disk before it can be taken back. */
-	readonly unwritten: number;
-}
-
-function useOf(dir: string): Use {
-	const stat = figures(join(dir, "memory.stat"));
-	const of = (name: string) => stat.get(name) ?? 0;
-	const current = Number(readIfThere(join(dir, "memory.current")) ?? 0);
-	return {
-		// tmpfs is not on the file lists: the kernel can only swap it.
-		held: Math.max(0, current - of("inactive_file") - of("active_file") - of("slab_reclaimable")),
-		unwritten: of("file_dirty") + of("file_writeback"),
+/** The numbers of a file with lines as "anon 5", "MemTotal: 5 kB" or, from ZFS, "size 4 5"; undefined for a missing name or file. */
+function figures(path: string): (name: string) => number | undefined {
+	const text = readIfThere(path) ?? "";
+	return (name) => {
+		const value = new RegExp(`^${name}:? +(?:\\d+ +)?(\\d+)`, "m").exec(text)?.[1];
+		return value === undefined ? undefined : Number(value);
 	};
 }
 
-/** One limit that the work is under, and what is held of it. */
-interface Level { readonly limit: number; readonly held: number }
+/** A file with one number, or Infinity for "max"; undefined when it is gone. */
+function bytesIn(path: string): number | undefined {
+	const text = readIfThere(path)?.trim();
+	return text === undefined ? undefined : /^\d+$/.test(text) ? Number(text) : Infinity;
+}
 
-function levelsAbove(dir: string, host: Host): Level[] {
-	const levels: Level[] = [];
+function useOf(dir: string): { current: number; held: number; unwritten: number; anon: number } {
+	const stat = figures(join(dir, "memory.stat"));
+	const of = (name: string) => stat(name) ?? 0;
+	const current = bytesIn(join(dir, "memory.current")) ?? 0;
+	return {
+		current,
+		// tmpfs is not on the file lists: the kernel can only swap it.
+		held: Math.max(0, current - of("inactive_file") - of("active_file") - of("slab_reclaimable")),
+		unwritten: of("file_dirty") + of("file_writeback"),
+		anon: of("anon"),
+	};
+}
+
+/** The file cache of ZFS above its minimum: the kernel can take it back, but does not count it in MemAvailable. */
+function zfsCache(host: Host): number {
+	const file = join(host.proc, "spl", "kstat", "zfs", "arcstats");
+	if (!existsSync(file)) return 0;
+	const cache = figures(file);
+	return Math.max(0, (cache("size") ?? 0) - (cache("c_min") ?? 0));
+}
+
+function memoryOf(dir: string, host: Host): Memory & { readonly current: number } {
+	const levels: { limit: number; held: number }[] = [];
 	const ram = figures(join(host.proc, "meminfo"));
-	const total = ram.get("MemTotal");
-	if (total !== undefined) levels.push({ limit: total * 1024, held: (total - (ram.get("MemAvailable") ?? total)) * 1024 });
-	for (let above = dirname(dir); above.startsWith(`${host.cgroup}/`); above = dirname(above)) {
-		const limit = maxOf(above);
-		if (limit !== undefined && limit !== Infinity) levels.push({ limit, held: useOf(above).held });
+	const total = ram("MemTotal");
+	if (total !== undefined) levels.push({ limit: total * 1024, held: (total - (ram("MemAvailable") ?? total)) * 1024 - zfsCache(host) });
+	let swap = (ram("SwapFree") ?? 0) * 1024;
+	// With the top folder: in a container it has the container's own limit.
+	for (let above = dirname(dir); above.startsWith(host.cgroup); above = dirname(above)) {
+		const limit = bytesIn(join(above, "memory.max")) ?? Infinity;
+		if (limit !== Infinity) levels.push({ limit, held: useOf(above).held });
+		const swapMax = swap > 0 ? bytesIn(join(above, "memory.swap.max")) ?? Infinity : Infinity;
+		if (swapMax !== Infinity) swap = Math.min(swap, Math.max(0, swapMax - (bytesIn(join(above, "memory.swap.current")) ?? 0)));
 	}
-	return levels;
+	const { current, held, unwritten, anon } = useOf(dir);
+	return { levels, swap, held, unwritten, stuck: Math.max(0, held - anon), last: bytesIn(join(dir, "memory.max")) ?? Infinity, current };
 }
-
-/**
- * What ended calls left in the slice, of the `held` bytes that it holds: files in tmpfs (/tmp,
- * /dev/shm). No kill frees them. Not the shmem figure of memory.stat, which can be seconds late.
- */
-function leftByEnded(dir: string, held: number): number {
-	const live = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
-	return Math.max(0, live.reduce((left, entry) => left - useOf(join(dir, entry.name)).held, held));
-}
-
-// ---------------------------------------------------------------- the start of a call
 
 /** The note comes when programs waited for memory for more than this part of the last 10 seconds, in percent. */
 const PRESSURE = 10;
 
-export interface GroupStart {
-	/** What memory.max of the slice must be from now on, in bytes. */
+export interface GroupLimit {
+	/** What memory.max of the slice must be from now on, in bytes; Infinity for no limit. */
 	readonly limit: number;
-	/** The line for the result of a call that starts while memory is short. */
-	readonly note?: string;
+	/** The line for the result of a call that starts now, when memory is short. */
+	note(): string | undefined;
+	readonly memory: ReturnType<typeof memoryOf>;
 }
 
-/** The limit for the slice `dir` now, at the start of a call in it. */
-export function groupStart(dir: string, group: WorkGroup, host: Host = HOST): GroupStart {
-	const levels = levelsAbove(dir, host);
-	const lowest = Math.min(...levels.map((level) => level.limit));
-	const reserve = Math.min(group.reserve ?? defaultReserve(lowest), lowest / 2);
-	const work = useOf(dir);
-	const free = Math.min(...levels.map((level) => level.limit - level.held)) - reserve;
-	// Room for a small command, such as the rm that frees /tmp, where nothing else is left.
-	const room = reserve / 8;
-	// Never below what the work holds: that would kill a running job. And not above the last limit
-	// then, or a growing job would get more at each start of another call.
-	const kept = Math.min(maxOf(dir) ?? Infinity, work.held + work.unwritten + room);
-	let limit = Math.max(work.held + free, kept, room);
-	if (limit < work.held + room) limit = Math.max(limit, leftByEnded(dir, work.held) + room);
-	const note = shortNote(limit - work.held, reserve, host);
-	return { limit: Math.floor(limit), ...(note === undefined ? {} : { note }) };
-}
-
-/**
- * Raise the slice's limit now, before the scope starts. The start of the scope
- * takes some memory itself, and in a full slice the kernel would end a process
- * for it. A raise takes no work from the kernel. A lower limit can, so the
- * scope sets that (SET_LIMIT in lib/process-tree.ts), and not Pi's own thread.
- */
-export function raiseLimit(dir: string, limit: number): void {
-	const now = maxOf(dir);
-	if (now === undefined || now >= limit) return;
-	try {
-		writeFileSync(join(dir, "memory.max"), String(limit));
-	} catch (error) {
-		// The slice went: systemd makes it again, with no limit, when the scope starts.
-		if (!GONE.has(errorCode(error) ?? "")) throw error;
-	}
+/** The limit for the slice `dir` now. */
+export function groupLimit(dir: string, group: WorkGroup, host: Host = HOST): GroupLimit {
+	const memory = memoryOf(dir, host);
+	const { limit, reserve } = limitOf(memory, group.reserve);
+	return { limit, memory, note: () => shortNote(limit - memory.held, reserve, host) };
 }
 
 function shortNote(left: number, reserve: number, host: Host): string | undefined {
@@ -179,72 +181,192 @@ function shortNote(left: number, reserve: number, host: Host): string | undefine
 	return why === undefined ? undefined : `[Memory is short on this machine: ${why}. Run fewer things in parallel.]`;
 }
 
-// ---------------------------------------------------------------- the end of a call
+// ---------------------------------------------------------------- the limit follows
 
 /**
- * Counts the processes of one scope that the kernel kills for memory. systemd
- * removes a scope within milliseconds of its last process, and its
- * memory.events with it, so the file is watched while the scope lives.
+ * Set the limit of the slice `dir` from what is free now. When that fails, the work goes on
+ * under the limit that the slice has.
  */
-export class KillWatch {
+export function setLimit(dir: string, group: WorkGroup, host: Host = HOST): GroupLimit | undefined {
+	let now: GroupLimit | undefined;
+	try {
+		now = groupLimit(dir, group, host);
+		const { limit, memory } = now;
+		const file = join(dir, "memory.max");
+		const text = limit === Infinity ? "max" : String(limit);
+		if (limit === memory.last) return now;
+		if (limit < memory.current) takeBack(file, text).catch(failed);
+		else writeFileSync(file, text, { flag: "r+" });
+	} catch (error) {
+		failed(error);
+	}
+	return now;
+}
+
+/**
+ * A limit below what the slice holds makes the kernel take file cache back. With O_NONBLOCK the work
+ * does that itself. A kernel before 6.16 does it in the write, so that write is not on Pi's own thread.
+ */
+async function takeBack(file: string, text: string): Promise<void> {
+	const handle = await open(file, constants.O_WRONLY | constants.O_NONBLOCK);
+	try {
+		await handle.writeFile(text);
+	} finally {
+		await handle.close();
+	}
+}
+
+let warned = false;
+/** Neither the limit nor a count may stop a call or Pi: one warning, and the work goes on. */
+function failed(error: unknown): void {
+	// No slice: systemd makes it when the scope starts, and removes it after the last one.
+	if (warned || GONE.has(errorCode(error) ?? "")) return;
+	warned = true;
+	process.emitWarning(`work-memory: could not set the memory limit or count kills: ${String(error)}`);
+}
+
+const STEP_MS = 2000;
+/** The calls and jobs of this Pi that run in a group. */
+const live = new Set<WorkScope>();
+let timer: ReturnType<typeof setInterval> | undefined;
+
+function step(): void {
+	for (const [slice, group] of new Map([...live].map((scope) => [scope.slice, scope.group]))) {
+		const counts = countsOf(slice);
+		for (const scope of live) {
+			if (scope.slice === slice && !scope.look(false, counts) && !existsSync(scope.dir)) live.delete(scope);
+		}
+		setLimit(slice, group);
+	}
+	stopWhenIdle();
+}
+
+function stopWhenIdle(): void {
+	if (live.size > 0) return;
+	clearInterval(timer);
+	timer = undefined;
+}
+
+// ---------------------------------------------------------------- one call or job
+
+const GROUP_FULL = "The agent jobs on this machine together hit their memory limit";
+const HOST_FULL = "This machine ran out of memory";
+
+function countIn(file: string, name: string): number | undefined {
+	try {
+		return figures(file)(name);
+	} catch (error) {
+		failed(error);
+		return undefined;
+	}
+}
+
+interface Counts { readonly ooms: number; readonly kills: number }
+
+/** The slice's own counts, of all its scopes. */
+function countsOf(slice: string): Counts {
+	return {
+		// The local file counts only the times that the slice's own limit was hit.
+		ooms: countIn(join(slice, "memory.events.local"), "oom") ?? 0,
+		kills: countIn(join(slice, "memory.events"), "oom_kill") ?? 0,
+	};
+}
+
+/**
+ * The scope of one call or job in the group. While it runs, the limit of the
+ * slice follows (step), and the processes of it that the kernel kills for memory
+ * are counted. systemd removes a scope within milliseconds of its last process,
+ * and its memory.events with it, so the count is also read while the scope runs.
+ */
+export class WorkScope {
+	readonly dir: string;
+	readonly slice: string;
+	readonly group: WorkGroup;
 	private readonly events: string;
-	private readonly slice: string;
-	private readonly before: { readonly ooms: number; readonly kills: number };
-	private seen = 0;
+	/** The slice's counts at the last look. */
+	private counts: Counts;
+	private killed = 0;
+	private why = "";
+	/** The last look came after the end, so it missed nothing. */
+	private sure = false;
 	private watcher: FSWatcher | undefined;
+	private tell: (() => void) | undefined;
 
 	/** Before the scope starts, or for one that already runs (a job of the Pi before a restart). */
-	constructor(scope: string) {
-		this.events = join(scope, "memory.events");
-		this.slice = dirname(scope);
-		const now = this.sliceCounts();
-		// A scope that already runs may have had its kill before now.
-		this.before = existsSync(scope) ? { ...now, ooms: 0 } : now;
+	constructor(dir: string, group: WorkGroup) {
+		this.dir = dir;
+		this.events = join(dir, "memory.events");
+		this.slice = dirname(dir);
+		this.group = group;
+		this.counts = countsOf(this.slice);
+		this.killed = countIn(this.events, "oom_kill") ?? 0;
+		// A kill before now: nothing tells which limit it was.
+		if (this.killed > 0) this.why = "Memory ran out";
 	}
 
-	private sliceCounts(): { ooms: number; kills: number } {
-		return {
-			// The local file counts only the times that the slice's own limit was hit.
-			ooms: figures(join(this.slice, "memory.events.local")).get("oom") ?? 0,
-			kills: figures(join(this.slice, "memory.events")).get("oom_kill") ?? 0,
-		};
-	}
-
-	/** Once the scope is there. */
+	/** Once the scope is there: count its kills, and let the limit follow until it ends. */
 	start(): void {
-		this.look();
-		if (this.watcher || !existsSync(this.events)) return;
+		if (!this.look()) return;
+		live.add(this);
+		timer ??= setInterval(step, STEP_MS);
+		timer.unref?.();
 		try {
+			// systemd takes the limit away from a slice with no scope, so the first one starts without.
+			if (bytesIn(join(this.slice, "memory.max")) === Infinity) setLimit(this.slice, this.group);
 			this.watcher = watch(this.events, { persistent: false }, () => this.look());
-			// The scope went: the last look has the count.
-			this.watcher.on("error", () => this.close());
+			this.watcher.on("error", () => this.watcher?.close());
 		} catch (error) {
-			process.emitWarning(`work-memory: no watch on ${this.events}: ${String(error)}`);
+			failed(error);
 		}
 	}
 
-	/** Read the count now. */
-	look(): void {
-		this.seen = Math.max(this.seen, figures(this.events).get("oom_kill") ?? 0);
+	/** Read the scope's count now; false when it cannot, mostly since the scope is gone. `ended`: its shell has ended. `counts`: of the slice, just before. */
+	look(ended = false, counts = countsOf(this.slice)): boolean {
+		const killed = countIn(this.events, "oom_kill");
+		if (killed === undefined) return false;
+		if (killed > this.killed) {
+			this.why ||= countsOf(this.slice).ooms > this.counts.ooms ? GROUP_FULL : HOST_FULL;
+			this.killed = killed;
+		}
+		this.counts = counts;
+		this.sure ||= ended;
+		if (this.killed > 0) this.told();
+		return true;
+	}
+
+	/** Call `tell` once, when the kernel has killed a process of this scope. */
+	onKill(tell: () => void): void {
+		this.tell = tell;
+		if (this.killed > 0) this.told();
+	}
+
+	private told(): void {
+		const tell = this.tell;
+		this.tell = undefined;
+		tell?.();
 	}
 
 	close(): void {
 		this.watcher?.close();
 		this.watcher = undefined;
+		live.delete(this);
+		stopWhenIdle();
 	}
 
-	/**
-	 * At the end of the call or job: the sentence that says that the kernel killed
-	 * processes of it for memory, or undefined. `sigkilled`: its shell ended by SIGKILL.
-	 */
-	end(what: "call" | "job", sigkilled: boolean): string | undefined {
-		this.look();
+	/** The sentence that says that the kernel killed processes of it for memory, or undefined. */
+	killNote(what: "call" | "job"): string | undefined {
+		if (this.killed > 0) return `${this.why}, so the kernel killed ${this.killed > 1 ? `${this.killed} processes` : "a process"} of this ${what}: run fewer things in parallel.`;
+		if (this.sure) return undefined;
+		// The scope went before Pi could look: only the slice still has a count, of all its scopes.
+		const now = countsOf(this.slice);
+		if (now.kills <= this.counts.kills) return undefined;
+		return `${now.ooms > this.counts.ooms ? GROUP_FULL : HOST_FULL}, and the kernel may have killed a process of this ${what}: run fewer things in parallel.`;
+	}
+
+	/** At the end of the call or job: the last look, and the sentence. */
+	end(what: "call" | "job"): string | undefined {
+		this.look(true);
 		this.close();
-		const now = this.sliceCounts();
-		// Pi was too busy to see the kill before the scope went: the slice still has the count.
-		const missed = this.seen === 0 && sigkilled && now.kills > this.before.kills;
-		if (this.seen === 0 && !missed) return undefined;
-		const why = now.ooms > this.before.ooms ? "The agent jobs on this machine together hit their memory limit" : "This machine ran out of memory";
-		return `${why}, so the kernel killed ${this.seen > 1 ? `${this.seen} processes` : "a process"} of this ${what}: run fewer things in parallel.`;
+		return this.killNote(what);
 	}
 }

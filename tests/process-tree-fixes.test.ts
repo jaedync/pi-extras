@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
-import { scopeProbeCached, scopeSupported, treeShellOperations, type TreeMode } from "../lib/process-tree.ts";
+import { forgetScopeProbe, PROBE_AGAIN_MS, scopeProbeCached, scopeSupported, treeShellOperations, type TreeMode } from "../lib/process-tree.ts";
 import { killMarked, marker as mark, survivors } from "./support/process-marks.ts";
 
 const marker = () => mark(4000);
@@ -107,6 +107,24 @@ describe("a systemd-run that cannot start the scope", { skip: SCOPE ? false : "n
 		assert.equal(result.output, "ran\n");
 		assert.equal(result.exitCode, 0);
 		assert.equal(scopeProbeCached(), false, "the failure drops the cached probe");
+	});
+
+	test("a failed probe is tried again after a while, and not at each call", { timeout: 15_000 }, (t) => {
+		const path = process.env.PATH;
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		try {
+			forgetScopeProbe();
+			process.env.PATH = "/nonexistent";
+			assert.equal(scopeSupported(), false);
+			process.env.PATH = path;
+			t.mock.timers.tick(PROBE_AGAIN_MS - 1);
+			assert.equal(scopeSupported(), false);
+			t.mock.timers.tick(1);
+			assert.equal(scopeSupported(), true);
+		} finally {
+			process.env.PATH = path;
+			forgetScopeProbe();
+		}
 	});
 
 	test("no user bus in the call's environment: the command runs in group mode", { timeout: 15_000 }, async () => {

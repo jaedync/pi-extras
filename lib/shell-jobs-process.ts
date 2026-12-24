@@ -11,7 +11,8 @@ import { randomUUID } from "node:crypto";
 import { closeSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { killScopeNow, reapScope, scopeMembers, scopeSlice, signal as signalPid } from "./process-tree.ts";
-import { KillWatch, WORK_SLICE } from "./work-memory.ts";
+import { shellMemory } from "./shell-memory.ts";
+import { WORK_SLICE, WorkScope } from "./work-memory.ts";
 import { mayStop } from "./shell-jobs-adopt.ts";
 import { TERM_GRACE_MS } from "./shell-jobs-core.ts";
 import type { JobsWidget } from "./shell-jobs-widget.ts";
@@ -46,7 +47,7 @@ export interface Job {
 	 * absent or 0 when there were none (a job parked by an older version has no field).
 	 */
 	readonly stoppedBackground?: number | null;
-	/** The sentence that says that the kernel killed processes of it for memory; absent when it killed none. */
+	/** The sentence that says that the kernel killed processes of it for memory; absent when it killed none. On a running job, the model was told. */
 	readonly memoryNote?: string;
 	/** The job's process start time, read when it started, to tell it from a later process with the same pid. */
 	readonly pidStart?: string | null;
@@ -94,6 +95,8 @@ export interface Runtime {
 	/** Set when cleanup has ended, so the reaper may take the runtime out of the exit net. */
 	released?: boolean;
 	readonly outbox: Set<string>;
+	/** Jobs that run on after a kill for memory, which the model must still hear about. Absent when there was none. */
+	killed?: Set<string>;
 	/** Completions sent to Pi that are not in the session yet. Absent on a runtime an older version parked. */
 	held?: Map<string, HeldCompletion>;
 	delivery: Delivery | null;
@@ -114,8 +117,8 @@ interface GlobalRegistry {
 	 * group by setsid. Absent on a registry that an older version made.
 	 */
 	scopes?: Map<number, string>;
-	/** For a scope in the memory group: what the kernel kills in it. */
-	kills?: Map<number, KillWatch>;
+	/** For a scope in the memory group: it keeps the group's limit up to date and counts kills. */
+	work?: Map<number, WorkScope>;
 }
 
 export const EXIT_KILL_DELAY_MS = 25;
@@ -255,30 +258,28 @@ function scopes(): Map<number, string> {
 	return registry().scopes ??= new Map();
 }
 
-/** Record the scope that holds a job's process group, and the watch on it when it is in the memory group. */
-export function rememberScope(pgid: number, dir: string, kills?: KillWatch): void {
+/** Record the scope that holds a job's process group, and its place in the memory group when it is in one. */
+export function rememberScope(pgid: number, dir: string, work?: WorkScope): void {
 	scopes().set(pgid, dir);
-	if (kills) (registry().kills ??= new Map()).set(pgid, kills);
+	if (work) (registry().work ??= new Map()).set(pgid, work);
 }
 
-/** Record the scope of a job that another Pi started. */
+/** Record the scope of a job that another Pi started. In the group it keeps its limit, also when the setting is now off. */
 export function adoptScope(pgid: number, dir: string): void {
-	const kills = dirname(dir) === scopeSlice() ? undefined : new KillWatch(dir);
-	rememberScope(pgid, dir, kills);
-	kills?.start();
+	const work = dirname(dir) === scopeSlice() ? undefined : new WorkScope(dir, shellMemory() ?? { slice: WORK_SLICE });
+	rememberScope(pgid, dir, work);
+	work?.start();
 }
 
 /** Drop the record of a job's scope: its spawn failed, or the job no longer owns its group. */
 export function forgetScope(pgid: number): void {
 	registry().scopes?.delete(pgid);
-	registry().kills?.get(pgid)?.close();
-	registry().kills?.delete(pgid);
+	registry().work?.get(pgid)?.close();
+	registry().work?.delete(pgid);
 }
 
-/** At the end of a job's shell, before anything else ends its scope: the sentence for a job of which the kernel killed processes for memory. */
-export function memoryNoteOf(pgid: number, sigkilled: boolean): string | undefined {
-	return registry().kills?.get(pgid)?.end("job", sigkilled);
-}
+/** A job's place in the memory group, while the job owns its scope. */
+export const workOf = (pgid: number): WorkScope | undefined => registry().work?.get(pgid);
 
 /** Whether a folder is a shell-jobs scope of this user, in the memory group or not: the only kind a hand-over may name. */
 export function isJobScope(dir: string): boolean {

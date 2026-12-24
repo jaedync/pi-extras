@@ -11,8 +11,9 @@ import { join } from "node:path";
 import { scopeSlice } from "../lib/process-tree.ts";
 import { type Job, isJobScope } from "../lib/shell-jobs-process.ts";
 import { jobsFromHandover, toHandoverJob } from "../lib/shell-jobs-adopt.ts";
+import { treeShellOperations } from "../lib/process-tree.ts";
 import { parseHandover } from "../lib/shell-jobs-handover.ts";
-import { WORK_SLICE } from "../lib/work-memory.ts";
+import { WORK_SLICE, WorkScope } from "../lib/work-memory.ts";
 import { cappedSlice } from "./support/capped-slice.ts";
 import { __testing, cleanup, createFakePi, fire, shellJobs, sleep } from "./support/shell-jobs-harness.mts";
 
@@ -26,7 +27,8 @@ after(() => {
 	capped?.remove();
 });
 
-const HOG = "dd if=/dev/zero of=/dev/null bs=200M count=1 status=none";
+/** A little later: Pi sets the limit when the first job runs. */
+const HOG = "sleep 0.3; dd if=/dev/zero of=/dev/null bs=200M count=1 status=none";
 const HIT = "The agent jobs on this machine together hit their memory limit, so the kernel killed a process of this job: run fewer things in parallel.";
 
 async function started() {
@@ -68,6 +70,40 @@ describe("a shell job in the memory group", { skip }, () => {
 		assert.match(text, /^the job saw 137$/m);
 	});
 
+	test("tells the model once, at that time, when the job runs on after a kill, and again in the completion", { timeout: 20_000 }, async () => {
+		const app = await started();
+		const job = await start(app, `${HOG}; ${HOG}; sleep 4`, "Hog, then wait");
+		const told = () => app.messages.map((sent: any) => sent.message).filter((message: any) => message.customType === "shell-job-killed");
+		for (let waited = 0; waited < 5000 && told().length === 0; waited += 50) await sleep(50);
+		assert.equal([...__testing.getRuntimes()][0]?.jobs.get(job.details.id)?.state, "running");
+		assert.equal(told()[0]?.content, [
+			`Job ${job.details.id} still runs, but it lost a process.`, "title: Hog, then wait", `log: ${(job.details as any).logPath}`,
+			`warning: ${HIT.replace("a process", "2 processes")}`,
+			"If the job only waits for that process, kill it with shell_job. If not, its completion still arrives.",
+		].join("\n"));
+		assert.ok((await completion(app, job.details.id)).includes("warning: The agent jobs on this machine together hit their memory limit"));
+		assert.equal(told().length, 1);
+	});
+
+	test("sends no message of its own for a job that the kill ends", { timeout: 20_000 }, async () => {
+		const app = await started();
+		const job = await start(app, HOG, "Hog");
+		await completion(app, job.details.id);
+		// Longer than a job must run on to get one.
+		await completion(app, (await start(app, "sleep 2.5", "Later")).details.id);
+		assert.equal(app.messages.length, 2);
+	});
+
+	test("does not say which limit was hit for a kill before this Pi took the job over", { timeout: 20_000 }, async () => {
+		const operations = treeShellOperations(() => ({ shell: "/bin/bash", args: ["-c"] }), { graceMs: 300, group: capped!.group });
+		let output = "";
+		const running = operations.exec(`tail -1 /proc/self/cgroup; ${HOG}; echo hit; sleep 1`, process.cwd(), { onData: (chunk) => { output += chunk; } });
+		for (let waited = 0; waited < 5000 && !output.includes("hit"); waited += 25) await sleep(25);
+		const scope = new WorkScope(join("/sys/fs/cgroup", output.split("\n")[0]!.slice(3)), capped!.group);
+		assert.equal(scope.killNote("job"), "Memory ran out, so the kernel killed a process of this job: run fewer things in parallel.");
+		await running;
+	});
+
 	test("does not say so for a job that ends well", { timeout: 20_000 }, async () => {
 		const app = await started();
 		const job = await start(app, "echo fine", "Fine");
@@ -99,4 +135,6 @@ test("a hand-over keeps what the kernel killed, and names a scope in the group's
 	const record = parseHandover(JSON.stringify({ version: 1, writtenAt: 1, sessionFile: "/s.jsonl", sessionId: null, runtimeId: "r1", logDir: "/tmp/pi-shell-jobs-x", counter: 1, abandoned: 0, jobs: [toHandoverJob(job)] }));
 	assert.notEqual(typeof record, "string", String(record));
 	assert.equal(typeof record === "string" ? undefined : jobsFromHandover(record, "r2", 1)[0]?.memoryNote, HIT);
+	// Of a running job too: the next Pi must not tell the model again.
+	assert.equal(toHandoverJob({ ...job, state: "running" }).memoryNote, HIT);
 });

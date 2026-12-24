@@ -1,14 +1,15 @@
 /**
  * The memory limit of the agent's shell work (lib/work-memory.ts), on a copy of
- * the cgroup and /proc files in a temp folder: what the limit is, that it never
- * goes below what the work holds, and when a start gets the note.
+ * the cgroup and /proc files in a temp folder: what it reads, what the limit is,
+ * how it is written, and when a start gets the note. The rules that hold for any
+ * host and any order of events are in work-memory-limit.test.ts.
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { defaultReserve, groupDir, groupStart, type Host, raiseLimit, workGroup, WORK_SLICE } from "../lib/work-memory.ts";
+import { groupDir, groupLimit, type Host, setLimit, workGroup, WORK_SLICE, WorkScope } from "../lib/work-memory.ts";
 
 const GB = 2 ** 30;
 const MB = 2 ** 20;
@@ -16,14 +17,16 @@ const dirs: string[] = [];
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 
 /** What a cgroup holds, in bytes; `file` is the file cache, which the kernel can take back. */
-interface Held { anon?: number; shmem?: number; file?: number; slab?: number; dirty?: number; max?: number }
+interface Held { anon?: number; shmem?: number; file?: number; slab?: number; dirty?: number; max?: number; swapMax?: number; swapUsed?: number }
 
 function cgroup(dir: string, held: Held): void {
-	const { anon = 0, shmem = 0, file = 0, slab = 0, dirty = 0, max } = held;
+	const { anon = 0, shmem = 0, file = 0, slab = 0, dirty = 0, max, swapMax, swapUsed = 0 } = held;
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, "cgroup.controllers"), "cpu memory pids\n");
 	writeFileSync(join(dir, "memory.max"), `${max ?? "max"}\n`);
 	writeFileSync(join(dir, "memory.current"), `${anon + shmem + file + slab}\n`);
+	writeFileSync(join(dir, "memory.swap.max"), `${swapMax ?? "max"}\n`);
+	writeFileSync(join(dir, "memory.swap.current"), `${swapUsed}\n`);
 	writeFileSync(join(dir, "memory.stat"),
 		`anon ${anon}\nfile ${file + shmem}\nshmem ${shmem}\nfile_dirty ${dirty}\nfile_writeback 0\ninactive_file ${file}\nactive_file 0\nslab_reclaimable ${slab}\n`);
 }
@@ -32,9 +35,11 @@ interface Shape {
 	/** The user slice, all in it counted, the work too. */
 	user: Held;
 	work?: Held;
-	/** Live calls and jobs in the work slice. */
-	scopes?: Held[];
-	ram?: { total: number; available: number };
+	/** The top folder: the kernel's own root has no memory files, the root of a container has. */
+	root?: Held;
+	ram?: { total: number; available: number; swapFree?: number };
+	/** The file cache of ZFS. */
+	arc?: { size: number; min: number };
 	pressure?: number;
 }
 
@@ -46,19 +51,26 @@ function host(shape: Shape): { host: Host; dir: string } {
 	cgroup(app, {});
 	cgroup(join(root, "cgroup", "user.slice", "user-1000.slice"), shape.user);
 	if (shape.work) cgroup(dir, shape.work);
-	for (const [index, scope] of (shape.scopes ?? []).entries()) cgroup(join(dir, `pi-job-1-${index}.scope`), scope);
+	if (shape.root) cgroup(join(root, "cgroup"), shape.root);
 	const ram = shape.ram ?? { total: 40 * GB, available: 38 * GB };
 	mkdirSync(join(root, "proc", "pressure"), { recursive: true });
-	writeFileSync(join(root, "proc", "meminfo"), `MemTotal: ${ram.total / 1024} kB\nMemFree: 1 kB\nMemAvailable: ${ram.available / 1024} kB\n`);
+	writeFileSync(join(root, "proc", "meminfo"), `MemTotal: ${ram.total / 1024} kB\nMemFree: 1 kB\nMemAvailable: ${ram.available / 1024} kB\nSwapFree: ${(ram.swapFree ?? 0) / 1024} kB\n`);
+	if (shape.arc) {
+		mkdirSync(join(root, "proc", "spl", "kstat", "zfs"), { recursive: true });
+		writeFileSync(join(root, "proc", "spl", "kstat", "zfs", "arcstats"),
+			`9 1 0x01 147 39984 5000 6000\nname                            type data\nhits                            4    77\nc_min                           4    ${shape.arc.min}\nsize                            4    ${shape.arc.size}\n`);
+	}
 	writeFileSync(join(root, "proc", "pressure", "memory"),
 		`some avg10=${(shape.pressure ?? 0).toFixed(2)} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n`);
 	return { host: { cgroup: join(root, "cgroup"), proc: join(root, "proc") }, dir };
 }
 
 const GROUP = { slice: WORK_SLICE, reserve: 3 * GB };
+/** The room over files that no kill frees, on a host with 4 GB or more. */
+const ROOM = 256 * MB;
 const start = (shape: Shape, group: { slice: string; reserve?: number } = GROUP) => {
 	const made = host(shape);
-	return groupStart(made.dir, group, made.host);
+	return groupLimit(made.dir, group, made.host);
 };
 
 describe("the limit of the agent's shell work", () => {
@@ -82,70 +94,138 @@ describe("the limit of the agent's shell work", () => {
 
 	test("does not go below what the work holds, so a start kills no running job", () => {
 		// 25 GB outside of 30: the target is 2 GB, and the jobs hold 8.
-		const { limit } = start({ user: { max: 30 * GB, anon: 28 * GB }, work: { max: 17 * GB, anon: 8 * GB }, scopes: [{ anon: 8 * GB }] });
-		assert.ok(limit >= 8 * GB, `${limit / GB} GB`);
-		assert.ok(limit <= 8 * GB + GROUP.reserve / 8, `${limit / GB} GB`);
+		const { limit } = start({ user: { max: 30 * GB, anon: 28 * GB }, work: { max: 17 * GB, anon: 8 * GB } });
+		assert.equal(limit, 8 * GB + ROOM);
 	});
 
 	test("counts file cache that must first go to disk as held", () => {
-		const { limit } = start({ user: { max: 30 * GB, anon: 28 * GB, file: 2 * GB }, work: { max: 17 * GB, anon: 3 * GB, file: 2 * GB, dirty: 2 * GB }, scopes: [{ anon: 3 * GB }] });
+		const { limit } = start({ user: { max: 30 * GB, anon: 28 * GB, file: 2 * GB }, work: { max: 17 * GB, anon: 3 * GB, file: 2 * GB, dirty: 2 * GB } });
 		assert.ok(limit >= 5 * GB, `${limit / GB} GB`);
 	});
 
-	test("does not rise from start to start while a job grows and nothing is left", () => {
-		let max = 9 * GB;
-		for (let held = 8 * GB; held <= 9 * GB; held += 256 * MB) {
-			max = start({ user: { max: 30 * GB, anon: 29 * GB }, work: { max, anon: held }, scopes: [{ anon: held }] }).limit;
-			assert.ok(max <= 9 * GB, `${max / GB} GB`);
+	test("gives the room over tmpfs files, of a live job or an ended call: no kill frees them", () => {
+		// The files hold all of the last limit, and that is all that the work may take.
+		const full = { user: { max: 30 * GB, shmem: 15 * GB, anon: 12 * GB }, work: { max: 12 * GB, shmem: 12 * GB } };
+		assert.equal(start(full).limit, 12 * GB + ROOM);
+	});
+
+	test("gives that room once: calls that each leave files do not raise the limit through the reserve", () => {
+		// Others hold 15 of 30 GB, so the work may take 12.
+		// systemd takes the limit away when no call runs, and the next call must not start from none.
+		for (const cleared of [false, true]) {
+			let max = 12 * GB;
+			let files = max;
+			for (let call = 0; call < 20; call++) {
+				max = start({ user: { max: 30 * GB, anon: 15 * GB, shmem: files }, work: { ...(cleared ? {} : { max }), shmem: files } }).limit;
+				assert.ok(max >= files + 4 * MB, "a shell with an rm still starts");
+				files = Math.min(max, files + 100 * MB);
+			}
+			assert.ok(max <= 12 * GB + ROOM + 20 * 4 * MB, `${max / GB} GB`);
 		}
 	});
 
-	test("leaves room for a small command over tmpfs files that ended calls left", () => {
-		// The files hold all of the last limit, and no kill can free them.
-		const { limit } = start({ user: { max: 30 * GB, shmem: 28 * GB }, work: { max: 12 * GB, shmem: 12 * GB } });
-		assert.equal(limit, 12 * GB + GROUP.reserve / 8);
+	test("is not above what the machine has left, also over files", () => {
+		const { limit } = start({ user: { max: 30 * GB, shmem: 29.9 * GB }, work: { max: 12 * GB, shmem: 12 * GB } });
+		assert.ok(limit <= 12.1 * GB + 1, `${limit / GB} GB`);
 	});
 
-	test("leaves that room also while memory.stat does not have the files yet", () => {
-		const made = host({ user: { max: 30 * GB, shmem: 28 * GB }, work: { max: 12 * GB, shmem: 12 * GB }, scopes: [{ anon: 1 * GB }] });
-		// The kernel brings memory.stat up to date only every 2 seconds; memory.current is always right.
-		writeFileSync(join(made.dir, "memory.stat"), "anon 0\nshmem 0\ninactive_file 0\nactive_file 0\nslab_reclaimable 0\n");
-		// The live job's 1 GB counts under the limit, and the other 11 cannot be freed.
-		assert.equal(groupStart(made.dir, { ...GROUP, reserve: 12 * GB }, made.host).limit, 12.5 * GB);
+	test("leaves a shell room to start where the rest of the host holds all", () => {
+		assert.equal(start({ user: { max: 30 * GB, anon: 30 * GB } }).limit, 4 * MB);
 	});
 
-	test("gives that room for files of ended calls only: a live job's files do not raise it", () => {
-		const { limit } = start({ user: { max: 30 * GB, shmem: 28 * GB }, work: { max: 12 * GB, shmem: 12 * GB }, scopes: [{ shmem: 12 * GB }] });
-		assert.equal(limit, 12 * GB);
+	test("reads the limit of a container, which is on the root of its cgroups", () => {
+		assert.equal(start({ root: { max: 10 * GB, anon: 2 * GB }, user: { anon: 2 * GB } }).limit, 5 * GB);
 	});
 
-	test("leaves room for a small command where the rest of the host holds all", () => {
-		assert.equal(start({ user: { max: 30 * GB, anon: 30 * GB } }).limit, GROUP.reserve / 8);
+	test("counts the file cache of ZFS above its minimum as free", () => {
+		const ram = { total: 64 * GB, available: 2 * GB };
+		assert.equal(start({ user: {}, ram, arc: { size: 40 * GB, min: 2 * GB } }).limit, 37 * GB);
 	});
 });
 
-describe("raising the limit before a start", () => {
-	const { dir } = host({ user: {}, work: { max: 2 * GB } });
-	const max = () => readFileSync(join(dir, "memory.max"), "utf8").trim();
+describe("free swap", () => {
+	const user = { max: 30 * GB, anon: 20 * GB };
+	const ram = (swapFree: number) => ({ total: 40 * GB, available: 18 * GB, swapFree });
 
-	test("raises it, and leaves a lower limit and a slice with none to the scope", () => {
-		raiseLimit(dir, 3 * GB);
-		assert.equal(max(), String(3 * GB));
-		raiseLimit(dir, 1 * GB);
-		assert.equal(max(), String(3 * GB));
-		writeFileSync(join(dir, "memory.max"), "max\n");
-		raiseLimit(dir, 5 * GB);
-		assert.equal(max(), "max");
+	test("counts for half", () => {
+		assert.equal(start({ user, ram: ram(0) }).limit, 7 * GB);
+		assert.equal(start({ user, ram: ram(8 * GB) }).limit, 11 * GB);
 	});
 
-	test("does nothing before the first start, when there is no slice", () => {
-		raiseLimit(join(dir, "none.slice"), GB);
-		assert.equal(existsSync(join(dir, "none.slice")), false);
+	test("only as far as a cgroup above may still use it, also one with no memory.max", () => {
+		assert.equal(start({ user: { ...user, swapMax: 3 * GB, swapUsed: 1 * GB }, ram: ram(8 * GB) }).limit, 8 * GB);
+		assert.equal(start({ root: { swapMax: 1 * GB, swapUsed: 2 * GB }, user, ram: ram(8 * GB) }).limit, 7 * GB);
+	});
+});
+
+describe("on a small machine", () => {
+	/** The limit with the default reserve. */
+	const limit = (shape: Partial<Shape>) => start({ user: {}, ...shape }, { slice: WORK_SLICE }).limit;
+	const vps = (total: number, available: number, swapFree = 0) => limit({ ram: { total, available, swapFree } });
+
+	test("work that fits in the free memory runs: the reserve is a tenth", () => {
+		assert.equal(vps(GB, 500 * MB), Math.floor(500 * MB - GB / 10));
+		assert.equal(limit({ user: { max: 512 * MB, anon: 250 * MB }, ram: { total: 64 * GB, available: 50 * GB } }), Math.floor(262 * MB - 51.2 * MB));
+		assert.equal(vps(8 * GB, 800 * MB, 8 * GB), Math.floor(800 * MB - 0.8 * GB + 4 * GB));
+	});
+
+	test("the work gets a quarter of the machine, at most 1 GB, also out of the reserve", () => {
+		assert.equal(vps(2 * GB, 600 * MB), 512 * MB);
+		assert.equal(vps(16 * GB, 2 * GB), GB);
+		assert.equal(vps(8 * GB, 800 * MB), 800 * MB, "but not more than there is");
+	});
+
+	test("there is no limit below 512 MB, where that quarter does not hold one node process, unless the user set a reserve", () => {
+		assert.equal(vps(500 * MB, 300 * MB), Infinity);
+		assert.equal(start({ user: {}, ram: { total: 280 * MB, available: 280 * MB } }, { slice: WORK_SLICE, reserve: 100 * MB }).limit, 180 * MB);
+	});
+});
+
+describe("writing the limit", () => {
+	const shape: Shape = { user: { max: 30 * GB, anon: 10 * GB }, work: { max: 2 * GB, anon: 1 * GB, file: 5 * GB } };
+	const set = async (work: Held) => {
+		const made = host({ ...shape, work });
+		setLimit(made.dir, GROUP, made.host);
+		const now = readFileSync(join(made.dir, "memory.max"), "utf8").trim();
+		// The kernel may take file cache back for a limit below what the slice holds, so that write is not on Pi's thread.
+		for (let waited = 0; waited < 2000 && readFileSync(join(made.dir, "memory.max"), "utf8") === `${work.max ?? "max"}\n`; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+		return { now, later: readFileSync(join(made.dir, "memory.max"), "utf8").trim() };
+	};
+
+	test("raises it, lowers it, and sets it where there is none", async () => {
+		// 30 - 3 - 10, and the 1 GB that the work itself holds of the 10.
+		assert.equal((await set({ max: 2 * GB, anon: GB })).now, String(18 * GB));
+		assert.equal((await set({ max: 20 * GB, anon: GB })).now, String(18 * GB));
+		assert.equal((await set({ anon: GB })).now, String(18 * GB));
+		assert.equal((await set({ max: 26 * GB, anon: GB, file: 20 * GB })).later, String(18 * GB));
+	});
+
+	test("writes nothing before the first start, when there is no slice, and still tells that memory is short", () => {
+		const made = host({ user: { max: 30 * GB, anon: 29.5 * GB } });
+		assert.match(setLimit(made.dir, GROUP, made.host)?.note() ?? "", /^\[Memory is short/);
+		assert.equal(existsSync(made.dir), false);
+	});
+});
+
+describe("a call in the group", () => {
+	test("goes on when the kernel's files cannot be read, as when Pi has no file descriptor left", () => {
+		const made = host({ user: { max: 30 * GB }, work: { max: 2 * GB } });
+		const dir = join(made.dir, "pi-bash-1-0.scope");
+		// Reading a folder fails, and not as for a file that is gone.
+		mkdirSync(join(dir, "memory.events"), { recursive: true });
+		for (const name of ["memory.events", "memory.events.local"]) mkdirSync(join(made.dir, name));
+		rmSync(join(made.dir, "memory.max"));
+		mkdirSync(join(made.dir, "memory.max"));
+		const scope = new WorkScope(dir, GROUP);
+		scope.start();
+		assert.equal(scope.look(true), false);
+		assert.equal(setLimit(made.dir, GROUP, made.host), undefined);
+		assert.equal(scope.end("call"), undefined);
 	});
 });
 
 describe("the note of a start", () => {
-	const note = (shape: Shape) => start(shape).note;
+	const note = (shape: Shape) => start(shape).note();
 
 	test("none while there is room", () => {
 		assert.equal(note({ user: { max: 30 * GB, anon: 20 * GB } }), undefined);
@@ -168,11 +248,9 @@ describe("the note of a start", () => {
 });
 
 describe("the reserve", () => {
-	test("is a tenth of the host's limit, from 0.5 to 4 GB", () => {
-		assert.equal(defaultReserve(30 * GB), 3 * GB);
-		assert.equal(defaultReserve(4 * GB), 0.5 * GB);
-		assert.equal(defaultReserve(256 * GB), 4 * GB);
+	test("is a tenth of the host's limit, at most 4 GB", () => {
 		assert.equal(start({ user: { max: 30 * GB, anon: 7 * GB } }, { slice: WORK_SLICE }).limit, 20 * GB);
+		assert.equal(start({ user: {}, ram: { total: 256 * GB, available: 100 * GB } }, { slice: WORK_SLICE }).limit, 96 * GB);
 	});
 
 	test("comes from shellMemory.reserveGB, and 0 turns the limit off", () => {

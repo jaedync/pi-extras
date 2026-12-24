@@ -42,6 +42,7 @@ export interface HandoverJob {
 	readonly cleanupError: string | null;
 	readonly stoppedBackground: number | null;
 	readonly codeUnknown?: boolean;
+	/** On a running job: the model was told of the kill. */
 	readonly memoryNote?: string;
 	/** The job's systemd scope folder (lib/process-tree.ts); absent or null for a job with none, or one an older version wrote. */
 	readonly scope?: string | null;

@@ -13,12 +13,14 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   the size and state of the index, and `/session-log delete` deletes it. Subagents
   and swarm workers get neither the tool nor the index.
 - Shell memory: on Linux, the bash calls and shell jobs of all your Pi sessions
-  now share one memory limit. They may take all free memory but a reserve, by
-  default a tenth of the machine's memory, from 0.5 to 4 GB. Before, agents that
+  now share one memory limit. They may take all free memory and half of the free
+  swap but a reserve, by default a tenth of the machine's memory, at most 4 GB.
+  The limit follows every 2 seconds while they run. Before, agents that
   built and tested at the same time could take all memory, and then every
   session stood still for up to 41 seconds at a time. When the kernel ends one
   of their processes for memory, the result says so, and the rest of the command
-  goes on. A call that starts while memory is short gets a short note.
+  goes on. A job that still runs after that gets a message at once. A call that
+  starts while memory is short gets a short note.
   `shellMemory.reserveGB` in `pi-extras.json` sets the reserve, and `0` turns
   this off. See Shell memory in the README.
 - Pull Link: `comments` works for TikTok videos. The result shows the most liked
