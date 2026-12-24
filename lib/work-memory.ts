@@ -16,9 +16,9 @@
  * figures, so any number of Pi sessions can set it at once: they all write
  * nearly the same value, and a lost race lasts until the next start.
  */
-import { existsSync, type FSWatcher, readdirSync, watch } from "node:fs";
+import { existsSync, type FSWatcher, readdirSync, watch, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { readIfThere } from "./read-if-there.ts";
+import { errorCode, GONE, readIfThere } from "./read-if-there.ts";
 
 const GB = 2 ** 30;
 
@@ -87,7 +87,6 @@ interface Use {
 	readonly held: number;
 	/** File cache that must go to the disk before it can be taken back. */
 	readonly unwritten: number;
-	readonly tmpfs: number;
 }
 
 function useOf(dir: string): Use {
@@ -98,7 +97,6 @@ function useOf(dir: string): Use {
 		// tmpfs is not on the file lists: the kernel can only swap it.
 		held: Math.max(0, current - of("inactive_file") - of("active_file") - of("slab_reclaimable")),
 		unwritten: of("file_dirty") + of("file_writeback"),
-		tmpfs: of("shmem"),
 	};
 }
 
@@ -117,10 +115,13 @@ function levelsAbove(dir: string, host: Host): Level[] {
 	return levels;
 }
 
-/** tmpfs files (/tmp, /dev/shm) that ended calls left: the slice still holds them, and no kill frees them. */
-function leftTmpfs(dir: string, tmpfs: number): number {
+/**
+ * What ended calls left in the slice, of the `held` bytes that it holds: files in tmpfs (/tmp,
+ * /dev/shm). No kill frees them. Not the shmem figure of memory.stat, which can be seconds late.
+ */
+function leftByEnded(dir: string, held: number): number {
 	const live = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
-	return Math.max(0, live.reduce((left, entry) => left - useOf(join(dir, entry.name)).tmpfs, tmpfs));
+	return Math.max(0, live.reduce((left, entry) => left - useOf(join(dir, entry.name)).held, held));
 }
 
 // ---------------------------------------------------------------- the start of a call
@@ -148,9 +149,26 @@ export function groupStart(dir: string, group: WorkGroup, host: Host = HOST): Gr
 	// then, or a growing job would get more at each start of another call.
 	const kept = Math.min(maxOf(dir) ?? Infinity, work.held + work.unwritten + room);
 	let limit = Math.max(work.held + free, kept, room);
-	if (limit < work.tmpfs + room) limit = Math.max(limit, leftTmpfs(dir, work.tmpfs) + room);
+	if (limit < work.held + room) limit = Math.max(limit, leftByEnded(dir, work.held) + room);
 	const note = shortNote(limit - work.held, reserve, host);
 	return { limit: Math.floor(limit), ...(note === undefined ? {} : { note }) };
+}
+
+/**
+ * Raise the slice's limit now, before the scope starts. The start of the scope
+ * takes some memory itself, and in a full slice the kernel would end a process
+ * for it. A raise takes no work from the kernel. A lower limit can, so the
+ * scope sets that (SET_LIMIT in lib/process-tree.ts), and not Pi's own thread.
+ */
+export function raiseLimit(dir: string, limit: number): void {
+	const now = maxOf(dir);
+	if (now === undefined || now >= limit) return;
+	try {
+		writeFileSync(join(dir, "memory.max"), String(limit));
+	} catch (error) {
+		// The slice went: systemd makes it again, with no limit, when the scope starts.
+		if (!GONE.has(errorCode(error) ?? "")) throw error;
+	}
 }
 
 function shortNote(left: number, reserve: number, host: Host): string | undefined {

@@ -4,11 +4,11 @@
  * goes below what the work holds, and when a start gets the note.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { defaultReserve, groupDir, groupStart, type Host, workGroup, WORK_SLICE } from "../lib/work-memory.ts";
+import { defaultReserve, groupDir, groupStart, type Host, raiseLimit, workGroup, WORK_SLICE } from "../lib/work-memory.ts";
 
 const GB = 2 ** 30;
 const MB = 2 ** 20;
@@ -82,20 +82,20 @@ describe("the limit of the agent's shell work", () => {
 
 	test("does not go below what the work holds, so a start kills no running job", () => {
 		// 25 GB outside of 30: the target is 2 GB, and the jobs hold 8.
-		const { limit } = start({ user: { max: 30 * GB, anon: 28 * GB }, work: { max: 17 * GB, anon: 8 * GB } });
+		const { limit } = start({ user: { max: 30 * GB, anon: 28 * GB }, work: { max: 17 * GB, anon: 8 * GB }, scopes: [{ anon: 8 * GB }] });
 		assert.ok(limit >= 8 * GB, `${limit / GB} GB`);
 		assert.ok(limit <= 8 * GB + GROUP.reserve / 8, `${limit / GB} GB`);
 	});
 
 	test("counts file cache that must first go to disk as held", () => {
-		const { limit } = start({ user: { max: 30 * GB, anon: 28 * GB, file: 2 * GB }, work: { max: 17 * GB, anon: 3 * GB, file: 2 * GB, dirty: 2 * GB } });
+		const { limit } = start({ user: { max: 30 * GB, anon: 28 * GB, file: 2 * GB }, work: { max: 17 * GB, anon: 3 * GB, file: 2 * GB, dirty: 2 * GB }, scopes: [{ anon: 3 * GB }] });
 		assert.ok(limit >= 5 * GB, `${limit / GB} GB`);
 	});
 
 	test("does not rise from start to start while a job grows and nothing is left", () => {
 		let max = 9 * GB;
 		for (let held = 8 * GB; held <= 9 * GB; held += 256 * MB) {
-			max = start({ user: { max: 30 * GB, anon: 29 * GB }, work: { max, anon: held } }).limit;
+			max = start({ user: { max: 30 * GB, anon: 29 * GB }, work: { max, anon: held }, scopes: [{ anon: held }] }).limit;
 			assert.ok(max <= 9 * GB, `${max / GB} GB`);
 		}
 	});
@@ -106,6 +106,14 @@ describe("the limit of the agent's shell work", () => {
 		assert.equal(limit, 12 * GB + GROUP.reserve / 8);
 	});
 
+	test("leaves that room also while memory.stat does not have the files yet", () => {
+		const made = host({ user: { max: 30 * GB, shmem: 28 * GB }, work: { max: 12 * GB, shmem: 12 * GB }, scopes: [{ anon: 1 * GB }] });
+		// The kernel brings memory.stat up to date only every 2 seconds; memory.current is always right.
+		writeFileSync(join(made.dir, "memory.stat"), "anon 0\nshmem 0\ninactive_file 0\nactive_file 0\nslab_reclaimable 0\n");
+		// The live job's 1 GB counts under the limit, and the other 11 cannot be freed.
+		assert.equal(groupStart(made.dir, { ...GROUP, reserve: 12 * GB }, made.host).limit, 12.5 * GB);
+	});
+
 	test("gives that room for files of ended calls only: a live job's files do not raise it", () => {
 		const { limit } = start({ user: { max: 30 * GB, shmem: 28 * GB }, work: { max: 12 * GB, shmem: 12 * GB }, scopes: [{ shmem: 12 * GB }] });
 		assert.equal(limit, 12 * GB);
@@ -113,6 +121,26 @@ describe("the limit of the agent's shell work", () => {
 
 	test("leaves room for a small command where the rest of the host holds all", () => {
 		assert.equal(start({ user: { max: 30 * GB, anon: 30 * GB } }).limit, GROUP.reserve / 8);
+	});
+});
+
+describe("raising the limit before a start", () => {
+	const { dir } = host({ user: {}, work: { max: 2 * GB } });
+	const max = () => readFileSync(join(dir, "memory.max"), "utf8").trim();
+
+	test("raises it, and leaves a lower limit and a slice with none to the scope", () => {
+		raiseLimit(dir, 3 * GB);
+		assert.equal(max(), String(3 * GB));
+		raiseLimit(dir, 1 * GB);
+		assert.equal(max(), String(3 * GB));
+		writeFileSync(join(dir, "memory.max"), "max\n");
+		raiseLimit(dir, 5 * GB);
+		assert.equal(max(), "max");
+	});
+
+	test("does nothing before the first start, when there is no slice", () => {
+		raiseLimit(join(dir, "none.slice"), GB);
+		assert.equal(existsSync(join(dir, "none.slice")), false);
 	});
 });
 

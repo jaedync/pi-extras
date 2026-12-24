@@ -2,8 +2,8 @@
 	"about": "Site counts per ast-grep rule. `slop.mjs ratchet` fails when a count goes up or a rule changes. Lower counts with --update.",
 	"worstFiles": [
 		"lib/shell-jobs-progress.ts: 27",
-		"tests/shell-jobs-extension.test.mts: 25",
 		"formal/subagents-lifecycle/repro-f5.mts: 24",
+		"tests/shell-jobs-extension.test.mts: 23",
 		"lib/band/glyph.ts: 20",
 		"lib/fold/transcript.ts: 20",
 		"lib/subagents/serve.ts: 20",
@@ -273,7 +273,6 @@
 				"tests/auto-update-launcher.test.ts": 1,
 				"tests/band-message.test.ts": 1,
 				"tests/gov-search-client.test.ts": 1,
-				"tests/kagi/pacing.test.ts": 1,
 				"tests/kagi/parser-deadline.test.ts": 1,
 				"tests/link-context-adapters.test.ts": 1,
 				"tests/link-context-browser.test.ts": 1,
@@ -282,8 +281,9 @@
 				"tests/rate-limit-first-event-http.test.mts": 1,
 				"tests/rate-limit-plan-limit.test.ts": 1,
 				"tests/rate-limit-transport.test.ts": 2,
-				"tests/shell-jobs-extension.test.mts": 1,
 				"tests/subagents-checks.test.ts": 1,
+				"tests/subagents-reach-git.test.ts": 1,
+				"tests/subagents-reach.test.ts": 1,
 				"tests/subagents-shutdown.test.ts": 2,
 				"tests/subagents-wrapup-sdk.test.mts": 1,
 				"tests/usage-dollars-collect.test.ts": 3,
@@ -304,11 +304,11 @@
 			}
 		},
 		"ts-error-cast": {
-			"count": 121,
+			"count": 120,
 			"files": {
 				"extensions/release-notes.ts": 2,
 				"extensions/shell-jobs.ts": 5,
-				"extensions/status-plus.ts": 3,
+				"extensions/status-plus.ts": 2,
 				"extensions/subagents.ts": 2,
 				"extensions/usage-guard.ts": 5,
 				"extensions/voice.ts": 1,
@@ -409,7 +409,7 @@
 			}
 		},
 		"ts-non-atomic-state-write": {
-			"count": 91,
+			"count": 92,
 			"files": {
 				"extensions/subagents.ts": 1,
 				"extensions/voice.ts": 1,
@@ -432,6 +432,7 @@
 				"lib/usage-dollars/opencode-go-catalog.ts": 1,
 				"lib/voice/desktop-capture.ts": 1,
 				"lib/voice/provision.ts": 2,
+				"lib/work-memory.ts": 1,
 				"scripts/install-smoke.mjs": 1,
 				"scripts/preview/render.mjs": 5,
 				"scripts/preview/upload.mjs": 2,
@@ -629,6 +630,7 @@
 				"lib/subagents/team.ts": 2,
 				"lib/subagents/tools.ts": 1,
 				"lib/subagents/wrap-up.ts": 1,
+				"lib/swarm-vm/machines.ts": 1,
 				"lib/tool-display/index.ts": 1,
 				"lib/usage-dollars/collect.ts": 2,
 				"lib/voice/session.ts": 1,
@@ -644,14 +646,13 @@
 				"skills/walkthrough-video/scripts/lib/setup.mjs": 1,
 				"tests/computer-use-index-guard.test.ts": 1,
 				"tests/gov-search-client.test.ts": 1,
-				"tests/kagi/security.test.ts": 1,
 				"tests/rate-limit-recovery-conformance.test.mts": 1,
 				"tests/subagents-main-mail-sdk.test.mts": 2,
 				"tests/walkthrough-args.test.mjs": 1
 			}
 		},
 		"ts-sleep-wait": {
-			"count": 258,
+			"count": 256,
 			"files": {
 				"formal/rate-limit-recovery/check-platform.mts": 3,
 				"formal/shell-jobs-delivery/pi-probe.mts": 8,
@@ -682,7 +683,7 @@
 				"tests/computer-use-index-guard.test.ts": 1,
 				"tests/computer-use-session.test.ts": 2,
 				"tests/copy-blocks.test.ts": 3,
-				"tests/kagi/pacing.test.ts": 3,
+				"tests/kagi/pacing.test.ts": 2,
 				"tests/kagi/parser-deadline.test.ts": 1,
 				"tests/kagi/review.test.ts": 1,
 				"tests/link-context-auto-sdk.test.mts": 1,
@@ -694,7 +695,7 @@
 				"tests/link-context-tool.test.ts": 5,
 				"tests/link-context-x-conversation.test.ts": 1,
 				"tests/shell-jobs-adopt-safety.test.ts": 1,
-				"tests/shell-jobs-extension.test.mts": 23,
+				"tests/shell-jobs-extension.test.mts": 22,
 				"tests/shell-jobs-inspector.test.mts": 1,
 				"tests/shell-jobs-reload.test.mts": 4,
 				"tests/shell-jobs-restart.test.mts": 2,

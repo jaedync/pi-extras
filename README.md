@@ -2168,8 +2168,8 @@ limit, where it gives 3 GB:
 - The program code in use took up to 0.8 GB.
 - Everything outside the agents' work grew by up to 2 GB in 30 seconds, and
   the limit follows only at the next start.
-- With less than 1 GB of file cache, programs waited for memory about 10% of
-  the time. With 3 GB it was below 1%.
+- With less than 1 GB of file cache, programs waited for memory 13% of the
+  time. With 2 GB or more it was below 1%.
 
 These stay outside the limit, and count as memory that others hold:
 

@@ -1,5 +1,5 @@
 /**
- * A memory group for one test file: a slice of its own with 250 MB, and the
+ * A memory group for one test file: a slice of its own with 280 MB, and the
  * work slice in it. So a test can fill the group's memory without a claim on
  * the slice that the user's real Pi sessions share, and never holds more.
  */
@@ -10,8 +10,9 @@ import { groupDir, type WorkGroup } from "../../lib/work-memory.ts";
 import { scopeSlice } from "../../lib/process-tree.ts";
 
 const MB = 2 ** 20;
-export const CAP = 250 * MB;
-export const RESERVE = 80 * MB;
+export const CAP = 280 * MB;
+/** An eighth of it is the room over files of ended calls: 18 MB, enough for a shell on a machine with many CPUs, where each keeps some memory in hand. */
+export const RESERVE = 144 * MB;
 
 export interface CappedSlice { readonly group: WorkGroup; readonly dir: string; remove(): void }
 

@@ -2,7 +2,7 @@
  * Shell jobs in the agents' memory group (lib/work-memory.ts): the completion
  * says when the kernel killed a process of the job for memory, and the start
  * says when memory is short. Real scopes and real kills, in a slice of this
- * file's own with 250 MB, of which 80 stay free.
+ * file's own with 280 MB, of which 144 stay free.
  */
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";

@@ -24,7 +24,7 @@ import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import type { ShellOperations } from "./chain/exec.ts";
 import { errorCode, GONE, readIfThere } from "./read-if-there.ts";
-import { groupDir, groupStart, KillWatch, type WorkGroup } from "./work-memory.ts";
+import { groupDir, groupStart, KillWatch, raiseLimit, type WorkGroup } from "./work-memory.ts";
 
 export { readIfThere } from "./read-if-there.ts";
 
@@ -138,11 +138,12 @@ const STARTED = 'printf x >&3; exec "$@" 3>&-';
 
 /**
  * In a memory group, the scope first sets the slice's limit: $1 bytes for the
- * folder $2, and no swap. Not Pi before the start: systemd puts its own value
- * (none) back when a scope starts in a slice that had none. And not a systemd
- * property: that takes a second program and a wait at each call, and the user
- * manager would stand still while the kernel takes file cache back. A write
- * that fails leaves the slice as it is, and the command runs.
+ * folder $2, and no swap. Pi's own write before the start (raiseLimit) is not
+ * enough: systemd puts its own value (none) back when a scope starts in a slice
+ * that had none. And not a systemd property: that takes a second program and a
+ * wait at each call, and the user manager would stand still while the kernel
+ * takes file cache back. A write that fails leaves the slice as it is, and the
+ * command runs.
  */
 const SET_LIMIT = '{ echo 0 > "$2/memory.swap.max"; echo "$1" > "$2/memory.max"; } 2>/dev/null; shift 2; ';
 
@@ -178,6 +179,7 @@ export function newScope(prefix: string, command: readonly string[], group?: Wor
 		const parent = groupDir(slice, group);
 		if (parent === undefined) return plain;
 		const { limit, note } = groupStart(parent, group);
+		raiseLimit(parent, limit);
 		const dir = join(parent, `${unit}.scope`);
 		return {
 			argv: ["systemd-run", ...SCOPE_FLAGS, `--slice=${group.slice}`, ...GROUP_FLAGS, `--unit=${unit}`, "--", "/bin/sh", "-c", SET_LIMIT + STARTED, "sh", String(limit), parent, ...command],
