@@ -4,6 +4,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+## 0.55.0 - 2026-12-24
+
 ### Added
 
 - Session Log (opt-in): `session_log` gives the agent read-only SQL and full-text
