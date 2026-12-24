@@ -31,6 +31,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Tool Display: an `agy_edit` card shows its changed lines and their count
   again. The Antigravity client stores each diff with its path, which the card
   did not read.
+- Pull Link: a large page no longer stops the session while its text is made. A
+  1.3 MB page held the TUI and all other agents for about 0.6 seconds; now a
+  worker thread reads it. An abort also stops such a read at once.
 
 ## 0.54.0 - 2026-12-23
 
