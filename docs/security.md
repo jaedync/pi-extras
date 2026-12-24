@@ -646,6 +646,13 @@ commands that print credentials. A job's id, and its log file's name, is made
 from its title or command. `/reload` retains managed jobs; leaving the
 session stops them according to the extension lifecycle.
 
+On Linux with a user systemd, bash calls and shell jobs of all your Pi sessions
+run in one slice, `app-piwork.slice`, with a shared memory limit. Each start
+writes the slice's `memory.max` and `memory.swap.max`. The limit protects the
+machine from too much work at once. It does not contain a command: a command
+runs as you, so it can change the limit or start a unit outside the slice. See
+[Shell memory](../README.md#shell-memory).
+
 The Bash Default Timeout extension does not sandbox commands. It only supplies
 a default timeout for bash and powershell calls that omit one. Explicit
 timeouts remain unchanged, also an invalid one such as `0`, so Pi reports the

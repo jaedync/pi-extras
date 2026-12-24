@@ -39,7 +39,7 @@ const HOST: Host = { cgroup: "/sys/fs/cgroup", proc: "/proc" };
 
 /**
  * The reserve on a host where `limit` bytes is all there is: a tenth, from
- * 0.5 to 4 GB. README, Shell memory, has the measurement behind it.
+ * 0.5 to 4 GB. The measurement behind it is in the README under Shell memory.
  */
 export function defaultReserve(limit: number): number {
 	return Math.min(4 * GB, Math.max(GB / 2, limit / 10));

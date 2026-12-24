@@ -441,6 +441,9 @@ it is lower. The model guide is
   `pi-extras.json`: optional HTTP CONNECT proxy for `gov_search`.
   `govSearch.enabled: false` in `pi-extras.json` leaves `gov_search` out. See
   [Gov Search](#gov-search).
+- `shellMemory.reserveGB` in `pi-extras.json`: the memory in GB that bash calls
+  and shell jobs leave free on Linux (default: a tenth of the memory, from 0.5
+  to 4); `0` turns off their shared limit. See [Shell memory](#shell-memory).
 - `toolFeedback.enabled: false` in `pi-extras.json` leaves `tool_feedback` out.
   `PI_EXTRAS_TOOL_FEEDBACK_FILE` sets another record file. See
   [Tool Feedback](#tool-feedback).
@@ -2119,6 +2122,66 @@ leader of its process group, so `kill -- -$$` in an inline command finds no
 group; `kill 0` still stops the whole group. When the job's shell itself is
 killed by a signal, the completion shows `exit 128+N` (for example `exit 137`
 for SIGKILL), not the signal name.
+
+### Shell memory
+
+On Linux with a user systemd, all bash calls and shell jobs of all your Pi
+sessions share one memory limit. When they hit it, the kernel ends one of their
+processes, not a Pi session. Without the limit, agents that
+compile and test at the same time can take all memory. The kernel then drops
+the program code of every process and reads it back from the disk again and
+again. On one machine, all Pi sessions stood still for up to 41 seconds at a
+time.
+
+The limit is not a fixed share. The work may take all memory that is free, but
+a reserve:
+
+- Start with the lowest `memory.max` above the session, or the RAM when that
+  leaves less.
+- Take away what everything else holds and the kernel cannot take back: the
+  memory of programs, files in `/tmp` and other tmpfs folders, and the
+  kernel's own. File cache does not count.
+- Take away the reserve.
+
+Each start of a call or job works the limit out again. A file in `/tmp` counts
+as used, also after the call that wrote it has ended. The limit never goes
+below what the running jobs hold, so a start does not end a running job. Files
+that ended calls left in `/tmp` cannot block the work: a little room stays
+above them (an eighth of the reserve), for example to delete them. The work
+gets no swap.
+
+The result of a call tells the model about memory in two cases:
+
+- The kernel ended a process of the call or job: "The agent jobs on this
+  machine together hit their memory limit, so the kernel killed a process of
+  this call: run fewer things in parallel." The rest of the command goes on.
+- Memory was short when the call started: less than a third of the reserve was
+  left for the work, or programs waited for memory for 10% or more of the last
+  10 seconds. The call runs all the same.
+
+`shellMemory.reserveGB` in `pi-extras.json` sets the reserve in GB (1 GB is
+1024 MB); `/reload` applies it. The default is a tenth of the machine's memory
+or of the lowest `memory.max`, from 0.5 to 4 GB. `0` turns off the limit and
+both lines. The default comes from a measurement on a busy machine with a 30 GB
+limit, where it gives 3 GB:
+
+- The program code in use took up to 0.8 GB.
+- Everything outside the agents' work grew by up to 2 GB in 30 seconds, and
+  the limit follows only at the next start.
+- With less than 1 GB of file cache, programs waited for memory about 10% of
+  the time. With 3 GB it was below 1%.
+
+These stay outside the limit, and count as memory that others hold:
+
+- Units that an agent starts itself with `systemd-run --user`.
+- Commands that another program starts for the model, such as the `agy` ACP
+  helper with its own shell tool.
+- Your own `!` commands, the VMs of a swarm, and bash calls with Tool Display
+  off.
+
+All scopes are in `app-piwork.slice` of your user systemd.
+`systemctl --user status app-piwork.slice` lists them. Nothing changes on macOS,
+without a user systemd, or when your user manager has no memory controller.
 
 ## Tool Loadout
 

@@ -22,7 +22,14 @@ after(() => {
 const HOG = "dd if=/dev/zero of=/dev/null bs=200M count=1 status=none";
 /** Takes 100 MB and ends well. */
 const FITS = "dd if=/dev/zero of=/dev/null bs=100M count=1 status=none";
-const HIT = /\[The agent jobs on this machine together hit their memory limit, so the kernel killed a process of this call: run fewer things in parallel\.\]\n/;
+/** Files in tmpfs outlive their writer, so the kernel can go on to the shell after it. */
+const HIT = /\[The agent jobs on this machine together hit their memory limit, so the kernel killed (a process|\d processes) of this call: run fewer things in parallel\.\]\n/;
+
+/** The slice above gives 250 MB and nothing else is in it. Its own kernel memory takes some, and other calls start and end between the reads. */
+function assertLimit(text: string | undefined): void {
+	const over = (Number.parseInt(text ?? "", 10) - (CAP - RESERVE)) / 2 ** 20;
+	assert.ok(over > -20 && over < 5, `memory.max is ${text}`);
+}
 
 interface Ran { output: string; exitCode: number | null; error?: string }
 
@@ -47,8 +54,7 @@ describe("a bash call in the memory group", { skip: capped ? false : "no systemd
 		const result = await run(`cat /proc/self/cgroup ${dir}/memory.max ${dir}/memory.swap.max`);
 		const [cgroup = "", max, swap] = result.output.split("\n");
 		assert.match(cgroup, new RegExp(`/${group.slice.replaceAll(".", "\\.")}/pi-bash-\\d+-[0-9a-f]+\\.scope$`));
-		// The slice above gives 250 MB and nothing else is in it; the kernel keeps some MB for the slice itself.
-		assert.ok(Number(max) <= CAP - RESERVE && Number(max) > CAP - RESERVE - 20 * 2 ** 20, `memory.max is ${max}`);
+		assertLimit(max);
 		assert.equal(swap, "0");
 	});
 
@@ -56,7 +62,7 @@ describe("a bash call in the memory group", { skip: capped ? false : "no systemd
 		const results = await Promise.all(Array.from({ length: 6 }, () => run(`sleep 0.2; cat ${dir}/memory.max`)));
 		for (const result of results) {
 			assert.equal(result.exitCode, 0, result.output);
-			assert.ok(Number.parseInt(result.output, 10) <= CAP - RESERVE, result.output);
+			assertLimit(result.output);
 		}
 	});
 
