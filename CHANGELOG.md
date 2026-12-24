@@ -13,17 +13,16 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   the size and state of the index, and `/session-log delete` deletes it. Subagents
   and swarm workers get neither the tool nor the index.
 - Shell memory: on Linux, the bash calls and shell jobs of all your Pi sessions
-  now share one memory limit. They may take all free memory but a reserve, by
-  default a tenth of the machine's memory, at most 4 GB. The limit follows every
-  2 seconds while they run. It is on where there is 16 GB of memory or more, and
-  elsewhere when you set a reserve. Before, agents that
-  built and tested at the same time could take all memory, and then every
-  session stood still for up to 41 seconds at a time. When the kernel ends one
-  of their processes for memory, the result says so, and the rest of the command
-  goes on. A job that still runs after that gets a message at once. A call that
-  starts while memory is short gets a short note.
-  `shellMemory.reserveGB` in `pi-extras.json` sets the reserve, and `0` turns
-  this off. See Shell memory in the README.
+  now share one memory limit. They may take all free memory but a reserve: a
+  tenth of the machine's memory, at most 4 GB. While they run, Pi works the limit
+  out again every 2 seconds. Before, agents that built and tested at the same
+  time could take all memory, and then every session stood still for up to 41
+  seconds at a time. When the kernel ends one of their processes for memory, the
+  result says so, and the rest of the command goes on. When a job runs on after
+  that, the model gets a message about it. A call that starts while memory is
+  short gets a short note. The limit is on for machines with 16 GB or more.
+  `shellMemory.reserveGB` in `pi-extras.json` sets the reserve and turns the limit
+  on for smaller ones; `0` turns it off. See Shell memory in the README.
 - Pull Link: `comments` works for TikTok videos. The result shows the most liked
   comments with their author, likes and replies, and the number of comments
   read. The list needs no login. It often ends before the video's total, and
