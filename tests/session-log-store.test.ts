@@ -256,6 +256,23 @@ test("messages are taken out in parts, and a removal that was stopped goes on or
 	contents(log.db);
 });
 
+test("a file that another replaces between the reading of its header and of its messages is read again", (t) => {
+	const log = index(t);
+	for (const id of ["one", "two"]) log.write(`--work-app--/2026_${id}.jsonl`, header(id) + user(id, 1, "public"));
+	const source: Source = { root: log.root, exclude: ["/private"] };
+	let replaced = "";
+	refresh(log.db, source, { commitEvery: 1, onCommit: () => {
+		if (replaced) return;
+		replaced = ["one", "two"].find((id) => log.db.prepare("SELECT 1 FROM sessions WHERE session = ?").get(id) === undefined) ?? assert.fail("both are read");
+		log.write(`--work-app--/2026_${replaced}.jsonl`, header(replaced, 0, { cwd: "/private" }) + user(replaced, 1, "private words"));
+	} });
+	assert.deepEqual(log.texts(), ["public"]);
+	log.refresh(source.exclude);
+	assert.deepEqual(log.texts(), ["public"]);
+	log.refresh();
+	assert.equal(log.texts("text = 'private words'").length, 1);
+});
+
 test("an index that is half way to other exclusions answers for none", (t) => {
 	const log = index(t);
 	log.write(MAIN, header("main") + user("a", 1, "public"));
