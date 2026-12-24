@@ -7,6 +7,7 @@
  */
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { treeKillOn, treeShellOperations } from "./process-tree.ts";
+import { shellMemory } from "./shell-memory.ts";
 
 /** What these operations take from Pi's SDK: the one Pi runs with, so the shell is found as Pi finds it. */
 export interface BashSdk {
@@ -18,7 +19,7 @@ const treeKills = () => treeKillOn();
 
 export function treeBashOperations(sdk: BashSdk, shellPath: string | undefined): BashOperations {
 	if (!treeKills()) return sdk.createLocalBashOperations(shellPath ? { shellPath } : undefined);
-	return treeShellOperations(() => sdk.getShellConfig(shellPath)) as BashOperations;
+	return treeShellOperations(() => sdk.getShellConfig(shellPath), { group: shellMemory() }) as BashOperations;
 }
 
 /** The bash guideline that tells the model about the end of a call. */

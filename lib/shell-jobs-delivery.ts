@@ -160,6 +160,7 @@ async function sendCompletion(
 	if (title !== null) lines.push(`title: ${title}`);
 	lines.push(`log: ${job.logPath}`);
 	if (job.cleanupError !== null) lines.push(`warning: ${job.cleanupError}`);
+	if (job.memoryNote !== undefined) lines.push(`warning: ${job.memoryNote}`);
 	const stopped = stoppedLine(job.stoppedBackground);
 	if (stopped !== null) lines.push(stopped);
 	lines.push("", tail.text.length > 0 ? tail.text : "(no output)");

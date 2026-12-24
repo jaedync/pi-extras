@@ -63,13 +63,16 @@ import {
 	scheduleResidualReaper,
 	sleep,
 	forgetScope,
+	memoryNoteOf,
 	rememberScope,
 	stopGroup,
 	takeReload,
 } from "../lib/shell-jobs-process.ts";
 import { acknowledgeCompletion, attachDelivery, COMPLETION_CUSTOM_TYPE, noteRunStart, reconcileDeliveries, settleDeliveries } from "../lib/shell-jobs-delivery.ts";
 import { commandEnv, jobEnv, type Launch, launchArgs, type SessionFacts, withExitFile } from "../lib/shell-jobs-launch.ts";
-import { forgetScopeProbe, newScope, scopeStarted, treeKillOn } from "../lib/process-tree.ts";
+import { type Scope, scopeStarted, scopeTries, treeKillOn } from "../lib/process-tree.ts";
+import { shellMemory } from "../lib/shell-memory.ts";
+import type { WorkGroup } from "../lib/work-memory.ts";
 import { buildHandover, claimForSession, type Ending, firstLook, jobsFromHandover, mayStop, startIdentity, stopAdoptPoll, sweepHandovers, watchAdopted } from "../lib/shell-jobs-adopt.ts";
 import { type Handover, writeHandover } from "../lib/shell-jobs-handover.ts";
 import { restartPending } from "../lib/restart-intent.ts";
@@ -180,6 +183,9 @@ function rememberInspect(context: RowContext, details: unknown): void {
 }
 
 
+/** A shell's exit code for a command that SIGKILL ended. */
+const SIGKILL_CODE = 137;
+
 /** How a job ended, as an adopted job's checks tell it; a child of this process ends with its exit event and passes none. */
 type Outcome = Partial<Pick<Ending, "codeUnknown" | "endedAt" | "touchGroup">>;
 
@@ -191,6 +197,8 @@ async function finalize(runtime: Runtime, id: string, code: number | null, signa
 	// started. It is stopped below, as it always was; the completion now says so.
 	// A job that ended while no Pi watched it keeps its group: nothing confirms the group is still its own.
 	const touch = outcome.touchGroup !== false;
+	// First: systemd removes the scope, and the kernel's count, soon after its last process. A SIGKILL by shell_job is not the kernel's.
+	const memoryNote = touch ? memoryNoteOf(current.pid, !current.claimed && (signal === "SIGKILL" || code === SIGKILL_CODE)) : undefined;
 	const left = touch && treeAlive(current.pid) ? await groupSize(current.pid) : 0;
 	const cleanup = touch ? await stopGroup(current.pid) : { cleaned: true, denied: false };
 	if (!touch) forgetScope(current.pid);
@@ -206,6 +214,7 @@ async function finalize(runtime: Runtime, id: string, code: number | null, signa
 		cleanupError: cleanup.cleaned ? null : "could not terminate the whole process group",
 		stoppedBackground: left,
 		...(outcome.codeUnknown === true ? { codeUnknown: true } : {}),
+		...(memoryNote === undefined ? {} : { memoryNote }),
 	};
 	const suppressed = runtime.closing || done.epoch !== runtime.epoch || done.claimed || done.delivered;
 	// Record the delivery attempt before painting. `isVisible` treats a finished
@@ -289,23 +298,23 @@ type SpawnedJob = {
  * it, and that ends Pi, so a listener stays on and logs it. Until `started`, the
  * caller's wait for the spawn event reports the error instead.
  */
-function spawnJob(launch: Launch, cwd: string, fd: number, id: string, inScope: boolean): SpawnedJob {
-	// In a systemd scope where one can start, so a kill also reaches a process that left the group (lib/process-tree.ts).
-	const scope = inScope ? newScope("pi-job", [launch.shell, ...launch.args]) : undefined;
+function spawnJob(launch: Launch, cwd: string, fd: number, id: string, scope: Scope | undefined): SpawnedJob {
 	const [file = launch.shell, ...args] = scope?.argv ?? [launch.shell, ...launch.args];
 	const child = spawn(file, args, { cwd, env: launch.env, detached: true, stdio: scope ? ["ignore", fd, fd, "pipe"] : ["ignore", fd, fd] });
-	if (scope !== undefined && typeof child.pid === "number") rememberScope(child.pid, scope.dir);
+	if (scope !== undefined && typeof child.pid === "number") rememberScope(child.pid, scope.dir, scope.kills);
 	let spawned = false;
 	child.on("error", (error) => {
 		if (spawned) logError(`job ${id} process error`, error);
 	});
 	const pipe = scope ? child.stdio[3] as Readable | null : undefined;
 	const begun = scope ? scopeStarted(pipe).finally(() => pipe?.destroy()) : Promise.resolve(true);
+	if (scope?.kills) void begun.then((ran) => { if (ran) scope.kills?.start(); });
 	return { child, scoped: scope !== undefined, begun, started: () => { spawned = true; } };
 }
 
 async function startJob(
 	runtime: Runtime,
+	group: WorkGroup | undefined,
 	launch: Launch,
 	command: string,
 	cwd: string,
@@ -349,12 +358,14 @@ async function startJob(
 		const jobLaunch = withExitFile(launch, exitPath);
 		let child: ReturnType<typeof spawn> | undefined;
 		let exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }> | undefined;
-		// In a scope first. When systemd-run cannot start one, the job runs in its own group, as before scopes.
+		let shortNote: string | undefined;
+		// In a systemd scope where one can start, so a kill also reaches a process that left the group (lib/process-tree.ts).
+		// When systemd-run cannot start one, the job runs in its own group, as before scopes.
 		// Off (PI_TREE_KILL=0, or not Linux): the job's own group only, as before scopes.
-		for (const inScope of treeKillOn() ? [true, false] : [false]) {
+		for (const scope of treeKillOn() ? scopeTries("pi-job", [jobLaunch.shell, ...jobLaunch.args], group) : [undefined]) {
 			let spawned: SpawnedJob;
 			try {
-				spawned = spawnJob(jobLaunch, cwd, fd, id, inScope);
+				spawned = spawnJob(jobLaunch, cwd, fd, id, scope);
 			} catch (error) {
 				discardLog(logPath, fd);
 				return errResult(`Could not spawn ${shell}: ${(error as Error).message}`);
@@ -377,6 +388,7 @@ async function startJob(
 			if (failure === undefined && await spawned.begun) {
 				child = current;
 				exitPromise = exited;
+				shortNote = scope?.note;
 				break;
 			}
 			if (!spawned.scoped) {
@@ -390,7 +402,6 @@ async function startJob(
 				forgetScope(pendingPid);
 				pendingPid = null;
 			}
-			forgetScopeProbe();
 			try {
 				// A new log without systemd-run's error.
 				closeSync(fd);
@@ -454,7 +465,7 @@ async function startJob(
 			void finalize(runtime, id, code, signal === null ? null : signal);
 		});
 
-		return okResult(`Started ${id} (pid ${pid}) in ${cwd}\nlog: ${logPath}`, {
+		return okResult(`Started ${id} (pid ${pid}) in ${cwd}\nlog: ${logPath}${shortNote === undefined ? "" : `\n${shortNote}`}`, {
 			id,
 			pid,
 			title,
@@ -609,11 +620,15 @@ async function adopt(runtime: Runtime, record: Handover): Promise<void> {
 /** Test-only introspection; not used by Pi. */
 /** Tests only: a replacement for the gap-wait retry timer. */
 let retryScheduler: ((flush: () => void) => void) | undefined;
+/** Tests only: a memory group in place of the one from the settings. */
+let testGroup: WorkGroup | undefined;
 
 export const __testing = {
 	getRuntimes: () => registry().runtimes,
 	/** Replace the gap-wait retry timer of the next attachments; undefined restores it. */
 	setRetryScheduler: (scheduler: ((flush: () => void) => void) | undefined) => { retryScheduler = scheduler; },
+	/** Start the jobs of the next attachments in this memory group; undefined goes back to the settings. */
+	setWorkGroup: (group: WorkGroup | undefined) => { testGroup = group; },
 	/** Stop widgets and remove every runtime's session log directory. */
 	disposeAll: () => {
 		for (const runtime of registry().runtimes) {
@@ -644,6 +659,7 @@ export default function shellJobs(pi: ExtensionAPI): void {
 	let started = false;
 	let backgroundCtx: ExtensionContext | undefined;
 	let shellSettings: ShellSettings | undefined;
+	const group = testGroup ?? shellMemory();
 	/** Read at session start; read again here only when that read failed, with Pi's defaults while it still fails. */
 	const currentShellSettings = (ctx: ExtensionContext, cwd: string): ShellSettings => {
 		if (shellSettings !== undefined) return shellSettings;
@@ -762,7 +778,7 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			} catch (error) {
 				return errResult(`Could not prepare the shell: ${(error as Error).message}. Pi's shellPath setting chooses it.`);
 			}
-			return startJob(runtime, launch, validation.command, cwd, validation.title ?? null, typeof toolCallId === "string" ? toolCallId : null);
+			return startJob(runtime, group, launch, validation.command, cwd, validation.title ?? null, typeof toolCallId === "string" ? toolCallId : null);
 		},
 		// The row draws its own band, as Tool Display's rows do.
 		renderShell: "self" as const,

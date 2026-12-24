@@ -9,8 +9,9 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, unlinkSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { killScopeNow, reapScope, scopeMembers, scopeSlice, signal as signalPid } from "./process-tree.ts";
+import { KillWatch, WORK_SLICE } from "./work-memory.ts";
 import { mayStop } from "./shell-jobs-adopt.ts";
 import { TERM_GRACE_MS } from "./shell-jobs-core.ts";
 import type { JobsWidget } from "./shell-jobs-widget.ts";
@@ -45,6 +46,8 @@ export interface Job {
 	 * absent or 0 when there were none (a job parked by an older version has no field).
 	 */
 	readonly stoppedBackground?: number | null;
+	/** The sentence that says that the kernel killed processes of it for memory; absent when it killed none. */
+	readonly memoryNote?: string;
 	/** The job's process start time, read when it started, to tell it from a later process with the same pid. */
 	readonly pidStart?: string | null;
 	/** Where the exit-code wrapper writes the code; absent for a job an older version started. */
@@ -111,6 +114,8 @@ interface GlobalRegistry {
 	 * group by setsid. Absent on a registry that an older version made.
 	 */
 	scopes?: Map<number, string>;
+	/** For a scope in the memory group: what the kernel kills in it. */
+	kills?: Map<number, KillWatch>;
 }
 
 export const EXIT_KILL_DELAY_MS = 25;
@@ -250,20 +255,35 @@ function scopes(): Map<number, string> {
 	return registry().scopes ??= new Map();
 }
 
-/** Record the scope that holds a job's process group. */
-export function rememberScope(pgid: number, dir: string): void {
+/** Record the scope that holds a job's process group, and the watch on it when it is in the memory group. */
+export function rememberScope(pgid: number, dir: string, kills?: KillWatch): void {
 	scopes().set(pgid, dir);
+	if (kills) (registry().kills ??= new Map()).set(pgid, kills);
+}
+
+/** Record the scope of a job that another Pi started. */
+export function adoptScope(pgid: number, dir: string): void {
+	const kills = dirname(dir) === scopeSlice() ? undefined : new KillWatch(dir);
+	rememberScope(pgid, dir, kills);
+	kills?.start();
 }
 
 /** Drop the record of a job's scope: its spawn failed, or the job no longer owns its group. */
 export function forgetScope(pgid: number): void {
 	registry().scopes?.delete(pgid);
+	registry().kills?.get(pgid)?.close();
+	registry().kills?.delete(pgid);
 }
 
-/** Whether a folder is a shell-jobs scope of this user's slice: the only kind a hand-over may name. */
+/** At the end of a job's shell, before anything else ends its scope: the sentence for a job of which the kernel killed processes for memory. */
+export function memoryNoteOf(pgid: number, sigkilled: boolean): string | undefined {
+	return registry().kills?.get(pgid)?.end("job", sigkilled);
+}
+
+/** Whether a folder is a shell-jobs scope of this user, in the memory group or not: the only kind a hand-over may name. */
 export function isJobScope(dir: string): boolean {
 	const slice = scopeSlice();
-	return slice !== null && JOB_SCOPE.test(basename(dir)) && dir === join(slice, basename(dir));
+	return slice !== null && JOB_SCOPE.test(basename(dir)) && [slice, join(slice, WORK_SLICE)].includes(dirname(dir));
 }
 
 /**
@@ -346,7 +366,7 @@ export async function stopGroup(pgid: number, graceMs = TERM_GRACE_MS): Promise<
 	const scope = scopeOf(pgid);
 	const outcome = await stopTree(pgid, scope, graceMs);
 	if (scope !== undefined) reapScope(scope);
-	if (outcome.cleaned && scope !== undefined) scopes().delete(pgid);
+	if (outcome.cleaned && scope !== undefined) forgetScope(pgid);
 	return outcome;
 }
 
