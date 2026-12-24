@@ -103,7 +103,8 @@ test("the command shows size and state, and deletes the index", async (t) => {
 
 test("excluded folders come from the settings, and doubt about them stops the tool", async (t) => {
 	const log = setup(t, { enabled: true, exclude: ["~/private", "/work/app/../app"] });
-	assert.deepEqual(excludedFolders(log.file, "/home/me"), ["/home/me/private", "/work/app"]);
+	const home = join(log.dir, "home");
+	assert.deepEqual(excludedFolders(log.file, home), [join(home, "private"), "/work/app"]);
 	assert.deepEqual((await log.tool().execute("1", { sql: "SELECT text FROM messages" })).structuredContent.rows, []);
 	for (const exclude of ["/work", ["work/app"], [7], [""]]) {
 		writeFileSync(log.file, JSON.stringify({ sessionLog: { enabled: true, exclude } }));

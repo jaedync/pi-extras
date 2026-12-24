@@ -1,5 +1,5 @@
 /** Synthetic Pi sessions in a scratch folder, as Pi writes them: JSON lines, a header first. */
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -14,7 +14,8 @@ export interface SessionPlace {
 }
 
 export function sessionPlace(): SessionPlace {
-	const dir = mkdtempSync(join(tmpdir(), "session-log-"));
+	// session_log answers with real paths, and the temp folder of macOS is a link.
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "session-log-")));
 	const root = join(dir, "agent", "sessions");
 	mkdirSync(root, { recursive: true });
 	return {
