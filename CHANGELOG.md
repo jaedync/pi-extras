@@ -28,6 +28,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   machine, the next try starts from the files that the first one compiled.
   Before, each try compiled all of them again, so an update could time out
   twice and then wait 24 hours.
+- Tool Display: an `agy_edit` card shows its changed lines and their count
+  again. The Antigravity client stores each diff with its path, which the card
+  did not read.
 
 ## 0.54.0 - 2026-12-23
 

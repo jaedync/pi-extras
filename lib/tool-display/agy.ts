@@ -90,7 +90,7 @@ function extractAgyDiff(view: View): string | undefined {
 	const det = detailsOf(view);
 	const diffs = det.diffs;
 	if (Array.isArray(diffs)) {
-		const parts = diffs.filter((d): d is string => typeof d === "string" && d.trim() !== "");
+		const parts = diffs.map((each: unknown) => (isRecord(each) ? each.diff : each)).filter((d): d is string => typeof d === "string" && d.trim() !== "");
 		if (parts.length > 0) return parts.join("\n");
 	}
 	if (typeof det.diff === "string" && det.diff.trim() !== "") return det.diff;

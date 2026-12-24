@@ -36,6 +36,19 @@ test("agy_edit renders diff stats and diff preview instead of raw '{}'", () => {
 	assert.ok(lines.some((l) => l.includes("+const a = 2;")));
 });
 
+test("agy_edit renders the diffs that the Antigravity client stores, one for each file", () => {
+	const r = row(agyRenderers(harness().kit, { name: "agy_edit" }), { path: "items.txt" });
+	// Pi's own numbered form; a client from before kept both full texts, which have no diff to show.
+	const diffs = [
+		{ path: "items.txt", diff: " 1 one\n-2 two\n+2 TWO\n+3 three" },
+		{ path: "old.txt", oldText: "a", newText: "b" },
+	];
+	r.update({ executionStarted: true, isPartial: false, result: { content: [{ type: "text", text: "Updated items.txt" }], details: { path: "items.txt", diffs } } });
+	const lines = r.lines(90);
+	assert.match(lines[0] ?? "", /\+2 -1/);
+	assert.ok(lines.some((line) => line.includes("TWO")), lines.join("\n"));
+});
+
 test("agy_bash strips exit-code boilerplate and shows clean command output", () => {
 	const h = harness();
 	const r = row(agyRenderers(h.kit, { name: "agy_bash" }), { CommandLine: "git status --short" });
