@@ -339,16 +339,22 @@ The index holds, in clear text, what you and your agents wrote in all sessions,
 the messages that extensions put into a chat, and the time, the name, the working
 folder and the file of each session. A password that you typed in a message is in
 it, as it is in the session file. Tool output, tool calls and thinking are not.
-Sessions of the folders in `sessionLog.exclude` have no text in it; their id,
-working folder and file name are kept, so that they are not read again.
+Sessions of the folders in `sessionLog.exclude` have no text in it, and neither do
+their subagents and forks. Their id, working folder and file name are kept, so that
+they are not read again, and the agent can read those with SQL. A fork is searched
+when the file of the session that it came from is gone, since nothing tells then
+that it was private.
 
 - Nothing goes over the network. But the rows of a query go into the context, so
   the provider of that session's model gets them, also when they come from a
   session with another provider or a local model. Use `exclude` for such work.
-- When you delete or change a session file, the old text leaves the index at the
-  next call of the tool, not before. SQLite overwrites removed text
-  (`secure_delete`, for the full-text table too). A backup or a snapshot of the
-  file system can still have it. To remove all of it at once, use
+- When you delete, change or exclude a session, no call of the tool answers from
+  the old text any more. Its bytes leave the file later: the next call takes the
+  messages out, and a step in the background then overwrites their words. Before
+  that call, the old text is still in the file. The index keeps a mark until the
+  step has ended, so it goes on after an end of Pi, and `/session-log` says that
+  removed text is still in the file. A backup or a snapshot of the file system can
+  still have it. To remove all of it at once, use
   `/session-log delete`, which also works when the tool is off. After you turn the
   tool off, the index stays until you delete it.
 - Queries can't change anything. SQLite opens the index read-only. Before that,

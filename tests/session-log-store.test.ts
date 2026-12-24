@@ -90,14 +90,14 @@ test("only the new bytes of a file that grew are read, and half a line waits for
 	const log = index(t);
 	const first = header("main") + user("a", 1, "one"), next = assistant("b", 2, "two ünï"), bytes = Buffer.from(next);
 	const file = log.write(MAIN, first);
-	assert.deepEqual(log.refresh(), { files: 1, removed: 0, bytes: Buffer.byteLength(first) });
-	assert.deepEqual(log.refresh(), { files: 0, removed: 0, bytes: 0 });
+	assert.deepEqual(log.refresh(), { files: 1, out: 0, bytes: Buffer.byteLength(first) });
+	assert.deepEqual(log.refresh(), { files: 0, out: 0, bytes: 0 });
 	const cut = bytes.indexOf(0xc3) + 1;
 	appendFileSync(file, bytes.subarray(0, cut));
-	assert.deepEqual(log.refresh(), { files: 1, removed: 0, bytes: cut });
+	assert.deepEqual(log.refresh(), { files: 1, out: 0, bytes: cut });
 	assert.deepEqual(log.texts(), ["one"]);
 	appendFileSync(file, bytes.subarray(cut));
-	assert.deepEqual(log.refresh(), { files: 1, removed: 0, bytes: bytes.length }, "the half line is read again, nothing before it");
+	assert.deepEqual(log.refresh(), { files: 1, out: 0, bytes: bytes.length }, "the half line is read again, nothing before it");
 	assert.deepEqual(log.texts(), ["one", "two ünï"]);
 	assert.deepEqual(log.db.prepare("SELECT seq FROM messages ORDER BY seq").all().map((row) => row.seq), [1, 2]);
 });
@@ -124,7 +124,7 @@ test("a file that was cut, rewritten, replaced or removed leaves nothing behind"
 	log.refresh();
 	assert.deepEqual(log.texts(), ["from another file"]);
 	rmSync(file);
-	assert.deepEqual(log.refresh(), { files: 0, removed: 1, bytes: 0 });
+	assert.deepEqual(log.refresh(), { files: 0, out: 1, bytes: 0 });
 	assert.deepEqual(contents(log.db), { messages: [], sessions: [] });
 });
 
@@ -180,6 +180,82 @@ test("sessions of an excluded folder stay out, with the subagents that they star
 	contents(log.db);
 });
 
+test("while something is excluded, a subagent whose main session is not known stays out", (t) => {
+	const log = index(t);
+	const main = log.write("--private--/2026_priv.jsonl", header("priv", 0, { cwd: "/private" }) + user("a", 1, "private words"));
+	log.write("subagents/priv/2026_kid.jsonl", header("kid", 2, { cwd: "/private.worktrees/fix" }) + user("b", 3, "private brief"));
+	log.write("subagents/kid/2026_grandkid.jsonl", header("grandkid", 4, { cwd: "/tmp/tree" }) + user("c", 5, "private detail"));
+	log.write(MAIN, header("main") + user("d", 1, "public"));
+	log.write("subagents/main/2026_other.jsonl", header("other", 2) + user("e", 3, "public brief"));
+	const seen = ["public", "public brief"];
+	log.refresh(["/private"]);
+	assert.deepEqual(log.texts(), seen);
+	rmSync(main);
+	log.refresh(["/private"]);
+	assert.deepEqual(log.texts(), seen);
+	log.write("--work-app--/2026_priv.jsonl", header("priv", 0) + user("a", 1, "moved"));
+	log.refresh(["/private"]);
+	assert.deepEqual(log.texts("text LIKE 'private%'"), ["private detail", "private brief"], "its main session is here, and is not excluded");
+	rmSync(join(log.root, "--work-app--/2026_priv.jsonl"));
+	log.refresh([]);
+	assert.deepEqual(log.texts("text LIKE 'private%'"), ["private detail", "private brief"]);
+});
+
+test("a fork of an excluded session stays out, through any number of forks", (t) => {
+	const log = index(t);
+	const from = (path: string): Record<string, unknown> => ({ parentSession: join(log.root, path) });
+	const origin = log.write("--private--/2026-01-01_priv.jsonl", header("priv", 0, { cwd: "/private" }) + user("a", 1, "private words"));
+	// The names put each fork before its origin.
+	log.write("--b--/2026-01-02_fork1.jsonl", header("fork1", 2, from("--private--/2026-01-01_priv.jsonl")) + user("a", 1, "private words") + user("b", 3, "more"));
+	log.write("--a--/2026-01-03_fork2.jsonl", header("fork2", 4, from("--b--/2026-01-02_fork1.jsonl")) + user("a", 1, "private words"));
+	log.write("subagents/fork2/2026_kid.jsonl", header("kid", 5) + user("c", 6, "private brief"));
+	log.write("--a--/2026-01-04_near.jsonl", header("near", 6, from(MAIN)) + user("d", 7, "public"));
+	log.refresh(["/private"]);
+	assert.deepEqual(log.texts(), ["public"]);
+	log.refresh([]);
+	assert.equal(log.texts().length, 6);
+	log.refresh(["/private"]);
+	assert.deepEqual(log.texts(), ["public"]);
+	rmSync(origin);
+	log.refresh(["/private"]);
+	assert.deepEqual(log.hits("private").length, 2, "nothing tells any more where the fork came from");
+});
+
+test("a folder that was reached through a link is excluded by its real path too, also when it is away", { skip: process.platform === "win32" }, (t) => {
+	const log = index(t);
+	const real = join(log.dir, "vol", "private"), link = join(log.dir, "home");
+	mkdirSync(real, { recursive: true });
+	symlinkSync(join(log.dir, "vol"), link);
+	log.write(MAIN, header("main", 0, { cwd: join(link, "private", "case") }) + user("a", 1, "private words"));
+	log.refresh([real]);
+	assert.deepEqual(log.texts(), []);
+	renameSync(join(log.dir, "vol"), join(log.dir, "away"));
+	log.refresh([real]);
+	assert.deepEqual(log.texts(), []);
+});
+
+test("messages are taken out in parts, and a removal that was stopped goes on or is undone", (t) => {
+	const log = index(t);
+	const texts = Array.from({ length: 7 }, (_, i) => `private ${i}`);
+	log.write("--private--/2026_priv.jsonl", header("priv", 0, { cwd: "/private" }) + texts.map((text, i) => user(`p${i}`, i, text)).join(""));
+	log.write(MAIN, header("main") + user("a", 1, "public"));
+	log.refresh();
+	const out: Source = { root: log.root, exclude: ["/private"] }, stop = new Error("stopped");
+	assert.equal(survey(log.db, out).messagesOut, 7);
+	assert.equal(refresh(log.db, out, { quick: { bytes: 1_000_000, messages: 6 } }), undefined);
+	assert.equal(survey(log.db, out).messagesOut, 7, "too much for a call");
+	const stopped = (): void => assert.throws(() => refresh(log.db, out, { commitMessages: 3, onCommit: () => { throw stop; } }), stop);
+	stopped();
+	assert.equal(survey(log.db, out).messagesOut, 4);
+	log.refresh();
+	assert.deepEqual(log.texts(), ["public", ...texts]);
+	stopped();
+	stopped();
+	log.refresh(["/private"]);
+	assert.deepEqual(log.texts(), ["public"]);
+	contents(log.db);
+});
+
 test("an index that is half way to other exclusions answers for none", (t) => {
 	const log = index(t);
 	log.write(MAIN, header("main") + user("a", 1, "public"));
@@ -218,7 +294,7 @@ test("a refresh with too much to read does nothing", (t) => {
 	const log = index(t);
 	log.write(MAIN, header("main") + user("a", 1, "one"));
 	const source = { root: log.root, exclude: [] };
-	assert.equal(refresh(log.db, source, { maxBytes: 10 }), undefined);
+	assert.equal(refresh(log.db, source, { quick: { bytes: 10, messages: 10 } }), undefined);
 	assert.deepEqual(log.texts(), []);
 	assert.equal(survey(log.db, source).complete, false);
 });

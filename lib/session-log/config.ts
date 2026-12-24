@@ -4,12 +4,13 @@
  * second copy of what they said in every session, which outlives a session
  * file until the next refresh, and because it lets a session read all others.
  */
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { existsSync, realpathSync } from "node:fs";
+import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { CONFIG_FILE, readSection } from "../extras-config.ts";
 import { readJsonObject, UnreadableJsonError } from "../json-file.ts";
+import { realTarget } from "../real-path.ts";
 import type { Source } from "./refresh.ts";
 
 export const SECTION = "sessionLog";
@@ -17,14 +18,10 @@ export const SECTION = "sessionLog";
 /** Read at load; a change applies at the next /reload. */
 export const isEnabled = (file = CONFIG_FILE): boolean => readSection(SECTION, file).enabled === true;
 
-const real = (path: string): string => (existsSync(path) ? realpathSync(path) : path);
+const isSection = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
-/**
- * The folders of `exclude`, as they are written and as real paths. It throws
- * when it can't tell what they are: a typo must not put sessions into the
- * index that the user wanted out.
- */
-export function excludedFolders(file = CONFIG_FILE, home = homedir()): string[] {
+/** The entries of `exclude` as absolute paths. It throws when it can't tell what they are: a typo must not put sessions into the index that the user wanted out. */
+function excludeEntries(file: string, home: string): string[] {
 	let section: unknown;
 	try {
 		section = readJsonObject(file)[SECTION];
@@ -32,20 +29,36 @@ export function excludedFolders(file = CONFIG_FILE, home = homedir()): string[] 
 		if (error instanceof UnreadableJsonError) throw new Error(`session_log can't tell which sessions to leave out, because ${file} does not parse. Correct the file.`);
 		throw error;
 	}
-	const listed = section && typeof section === "object" && "exclude" in section ? section.exclude : undefined;
+	const listed = isSection(section) ? section.exclude : undefined;
 	if (listed === undefined) return [];
 	const wrong = (what: string): Error => new Error(`${SECTION}.exclude in pi-extras.json must be a list of folders, each an absolute path or one from ~/. ${what}`);
 	if (!Array.isArray(listed)) throw wrong("It is no list.");
-	const folders = listed.map((entry: unknown) => {
+	return listed.map((entry: unknown) => {
 		const path = typeof entry === "string" ? entry.trim() : "";
 		const full = path === "~" || path.startsWith("~/") ? join(home, path.slice(1)) : path;
 		if (!isAbsolute(full)) throw wrong(`This entry is not: ${JSON.stringify(entry)}.`);
 		return resolve(full);
 	});
-	return [...new Set(folders.flatMap((folder) => [folder, real(folder)]))];
+}
+
+/** The folders of `exclude`, as they are written and as real paths, which a link keeps when its target is away. */
+export const excludedFolders = (file = CONFIG_FILE, home = homedir()): string[] => [...new Set(excludeEntries(file, home).flatMap((folder) => [folder, realTarget(folder)]))];
+
+/** What is in the section and does nothing, or can be a slip of the pen. */
+export function configProblems(file = CONFIG_FILE, home = homedir()): string[] {
+	const unknown = Object.keys(readSection(SECTION, file)).filter((key) => key !== "enabled" && key !== "exclude");
+	return [...unknown.map((key) => `${JSON.stringify(key)} is no setting of ${SECTION}.`), ...excludeEntries(file, home).filter((folder) => !existsSync(folder)).map((folder) => `there is no folder ${folder}.`)];
+}
+
+/** Pi's own choice of another folder for its sessions, by the environment or a setting, but not by `--session-dir`. */
+function ownSessionDir(cwd: string, agentDir: string): string | undefined {
+	const named = process.env.PI_CODING_AGENT_SESSION_DIR;
+	const folder = named ? named.replace(/^~(?=\/|$)/, homedir()) : SettingsManager.create(cwd, agentDir).getSessionDir();
+	return folder ? realTarget(resolve(cwd, folder)) : undefined;
 }
 
 /** Where Pi keeps the sessions, and which of them stay out. Read at each call. */
-export function sessionSource(agentDir = getAgentDir(), file = CONFIG_FILE): Source {
-	return { root: real(join(agentDir, "sessions")), exclude: excludedFolders(file) };
+export function sessionSource(cwd: string, agentDir = getAgentDir(), file = CONFIG_FILE): Source {
+	const sessionDir = ownSessionDir(cwd, agentDir);
+	return { root: realTarget(join(agentDir, "sessions")), ...(sessionDir ? { sessionDir } : {}), exclude: excludedFolders(file) };
 }

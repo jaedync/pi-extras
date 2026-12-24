@@ -11,9 +11,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import { acquireLock, type FileLock, isLockHeld } from "../file-lock.ts";
 import { indexFiles } from "./place.ts";
-import type { Answer, BuildProgress, FromWorker, Job, Limits, Request } from "./protocol.ts";
-import { isDamage, openForReading, QueryError, runSearch, runSql } from "./query.ts";
-import { type Progress, refresh, type Survey, survey } from "./refresh.ts";
+import { MAX_LINE_MB } from "./lines.ts";
+import { type Answer, type BuildProgress, type FromWorker, type Job, type Limits, PlainError, type Request } from "./protocol.ts";
+import { isDamage, openForReading, runSearch, runSql } from "./query.ts";
+import { refresh, type Survey, survey, type Unread } from "./refresh.ts";
 import { closeIndex, makeFolder, openIndex, readMeta } from "./store.ts";
 
 /** Far more than one commit takes; the holder touches the lock after each. */
@@ -77,52 +78,75 @@ async function locked<T>(index: string, waitMs: number, work: (lock: FileLock) =
 	}
 }
 
-const keepLock = (lock: FileLock) => (_progress: Progress): void => { if (!lock.touch()) throw new LockLost("Another process took over."); };
+const keepLock = (lock: FileLock) => (): void => { if (!lock.touch()) throw new LockLost("Another process took over."); };
 
-/** The index is ready for the query as it is now ("fresh", or "behind" the files), or it can't answer yet. */
-type Readiness = { readonly state: "fresh" } | { readonly state: "behind"; readonly found: Survey; readonly build: boolean } | { readonly state: "none" };
+/** What a call found: `isDone` when it read all that is new. `build`: there is work left for the background. */
+interface Readiness { readonly found: Survey; readonly isDone: boolean; readonly build: boolean }
 
-async function prepare({ index, source }: Job, limits: Limits): Promise<Readiness> {
+/** Undefined when the index can't answer yet. */
+async function prepare({ index, source }: Job, limits: Limits): Promise<Readiness | undefined> {
 	const look = (): Survey | undefined => reading(index, (db) => survey(db, source));
+	const before = look();
+	if (before && !before.stale) return { found: before, isDone: true, build: before.isDirty };
+	const quick = { bytes: limits.quickBytes, messages: limits.quickMessages };
+	// What must go is taken out in this call also when there is too much to read.
+	const isTooMuch = before !== undefined && (before.messagesOut > quick.messages || (before.out.length === 0 && before.bytes > quick.bytes));
+	const isDone = isTooMuch ? false : await locked(index, limits.lockMs, (lock) => writing(index, (db) => refresh(db, source, { quick, onCommit: keepLock(lock) })) !== undefined);
 	const found = look();
-	if (found && !found.stale) return { state: "fresh" };
-	const isQuick = !found || found.bytes <= limits.quickBytes;
-	const refreshed = isQuick ? await locked(index, limits.lockMs, (lock) => writing(index, (db) => refresh(db, source, { maxBytes: limits.quickBytes, onCommit: keepLock(lock) })) !== undefined) : false;
-	if (refreshed) return { state: "fresh" };
-	const now = look();
-	if (!now?.complete) return { state: "none" };
-	return now.stale ? { state: "behind", found: now, build: now.bytes > limits.quickBytes } : { state: "fresh" };
+	if (!found?.complete || found.out.length > 0) return undefined;
+	return { found, isDone: isDone === true || !found.stale, build: isDone === false || found.isDirty };
 }
 
 const megabytes = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1e6)).toLocaleString("en-US")} MB`;
 
+const count = (n: number, one: string, more = `${one}s`): string => `${n.toLocaleString("en-US")} ${n === 1 ? one : more}`;
+
+const behindText = ({ changed, bytes }: Survey): string => `The index is behind by ${count(changed.length, "session file")} (${megabytes(bytes)}), so new messages can be missing.`;
+
+/** What no refresh can read, or undefined for nothing. */
+function unreadText({ closed, links }: Unread, skipped: number): string | undefined {
+	const parts = [
+		closed > 0 ? `${count(closed, "file or folder", "files or folders")} that can't be read` : undefined, links > 0 ? count(links, "link") : undefined,
+		skipped > 0 ? `${count(skipped, "message")} over ${MAX_LINE_MB} MB` : undefined,
+	].filter((part) => part !== undefined);
+	return parts.length > 0 ? `Not searched: ${parts.join(", ")}.` : undefined;
+}
+
+/** Moves what a refresh wrote into the index file, when a reader was in the way then: until that, the file still has the text that was taken out. */
+async function tidy(index: string): Promise<void> {
+	if (!statSync(`${index}-wal`, { throwIfNoEntry: false })?.size) return;
+	await locked(index, 0, () => writing(index, () => undefined));
+}
+
 async function answerQuery(job: Extract<Job, { op: "query" | "search" }>, limits: Limits, send: (message: FromWorker) => void): Promise<Answer> {
 	const readiness = await prepare(job, limits);
 	const building = (): Answer => ({ kind: "building", ...reading(job.index, (db) => ({ progress: readProgress(db) })) });
-	if (readiness.state === "none") return building();
+	if (!readiness) return building();
 	send({ phase: "query" });
-	const result = reading(job.index, (db) => (job.op === "query" ? runSql(db, job.sql) : runSearch(db, job.words)));
-	if (!result) {
+	const read = reading(job.index, (db) => ({ result: job.op === "query" ? runSql(db, job.sql) : runSearch(db, job.words), skipped: Number(db.prepare("SELECT total(skipped) AS n FROM file").get()?.n) }));
+	if (!read) {
 		// Deleted this moment, or damaged where only this query looks: a new index is the cure for both.
 		await locked(job.index, limits.lockMs, () => removeIndex(job.index));
 		return building();
 	}
-	if (readiness.state === "fresh") return { kind: "rows", ...result, build: false };
-	const { changed, bytes } = readiness.found;
-	const behind = `The index is behind by ${changed.length} session files (${megabytes(bytes)}), so new messages can be missing.`;
-	return { kind: "rows", rows: result.rows, text: `${result.text}\n(${behind})`, note: [result.note, behind].filter(Boolean).join(" "), build: readiness.build };
+	await tidy(job.index);
+	const { result, skipped } = read;
+	const { found, isDone, build } = readiness;
+	const missing = [isDone ? undefined : behindText(found), unreadText(found.unread, skipped)].filter((part) => part !== undefined);
+	const note = [result.note, ...missing].filter((part) => part !== undefined).join(" ");
+	return { kind: "rows", rows: result.rows, text: [result.text, ...missing.map((part) => `(${part})`)].join("\n"), ...(note ? { note } : {}), build };
 }
 
 function answerStatus({ index, source }: Job): Answer {
 	const bytes = indexFiles(index).reduce((sum, file) => sum + (statSync(file, { throwIfNoEntry: false })?.size ?? 0), 0);
 	const busy = isLockHeld(lockPath(index), { staleMs: STALE_MS });
 	const known = reading(index, (db): Omit<Extract<Answer, { kind: "status" }>, "kind" | "bytes" | "busy"> => {
-		const count = (table: string): number => Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n);
-		const { changed, bytes: left, complete } = survey(db, source);
+		const countOf = (table: string): number => Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n);
+		const { changed, bytes: left, messagesOut, isDirty, complete } = survey(db, source);
 		const refreshed = readMeta(db, "refreshed"), progress = readProgress(db);
-		return { messages: count("msg"), sessions: count("sessions"), complete, behind: { files: changed.length, bytes: left }, ...(refreshed ? { refreshed } : {}), ...(progress ? { progress } : {}) };
+		return { messages: countOf("msg"), sessions: countOf("sessions"), complete, behind: { files: changed.length, bytes: left, messages: messagesOut, isDirty }, ...(refreshed ? { refreshed } : {}), ...(progress ? { progress } : {}) };
 	});
-	return { kind: "status", bytes, busy, ...(known ?? { messages: 0, sessions: 0, complete: false, behind: { files: 0, bytes: 0 } }) };
+	return { kind: "status", bytes, busy, ...(known ?? { messages: 0, sessions: 0, complete: false, behind: { files: 0, bytes: 0, messages: 0, isDirty: false } }) };
 }
 
 /** Leaves the write-ahead log first, so that a reader that still has the old files open can't touch those of the next index. */
@@ -136,6 +160,19 @@ function deleteIndex(index: string): void {
 	removeIndex(index);
 }
 
+/** False while another process builds. */
+async function deleteInTurn(index: string, waitMs: number): Promise<boolean> {
+	if (!indexFiles(index).some((file) => existsSync(file))) return true;
+	try {
+		return await locked(index, waitMs, () => { deleteIndex(index); return true; }) ?? false;
+	} catch (error) {
+		// On a full disk there is no room for the lock either, and this makes some.
+		if (!(error instanceof Error) || !("syscall" in error)) throw error;
+		removeIndex(index);
+		return true;
+	}
+}
+
 async function run({ job, limits }: Request, send: (message: FromWorker) => void): Promise<Answer> {
 	switch (job.op) {
 		case "query": case "search": return answerQuery(job, limits, send);
@@ -144,16 +181,14 @@ async function run({ job, limits }: Request, send: (message: FromWorker) => void
 			// Held: another process builds.
 			await locked(job.index, 0, (lock) => writing(job.index, (db) => refresh(db, job.source, { onCommit: keepLock(lock) })));
 			return { kind: "done" };
-		case "delete": {
-			const deleted = !indexFiles(job.index).some((file) => existsSync(file)) || await locked(job.index, limits.lockMs, () => { deleteIndex(job.index); return true; });
-			return deleted ? { kind: "done" } : { kind: "error", message: "Another Pi session is building the index now. Try again in a minute." };
-		}
+		case "delete":
+			return await deleteInTurn(job.index, limits.lockMs) ? { kind: "done" } : { kind: "error", message: "Another Pi session is building the index now. Try again in a minute." };
 	}
 }
 
 /** Only what can't quote a session: SQLite's and the system's own messages, never those of a JSON parser. */
 function safeMessage(error: unknown): string {
-	if (error instanceof QueryError || error instanceof LockLost) return error.message;
+	if (error instanceof PlainError || error instanceof LockLost) return error.message;
 	if (!(error instanceof Error)) return "The index failed.";
 	if (/no such module: fts5/.test(error.message)) return `session_log needs SQLite with FTS5, and Node ${process.version} here has none.`;
 	if ("errcode" in error || "syscall" in error) return `The index failed: ${error.message}`;

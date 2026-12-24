@@ -8,7 +8,7 @@ import { defineTool, type ExtensionAPI, type ExtensionCommandContext } from "@ea
 import { Type } from "typebox";
 import { CONFIG_FILE } from "../extras-config.ts";
 import { ask, buildProblem, startBuild, stopBuild } from "./client.ts";
-import { isEnabled, SECTION, sessionSource } from "./config.ts";
+import { configProblems, isEnabled, SECTION, sessionSource } from "./config.ts";
 import { indexFile } from "./place.ts";
 import type { Answer, BuildProgress, Limits, Status } from "./protocol.ts";
 import type { Source } from "./refresh.ts";
@@ -37,7 +37,7 @@ export const OUTPUT = Type.Object({
 
 export interface SessionLogOptions {
 	/** Read at each call. */
-	readonly source?: () => Source;
+	readonly source?: (cwd: string) => Source;
 	readonly limits?: Partial<Limits>;
 }
 
@@ -45,13 +45,14 @@ const count = (n: number, one: string): string => `${n.toLocaleString("en-US")} 
 const megabytes = (bytes: number): string => `${(bytes / 1e6).toLocaleString("en-US", { maximumFractionDigits: bytes < 1e7 ? 1 : 0 })} MB`;
 
 /** `2,100 of 5,304 files, about 40 seconds left`. */
-function howFar({ since, now, files, ofFiles, bytes, ofBytes }: BuildProgress): string {
+function howFar({ since, now, files, ofFiles, bytes, ofBytes, out, ofOut }: BuildProgress): string {
+	if (out < ofOut) return `${out.toLocaleString("en-US")} of ${count(ofOut, "old message")} taken out`;
 	const left = bytes > 0 ? Math.ceil(((now - since) * (ofBytes - bytes)) / bytes / 1000) : undefined;
 	return `${files.toLocaleString("en-US")} of ${count(ofFiles, "file")}${left === undefined ? "" : `, about ${count(left, "second")} left`}`;
 }
 
 function buildingText(progress: BuildProgress | undefined, problem: string | undefined): string {
-	return ["Nothing was searched: session_log is making its index of the past sessions, in the background.",
+	return ["Nothing was searched: session_log is making its index of the past sessions, or taking deleted and excluded ones out of it, in the background.",
 		problem ? `The last try failed: ${problem}` : progress ? `So far ${howFar(progress)}.` : "The first build can take a minute or two.",
 		"Call again later."].join(" ");
 }
@@ -64,10 +65,10 @@ export function registerTool(pi: ExtensionAPI, { source = sessionSource, limits 
 		promptSnippet: "Search past Pi sessions on this machine with SQL or words, for earlier decisions, answers and errors",
 		parameters: PARAMETERS,
 		outputSchema: OUTPUT,
-		async execute(_id, { sql, search }, signal) {
+		async execute(_id, { sql, search }, signal, _onUpdate, ctx) {
 			if ((sql === undefined) === (search === undefined)) throw new Error("Give sql or search, one of them.");
-			const from = source();
-			const place = { index: indexFile(from.root), source: from };
+			const from = source(ctx.cwd);
+			const place = { index: indexFile(from), source: from };
 			const answer = await ask(sql === undefined ? { ...place, op: "search", words: search ?? "" } : { ...place, op: "query", sql }, { signal, ...(limits ? { limits } : {}) });
 			if (answer.kind === "error") throw new Error(answer.message);
 			if (answer.kind === "building" || (answer.kind === "rows" && answer.build)) startBuild(place);
@@ -79,26 +80,28 @@ export function registerTool(pi: ExtensionAPI, { source = sessionSource, limits 
 	}));
 }
 
-function statusText({ bytes, messages, sessions, complete, refreshed, behind, busy, progress }: Status, on: boolean, { root, exclude }: Source, index: string): string {
+function statusText({ bytes, messages, sessions, complete, refreshed, behind, busy, progress }: Status, on: boolean, { root, sessionDir, exclude }: Source, index: string, problems: readonly string[]): string {
 	const files = bytes === 0 ? "No index yet. The first call of the tool makes it."
 		: `Index: ${megabytes(bytes)}, ${count(messages, "message")} of ${count(sessions, "session")}, in ${index}`;
 	const working = busy ? `Working on it now${progress && !complete ? ` (${howFar(progress)})` : ""}.` : bytes > 0 && !complete ? "The build is not complete. The next call goes on with it." : undefined;
 	return [
 		on ? "Session Log is on." : `Session Log is off. To turn it on, put "${SECTION}": { "enabled": true } in pi-extras.json and use /reload.`,
 		files, working,
-		refreshed ? `Last refresh: ${refreshed}. New since then: ${count(behind.files, "file")}, ${megabytes(behind.bytes)}.` : undefined,
-		`Sessions: ${root}${exclude.length > 0 ? `, without those of ${exclude.join(", ")}` : ""}`,
+		behind.isDirty ? "Removed text is still in the file. It is overwritten in the background, from the next call of the tool on." : undefined,
+		refreshed ? `Last refresh: ${refreshed}. New since then: ${count(behind.files, "file")}, ${megabytes(behind.bytes)}.${behind.messages > 0 ? ` To take out: ${count(behind.messages, "message")}.` : ""}` : undefined,
+		`Sessions: ${[root, sessionDir].filter((folder) => folder !== undefined).join(" and ")}${exclude.length > 0 ? `, without those of ${exclude.join(", ")}` : ""}`,
+		...problems.map((problem) => `Check pi-extras.json: ${problem}`),
 	].filter((line) => line !== undefined).join("\n");
 }
 
-export function registerCommand(pi: ExtensionAPI, on: () => boolean, { source = sessionSource, limits }: SessionLogOptions = {}): void {
+export function registerCommand(pi: ExtensionAPI, file = CONFIG_FILE, { source = sessionSource, limits }: SessionLogOptions = {}): void {
 	const run = async (op: "status" | "delete", ctx: ExtensionCommandContext): Promise<void> => {
-		const from = source(), index = indexFile(from.root);
+		const from = source(ctx.cwd), index = indexFile(from), isOn = isEnabled(file);
 		if (op === "delete") await stopBuild(index);
 		const answer: Answer = await ask({ op, index, source: from }, { ...(limits ? { limits } : {}) });
 		if (answer.kind === "error") ctx.ui.notify(answer.message, "warning");
-		else if (answer.kind === "status") ctx.ui.notify(statusText(answer, on(), from, index), "info");
-		else ctx.ui.notify(`The index is deleted. Your sessions are as they were.${on() ? " The next call of session_log makes a new one." : ""}`, "info");
+		else if (answer.kind === "status") ctx.ui.notify(statusText(answer, isOn, from, index, configProblems(file)), "info");
+		else ctx.ui.notify(`The index is deleted. Your sessions are as they were.${isOn ? " The next call of session_log makes a new one." : ""}`, "info");
 	};
 	pi.registerCommand(COMMAND, {
 		description: "Session Log: show the size and state of the index of past sessions; delete removes it",
@@ -120,7 +123,7 @@ export function registerCommand(pi: ExtensionAPI, on: () => boolean, { source = 
 
 /** The command is there when the tool is off too, so that an index from before can still be seen and deleted. */
 export function registerSessionLog(pi: ExtensionAPI, file = CONFIG_FILE, options: SessionLogOptions = {}): void {
-	registerCommand(pi, () => isEnabled(file), options);
+	registerCommand(pi, file, options);
 	if (isEnabled(file)) registerTool(pi, options);
 }
 

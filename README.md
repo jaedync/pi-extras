@@ -3820,16 +3820,25 @@ sessions said, and send that to its model's provider. To turn it on, put this in
 - `enabled`: only `true` turns the tool on.
 - `exclude` (default none): folders whose sessions stay out of the index, each
   an absolute path or one from `~/`. A session stays out when it ran in one of
-  them or in a folder below, or when its file lies there. Its subagents stay out
-  too. A change applies at the next call, and takes out what is in the index
-  already. When an entry is no such path, or `pi-extras.json` does not parse,
-  the tool refuses to work.
+  them or in a folder below, or when its file lies there. A link counts as the
+  folder that it leads to, also while that is away, for example on a disk that is
+  not mounted. The subagents and forks of such a session stay out too, and theirs.
+  A change applies at the next call, and takes out what is in the index already.
+  When an entry is no such path, or `pi-extras.json` does not parse, the tool
+  refuses to work. `/session-log` names an entry with no folder, and a setting
+  that it does not know.
+
+With an `exclude` list, what can't be told stays out too: a subagent whose main
+session is not there any more, and a session file that does not say where it ran.
+One gap is left: a fork names only the session that it came from. When that file
+is gone, nothing tells that it was private, and the fork is searched.
 
 **What is in it.** The text of your messages and the agents' replies, in main
 sessions and in subagent sessions, and the messages that extensions put into a
 chat, such as those of other agents. Thinking, tool calls and tool output are
 not in it, and neither are the lines of a finished job or a page that Pull Link
-read. It reads the `sessions` folder of Pi's agent folder, not one that you
+read. It reads the `sessions` folder of Pi's agent folder, and the one that Pi's
+`sessionDir` setting or `PI_CODING_AGENT_SESSION_DIR` names, but not one that you
 gave with `--session-dir`.
 
 **How the agent asks.** The tool takes one of two parameters:
@@ -3851,18 +3860,31 @@ messages of the session that it came from: they have `copy = 1`, and a search
 finds only the original.
 
 The model gets one JSON array for each row, 20,000 characters at most. Long
-cells are cut before rows are left out, and a note says what is missing. In
-codemode, a script gets `{ rows, note }`, with an object for each row. Each hit
-can carry its time, session and role, and the description tells the model to
-look for a later correction before it relies on an old answer.
+cells are cut before rows are left out, and a note says what is missing. The note
+also counts what was not searched: files and folders that can't be read, links,
+which are not followed, and messages over 32 MB. When there is no folder of
+sessions at all, the call is an error. In codemode, a script gets
+`{ rows, note }`, with an object for each row. Each hit can carry its time,
+session and role, and the description tells the model to look for a later
+correction before it relies on an old answer.
+
+The full-text table takes a run of letters for one word. Chinese and Japanese text
+has no spaces, so a word in the middle of a sentence is not found with `search` or
+`MATCH`. The agent can use `text LIKE '%設定%'` in `sql` for that.
 
 **The index.** Nothing runs before the first call. The first build then runs in
 the background, and until it is done each call says so and searches nothing.
 Later calls first read what is new: only the new bytes of a file that grew. When
 more than 64 MB is new, the call answers from the index as it is and says how
-far it is behind, and the rest is read in the background. When you delete a
-session file, its text leaves the index at the next call. Pi sessions share the
+far it is behind, and the rest is read in the background. Pi sessions share the
 index: one writes at a time, and the others read.
+
+When you delete or exclude a session, no call answers from it any more. The next
+call takes its messages out, and then a step in the background overwrites their
+words in the file. That step goes on at the next call when Pi ended before it was
+done, and until then `/session-log` says that removed text is still in the file.
+With more than 2,000 messages to take out, all of it runs in the background, and
+until the messages are out each call says so and searches nothing.
 
 Each call runs in a process of its own, so a slow query does not hold Pi. A query
 stops after 10 seconds, at 768 MB of memory, or when you press Esc. Two calls

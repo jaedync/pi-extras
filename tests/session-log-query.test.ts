@@ -1,11 +1,12 @@
 /** The agent's SQL and words on the index itself, without a helper process: what is refused, what mistakes say, and the description's own examples. */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import test from "node:test";
 import { DESCRIPTION } from "../lib/session-log/index.ts";
-import { openForReading, QueryError, runSearch, runSql } from "../lib/session-log/query.ts";
+import { PlainError } from "../lib/session-log/protocol.ts";
+import { openForReading, runSearch, runSql } from "../lib/session-log/query.ts";
 import { refresh } from "../lib/session-log/refresh.ts";
 import { closeIndex, openIndex } from "../lib/session-log/store.ts";
 import { assistant, header, sessionPlace, user } from "./support/session-files.ts";
@@ -51,7 +52,7 @@ test("the tables of the description are those of the index", (t) => {
 
 test("mistakes in the SQL say what to do", (t) => {
 	const { db } = setup(t);
-	const mistake = (sql: string, reason: RegExp): void => assert.throws(() => runSql(db, sql), (error) => error instanceof QueryError && reason.test(error.message), sql);
+	const mistake = (sql: string, reason: RegExp): void => assert.throws(() => runSql(db, sql), (error) => error instanceof PlainError && reason.test(error.message), sql);
 	const match = (terms: string) => `SELECT rowid FROM messages_fts WHERE messages_fts MATCH '${terms}'`;
 	mistake(match("op01-host"), /MATCH '"op01-host" AND retr\*'/);
 	mistake(match("AND ("), /double quotes/);
@@ -66,4 +67,25 @@ test("plain words find the messages that have all of them", (t) => {
 	assert.match(String(runSearch(db, "op01-host").rows[0]?.hit), /\[op01-host\]/);
 	assert.match(runSearch(db, "rate zebra").text, /all of these words/);
 	assert.throws(() => runSearch(db, "-"), /no word/);
+});
+
+test("a long text can be read to its end with the substr that the note names", (t) => {
+	const { db } = setup(t);
+	const whole = `${"😀".repeat(9_000)}END${"x".repeat(50_000)}ünï 😀 LAST`;
+	const writer = new DatabaseSync(":memory:");
+	t.after(() => writer.close());
+	writer.exec("CREATE TABLE messages(text TEXT)");
+	writer.prepare("INSERT INTO messages VALUES(?)").run(whole);
+	let read = "", at = 0;
+	for (;;) {
+		const { rows, note } = runSql(writer, `SELECT substr(text, ${at} + 1) AS text FROM messages`);
+		const [, part = "", more] = /^([^]*?)(?:…\[\+(\d+) characters\])?$/.exec(String(rows[0]?.text)) ?? [];
+		read += part;
+		if (more === undefined) break;
+		const offset = Number(/substr\(text, (\d+) \+ 1\)/.exec(note ?? "")?.[1]);
+		assert.equal(offset + Number(more) + at, [...whole].length, "what is cut is counted from the whole text");
+		at += offset;
+	}
+	assert.equal(read, whole);
+	assert.equal(runSql(db, "SELECT 1 AS a").note, undefined);
 });

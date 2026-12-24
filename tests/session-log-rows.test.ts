@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fitRows, MAX_CHARS, plainCell } from "../lib/session-log/rows.ts";
+import { fitRows as fit, MAX_CHARS, plainValue, type Table } from "../lib/session-log/rows.ts";
+
+const fitRows = ({ rows, ...table }: Omit<Table, "rows"> & { rows: readonly unknown[][] }) => fit({ ...table, rows: rows.map((row) => row.map(plainValue)) });
 
 test("rows are one JSON array a line under the column names, so newlines and quotes cost no ambiguity", () => {
 	const fitted = fitRows({ columns: ["time", "text", "n"], rows: [["2026-01-01", 'a "b"\nc', 3], ["2026-01-02", null, 0.5]], more: false });
@@ -24,7 +26,7 @@ test("one long cell gets the whole limit, many rows share it, and the note says 
 	const one = fitRows({ columns: ["text"], rows: [[long]], more: false });
 	assert.ok(one.text.length <= MAX_CHARS, String(one.text.length));
 	assert.ok(one.text.length > MAX_CHARS / 2, "one cell is not cut to a small share");
-	assert.match(one.text, /…\[\+\d+ characters\]/);
+	assert.match(one.text, /…\[\+44000 characters\]/, "counted from the whole text");
 	assert.match(one.note ?? "", /cut at (\d+) characters.*substr\(text, \1 \+ 1\)/);
 	const many = fitRows({ columns: ["id", "text"], rows: Array.from({ length: 20 }, (_, id) => [id, long]), more: false });
 	assert.equal(many.rows.length, 20, "cells are cut before rows are dropped");
@@ -46,12 +48,18 @@ test("rows that do not fit even with short cells are left out and counted", () =
 	assert.match(more.note ?? "", /The first 2 rows; there are more\. Add a WHERE, a LIMIT or an OFFSET\./);
 });
 
+test("a row that does not fit even with short cells is a mistake in the query", () => {
+	const wide = { columns: Array.from({ length: 1_900 }, () => "text"), rows: [Array.from({ length: 1_900 }, () => "z".repeat(400))], more: false };
+	assert.throws(() => fitRows(wide), /does not fit in 20,000 characters.*fewer columns/);
+	assert.throws(() => fitRows({ columns: ["c".repeat(30_000)], rows: [[1]], more: false }), /does not fit/);
+});
+
 test("a cut never splits a character, and odd values stay readable", () => {
 	const fitted = fitRows({ columns: ["text"], rows: Array.from({ length: 40 }, (_, i) => ["😀".repeat(3_000 + i)]), more: false });
 	assert.ok(fitted.rows.every((row) => typeof row.text === "string" && Buffer.from(row.text).toString() === row.text));
-	assert.equal(plainCell(12n), 12);
-	assert.equal(plainCell(2n ** 60n), "1152921504606846976");
-	assert.equal(plainCell(new Uint8Array(5)), "<5 bytes>");
-	assert.equal(plainCell(null), null);
-	assert.equal(plainCell(Number.POSITIVE_INFINITY), "Infinity", "JSON has no infinity");
+	assert.equal(plainValue(12n), 12);
+	assert.equal(plainValue(2n ** 60n), "1152921504606846976");
+	assert.equal(plainValue(new Uint8Array(5)), "<5 bytes>");
+	assert.equal(plainValue(null), null);
+	assert.equal(plainValue(Number.POSITIVE_INFINITY), "Infinity", "JSON has no infinity");
 });

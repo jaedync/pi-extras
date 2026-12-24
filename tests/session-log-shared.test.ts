@@ -21,7 +21,7 @@ test("a large first build runs in the background; until it is done nothing is se
 	log.append("--work-app--/2026_s1.jsonl", user("u9", 90, "more than the limit ".repeat(20)));
 	const behind = await log.query("SELECT count(*) AS n FROM messages", { limits });
 	assert.ok(behind.kind === "rows" && behind.build, "the old index answers");
-	assert.match(behind.note ?? "", /behind by 1 session files \(1 MB\)/);
+	assert.match(behind.note ?? "", /behind by 1 session file \(1 MB\)/);
 	const status = await log.op("status");
 	assert.ok(status.kind === "status" && status.complete && status.messages === 60 && status.sessions === 30 && status.behind.files === 1 && status.bytes > 0);
 });

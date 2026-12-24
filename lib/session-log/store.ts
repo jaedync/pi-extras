@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS file(
 	id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
 	ino TEXT NOT NULL, size INTEGER NOT NULL, ctime TEXT NOT NULL, "offset" INTEGER NOT NULL, tail TEXT NOT NULL,
 	session TEXT NOT NULL, kind TEXT NOT NULL, parent TEXT, cwd TEXT NOT NULL, name TEXT, started TEXT NOT NULL,
-	seq INTEGER NOT NULL, excluded INTEGER NOT NULL);
+	seq INTEGER NOT NULL, skipped INTEGER NOT NULL, excluded INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS file_session ON file(session);
 CREATE TABLE IF NOT EXISTS msg(
 	id INTEGER PRIMARY KEY, file INTEGER NOT NULL, seq INTEGER NOT NULL, time TEXT NOT NULL, role TEXT NOT NULL,
@@ -35,7 +35,7 @@ CREATE VIEW IF NOT EXISTS messages AS
 	SELECT msg.id AS id, file.session AS session, msg.seq AS seq, msg.time AS time, file.kind AS kind, msg.role AS role, file.cwd AS project, msg.text AS text, msg.copy AS copy
 	FROM msg JOIN file ON file.id = msg.file;
 CREATE VIEW IF NOT EXISTS sessions AS
-	SELECT session, kind, parent, cwd AS project, name, started, (SELECT value FROM meta WHERE key = 'root') || '/' || path AS file FROM file WHERE excluded = 0;
+	SELECT session, kind, parent, cwd AS project, name, started, path AS file FROM file WHERE excluded = 0;
 `;
 
 /** How long a statement waits for another process's commit. */
@@ -55,10 +55,9 @@ export function openIndex(path: string): DatabaseSync {
 	try {
 		// SQLite gives the files beside it (-wal, -shm) the mode of this one.
 		chmodSync(path, 0o600);
-		// What a removed session said is overwritten, in the text index too, and not only unlinked.
+		// What a removed session said is overwritten, and not only unlinked; in the full-text index that is done by `merge`.
 		db.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON; PRAGMA cache_size = -65536;`);
 		db.exec(SCHEMA);
-		db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES('secure-delete', 1)");
 		return db;
 	} catch (error) {
 		db.close();
@@ -89,9 +88,11 @@ export interface FileRow {
 	readonly cwd: string;
 	readonly name: string | null;
 	readonly started: string;
-	/** The number of its last message. */
+	/** The number of its last message: how many messages of it are here. */
 	readonly seq: number;
-	/** Its folder is excluded, so it has no messages here. */
+	/** Its messages that were too long to read. */
+	readonly skipped: number;
+	/** It is kept out (exclusion.ts), so it has no messages here. */
 	readonly excluded: boolean;
 }
 
@@ -105,7 +106,7 @@ function knownFile(row: Record<string, unknown>): KnownFile {
 	return {
 		id: number(row.id), path: text(row.path), ino: text(row.ino), size: number(row.size), ctime: text(row.ctime), offset: number(row.offset), tail: text(row.tail),
 		session: text(row.session), kind: row.kind === "subagent" ? "subagent" : "main", parent: nullable(row.parent), cwd: text(row.cwd), name: nullable(row.name), started: text(row.started),
-		seq: number(row.seq), excluded: row.excluded === 1,
+		seq: number(row.seq), skipped: number(row.skipped), excluded: row.excluded === 1,
 	};
 }
 
@@ -134,37 +135,36 @@ const keyOf = ({ id, time, role, text: said }: NewMessage): string => createHash
 export class IndexWriter {
 	/** Messages that more than one file has, or had, whose copies `settle` looks at again. */
 	private readonly unsettled = new Set<string>();
-	private readonly statements: Readonly<Record<"file" | "saveFile" | "dropFile" | "twin" | "add" | "index" | "unindex" | "ofFile" | "clear" | "twins" | "mark", StatementSync>>;
+	private readonly statements: Readonly<Record<"saveFile" | "dropFile" | "twin" | "add" | "index" | "unindex" | "ofFile" | "remove" | "shrink" | "twins" | "mark" | "merge" | "changes", StatementSync>>;
 
 	constructor(db: DatabaseSync) {
 		this.statements = {
-			file: db.prepare("SELECT * FROM file WHERE path = ?"),
-			saveFile: db.prepare(`INSERT INTO file(path, ino, size, ctime, "offset", tail, session, kind, parent, cwd, name, started, seq, excluded)
-				VALUES(:path, :ino, :size, :ctime, :offset, :tail, :session, :kind, :parent, :cwd, :name, :started, :seq, :excluded)
+			saveFile: db.prepare(`INSERT INTO file(path, ino, size, ctime, "offset", tail, session, kind, parent, cwd, name, started, seq, skipped, excluded)
+				VALUES(:path, :ino, :size, :ctime, :offset, :tail, :session, :kind, :parent, :cwd, :name, :started, :seq, :skipped, :excluded)
 				ON CONFLICT(path) DO UPDATE SET ino = excluded.ino, size = excluded.size, ctime = excluded.ctime, "offset" = excluded."offset", tail = excluded.tail, session = excluded.session,
-				kind = excluded.kind, parent = excluded.parent, cwd = excluded.cwd, name = excluded.name, started = excluded.started, seq = excluded.seq, excluded = excluded.excluded
+				kind = excluded.kind, parent = excluded.parent, cwd = excluded.cwd, name = excluded.name, started = excluded.started, seq = excluded.seq, skipped = excluded.skipped, excluded = excluded.excluded
 				RETURNING id`),
 			dropFile: db.prepare("DELETE FROM file WHERE id = ?"),
 			twin: db.prepare("SELECT 1 FROM msg WHERE key = ? LIMIT 1"),
 			add: db.prepare("INSERT INTO msg(file, seq, time, role, copy, key, text) VALUES(?, ?, ?, ?, ?, ?, ?)"),
 			index: db.prepare("INSERT INTO messages_fts(rowid, text) VALUES(?, ?)"),
 			unindex: db.prepare("INSERT INTO messages_fts(messages_fts, rowid, text) VALUES('delete', ?, ?)"),
-			ofFile: db.prepare("SELECT id, key, copy, text FROM msg WHERE file = ?"),
-			clear: db.prepare("DELETE FROM msg WHERE file = ?"),
+			ofFile: db.prepare("SELECT id, key, copy, text FROM msg WHERE file = ? LIMIT ?"),
+			remove: db.prepare("DELETE FROM msg WHERE id = ?"),
+			// With no offset, and a size that no file has, what is left can't be taken for the whole.
+			shrink: db.prepare("UPDATE file SET seq = seq - ?, size = -1, \"offset\" = 0, tail = '' WHERE id = ?"),
 			twins: db.prepare("SELECT msg.id, msg.copy, msg.text FROM msg JOIN file ON file.id = msg.file WHERE msg.key = ? ORDER BY file.started, file.path, msg.seq"),
 			mark: db.prepare("UPDATE msg SET copy = ? WHERE id = ?"),
+			// Below 0: until one segment is left, which has no removed words.
+			merge: db.prepare("INSERT INTO messages_fts(messages_fts, rank) VALUES('merge', -?)"),
+			changes: db.prepare("SELECT total_changes() AS n"),
 		};
-	}
-
-	file(path: string): KnownFile | undefined {
-		const row = this.statements.file.get(path);
-		return row && knownFile(row);
 	}
 
 	/** Returns the row's id. */
 	saveFile(row: FileRow): number {
-		const { path, ino, size, ctime, offset, tail, session, kind, parent, cwd, name, started, seq, excluded } = row;
-		return number(this.statements.saveFile.get({ path, ino, size, ctime, offset, tail, session, kind, parent, cwd, name, started, seq, excluded: excluded ? 1 : 0 })?.id);
+		const { path, ino, size, ctime, offset, tail, session, kind, parent, cwd, name, started, seq, skipped, excluded } = row;
+		return number(this.statements.saveFile.get({ path, ino, size, ctime, offset, tail, session, kind, parent, cwd, name, started, seq, skipped, excluded: excluded ? 1 : 0 })?.id);
 	}
 
 	add(file: number, seq: number, message: NewMessage): void {
@@ -175,19 +175,32 @@ export class IndexWriter {
 		else this.statements.index.run(lastInsertRowid, message.text);
 	}
 
-	/** Removes a file's messages. */
-	clear(file: number): void {
-		for (const { id, key, copy, text: said } of this.statements.ofFile.iterate(file)) {
+	/** Removes up to `max` messages of a file, and returns how many. With fewer than `max`, the file is forgotten; until then its row says how many are left. */
+	takeOut(file: number, max: number): number {
+		const ids: number[] = [];
+		for (const { id, key, copy, text: said } of this.statements.ofFile.iterate(file, max)) {
+			ids.push(number(id));
 			if (copy !== 0) continue;
 			this.statements.unindex.run(number(id), text(said));
 			this.unsettled.add(text(key));
 		}
-		this.statements.clear.run(file);
+		for (const id of ids) this.statements.remove.run(id);
+		if (ids.length < max) this.statements.dropFile.run(file);
+		else this.statements.shrink.run(ids.length, file);
+		return ids.length;
 	}
 
-	dropFile(file: number): void {
-		this.clear(file);
-		this.statements.dropFile.run(file);
+	/**
+	 * One step of the work that overwrites the words of removed messages in the
+	 * full-text index, which until then holds them with a mark: it writes about
+	 * `pages` pages. False when all of it is done. (FTS5's own `secure-delete` does that at once, but takes
+	 * 20 to 40 ms for a message of 400 words, and this takes 2 ms.)
+	 */
+	merge(pages: number): boolean {
+		const changes = (): number => number(this.statements.changes.get()?.n);
+		const before = changes();
+		this.statements.merge.run(pages);
+		return changes() - before >= 2;
 	}
 
 	/** Puts the oldest of each repeated message into the full-text index, and takes its copies out. Before each commit. */

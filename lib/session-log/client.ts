@@ -48,8 +48,23 @@ function launch(request: Request): { child: ChildProcess; answer: Promise<Answer
 let running = 0;
 const waiting: Array<() => void> = [];
 
-async function inTurn<T>(work: () => Promise<T>): Promise<T> {
-	if (running >= AT_ONCE) await new Promise<void>((resolve) => { waiting.push(resolve); });
+/** Waits for a call to end, or for an abort, which leaves the queue. */
+const turn = (signal: AbortSignal | undefined): Promise<void> => new Promise((resolve, reject) => {
+	const go = (): void => {
+		signal?.removeEventListener("abort", leave);
+		resolve();
+	};
+	const leave = (): void => {
+		waiting.splice(waiting.indexOf(go), 1);
+		reject(signal?.reason);
+	};
+	waiting.push(go);
+	signal?.addEventListener("abort", leave, { once: true });
+});
+
+async function inTurn<T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+	signal?.throwIfAborted();
+	if (running >= AT_ONCE) await turn(signal);
 	else running++;
 	try {
 		return await work();
@@ -62,7 +77,7 @@ async function inTurn<T>(work: () => Promise<T>): Promise<T> {
 
 /** Runs one job in a helper of its own. */
 export function ask(job: Job, { signal, limits, onStart }: AskOptions = {}): Promise<Answer> {
-	return inTurn(async () => {
+	return inTurn(signal, async () => {
 		signal?.throwIfAborted();
 		if (process.versions.bun) return { kind: "error", message: "session_log needs a Pi that runs on Node. This one is a Bun program." };
 		const all: Limits = { ...LIMITS, ...limits };
