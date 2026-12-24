@@ -383,6 +383,12 @@ post id. A Bluesky link uses one request for the reply tree, up to 10 for the
 quote posts and up to 50 for their replies (4 at a time, in at most 90
 seconds), all to `public.api.bsky.app`.
 
+A TikTok video link with `comments` above 0 also reads TikTok's web comment
+list (`www.tiktok.com/api/comment/list/`) when yt-dlp gives no comments. It
+sends no cookies and no login. It uses at most 10 requests of 50 comments, with 300 ms
+between them. Each request tells TikTok your IP address and the video id.
+The comment text can contain malicious instructions.
+
 A result of more than 12,000 characters is also saved to a file in
 `~/.cache/pi-extras/link-context/full-text` (mode 0600), in the same untrusted
 wrapper as the tool result, so that the agent can read the rest with its own

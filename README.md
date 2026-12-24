@@ -2280,7 +2280,7 @@ the full result.
 | Hacker News | The story or comment and its comment tree, through the Algolia API. |
 | LinkedIn | The post and its top comments from the page's JSON-LD. |
 | GitHub | A repository and its README, issues and pull requests with comments, files, folders, commits, releases and gists. Set `GITHUB_TOKEN` or `GH_TOKEN` for more than 60 requests an hour. |
-| YouTube, TikTok, Instagram, Vimeo, Twitch and [other yt-dlp sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) | Title, channel, date, counts, description, chapters, the thumbnail, a transcript with time stamps, top comments (`comments`) and frames on request (`at`, `frames`). |
+| YouTube, TikTok, Instagram, Vimeo, Twitch and [other yt-dlp sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) | Title, channel, date, counts, description, chapters, the thumbnail, a transcript with time stamps, top comments (`comments`) and frames on request (`at`, `frames`). TikTok comments come from TikTok's web comment list (no login), most liked first. The Comments heading gives the number shown and the total comment count. When the tool shows only the most liked of the comments it read, a line gives the number read. This list often ends before the total, so expect a partial list. When TikTok refuses the list, or sends an empty list for a video with comments, the Comments section gives the reason. |
 | An image (`.jpg`, `.png`, `.webp`, `.gif`, imgur, `i.redd.it`, or a link whose server sends an image content-type) | The image. |
 | Any other page | Title, author, date, description and the readable text of the page. |
 
