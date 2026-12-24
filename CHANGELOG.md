@@ -17,6 +17,19 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   Fork-or-Single gate, a condensed `attempts.tsv` ledger, and a 2-round
   local-minimum stop rule.
 
+### Fixed
+
+- Usage limits: a subagent's replies now update the limits that the footer and
+  the `usage` tool show, also for ChatGPT plans. So does a plan limit that
+  refuses a subagent, when the provider names the window or its reset. Before,
+  only main's replies did, so a reading could stay the same for hours while
+  subagents used up the window.
+- Usage limits: a long reply that started before a refusal no longer clears it
+  when it ends.
+- Usage limits: Pi sessions on one machine take turns to write the shared
+  readings and to ask a provider for new ones. Before, several sessions could
+  ask at the same moment, or drop each other's readings.
+
 ## 0.53.0 - 2026-12-23
 
 ### Added
