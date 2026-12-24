@@ -138,14 +138,16 @@ const STARTED = 'printf x >&3; exec "$@" 3>&-';
 
 /**
  * In a memory group, the scope first sets the slice's limit: $1 bytes for the
- * folder $2, and no swap. Pi's own write before the start (raiseLimit) is not
- * enough: systemd puts its own value (none) back when a scope starts in a slice
- * that had none. And not a systemd property: that takes a second program and a
- * wait at each call, and the user manager would stand still while the kernel
- * takes file cache back. A write that fails leaves the slice as it is, and the
- * command runs.
+ * folder $2. Swap stays as it is: a build that fits only with swap must still
+ * end, and with swap full the kernel kills at the limit all the same.
+ *
+ * Pi's own write before the start (raiseLimit) is not enough: systemd puts its
+ * own value (none) back when a scope starts in a slice that had none. And not a
+ * systemd property: that takes a second program and a wait at each call, and
+ * the user manager would stand still while the kernel takes file cache back. A
+ * write that fails leaves the slice as it is, and the command runs.
  */
-const SET_LIMIT = '{ echo 0 > "$2/memory.swap.max"; echo "$1" > "$2/memory.max"; } 2>/dev/null; shift 2; ';
+const SET_LIMIT = '{ echo "$1" > "$2/memory.max"; } 2>/dev/null; shift 2; ';
 
 /**
  * A process that the kernel kills for memory ends alone. By systemd's default

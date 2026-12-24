@@ -2126,8 +2126,8 @@ for SIGKILL), not the signal name.
 ### Shell memory
 
 On Linux with a user systemd, all bash calls and shell jobs of all your Pi
-sessions share one memory limit. When they hit it, the kernel ends one of their
-processes, not a Pi session. Without the limit, agents that
+sessions share one memory limit. When they hit it and swap is full, the kernel
+ends one of their processes, not a Pi session. Without the limit, agents that
 compile and test at the same time can take all memory. The kernel then drops
 the program code of every process and reads it back from the disk again and
 again. On one machine, all Pi sessions stood still for up to 41 seconds at a
@@ -2147,8 +2147,9 @@ Each start of a call or job works the limit out again. A file in `/tmp` counts
 as used, also after the call that wrote it has ended. The limit never goes
 below what the running jobs hold, so a start does not end a running job. Files
 that ended calls left in `/tmp` cannot block the work: a little room stays
-above them (an eighth of the reserve), for example to delete them. The work
-gets no swap.
+above them (an eighth of the reserve), for example to delete them. At the
+limit, the work first uses free swap. When swap is full, the kernel ends a
+process.
 
 The result of a call tells the model about memory in two cases:
 

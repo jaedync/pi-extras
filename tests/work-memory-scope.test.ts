@@ -50,12 +50,12 @@ describe("a bash call in the memory group", { skip: capped ? false : "no systemd
 	const { dir, group } = capped ?? { dir: "", group: { slice: "" } };
 	const read = (name: string) => readFileSync(join(dir, name), "utf8").trim();
 
-	test("runs in the group's slice, under its limit and with no swap", { timeout: 20_000 }, async () => {
+	test("runs in the group's slice, under its limit, and may use free swap as before", { timeout: 20_000 }, async () => {
 		const result = await run(`cat /proc/self/cgroup ${dir}/memory.max ${dir}/memory.swap.max`);
 		const [cgroup = "", max, swap] = result.output.split("\n");
 		assert.match(cgroup, new RegExp(`/${group.slice.replaceAll(".", "\\.")}/pi-bash-\\d+-[0-9a-f]+\\.scope$`));
 		assertLimit(max);
-		assert.equal(swap, "0");
+		assert.equal(swap, "max", "a build that needs swap on a small machine still ends");
 	});
 
 	test("keeps the limit when calls start together, and after them", { timeout: 20_000 }, async () => {
