@@ -1,11 +1,14 @@
 /** Isolated child workspaces retain the parent's current files without changing its index. */
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { devNull, homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KEEPS_SPELLING } from "../pi-paths.ts";
+import { errorCode, realTarget } from "../real-path.ts";
 import type { Worktree } from "./types.ts";
+
+export { errorCode, realTarget };
 
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
@@ -182,27 +185,6 @@ const ADVICE = "Edit only files inside it; your parent applies your changes to i
 export function within(dir: string, target: string): boolean {
 	const rel = relative(dir, target);
 	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-}
-
-export const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
-
-/**
- * Where a write to the absolute `path` lands: the symlinks of its nearest
- * existing ancestor resolved, and a dangling final link followed, as the OS
- * does. A path that can't be resolved (a link loop, no permission) is
- * returned as written; the write fails there anyway.
- */
-export function realTarget(path: string): string {
-	try { return realpathSync(path); }
-	catch (error) {
-		if (errorCode(error) !== "ENOENT" && errorCode(error) !== "ENOTDIR") return path;
-	}
-	const parent = dirname(path);
-	if (parent === path) return path;
-	let link: string | undefined;
-	try { link = lstatSync(path).isSymbolicLink() ? readlinkSync(path) : undefined; }
-	catch (error) { if (errorCode(error) !== "ENOENT" && errorCode(error) !== "ENOTDIR") return path; }
-	return link === undefined ? join(realTarget(parent), basename(path)) : realTarget(resolve(parent, link));
 }
 
 /** Where an `edit` or `write` call's `path`, read from `cwd`, lands; undefined for a malformed path. */
