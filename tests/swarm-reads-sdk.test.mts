@@ -20,7 +20,8 @@ const notes = put(join(scratch, "notes", "private.md"), PRIVATE);
 put(join(scratch, "extra", "named.txt"), NAMED);
 const guide = put(join(agentDir, "skills", "looking", "guide.md"), SKILL);
 put(join(agentDir, "skills", "looking", "SKILL.md"), "---\nname: looking\ndescription: How to look at things\n---\nRead guide.md.");
-put(join(agentDir, "pi-extras.json"), JSON.stringify({ swarm: { models: ["faux/cheap"], defaultModel: "faux/cheap" } }));
+// These tests look at what workers read, not at the script's own sandbox, which needs Node 25.3 and has its own tests.
+put(join(agentDir, "pi-extras.json"), JSON.stringify({ swarm: { models: ["faux/cheap"], defaultModel: "faux/cheap", allowReducedSandbox: true } }));
 
 /** Runs `script` in a session in the repository; each worker makes the calls `looks` in turn. Gives the run's journal and all that the worker read. */
 async function swarm(script: string, looks: ReadonlyArray<readonly [string, Record<string, unknown>]>) {

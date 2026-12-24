@@ -21,14 +21,16 @@ const reporters = timings
   ? ['--test-reporter=spec', '--test-reporter-destination=stdout',
     '--test-reporter=./scripts/test-timings-reporter.mjs', `--test-reporter-destination=${timings}`]
   : [];
-const nodeArgs = ['--import', './tests/support/keep-alive.mjs', '--test', '--test-timeout=60000', ...reporters, ...passThrough];
+// Node 22 applies this limit to a whole file, later ones to each test. With a cold cache on a busy machine, one file took 30 s there.
+const limitMs = Number(process.versions.node.split('.')[0]) < 24 ? 120_000 : 60_000;
+const nodeArgs = ['--import', './tests/support/keep-alive.mjs', '--test', `--test-timeout=${limitMs}`, ...reporters, ...passThrough];
 
 if (shard) console.error(`test:unit shard ${shard.index}/${shard.count}: ${files.length} files`);
 if (dryRun) {
-  console.log(['node', ...nodeArgs].join(' '));
-  for (const file of files) console.log(file);
-  process.exit(0);
+  // No process.exit here: it drops what a slow reader has not taken yet.
+  console.log([['node', ...nodeArgs].join(' '), ...files].join('\n'));
+} else {
+  const result = spawnSync(process.execPath, [...nodeArgs, ...files], { stdio: 'inherit' });
+  if (result.error) console.error(`test:unit did not start: ${result.error.message}`);
+  process.exitCode = result.status ?? 1;
 }
-const result = spawnSync(process.execPath, [...nodeArgs, ...files], { stdio: 'inherit' });
-if (result.error) console.error(`test:unit did not start: ${result.error.message}`);
-process.exit(result.status ?? 1);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,4 +83,18 @@ test('a sharded test:unit runs only the files of its shard', () => {
   const files = result.stdout.trim().split('\n').filter((line) => line.startsWith('tests/'));
   assert.deepEqual(files, shardFiles({ index: 2, count: 3 }));
   assert.ok(files.length > 0 && files.length < expected.length);
+});
+
+test('the dry run gives every file name to a reader that starts late', async () => {
+  const child = spawn(process.execPath, ['scripts/test-unit.mjs', '--dry-run'], {
+    env: { ...process.env, PI_TEST_SHARD: '1/1' }, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const closed = once(child, 'close');
+  let out = '';
+  child.stdout.on('data', (chunk) => { out += chunk; });
+  // Hold this process, so nothing reads while the script writes. One small write for each name filled the pipe's
+  // buffer, and process.exit dropped the rest. On a slow machine the wait can end early: the test then proves less.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);
+  assert.deepEqual(await closed, [0, null]);
+  assert.deepEqual(out.trim().split('\n').filter((line) => line.startsWith('tests/')), shardFiles({ index: 1, count: 1 }));
 });
