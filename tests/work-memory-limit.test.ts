@@ -70,7 +70,7 @@ class Machine {
 	get floor(): number { return Math.min(GB, this.lowest / 4); }
 	/** What the work may hold in all, by the rule: all but the reserve, and at least the floor. */
 	get fair(): number {
-		const ram = this.ram - this.inside - this.outside - this.zramHolds - (this.zram ? this.swapFree / 2 : 0);
+		const ram = this.ram - this.inside - this.outside - this.zramHolds - (this.zram ? Math.min(this.swapFree / 2, this.kept) : 0);
 		return Math.max(Math.min(ram, (this.cap ?? Infinity) - this.inside) - this.kept, this.floor);
 	}
 
@@ -200,19 +200,19 @@ function leastLeft({ ram, cap, inside, outside = 0, swap, zram, want }: { ram: n
 		if (!killed) { swapped += over; held -= over; } else held -= grow;
 		least = Math.min(least, ram - inside - outside - (zram ? swapped * ZRAM_COST : 0) - held, (cap ?? Infinity) - inside - held);
 	}
-	return { least, killed };
+	return { least, killed, swapped };
 }
 
-test("the reserve is left while the work fills swap, also in zram, and when it is then killed", () => {
+test("the reserve is left while the work fills swap, also in zram up to twice the reserve, and when it is then killed", () => {
 	for (const zram of [true, false]) {
-		for (const [want, ends] of [[10, true], [12, true], [20, false]] as const) {
-			const { least, killed } = leastLeft({ ram: 16, inside: 6, swap: 8, zram, want });
+		for (const [want, ends] of [[8, true], [10, true], [20, false]] as const) {
+			const { least, killed } = leastLeft({ ram: 16, inside: 6, swap: zram ? 3.2 : 8, zram, want });
 			assert.ok(least >= 1.6 - 0.001, `16 GB, work wants ${want}: ${least}`);
 			assert.equal(killed, !ends, `${want}`);
 		}
 		// A host with 40 GB, a user limit of 30, and all of its swap free after a restart.
 		for (const want of [10, 16, 30]) {
-			const { least } = leastLeft({ ram: 40, cap: 30, inside: 17, outside: 8, swap: 8, zram, want });
+			const { least } = leastLeft({ ram: 40, cap: 30, inside: 17, outside: 8, swap: zram ? 6 : 8, zram, want });
 			assert.ok(least >= 3 - 0.001, `40 GB, work wants ${want}: ${least}`);
 		}
 	}
@@ -224,7 +224,13 @@ test("the reserve is left while the work fills swap, also in zram, and when it i
 		const reserve = Math.min(4, ram / 10);
 		// Where the floor does not take from the reserve.
 		if (ram - inside - swap / 2 - reserve < 1) continue;
-		const { least } = leastLeft({ ram, inside, swap, zram: random() < 0.7, want: ram * random() });
+		const { least } = leastLeft({ ram, inside, swap, zram: swap <= 2 * reserve, want: ram * random() });
 		assert.ok(least >= reserve - 0.001, `seed ${seed}: ${least} of ${reserve}`);
+	}
+});
+
+test("work that fits stays in RAM, however large the zram is", () => {
+	for (const [ram, inside, swap, want] of [[16, 6, 8, 6], [16, 6, 16, 6], [32, 8, 32, 16]] as const) {
+		assert.equal(leastLeft({ ram, inside, swap, zram: true, want }).swapped, 0, `${ram} GB with ${swap} GB of zram`);
 	}
 });

@@ -74,7 +74,7 @@ describe("a bash call in the memory group", { skip: capped ? false : "no systemd
 	/** A call that runs now: Pi has set the limit, and systemd clears it no more. */
 	const begin = async (command: string, options: { group?: WorkGroup } = {}) => {
 		let text = "";
-		const running = run(`echo go; ${command}`, { ...options, onText: (chunk) => { text += chunk; } });
+		const running = run(`while [ "$(cat ${dir}/memory.max)" = max ]; do sleep 0.01; done; echo go; ${command}`, { ...options, onText: (chunk) => { text += chunk; } });
 		await until(() => text.startsWith("go"), "the call runs");
 		return { running, said: (word: string) => until(() => text.includes(word), `the call says ${word}`) };
 	};

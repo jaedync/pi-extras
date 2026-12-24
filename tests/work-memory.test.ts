@@ -154,10 +154,10 @@ describe("swap", () => {
 		assert.equal(start({ user: {}, ram, disk: 8 * GB }).limit, 15 * GB);
 	});
 
-	test("in zram takes RAM itself, so half of the free part comes off the RAM, and not off a memory.max", () => {
-		assert.equal(start({ user: {}, ram, zram: 8 * GB }).limit, 11 * GB);
-		assert.equal(start({ user: { max: 30 * GB, anon: 20 * GB }, ram, zram: 8 * GB }).limit, 7 * GB);
-		assert.equal(start({ user: { max: 30 * GB, anon: 20 * GB }, ram, zram: 20 * GB }).limit, 5 * GB);
+	test("in zram takes RAM itself, so half of the free part comes off the RAM, at most the reserve, and not off a memory.max", () => {
+		assert.equal(start({ user: {}, ram, zram: 4 * GB }).limit, 13 * GB);
+		assert.equal(start({ user: {}, ram, zram: 32 * GB }).limit, 12 * GB);
+		assert.equal(start({ user: { max: 30 * GB, anon: 20 * GB }, ram, zram: 32 * GB }).limit, 7 * GB);
 	});
 
 	test("in zram leaves the work its 1 GB", () => {
@@ -173,8 +173,9 @@ describe("on a small machine", () => {
 		const auto = { slice: WORK_SLICE };
 		assert.equal(vps(8 * GB, 5 * GB, auto), Infinity);
 		assert.equal(start({ user: { max: 8 * GB } }, auto).limit, Infinity);
-		// A machine with 16 GB shows a little less.
+		// What a machine with 16 GB shows, also one with 2 GB for its graphics.
 		assert.equal(vps(15.25 * GB, 10 * GB, auto), Math.floor(10 * GB - 1.525 * GB));
+		assert.equal(vps(13.5 * GB, 10 * GB, auto), Math.floor(10 * GB - 1.35 * GB));
 		assert.equal(vps(8 * GB, 5 * GB), Math.floor(4.2 * GB));
 	});
 
@@ -209,7 +210,8 @@ describe("writing the limit", () => {
 		assert.equal((await set({ max: 26 * GB, anon: GB, file: 20 * GB })).later, String(18 * GB));
 	});
 
-	test("drops a lower limit that comes late, when a newer step ran", async () => {
+	for (const [name, copy] of [["", ""], [" in another copy of the module", "?copy"]] as const) test(`drops a lower limit that comes late, when a newer step ran${name}`, async () => {
+		const newer = (await import(`../lib/work-memory.ts${copy}`)) as { setLimit: typeof setLimit };
 		const made = host({ user: { max: 30 * GB, anon: 28 * GB }, work: { max: 26 * GB, anon: GB, file: 20 * GB } });
 		const max = () => readFileSync(join(made.dir, "memory.max"), "utf8").trim();
 		// All threads of the pool are busy, as with slow DNS calls, so the write waits.
@@ -219,7 +221,7 @@ describe("writing the limit", () => {
 		// The others end, and the job grows.
 		cgroup(join(made.dir, "../../.."), { max: 30 * GB, anon: 10 * GB });
 		cgroup(made.dir, { max: 26 * GB, anon: 10 * GB });
-		setLimit(made.dir, GROUP, made.host);
+		newer.setLimit(made.dir, GROUP, made.host);
 		assert.equal(max(), String(27 * GB));
 		await busy;
 		for (let i = 0; i < 4; i++) {

@@ -77,9 +77,10 @@ export interface Memory {
 
 /**
  * Without a setting there is a limit from here on. On a smaller machine idle programs can hold most of
- * the RAM, and a build that pushed them to swap before would swap itself. A machine with 16 GB shows a little less.
+ * the RAM, and a build that pushed them to swap before would swap itself. A machine with 16 GB
+ * shows less: about 15.5, or 13.5 when its graphics take 2.
  */
-const SMALLEST = 15 * GB;
+const SMALLEST = 13 * GB;
 /** A shell with an `rm` or `git` starts in 2 MB. */
 const LEAST = 4 * MB;
 
@@ -92,9 +93,9 @@ export function limitOf({ levels, held, unwritten, stuck, last }: Memory, asked?
 	if (lowest === Infinity || (asked === undefined && lowest < SMALLEST)) return { limit: Infinity, reserve: 0 };
 	const reserve = Math.min(asked ?? Math.min(4 * GB, lowest / 10), lowest / 2);
 	const left = Math.min(...levels.map((level) => level.limit - level.held));
-	// The RAM for what zram may still take in: about half (3.4 GB for 7.7 on one machine). As it fills, this
-	// falls as fast as the free RAM, so the limit stays, and the reserve is there when swap is full.
-	const share = Math.min(...levels.map((level) => level.limit - level.held - (level.zram ?? 0) / 2)) - reserve;
+	// The RAM for what zram may still take in: about half (3.4 GB for 7.7 on one machine), so the reserve is there
+	// when it is full. But at most the reserve again, or work that fits would swap because the zram is large.
+	const share = Math.min(...levels.map((level) => level.limit - level.held - Math.min((level.zram ?? 0) / 2, reserve))) - reserve;
 	// The work always gets this much, also out of the reserve.
 	const floor = Math.min(GB, lowest / 4);
 	const fair = Math.max(held + share, floor);
@@ -208,8 +209,8 @@ export function setLimit(dir: string, group: WorkGroup, host: Host = HOST): Grou
 		const { limit, memory } = now;
 		const file = join(dir, "memory.max");
 		const text = limit === Infinity ? "max" : String(limit);
-		const waits = lowering.has(file);
-		if (waits) lowering.set(file, true);
+		const waits = shared.lowering.has(file);
+		if (waits) shared.lowering.set(file, true);
 		if (limit === memory.last) return now;
 		if (limit >= memory.current || !reclaimsInWrite(host)) {
 			const fd = openSync(file, constants.O_WRONLY | constants.O_NONBLOCK);
@@ -230,11 +231,9 @@ function reclaimsInWrite(host: Host): boolean {
 	return Number(major ?? 0) * 1000 + Number(minor ?? 0) < 6016;
 }
 
-/** The files that a thread of the pool lowers, one write for each at a time; true when a newer step ran since. */
-const lowering = new Map<string, boolean>();
-
 /** Lower a limit on a thread of the pool. A newer step may have raised it before that thread was free: then `again` decides. */
 async function lower(file: string, text: string, again: () => void): Promise<void> {
+	const { lowering } = shared;
 	lowering.set(file, false);
 	try {
 		const handle = await open(file, constants.O_WRONLY);
@@ -270,10 +269,12 @@ interface Shared {
 	readonly live: Set<WorkScope>;
 	/** By slice folder. */
 	readonly groups: Map<string, WorkGroup>;
+	/** The files that a thread of the pool lowers, one write for each at a time; true when a newer step ran since. */
+	readonly lowering: Map<string, boolean>;
 	timer?: ReturnType<typeof setInterval> | undefined;
 }
 const SHARED = Symbol.for("pi-extras.work-memory.v1");
-const shared: Shared = (globalThis as { [SHARED]?: Shared })[SHARED] ??= { live: new Set(), groups: new Map() };
+const shared: Shared = (globalThis as { [SHARED]?: Shared })[SHARED] ??= { live: new Set(), groups: new Map(), lowering: new Map() };
 
 function step(): void {
 	const { live, groups } = shared;

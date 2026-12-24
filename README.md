@@ -2148,7 +2148,9 @@ a reserve:
   kernel's own. File cache does not count, and neither does the cache of ZFS
   above its minimum.
 - Take away the reserve. With swap in zram, the limit also leaves room for the
-  memory that the zram itself needs.
+  memory that the zram itself needs: half of its free size, at most the size of
+  the reserve. So work that fills a zram of more than twice the reserve can use
+  up the reserve too.
 
 While a call or job runs, Pi works the limit out again every 2 seconds. So the
 limit rises when others free memory, falls when they need it, and comes back
@@ -2168,9 +2170,10 @@ Free swap does not count as free memory, but the work may use it: at the limit
 it swaps its own pages. So work that does not fit gets slower, and your sessions
 stay fast. When swap is full, the kernel ends a process.
 
-Without a setting, the limit is on only where the lowest `memory.max` or the RAM
-is 16 GB or more. On a smaller machine idle programs can hold most of the
-memory, and a build could then get too little.
+Without a setting, the limit is on only on machines with 16 GB or more (from
+13 GB that Linux can use, since graphics can take some), and where no
+`memory.max` is lower than that. On a smaller machine idle programs can hold
+most of the memory, and a build could then get too little.
 
 The model hears about memory in three cases:
 
