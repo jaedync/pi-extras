@@ -5,13 +5,14 @@
     "oneWait",
     "resumeOwed",
     "withinBudgets",
-    "openEntryHasWait"
+    "openEntryHasWait",
+    "resumeStaysOnBranch"
   ],
   "syncCommit": "343e195",
   "covers": [
     {
       "path": "lib/rate-limit-recovery/controller.ts",
-      "what": "Recovery: register (context, model_select, before_agent_start, session_start, session_shutdown handlers), messageEnd, cancel, hibernate, turnEnd, beforeSettle, command (cancel), restoreIdleWait"
+      "what": "Recovery: register (context, model_select, before_agent_start, session_start, session_tree, session_shutdown handlers), messageEnd, cancel, hibernate, turnEnd, beforeSettle, command (cancel), restoreIdleWait, closeStaleWait"
     },
     {
       "path": "lib/rate-limit-recovery/transient.ts",
@@ -19,7 +20,7 @@
     },
     {
       "path": "lib/rate-limit-recovery/idle-wait.ts",
-      "what": "LocalIdleWait: start, restore, yieldToRun, cancel, skip, stop, run; openWait"
+      "what": "LocalIdleWait: start, restore, closeStale, yieldToRun, cancel, skip, stop, run, untilIdle; openWait"
     },
     {
       "path": "lib/rate-limit-recovery/wait.ts",
@@ -231,6 +232,20 @@
       }
     },
     {
+      "name": "mutant-idle-wait-ignores-busy",
+      "mirrors": "lib/rate-limit-recovery/idle-wait.ts:200 without `untilIdle` (the code before the F7 fix)",
+      "why": "F7: the server answers during a /tree summary, the resume starts a run on the old branch, and the leaf then moves under it.",
+      "replace": [
+        {
+          "from": "pure val IDLE_WAIT_WAITS_FOR_IDLE = true",
+          "to": "pure val IDLE_WAIT_WAITS_FOR_IDLE = false"
+        }
+      ],
+      "expect": {
+        "violates": "resumeStaysOnBranch"
+      }
+    },
+    {
       "name": "mutant-user-run-keeps-idle-wait",
       "mirrors": "controller.ts:154 without `this.idleWait.cancel()`: a user prompt does not end the idle wait",
       "replace": [
@@ -266,7 +281,7 @@
     },
     {
       "name": "mutant-cancel-keeps-entry-open",
-      "mirrors": "idle-wait.ts:140 without the closed record in LocalIdleWait.cancel(): the entry stays open after a user run ends the wait",
+      "mirrors": "idle-wait.ts:147 without the closed record in LocalIdleWait.cancel(): the entry stays open after a user run ends the wait",
       "replace": [
         {
           "from": "entryOpen' = if (resumed or not(idleBefore)) entryBefore else false,",
@@ -436,7 +451,9 @@
       "witnessNoForkClose",
       "witnessNoLateClose",
       "witnessNoTreeClose",
-      "witnessNoScopeCancel"
+      "witnessNoScopeCancel",
+      "witnessNoSummaryWait",
+      "witnessNoAbortBeforeTurnEnd"
     ]
   }
 }

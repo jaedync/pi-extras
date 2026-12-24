@@ -174,3 +174,75 @@ test("closeStale closes only an open last entry, and only with no wait going on"
 	assert.equal(f.idle.waiting, true);
 	f.idle.cancel();
 });
+
+/** A wait that ends on the next macrotask, as a timer does, so a loop of checks cannot starve the event loop. */
+function busyFixture() {
+	const records: LocalWaitEntry[] = [];
+	const resumed: string[] = [];
+	const idle = new LocalIdleWait({
+		resume: (content) => resumed.push(content), record: (entry) => records.push(entry), probe: async () => true,
+		wait: (_ms, signal) => new Promise<boolean>((resolve) => setImmediate(() => resolve(!signal.aborted))),
+		now: () => 1_000_000,
+	});
+	const settle = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve)); };
+	return { idle, records, resumed, settle };
+}
+
+test("a server that answers while Pi is busy (a /tree summary) resumes only when Pi is idle", async () => {
+	const f = busyFixture();
+	let idle = false;
+	f.idle.start({ isIdle: () => idle } as never, WAIT);
+	await f.settle();
+	assert.deepEqual(f.resumed, [], "no resume while Pi is busy");
+	assert.equal(f.idle.waiting, true, "the wait goes on, so session_tree or a new run can end it");
+	assert.equal(f.records.at(-1)!.state, "open");
+	idle = true;
+	await f.settle();
+	assert.deepEqual(f.resumed, [resumeText("fw01/qwen")]);
+	assert.equal(f.records.at(-1)!.state, "closed");
+	assert.equal(f.idle.waiting, false);
+});
+
+test("a cancel while the wait waits for Pi to be idle starts nothing", async () => {
+	const f = busyFixture();
+	f.idle.start({ isIdle: () => false } as never, WAIT);
+	await f.settle();
+	f.idle.cancel();
+	await f.settle();
+	assert.deepEqual(f.resumed, []);
+	assert.equal(f.records.at(-1)!.state, "closed");
+	assert.equal(f.idle.waiting, false);
+});
+
+test("a failed wait while Pi is busy closes the entry and starts nothing", async () => {
+	const records: LocalWaitEntry[] = [];
+	const resumed: string[] = [];
+	const failures: unknown[] = [];
+	let calls = 0;
+	const idle = new LocalIdleWait({
+		resume: (content) => resumed.push(content), record: (entry) => records.push(entry), probe: async () => true,
+		// The first wait is the check delay; the next one, the check that Pi is idle, fails.
+		wait: async () => { if (++calls > 1) throw new Error("synthetic timer failure"); return true; },
+		now: () => 1_000_000, onFailure: (error) => failures.push(error),
+	});
+	idle.start({ isIdle: () => false } as never, WAIT);
+	for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(resumed, []);
+	assert.equal(records.at(-1)!.state, "closed");
+	assert.equal(idle.waiting, false);
+	assert.equal(failures.length, 1);
+});
+
+test("a context whose isIdle fails is reported and counts as idle, so the owed resume still comes", async () => {
+	const resumed: string[] = [];
+	const failures: unknown[] = [];
+	const idle = new LocalIdleWait({
+		resume: (content) => resumed.push(content), record: () => {}, probe: async () => true,
+		wait: async () => true, now: () => 1_000_000, onFailure: (error) => failures.push(error),
+	});
+	idle.start({ isIdle: () => { throw new Error("stale context"); } } as never, WAIT);
+	for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(resumed, [resumeText("fw01/qwen")]);
+	assert.equal(failures.length, 1);
+	assert.match(String(failures[0]), /stale context/);
+});

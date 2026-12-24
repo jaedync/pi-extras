@@ -18,6 +18,8 @@ export const RESTORE_MAX_AGE_MS = 48 * 3600_000;
  * must not find a run that started on its own.
  */
 export const RESTART_RESTORE_MAX_AGE_MS = 10 * 60_000;
+/** How often a wait whose server answered checks again that Pi is idle. */
+export const IDLE_CHECK_MS = 1_000;
 
 export interface IdleLocalWait {
 	readonly who: string;
@@ -190,11 +192,47 @@ export class LocalIdleWait {
 		}
 		// Another start, a stop or a cancel took over: that one decides what happens next.
 		if (end === "cancelled" || controller.signal.aborted || this.active?.controller !== controller) return;
+		if (!await this.untilIdle(ctx, entry, controller)) return;
 		this.active = undefined;
 		const closed: LocalWaitEntry = { ...entry, state: "closed", end, at: this.deps.now() };
 		this.safe(() => this.deps.ended?.(entry.who, end, this.deps.now() - started));
 		this.safe(() => this.deps.record(closed));
 		this.safe(() => this.deps.resume(resumeText(entry.who, end), closed));
+	}
+
+	/**
+	 * During a /tree summary Pi has not moved the leaf yet: a resume now would run on the old branch
+	 * and reply on the new one. The move ends this wait through session_tree; a new run ends it too.
+	 * False when something else ended the wait.
+	 */
+	private async untilIdle(ctx: ExtensionContext, entry: LocalWaitEntry, controller: AbortController): Promise<boolean> {
+		while (!this.sessionIdle(ctx)) {
+			let checked = false;
+			try { checked = await this.deps.wait(IDLE_CHECK_MS, controller.signal, () => {}); }
+			catch (error) {
+				this.deps.onFailure?.(error);
+				// As after a failed check: no run starts, and the entry must not stay open for a reload.
+				if (this.active?.controller === controller) {
+					this.active = undefined;
+					this.safe(() => this.deps.record({ ...entry, state: "closed", end: "cancelled", at: this.deps.now() }));
+				}
+				return false;
+			}
+			if (!checked || controller.signal.aborted || this.active?.controller !== controller) return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Whether Pi has no run, compaction or /tree summary in progress. A context that fails (stale
+	 * after a session change) is reported and counts as idle, so the wait cannot hang on it.
+	 */
+	private sessionIdle(ctx: ExtensionContext): boolean {
+		try { return (ctx as Partial<Pick<ExtensionContext, "isIdle">>).isIdle?.() ?? true; }
+		catch (error) {
+			this.deps.onFailure?.(error);
+			return true;
+		}
 	}
 
 	private safe(fn: () => void): void {

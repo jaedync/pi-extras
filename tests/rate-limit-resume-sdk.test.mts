@@ -1,5 +1,5 @@
 /**
- * Regression tests for the rate-limit recovery findings F1 to F6
+ * Regression tests for the rate-limit recovery findings F1 to F7
  * (formal/rate-limit-recovery/README.md). Each test runs a live repro script in
  * Pi's real AgentSessionRuntime with the real extension; only the model (a faux
  * provider), the server check and the timers are fakes. Each finding was a
@@ -16,6 +16,7 @@ import { reproF3 } from "../formal/rate-limit-recovery/repro-f3.mts";
 import { reproF4 } from "../formal/rate-limit-recovery/repro-f4.mts";
 import { reproF5 } from "../formal/rate-limit-recovery/repro-f5.mts";
 import { reproF6 } from "../formal/rate-limit-recovery/repro-f6.mts";
+import { reproF7 } from "../formal/rate-limit-recovery/repro-f7.mts";
 
 test("F1: a /clone during the idle wait closes the copied entry, and a /reload in the clone starts nothing", async () => {
 	const r = await reproF1({ clone: true });
@@ -94,6 +95,22 @@ for (const backToClosed of [false, true]) {
 		assert.equal(r.extensionErrors, 0);
 	});
 }
+
+test("F7: the server answers during a /tree summary: no run starts, and no reply lands on the new branch", async () => {
+	const r = await reproF7({ nav: true });
+	assert.equal(r.runsNothingOwes, 0);
+	assert.equal(r.resumedReplyOnBranch, false);
+	assert.equal(r.resumeMessages, 0);
+	assert.ok(r.branchAtEnd.includes("branch_summary"));
+	assert.equal(r.extensionErrors, 0);
+});
+
+test("F7 control: with no /tree, the owed resume still runs", async () => {
+	const r = await reproF7({ nav: false });
+	assert.equal(r.runsNothingOwes, 0);
+	assert.equal(r.resumeMessages, 1);
+	assert.equal(r.resumedReplyOnBranch, true);
+});
 
 test("a restore that the config refuses closes the open entry, so a later /reload starts nothing", async () => {
 	const w = await world();

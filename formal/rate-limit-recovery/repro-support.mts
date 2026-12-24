@@ -68,6 +68,10 @@ export async function world(config: Record<string, unknown> = {}) {
 		release() { open = true; for (const resolve of blocked.splice(0)) resolve(true); },
 		/** Local-wait entries on the branch, oldest first. */
 		localWaits: () => host.session.sessionManager.getBranch().filter((e: any) => e.type === "custom" && e.data?.kind === "local-wait").map((e: any) => e.data.state),
+		/** The branch from the root to the leaf, one line for each entry. */
+		branchShape: () => (host.session.sessionManager.getBranch() as Entry[]).map(entryShape),
+		/** The id of the first user prompt on the branch: a /tree target that leaves the failed run. */
+		firstPromptId: () => (host.session.sessionManager.getBranch() as Entry[]).find((e) => e.type === "message" && e.message?.role === "user")?.id,
 		resumeMessages: () => host.session.sessionManager.getBranch().filter((e: any) => e.type === "custom_message" && e.customType === "rate-limit-recovery-local-resume").length,
 		async idle() { for (let i = 0; i < 50; i++) { await sleep(20); if (host.session.isIdle) { await sleep(50); if (host.session.isIdle) return; } } },
 		async close() {
@@ -76,6 +80,22 @@ export async function world(config: Record<string, unknown> = {}) {
 			rmSync(home, { recursive: true, force: true });
 		},
 	};
+}
+
+/** The fields of a session entry that the repros read. */
+type Entry = {
+	type: string; id: string; customType?: string; data?: { kind?: string; state?: string };
+	message?: { role: string; content?: string | ReadonlyArray<{ text?: string }> };
+};
+
+/** One short line for each entry, so a repro can print the branch. */
+function entryShape(e: Entry): string {
+	if (e.type === "message" && e.message) {
+		const content = e.message.content;
+		return `${e.message.role}:${typeof content === "string" ? content : (content ?? []).map((c) => c.text ?? "").join("")}`;
+	}
+	if (e.type === "custom") return `custom:${e.data?.kind}:${e.data?.state ?? ""}`;
+	return e.type === "custom_message" ? `custom_message:${e.customType}` : e.type;
 }
 
 /** Runs a repro from the command line: print its result, exit 1 when the bug shows. */

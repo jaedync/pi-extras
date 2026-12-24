@@ -93,6 +93,9 @@ function makeWorld() {
 	let branch: any[] = [];
 	// The other branch that /tree can go to: at first the root, before any entry.
 	let other: any[] = [];
+	// A /tree with a summary between session_before_tree and the move (agent-session.js:3331-3343).
+	let treeBusy = false;
+	let treeKeeps = false;
 	const waits: PendingWait[] = [];
 	const terminal = new Set<(data: string) => unknown>();
 	let handlers = new Map<string, (event: any, ctx: any) => any>();
@@ -121,6 +124,8 @@ function makeWorld() {
 		mode: "tui", hasUI: true, modelRegistry,
 		get signal() { return pi.phase === "idle" ? undefined : run?.signal; },
 		get model() { return selected; },
+		// AgentSession.isIdle: no run, no compaction and no /tree summary (agent-session.js:1072-1074, :1224-1227).
+		isIdle: () => pi.phase === "idle" && !treeBusy,
 		sessionManager: { getBranch: () => branch },
 		abort: abortRun,
 		ui: {
@@ -286,6 +291,18 @@ function makeWorld() {
 			emit("session_tree", { type: "session_tree", newLeafId: null, oldLeafId: null });
 			await settle();
 		},
+		treeBegin(s) {
+			treeBusy = true;
+			treeKeeps = picked(s, "summaryKeeps") === true;
+		},
+		async treeEnd() {
+			// The summary is done: Pi moves the leaf with no streaming check, then emits session_tree (agent-session.js:3381-3412).
+			if (!treeKeeps) [branch, other] = [other, branch];
+			treeBusy = false;
+			emit("session_tree", { type: "session_tree", newLeafId: null, oldLeafId: null });
+			await settle();
+		},
+		treeAbort() { treeBusy = false; },
 		stutter() {},
 	};
 
@@ -345,7 +362,7 @@ test("every model trace replays on the real recovery controller with equal state
 			}
 		} finally { await world.close(); }
 	}
-	for (const action of ["userPrompt", "context", "messageEnd", "turnEnd", "transientTimer", "hibernateTimer", "postRun", "settleEnd", "idleWaitEnds", "modelSelect", "esc", "cancelCommand", "reload", "clone", "leave", "tree"]) {
+	for (const action of ["userPrompt", "context", "messageEnd", "turnEnd", "transientTimer", "hibernateTimer", "postRun", "settleEnd", "idleWaitEnds", "modelSelect", "esc", "cancelCommand", "reload", "clone", "leave", "tree", "treeBegin", "treeEnd", "treeAbort"]) {
 		assert.ok(seen.has(action), `the traces reach ${action}`);
 	}
 	void LOCAL_RESUME_TYPE;
