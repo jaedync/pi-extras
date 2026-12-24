@@ -66,10 +66,10 @@ export function openIndex(path: string): DatabaseSync {
 	}
 }
 
-/** Moves everything into the one file and closes it. A reader that is still at work leaves that to the next close. */
+/** Moves everything into the one file and closes it. A reader that is still at work is not waited for: the next close does it. */
 export function closeIndex(db: DatabaseSync): void {
 	if (!db.isOpen) return;
-	db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+	db.exec("PRAGMA busy_timeout = 0; PRAGMA wal_checkpoint(TRUNCATE)");
 	db.close();
 }
 

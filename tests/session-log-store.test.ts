@@ -180,6 +180,26 @@ test("sessions of an excluded folder stay out, with the subagents that they star
 	contents(log.db);
 });
 
+test("an index that is half way to other exclusions answers for none", (t) => {
+	const log = index(t);
+	log.write(MAIN, header("main") + user("a", 1, "public"));
+	for (const id of ["p1", "p2"]) log.write(`--private--/2026_${id}.jsonl`, header(id, 0, { cwd: "/private" }) + user(id, 1, "private words"));
+	log.refresh(["/private"]);
+	const stop = new Error("stopped");
+	assert.throws(() => refresh(log.db, { root: log.root, exclude: [] }, { commitEvery: 1, onCommit: () => { throw stop; } }), stop);
+	assert.equal(log.hits("private").length, 1);
+	assert.equal(survey(log.db, { root: log.root, exclude: ["/private"] }).complete, false);
+	log.refresh(["/private"]);
+	assert.deepEqual(log.texts(), ["public"]);
+});
+
+test("a line that is too long for a message is passed over", (t) => {
+	const log = index(t);
+	log.write(MAIN, header("main") + user("a", 1, "x".repeat(33 * 1024 * 1024)) + user("b", 2, "after it"));
+	log.refresh();
+	assert.deepEqual(log.texts(), ["after it"]);
+});
+
 test("removed text does not stay in the file", (t) => {
 	const log = index(t);
 	const file = log.write(MAIN, header("main") + user("a", 1, "zanzibar ".repeat(2_000)));

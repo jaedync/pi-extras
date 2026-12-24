@@ -46,7 +46,7 @@ export function shortName(name: string): string {
 /** The argument that names what each tool works on, most telling first. */
 const TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
 	bash: ["command"], shell: ["command"], read: ["path"], edit: ["path"], write: ["path"], ls: ["path"],
-	grep: ["pattern"], find: ["pattern"], web_search: ["query"], kagi_search: ["query"], gov_search: ["query"],
+	grep: ["pattern"], find: ["pattern"], web_search: ["query"], kagi_search: ["query"], gov_search: ["query"], session_log: ["search", "sql"],
 	fetch_content: ["url", "urls"], pull_link: ["url"], subagent: ["name", "id"], message: ["to"], intercom: ["to"],
 	postbox_send: ["to"], postbox_ask: ["to"], shell_job_start: ["title", "command"], shell_job: ["id", "action"],
 	artifact_publish: ["title", "path"], artifact_ask: ["title"],

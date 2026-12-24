@@ -196,8 +196,12 @@ export function refresh(db: DatabaseSync, source: Source, { onCommit, commitEver
 	const writer = new IndexWriter(db);
 	const exclusion = new Exclusion(source, knownFiles(db));
 	const read = (path: string): number => readFile(writer, exclusion, source.root, path);
+	const note = (files: number, bytes: number): void => writeMeta(db, "progress", JSON.stringify({ since, now: Date.now(), files, ofFiles: found.changed.length, bytes, ofBytes: found.bytes }));
 	atomically(db, () => {
 		writeMeta(db, "root", source.root);
+		note(0, 0);
+		// Until all of it follows the exclusions of now, it answers nobody, also not one who sets the old ones again.
+		if (!found.complete) writeMeta(db, "complete", "");
 		for (const row of found.removed) {
 			writer.dropFile(row.id);
 			exclusion.forget(row);
@@ -211,7 +215,7 @@ export function refresh(db: DatabaseSync, source: Source, { onCommit, commitEver
 			for (const { path } of batch) bytes += read(path);
 			files += batch.length;
 			writer.settle();
-			writeMeta(db, "progress", JSON.stringify({ since, now: Date.now(), files, ofFiles: found.changed.length, bytes, ofBytes: found.bytes }));
+			note(files, bytes);
 		});
 		onCommit?.({ ...done(), ofFiles: found.changed.length, ofBytes: found.bytes });
 	}

@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { type Answer, type Job, type Limits, LIMITS, type Request } from "./protocol.ts";
 
 const HELPER = fileURLToPath(new URL("./helper.ts", import.meta.url));
-/** A script can ask many questions at once; each has a process. */
-const AT_ONCE = 4;
+/** A script can ask many questions at once; each has a process, with up to LIMITS.memoryMb of memory. */
+const AT_ONCE = 2;
 /** The helper keeps its own limits; this one is for a helper that does not answer at all. */
 const SPARE_MS = 10_000;
 

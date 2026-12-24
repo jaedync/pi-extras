@@ -16,7 +16,7 @@ import type { Source } from "./refresh.ts";
 export const TOOL_NAME = "session_log";
 export const COMMAND = "session-log";
 
-export const DESCRIPTION = `Search the user's past Pi sessions on this machine: read-only SQL (SQLite, one SELECT) over what users and agents wrote. Use it in place of grep over session files. No tool output or thinking is in it; for those, read the JSONL file that sessions.file names.
+export const DESCRIPTION = `Search the user's past Pi sessions on this machine: read-only SQL (SQLite, one SELECT) over what users and agents wrote. Use it in place of grep over session files. This session is in it too. Tool output and thinking are not; for those, read the JSONL file that sessions.file names.
 Tables:
 messages(id, session, seq, time, kind, role, project, text, copy). seq numbers the messages of a session. time is UTC, ISO 8601. kind is main or subagent. role is user, assistant, or the type of a message that an extension put in, such as intercom_message or subagent-report. A user message with kind subagent comes from another agent, not from the user. project is the working folder. copy = 1 marks a message that a fork repeats.
 sessions(session, kind, parent, project, name, started, file).

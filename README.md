@@ -19,7 +19,7 @@ pi install git:github.com/jaedync/pi-extras
 ```
 
 Restart Pi after installation. Use `pi config` to select extensions. Installing
-adds all twenty-six extensions (quota hibernation, computer use and auto-update stay off until you opt in); it makes `quiet` available but does not select it. It also adds the skills `be-ambitious`, `code-slop-rules`, `formal-verification`, `implicit-state-machines`, `speed-up-ci`, `ui-redline`, `untangle-codebase` and `walkthrough-video` and the prompt templates `/higher` and `/wider`.
+adds all twenty-seven extensions (quota hibernation, computer use, the session log and auto-update stay off until you opt in); it makes `quiet` available but does not select it. It also adds the skills `be-ambitious`, `code-slop-rules`, `formal-verification`, `implicit-state-machines`, `speed-up-ci`, `ui-redline`, `untangle-codebase` and `walkthrough-video` and the prompt templates `/higher` and `/wider`.
 Choose the theme using `/settings`. Use only one custom footer at a time.
 Phase Spinner wraps an existing editor where possible; other editor extensions
 can still conflict.
@@ -43,6 +43,7 @@ can still conflict.
 | Rex Open | In a [Rex](https://www.superlogical.com/rex) pane, `/open` opens a link from the session on the device that shows the pane, such as your phone |
 | Kagi Search | Adds `kagi_search` without replacing existing search/fetch tools |
 | Gov Search | `gov_search` tool: free search of the Firecrawl Government & Legal Index (US statutes, regulations, city codes, court opinions, agency guidance), with filters for jurisdiction, court and citation; no key needed |
+| Session Log | Opt-in: a `session_log` tool with read-only SQL and full-text search over your past Pi sessions, from an index on this machine; `/session-log` shows its size and state and deletes it |
 | Voice | Hold or tap ctrl+space to dictate into the editor, transcribed on this machine |
 | Computer Use | Opt-in, macOS: a `computer_use` tool that operates Mac apps through OpenAI's Computer Use, installed by the ChatGPT app |
 | Tool Display | Every tool row as a colored header band with live progress and a popup with the whole call, other extensions' tools included; chained bash commands broken into steps; every finished row stays visible, ctrl+o expands them all |
@@ -443,6 +444,9 @@ it is lower. The model guide is
 - `toolFeedback.enabled: false` in `pi-extras.json` leaves `tool_feedback` out.
   `PI_EXTRAS_TOOL_FEEDBACK_FILE` sets another record file. See
   [Tool Feedback](#tool-feedback).
+- `sessionLog.enabled: true` in `pi-extras.json` turns on `session_log`, and
+  `sessionLog.exclude` names folders whose sessions stay out of its index. See
+  [Session Log](#session-log).
 
 See [security and privacy](docs/security.md) before enabling provider-limit polling
 or supplying search credentials. Extensions execute with your user permissions.
@@ -3056,7 +3060,8 @@ one with `readOnlyShell`. Such a child can't set a `check`, as a read-only
 child can't.
 
 **Hidden logins.** A `readOnlyShell` child and a swarm worker can't read your
-logins, keys and shell histories: `~/.ssh`, `~/.gnupg`, `~/.aws`,
+logins, keys and shell histories, or the index of
+[Session Log](#session-log): `~/.ssh`, `~/.gnupg`, `~/.aws`,
 `~/.config/gh`, `~/.secrets`, `~/.netrc`, `~/.npmrc`, Pi's `auth.json` and
 `models.json`, the logins of other agent programs, browser profiles and more
 (the list is in `lib/subagents/secrets.ts`; `hidePaths` adds to it). Copies
@@ -3081,7 +3086,8 @@ the folders in place of the repository
 
 **Hidden sessions.** A child can't read the sessions and reports of other
 agents, or main's session. Its `read`, `grep`, `find` and `ls` calls refuse
-`~/.pi/agent/sessions/subagents` and main's session file, and the error says
+`~/.pi/agent/sessions/subagents`, main's session file and the index of
+[Session Log](#session-log), and the error says
 that the path is hidden from subagents. `grep` and `find` also refuse a folder
 that holds one of these paths, so search a narrower folder. `ls` of a folder
 above only lists names. A child can still read its own session and reports,
@@ -3730,6 +3736,86 @@ inside bash, and to continue the task after the call.
 
 To turn the tool off, put `"toolFeedback": { "enabled": false }` in
 `pi-extras.json`, then restart Pi or use `/reload`.
+
+## Session Log
+
+`session_log` lets the agent ask what was said in your past Pi sessions, in
+place of `grep` over the session files. It gives one read-only SQL query to an
+index: a SQLite file with an FTS5 full-text table. There are no embeddings, no
+summaries and no network.
+
+The tool is off by default, for two reasons. The index is a second copy of what
+you and your agents wrote. And with it, each session can read what all other
+sessions said, and send that to its model's provider. To turn it on, put this in
+`pi-extras.json`, then restart Pi or use `/reload`:
+
+```json
+{ "sessionLog": { "enabled": true, "exclude": ["~/private"] } }
+```
+
+- `enabled`: only `true` turns the tool on.
+- `exclude` (default none): folders whose sessions stay out of the index, each
+  an absolute path or one from `~/`. A session stays out when it ran in one of
+  them or in a folder below, or when its file lies there. Its subagents stay out
+  too. A change applies at the next call, and takes out what is in the index
+  already. When an entry is no such path, or `pi-extras.json` does not parse,
+  the tool refuses to work.
+
+**What is in it.** The text of your messages and the agents' replies, in main
+sessions and in subagent sessions, and the messages that extensions put into a
+chat, such as those of other agents. Thinking, tool calls and tool output are
+not in it, and neither are the lines of a finished job or a page that Pull Link
+read. It reads the `sessions` folder of Pi's agent folder, not one that you
+gave with `--session-dir`.
+
+**How the agent asks.** The tool takes one of two parameters:
+
+- `sql`: one `SELECT`, or `WITH ... SELECT`.
+- `search`: plain words that a message must all have, a `"phrase"` or a
+  `prefix*`. It returns the best 20 hits.
+
+| Table | Columns |
+| --- | --- |
+| `messages` | `id`, `session`, `seq` (the number of the message in its session), `time` (UTC), `kind` (`main` or `subagent`), `role`, `project` (the working folder), `text`, `copy` |
+| `sessions` | `session`, `kind`, `parent`, `project`, `name`, `started`, `file` |
+| `messages_fts` | `text`; its `rowid` is `messages.id` |
+
+`role` is `user`, `assistant`, or the type of a message that an extension put
+in, such as `intercom_message` or `subagent-report`. A `user` message with the
+kind `subagent` comes from another agent, not from you. A fork repeats the
+messages of the session that it came from: they have `copy = 1`, and a search
+finds only the original.
+
+The model gets one JSON array for each row, 20,000 characters at most. Long
+cells are cut before rows are left out, and a note says what is missing. In
+codemode, a script gets `{ rows, note }`, with an object for each row. Each hit
+can carry its time, session and role, and the description tells the model to
+look for a later correction before it relies on an old answer.
+
+**The index.** Nothing runs before the first call. The first build then runs in
+the background, and until it is done each call says so and searches nothing.
+Later calls first read what is new: only the new bytes of a file that grew. When
+more than 64 MB is new, the call answers from the index as it is and says how
+far it is behind, and the rest is read in the background. When you delete a
+session file, its text leaves the index at the next call. Pi sessions share the
+index: one writes at a time, and the others read.
+
+Each call runs in a process of its own, so a slow query does not hold Pi. A query
+stops after 10 seconds, at 768 MB of memory, or when you press Esc. Two calls
+run at the same time; more wait for their turn.
+
+`/session-log` shows the size and the state of the index. `/session-log delete`
+deletes it. Both work when the tool is off too. The index is in
+`~/.cache/pi-extras/session-log/` (`$XDG_CACHE_HOME/pi-extras/session-log/` when
+that is set).
+
+**Subagents.** No subagent and no swarm worker gets the tool, since it would show
+them main's session and those of other agents. Their file tools refuse the index,
+and their sandboxed `bash` does not see it. With `subagents.hideSessions: false`,
+only swarm workers and `readOnlyShell` subagents are kept from the file.
+
+The tool needs Node's own SQLite with FTS5, which Node 22.18 and later have. In a
+Pi without it, the tool says so and the rest works.
 
 ## Development
 

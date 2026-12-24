@@ -36,6 +36,8 @@ test("Antigravity's tools read as Pi's do", () => {
 });
 
 test("agents, jobs, messages and the web", () => {
+	assert.equal(does("session_log", { search: "rate limit" }), "Search past sessions for rate limit");
+	assert.equal(does("session_log", { sql: "SELECT 1" }), "Search past sessions");
 	assert.equal(does("subagent", { name: "reviewer", task: "Review the diff" }), "Start agent reviewer");
 	assert.equal(does("message", { to: "reviewer", text: "Hi" }), "Message reviewer");
 	assert.equal(does("postbox_send", { to: "pi-dev-5eb6@op01", text: "x" }), "Message pi-dev-5eb6@op01");

@@ -328,6 +328,43 @@ proxy, and the URL must not hold credentials. TLS runs end to end inside the
 tunnel. The proxy sees the host name, not the query or the key. Results enter
 the model context as untrusted text; they can contain malicious instructions.
 
+## Session Log
+
+`session_log` is off until `sessionLog.enabled` is `true`. From its first call it
+keeps an index of your sessions in `~/.cache/pi-extras/session-log/`
+(`$XDG_CACHE_HOME/pi-extras/session-log/` when that is set), one file for each Pi
+agent folder. The folder has mode `0700` and the files have mode `0600`.
+
+The index holds, in clear text, what you and your agents wrote in all sessions,
+the messages that extensions put into a chat, and the time, the name, the working
+folder and the file of each session. A password that you typed in a message is in
+it, as it is in the session file. Tool output, tool calls and thinking are not.
+Sessions of the folders in `sessionLog.exclude` have no text in it; their id,
+working folder and file name are kept, so that they are not read again.
+
+- Nothing goes over the network. But the rows of a query go into the context, so
+  the provider of that session's model gets them, also when they come from a
+  session with another provider or a local model. Use `exclude` for such work.
+- When you delete or change a session file, the old text leaves the index at the
+  next call of the tool, not before. SQLite overwrites removed text
+  (`secure_delete`, for the full-text table too). A backup or a snapshot of the
+  file system can still have it. To remove all of it at once, use
+  `/session-log delete`, which also works when the tool is off. After you turn the
+  tool off, the index stays until you delete it.
+- Queries can't change anything. SQLite opens the index read-only. Before that,
+  the tool refuses all but one `SELECT` or `WITH ... SELECT`, so `ATTACH`,
+  `PRAGMA` and `load_extension` do not run. Loading of extensions is off.
+- No text of a session goes to a log. The helper process has its error output
+  closed, and a line that does not parse is left out without a word, since the
+  parser's message would quote it.
+- Subagents and swarm workers don't get the tool. The read guard and the sandbox
+  hide the index from them as they hide the sessions
+  ([Subagents](#subagents)), with the same limits: an ordinary subagent that
+  tries to get at it can. `readOnlyShell` subagents and swarm workers can't read
+  it when `subagents.hideSessions` is false either.
+- Old text can hold instructions, also from a web page that an agent quoted. The
+  tool's description tells the model to take it as a record.
+
 ## Pull Link
 
 `pull_link` sends requests when the agent calls it. Auto-pull also sends them
@@ -701,7 +738,7 @@ is refused, and a child whose sandbox stops working gets a `bash` that
 refuses every command.
 
 Swarm workers and `readOnlyShell` children can't read your logins, keys and
-shell histories: known files and folders in your home folder, Pi's `auth.json`
+shell histories, or the index of [Session Log](#session-log): known files and folders in your home folder, Pi's `auth.json`
 and `models.json`, and what `subagents.hidePaths` names. The read tools refuse
 them before and after the call, as they do `/proc/<pid>`, where Pi's own
 environment shows. The sandbox covers them anew for each command, and the shell
@@ -714,8 +751,8 @@ read by that command, since the cover goes with the old file; the folders on the
 list have no such gap. Other children can read them, since their work can need a
 login.
 
-Children can't read the sessions and reports of other agents, or main's
-session. `read`, `grep`, `find` and `ls` refuse those paths before and after
+Children can't read the sessions and reports of other agents, main's
+session, or the index of all sessions ([Session Log](#session-log)). `read`, `grep`, `find` and `ls` refuse those paths before and after
 the call, `edit` and `write` refuse them, and the bash of every child runs
 with them hidden (bwrap or sandbox-exec), unless `hideSessions` is false.
 Where no sandbox runs, the bash of a child can still read them, and the

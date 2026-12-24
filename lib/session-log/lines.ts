@@ -65,7 +65,9 @@ export type Entry =
 
 /** Enough bytes for the type and the role as Pi writes them. */
 const HEAD_BYTES = 320;
-const HEAD = /^\{"type":"([a-z_]+)"(?:,"id":"[^"\\]*","parentId":(?:null|"[^"\\]*"),"timestamp":"[^"\\]*","message":\{"role":"([A-Za-z]+)")?/;
+const HEAD = /^\{"type":"([a-z_]+)"(?:,"id":"[^"\\]*","parentId":(?:null|"[^"\\]*"),"timestamp":"[^"\\]*","message":\{"role":"([A-Za-z]+)"(,"content":\[)?)?/;
+/** A longer line is no message that someone wrote, and parsing it could take more memory than the helper may have. */
+const MAX_LINE_BYTES = 32 * 1024 * 1024;
 const TYPES = new Set(["session", "message", "custom_message", "session_info"]);
 const ROLES = new Set(["user", "assistant"]);
 /** Messages of this package that hold tool output: a job's last lines and a page that Pull Link read. */
@@ -100,10 +102,12 @@ function messageOf(entry: Json, role: string, content: unknown): Entry | undefin
 
 /** What `line` adds to the index, or undefined for nothing. */
 export function entryOf(line: Buffer): Entry | undefined {
-	const [, headType, headRole] = HEAD.exec(line.toString("latin1", 0, HEAD_BYTES)) ?? [];
+	const [, headType, headRole, headBlocks] = HEAD.exec(line.toString("latin1", 0, HEAD_BYTES)) ?? [];
 	if (headType !== undefined && !TYPES.has(headType)) return undefined;
 	if (headRole !== undefined && !ROLES.has(headRole)) return undefined;
-	const entry = parsed(line);
+	// Most replies are only thinking and tool calls, which can be long.
+	if (headBlocks !== undefined && !line.includes('"type":"text"')) return undefined;
+	const entry = line.length > MAX_LINE_BYTES ? undefined : parsed(line);
 	switch (entry?.type) {
 		case "session": {
 			const parentSession = stringOf(entry.parentSession);

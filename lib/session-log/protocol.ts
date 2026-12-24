@@ -26,7 +26,7 @@ export interface Limits {
 	readonly lockMs: number;
 }
 
-export const LIMITS: Limits = { queryMs: 10_000, refreshMs: 30_000, memoryMb: 1_536, quickBytes: 64 * 1024 * 1024, lockMs: 3_000 };
+export const LIMITS: Limits = { queryMs: 10_000, refreshMs: 30_000, memoryMb: 768, quickBytes: 64 * 1024 * 1024, lockMs: 3_000 };
 
 export interface Request {
 	readonly job: Job;

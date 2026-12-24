@@ -15,6 +15,12 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ### Added
 
+- Session Log (opt-in): `session_log` gives the agent read-only SQL and full-text
+  search over your past Pi sessions, from an index on this machine that each call
+  brings up to date. Put `"sessionLog": { "enabled": true }` in `pi-extras.json`
+  to turn it on; `exclude` keeps the sessions of folders out. `/session-log` shows
+  the size and state of the index, and `/session-log delete` deletes it. Subagents
+  and swarm workers get neither the tool nor the index.
 - Swarm (experimental): `/swarm vm setup` installs a small Linux VM, and from
   then on each run gets one for its workers' shells and read tools. Workers can
   write, build and test there, and the VM has only copies of the repositories.

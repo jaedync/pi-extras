@@ -82,7 +82,7 @@ const READERS: Readonly<Record<string, Reader>> = {
 	subagent: about("start agent", "start an agent", ["name", "agentRole"]), message, postbox_send: message, postbox_ask: message, agent_send: message, agent_request: message, intercom,
 	shell_job_start: about("start job", "start a background job", ["title"], title), shell_job: job,
 	artifact_publish: PUBLISH, artifact_new: PUBLISH, postbox_publish: PUBLISH, artifact_ask: about("ask", "ask a question", ["title"], title), artifact_check: about("check", "check a page", ["target"], placeOf),
-	artifact_find: about("search artifacts for", "search the artifacts", ["query"]), clock: () => one("check the time"), tool: agyTool,
+	artifact_find: about("search artifacts for", "search the artifacts", ["query"]), session_log: about("search past sessions for", "search past sessions", ["search"]), clock: () => one("check the time"), tool: agyTool,
 };
 /** Arguments another tool's name may be shown with, most telling first. */
 const TELLING = ["query", "url", "title", "path", "name", "to", "action"];
