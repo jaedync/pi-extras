@@ -75,6 +75,11 @@ export class EntryScan {
 		return open ? [...this.scripts, open] : [...this.scripts];
 	}
 
+	/** Whether a codemode tool call at the branch tip has no toolResult yet. */
+	hasOpenScript(): boolean {
+		return this.replied !== undefined && this.pending.size > 0;
+	}
+
 	read(entries: readonly BranchEntry[], batchEnd: BatchEnd): void {
 		const from = this.seen.length;
 		if (entries.length === from) return;

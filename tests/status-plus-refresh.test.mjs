@@ -179,3 +179,91 @@ test("a model whose price loads late is charged for the replies it already gave"
 	await settle();
 	assert.match(footer.lines().join("\n"), /late\s+\$200 /);
 });
+
+test("30s idle ticks skip transcript walks and preserve sessionFacts when unchanged and no children are active", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const branch = [reply("anthropic", 0.5)];
+	const handlers = new Map();
+	let component;
+	const counts = { walks: 0, contextUsage: 0 };
+	const ctx = {
+		mode: "tui",
+		cwd: agentDir,
+		model: { id: "m", provider: "anthropic", contextWindow: 200_000 },
+		modelRegistry: { getAll: () => [], find: () => undefined },
+		sessionManager: {
+			getBranch: () => { counts.walks++; return [...branch]; },
+			getEntries: () => [...branch],
+			getLeafId: () => branch.at(-1)?.id ?? null,
+			getSessionId: () => "idle-session-1",
+			getSessionDir: () => "/nonexistent-status-plus-test",
+			getSessionFile: () => undefined,
+			getCwd: () => "~",
+			getSessionName: () => "Idle test",
+		},
+		getContextUsage: () => { counts.contextUsage++; return { tokens: 1000, contextWindow: 200_000, percent: 0.5 }; },
+		ui: { setWidget() {}, setStatus() {}, setFooter(factory) {
+			component = factory({ requestRender() {} }, { fg: (_tone, text) => text }, {
+				getGitBranch: () => null, getExtensionStatuses: () => new Map(), onBranchChange: () => () => {},
+			});
+		} },
+	};
+	statusPlus({ on: (name, handler) => handlers.set(name, handler), events: { on() {}, emit() {} }, appendEntry() {} });
+	await handlers.get("session_start")({}, ctx);
+	t.after(() => handlers.get("session_shutdown")({}, ctx));
+	await settle();
+	component.render(200);
+	const walksAfterStart = counts.walks;
+	const usageAfterStart = counts.contextUsage;
+	assert.ok(walksAfterStart >= 1);
+	assert.equal(usageAfterStart, 1);
+	// Multiple 30s idle ticks with no leaf, model, settings, or child changes must not re-walk or re-read sessionFacts.
+	t.mock.timers.tick(30_000);
+	component.render(200);
+	t.mock.timers.tick(60_000);
+	component.render(200);
+	assert.equal(counts.walks, walksAfterStart, "idle ticks skip redundant transcript walks");
+	assert.equal(counts.contextUsage, usageAfterStart, "idle ticks preserve sessionFacts");
+});
+
+test("30s idle ticks walk while a subagent child is active and once after it ends, then rest", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const dir = mkdtempSync(join(tmpdir(), "status-plus-child-idle-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const sessionId = "child-idle-session";
+	const teamDir = join(agentDir, "sessions", "subagents", sessionId);
+	const childFile = join(teamDir, "worker.jsonl");
+	const indexFile = join(teamDir, "index.json");
+	const { mkdirSync } = await import("node:fs");
+	mkdirSync(teamDir, { recursive: true });
+	t.after(() => rmSync(teamDir, { recursive: true, force: true }));
+	const childReply = (cost, seconds) => ({
+		type: "message", id: `w${++ids}`, timestamp: new Date(START + seconds * 1000).toISOString(),
+		message: { role: "assistant", provider: "anthropic", model: "m", timestamp: START + seconds * 1000, usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, cost: { total: cost } }, content: [] },
+	});
+	const r1 = childReply(0.1, 3);
+	const r2 = childReply(0.2, 5);
+	writeFileSync(childFile, `${JSON.stringify({ type: "session", id: "w", timestamp: new Date(START).toISOString() })}\n${JSON.stringify(r1)}\n`);
+	writeFileSync(indexFile, JSON.stringify({ version: 1, records: [{ name: "worker", parent: "main", createdAt: START, state: "running", sessionFile: childFile }] }));
+	const branch = [
+		reply("anthropic", 0.5),
+		{ type: "message", id: "e-spawn", timestamp: new Date(START + 1000).toISOString(), message: { role: "toolResult", toolCallId: "tc1", toolName: "subagent", content: [], details: { name: "worker", sessionFile: childFile } } },
+	];
+	const footer = app(branch, [], () => undefined, { getSessionId: () => sessionId, getSessionDir: () => dir });
+	await footer.emit("session_start");
+	t.after(() => footer.emit("session_shutdown"));
+	await settle();
+	const afterStart = footer.counts.walks;
+	// Active child: 30s tick walks to pick up new child spend.
+	writeFileSync(childFile, `${JSON.stringify({ type: "session", id: "w", timestamp: new Date(START).toISOString() })}\n${JSON.stringify(r1)}\n${JSON.stringify(r2)}\n`);
+	t.mock.timers.tick(30_000);
+	assert.equal(footer.counts.walks, afterStart + 1, "active child walks on 30s tick");
+	assert.match(footer.lines().join("\n"), /Ant\s+\$0\.80/);
+	// Child ends: next 30s tick picks up final spend, then subsequent ticks rest.
+	writeFileSync(indexFile, JSON.stringify({ version: 1, records: [{ name: "worker", parent: "main", createdAt: START, state: "idle", endedAt: START + 6000, sessionFile: childFile }] }));
+	t.mock.timers.tick(30_000);
+	const afterEnd = footer.counts.walks;
+	assert.equal(afterEnd, afterStart + 2, "just-ended child gets one final walk");
+	t.mock.timers.tick(60_000);
+	assert.equal(footer.counts.walks, afterEnd, "idle ticks rest once no children are active");
+});

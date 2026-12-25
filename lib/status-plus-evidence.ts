@@ -17,7 +17,7 @@ const MAX_PASS_BYTES = 50 * 1024 * 1024;
 /** More than a session's header takes. */
 const MAX_HEADER_BYTES = 16 * 1024;
 /** Counted as kept: a projected transcript is a small part of its file. */
-const MAX_CACHE_BYTES = 64 * 1024 * 1024;
+export const MAX_CACHE_BYTES = 16 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 4096;
 /** Rough heap a kept record costs beyond its JSON: object headers and a message's content hash. */
 const RECORD_BYTES = 96;
@@ -32,8 +32,46 @@ const NEWLINE = 0x0a;
 interface Lines { ino: number; offset: number; start: Buffer; seam: Buffer; head: unknown[]; headBytes: number; skipping?: boolean; }
 interface Entry { signature: string; value: unknown; bytes: number; lines?: Lines; }
 
+export interface SourceStamp {
+	readonly path: string;
+	readonly ino: number;
+	readonly offset: number;
+	readonly start: Buffer;
+}
+
 const cache = new Map<string, Entry>();
 let cacheBytes = 0;
+let pinDepth = 0;
+const pinned = new Set<string>();
+
+/** Pins every evidence key read during `fn` against LRU eviction until the walk ends, then trims to cap. */
+export function withPinnedEvidence<T>(fn: () => T): T {
+	pinDepth++;
+	try {
+		return fn();
+	} finally {
+		if (--pinDepth === 0) {
+			pinned.clear();
+			evict();
+		}
+	}
+}
+
+/** Per-file continuity identity for a cached JSONL transcript. */
+export function evidenceLinesStamp(path: string): SourceStamp | undefined {
+	const lines = cache.get(`lines:${path}`)?.lines;
+	return lines ? { path, ino: lines.ino, offset: lines.offset, start: lines.start } : undefined;
+}
+
+function evict(): void {
+	if (cache.size <= MAX_CACHE_ENTRIES && cacheBytes <= MAX_CACHE_BYTES) return;
+	for (const key of cache.keys()) {
+		if (cache.size <= MAX_CACHE_ENTRIES && cacheBytes <= MAX_CACHE_BYTES) break;
+		if (pinned.has(key)) continue;
+		cacheBytes -= cache.get(key)!.bytes;
+		cache.delete(key);
+	}
+}
 
 export interface EvidenceBudget {
 	bytes: number;
@@ -57,17 +95,15 @@ function remember(key: string, entry: Entry): void {
 	forget(key);
 	cache.set(key, entry);
 	cacheBytes += entry.bytes;
-	while (cache.size > MAX_CACHE_ENTRIES || cacheBytes > MAX_CACHE_BYTES) {
-		const first = cache.keys().next().value!;
-		cacheBytes -= cache.get(first)!.bytes;
-		cache.delete(first);
-	}
+	if (pinDepth > 0) pinned.add(key);
+	evict();
 }
 
 /** A hit moves to the back, so eviction takes what no walk has asked for longest. */
 function touch(key: string, entry: Entry): unknown {
 	cache.delete(key);
 	cache.set(key, entry);
+	if (pinDepth > 0) pinned.add(key);
 	return entry.value;
 }
 

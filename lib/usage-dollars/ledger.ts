@@ -18,6 +18,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { acquireLock, type FileLock, type LockOptions } from "../file-lock.ts";
+import { registerIdleCleanup } from "../idle-gc.ts";
 import { encodeIndex, readIndex, writeIndex, type FileState, type IndexStamp } from "./ledger-index.ts";
 import { UNKNOWN_MODEL } from "./ledger-parse.ts";
 import { createSpendQueries, type SpendQueries } from "./ledger-query.ts";
@@ -54,6 +55,8 @@ export interface SpendLedger {
 	stats(): ReadStats;
 	/** Why the last save, read, lock or heartbeat of the shared index failed; a refresh that takes the lock clears it. */
 	indexProblem(): string | undefined;
+	/** Drops cached per-file spend records to free heap when idle; returns false if unsaved or a refresh is pending. */
+	release(): boolean;
 }
 
 /**
@@ -288,7 +291,16 @@ export function createSpendLedger(options: SpendLedgerOptions): SpendLedger {
 		return built;
 	}
 
-	return {
+	function releaseCache(): boolean {
+		if (unsaved || pending) return false;
+		files = new Map();
+		built = undefined;
+		indexStamp = undefined;
+		lastRefresh = -Infinity;
+		return true;
+	}
+
+	const ledger: SpendLedger = {
 		async refresh(now) {
 			if (now - lastRefresh < options.minRefreshMs) return;
 			pending ??= doRefresh(now).finally(() => { pending = undefined; });
@@ -299,5 +311,17 @@ export function createSpendLedger(options: SpendLedgerOptions): SpendLedger {
 		models: (provider, sinceMs) => queries().models(provider, sinceMs),
 		stats: () => ({ ...counters }),
 		indexProblem: () => saveError,
+		release: releaseCache,
 	};
+
+	if (options.indexFile) {
+		const ref = new WeakRef(ledger);
+		const unregister = registerIdleCleanup(() => {
+			const target = ref.deref();
+			if (!target) { unregister(); return; }
+			target.release();
+		});
+	}
+
+	return ledger;
 }

@@ -189,3 +189,71 @@ test("a line that a pass cuts after a skipped line is read whole at the next pas
 	for (let i = 0; i < 4; i++) seen = evidenceLines(file, undefined, (record) => (record as { n: number }).n);
 	assert.deepEqual(seen, [2]);
 });
+
+test("evidence cache caps retained bytes at 16 MiB and pins current-walk entries against eviction", async () => {
+	const { MAX_CACHE_BYTES, withPinnedEvidence } = await import("../lib/status-plus-evidence.ts");
+	assert.equal(MAX_CACHE_BYTES, 16 * 1024 * 1024);
+	const dir = fixture();
+	const first = join(dir, "first.json");
+	const payload = JSON.stringify({ data: "a".repeat(3 * 1024 * 1024) });
+	writeFileSync(first, payload);
+	const fillers = Array.from({ length: 6 }, (_, i) => {
+		const f = join(dir, `filler-${i}.json`);
+		writeFileSync(f, JSON.stringify({ data: String(i).repeat(3 * 1024 * 1024) }));
+		return f;
+	});
+	// Outside a walk, reading 6 x 3 MiB fillers evicts first.json (cap is 16 MiB).
+	evidenceJson(first);
+	for (const f of fillers) evidenceJson(f);
+	assert.equal(evidenceJson(first, { bytes: 0 }), undefined, "entries past 16 MiB are evicted");
+	// Inside a walk, pinned entries stay cached until the walk ends.
+	withPinnedEvidence(() => {
+		const pinned = evidenceJson(first);
+		assert.ok(pinned);
+		for (const f of fillers) evidenceJson(f);
+		assert.strictEqual(evidenceJson(first, { bytes: 0 }), pinned, "pinned current-walk entry survives eviction");
+	});
+});
+
+test("ChildMerge keeps continuity by per-source (path, ino, offset) when a child file is evicted and re-read", async () => {
+	const { ChildMerge } = await import("../lib/status-plus-merge.ts");
+	const dir = fixture();
+	const file = join(dir, "child.jsonl");
+	const msg = (id: string, ts: number, cost: number) => ({
+		type: "message", id, timestamp: new Date(ts).toISOString(),
+		message: { role: "assistant", provider: "anthropic", model: "m", timestamp: ts, usage: { input: 100, output: 10, cost: { total: cost } }, content: [] },
+	});
+	const e1 = msg("m1", 1_750_000_001_000, 0.25);
+	const e2 = msg("m2", 1_750_000_002_000, 0.50);
+	writeFileSync(file, `${JSON.stringify(e1)}\n`);
+	const merge = new ChildMerge();
+	const source = { getBranch: () => [], getSessionDir: () => dir, costOf: (m: any) => m.usage.cost.total };
+	const emptyStats = () => ({ prompts: 0, toolCalls: 0, compactions: 0, chains: new Map(), plans: new Map(), turns: 0, providers: new Map(), tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+	const lines1 = evidenceLines(file) as any[];
+	const { evidenceLinesStamp } = await import("../lib/status-plus-evidence.ts");
+	const stamp1 = evidenceLinesStamp(file)!;
+	assert.ok(stamp1 && stamp1.path === file && stamp1.offset > 0);
+	const child1: any = { key: "c1", index: 0, metadataPaths: new Set(), sessionFiles: new Set([file]), transcriptPaths: new Set(), entries: lines1, sources: [stamp1] };
+	const stats1 = emptyStats();
+	merge.add(stats1, [], [child1], source);
+	assert.equal(stats1.providers.get("anthropic")?.cost, 0.25);
+	// Evict child.jsonl by filling cache past 16 MiB, then append e2 and re-read (producing new JS object instances).
+	for (let i = 0; i < 6; i++) {
+		const f = join(dir, `evict-${i}.json`);
+		writeFileSync(f, JSON.stringify({ pad: String(i).repeat(3 * 1024 * 1024) }));
+		evidenceJson(f);
+	}
+	appendFileSync(file, `${JSON.stringify(e2)}\n`);
+	const lines2 = evidenceLines(file) as any[];
+	assert.notStrictEqual(lines2[0], lines1[0], "eviction produced fresh object references");
+	const stamp2 = evidenceLinesStamp(file)!;
+	// Spy on resets: ChildMerge must not reset when per-source (path, ino, offset) grew append-only.
+	let resets = 0;
+	const origReset = (merge as any).reset.bind(merge);
+	(merge as any).reset = () => { resets++; origReset(); };
+	const child2: any = { key: "c1", index: 0, metadataPaths: new Set(), sessionFiles: new Set([file]), transcriptPaths: new Set(), entries: lines2, sources: [stamp2] };
+	const stats2 = emptyStats();
+	merge.add(stats2, [], [child2], source);
+	assert.equal(resets, 0, "ChildMerge preserved continuity across LRU eviction without resetting");
+	assert.equal(stats2.providers.get("anthropic")?.cost, 0.75);
+});

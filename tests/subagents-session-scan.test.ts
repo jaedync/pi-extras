@@ -62,3 +62,36 @@ test("hard-kill accounting ends at persisted activity and stopping it shares the
 	assert.equal(restored.endedAt, 10_000);
 	assert.equal(runKey(runLogEntry(restored, 99_000, "parent")), runKey(runLogEntry({ ...restored, state: "stopped" }, 99_000, "parent")));
 });
+
+test("session scanner enforces byte cap and TTL eviction", async () => {
+	const { SCAN_CACHE_MAX_BYTES, SCAN_CACHE_TTL_MS } = await import("../lib/subagents/session-scan.ts");
+	assert.equal(SCAN_CACHE_MAX_BYTES, 8 * 1024 * 1024);
+	assert.equal(SCAN_CACHE_TTL_MS, 5 * 60_000);
+	const dir = mkdtempSync(join(tmpdir(), "child-scan-cap-"));
+	let now = 1_000;
+	let parses = 0;
+	const scanner = createSessionScanner((text) => { parses++; return json(text); }, () => {}, { maxBytes: 1_000, ttlMs: 5_000, now: () => now });
+	const make = (name: string, pad: number) => {
+		const f = join(dir, name);
+		writeFileSync(f, [JSON.stringify({ type: "session", id: name, cwd: dir, version: 3 }),
+			JSON.stringify({ type: "message", id: "m1", parentId: null, message: { role: "user", content: "x".repeat(pad) } })].join("\n"));
+		return f;
+	};
+	try {
+		const a = make("a.jsonl", 500);
+		const b = make("b.jsonl", 500);
+		scanner.branch(a);
+		assert.equal(parses, 1);
+		scanner.branch(a);
+		assert.equal(parses, 1, "cache hit within cap and TTL");
+		// Adding b exceeds 1000 bytes, evicting a.
+		scanner.branch(b);
+		assert.equal(parses, 2);
+		scanner.branch(a);
+		assert.equal(parses, 3, "a was evicted by byte cap");
+		// Advancing past TTL evicts cached entry even when file is unchanged.
+		now += 5_001;
+		scanner.branch(a);
+		assert.equal(parses, 4, "a expired after TTL");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});

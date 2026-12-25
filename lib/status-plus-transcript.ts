@@ -9,6 +9,7 @@
  * context/cache state stays parent-only.
  */
 import { ChildEvidenceCollector } from "./status-plus-children.ts";
+import { withPinnedEvidence } from "./status-plus-evidence.ts";
 import { ChildMerge } from "./status-plus-merge.ts";
 import type { ProviderStats } from "./status-plus-render.ts";
 import { ScanMemory } from "./status-plus-scan.ts";
@@ -114,18 +115,26 @@ export class TranscriptCollector {
 	private readonly totals = new EntryTotals();
 	private readonly scans = new ScanMemory();
 	private readonly merge = new ChildMerge();
+	private activeChildren = false;
+
+	hasActiveChildren(): boolean {
+		return this.activeChildren;
+	}
 
 	collect(source: TranscriptSource): SessionStats {
-		const branch = source.getBranch();
-		const stats = this.totals.of(branch, source);
-		const children = new ChildEvidenceCollector(source.getSessionDir(), source.getSessionFile?.(), () => source.getChildIndex?.(), () => source.getEntries?.(), this.scans);
-		children.scanBranch(branch, source.getSessionFile?.() ?? "parent");
-		const resolved = children.resolve();
-		this.scans.sweep();
-		if (children.partial) stats.partial = true;
-		if (resolved.length > 0) this.merge.add(stats, branch, resolved, source);
-		addSwarms(stats, branch, source);
-		return stats;
+		return withPinnedEvidence(() => {
+			const branch = source.getBranch();
+			const stats = this.totals.of(branch, source);
+			const children = new ChildEvidenceCollector(source.getSessionDir(), source.getSessionFile?.(), () => source.getChildIndex?.(), () => source.getEntries?.(), this.scans);
+			children.scanBranch(branch, source.getSessionFile?.() ?? "parent");
+			const resolved = children.resolve();
+			this.scans.sweep();
+			this.activeChildren = children.hasActiveChildren;
+			if (children.partial) stats.partial = true;
+			if (resolved.length > 0) this.merge.add(stats, branch, resolved, source);
+			addSwarms(stats, branch, source);
+			return stats;
+		});
 	}
 }
 

@@ -13,8 +13,8 @@
  */
 import type { AgentRecord, ChildHandle, Launcher } from "./types.ts";
 
-/** A follow-up to a report usually comes within a minute or two; after that a relaunch costs less than holding the session. */
-export const IDLE_RELEASE_MS = 120_000;
+/** A follow-up to a report usually comes within a minute; after that a relaunch costs less than holding the session. */
+export const IDLE_RELEASE_MS = 60_000;
 /** How a report shows a reply after its main part; format.ts cuts the two parts apart. */
 export const NOTE_PREFIX = "Later note from ";
 

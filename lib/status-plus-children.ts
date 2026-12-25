@@ -2,7 +2,7 @@
  * UUID/prose searches. Results, workflow inventory and notifications are aliases
  * for the same run/index; native sessions take precedence over artifact copies. */
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { evidenceFiles, evidenceJson, evidenceLines, type EvidenceBudget } from "./status-plus-evidence.ts";
+import { evidenceFiles, evidenceJson, evidenceLines, evidenceLinesStamp, type EvidenceBudget, type SourceStamp } from "./status-plus-evidence.ts";
 import { resumedBy, ScanMemory, type Span } from "./status-plus-scan.ts";
 import { slimRecord, startsRun } from "./status-plus-slim.ts";
 import type { BranchEntry } from "./status-plus-transcript.ts";
@@ -41,6 +41,8 @@ export interface ChildEvidence {
 	sessionFiles: Set<string>;
 	transcriptPaths: Set<string>;
 	entries: BranchEntry[];
+	/** Per-source (path, ino, offset) stamps in append order when entries came directly from cached files. */
+	sources?: SourceStamp[];
 }
 
 /** Normalize native session and normalized artifact messages without treating
@@ -97,6 +99,10 @@ export class ChildEvidenceCollector {
 	private nameless = false;
 	/** The entries each child of main charges this branch (`planRuns`), by session file. */
 	private charged?: Map<string, BranchEntry[]>;
+	/** Paths whose charged entries were filtered to a subset of runs, so file offset continuity does not apply. */
+	private readonly filtered = new Set<string>();
+	/** Whether an open script batch was seen at the branch tip during this walk. */
+	private openScript = false;
 	/** Main's branch entries, by id. */
 	private here: ReadonlySet<unknown> = new Set();
 	private mainBranch: BranchEntry[] = [];
@@ -148,10 +154,18 @@ export class ChildEvidenceCollector {
 	private child(key: string, runId?: string, index = 0): ChildEvidence {
 		let child = this.children.get(key);
 		if (!child) {
-			child = { key, runId, index, metadataPaths: new Set(), sessionFiles: new Set(), transcriptPaths: new Set(), entries: [] };
+			child = { key, runId, index, metadataPaths: new Set(), sessionFiles: new Set(), transcriptPaths: new Set(), entries: [], sources: [] };
 			this.children.set(key, child);
 		}
 		return child;
+	}
+
+	private recordSource(child: ChildEvidence, path: string, filtered: boolean): void {
+		if (!child.sources) return;
+		if (filtered) { child.sources = undefined; return; }
+		const stamp = evidenceLinesStamp(path);
+		if (!stamp) { child.sources = undefined; return; }
+		child.sources.push(stamp);
 	}
 
 	scanDetails(value: unknown, identity: string, inheritedRun?: string, depth = 0): void {
@@ -207,7 +221,9 @@ export class ChildEvidenceCollector {
 		if (main) {
 			this.mainBranch = entries;
 			this.here = scan.ids;
-			this.scripts.push(...scan.batches(batchEnd));
+			const batches = scan.batches(batchEnd);
+			this.scripts.push(...batches);
+			if (scan.hasOpenScript()) this.openScript = true;
 		}
 		for (const { entry, index, mentions } of scan.notices) {
 			for (const run of mentions) this.mentioned.add(run);
@@ -256,6 +272,13 @@ export class ChildEvidenceCollector {
 	/** Some evidence waited for a later walk's reads, so the children's totals are still loading. */
 	get partial(): boolean {
 		return this.ioBudget.deferred === true;
+	}
+
+	/** Whether any linked team child is still active or a script batch is still open at the branch tip. */
+	get hasActiveChildren(): boolean {
+		if (this.openScript) return true;
+		if (!this.team && this.owned.size > 0) this.loadTeam();
+		return (this.team ?? []).some((r) => !r.orphaned && LIVE.has(r.state ?? ""));
 	}
 
 	private read(path: string, lines = false): any {
@@ -415,9 +438,11 @@ export class ChildEvidenceCollector {
 		for (const [path, { entries, runs, by }] of plans) {
 			const spawned = this.owned.get(path)?.spawned === true;
 			const counts = runs.map((_, k) => by[k]?.here ?? spawned);
-			const kept = counts.every(Boolean) ? entries : runs.flatMap((run, k) => counts[k] ? run : []);
+			const all = counts.every(Boolean);
+			const kept = all ? entries : runs.flatMap((run, k) => counts[k] ? run : []);
 			if (!this.owned.has(path) && kept.length === 0) continue;
 			this.charged!.set(path, kept);
+			if (!all) this.filtered.add(path);
 			this.scanDetails({ sessionFile: path }, `run:${path}`);
 		}
 	}
@@ -455,6 +480,7 @@ export class ChildEvidenceCollector {
 			target.inline = child.inline ?? target.inline;
 			for (const field of ["metadataPaths", "sessionFiles", "transcriptPaths"] as const) for (const path of child[field]) target[field].add(path);
 			target.entries = joined(target.entries, child.entries);
+			target.sources = undefined;
 			this.children.delete(child.key);
 		}
 	}
@@ -490,6 +516,7 @@ export class ChildEvidenceCollector {
 					this.visited.add(path);
 					const entries = this.charged?.get(path) ?? this.transcript(path);
 					child.entries = joined(child.entries, entries);
+					this.recordSource(child, path, this.filtered.has(path));
 					this.roots.add(path.replace(/\.jsonl$/, ""));
 					this.artifactDirs.add(join(dirname(path), "subagent-artifacts"));
 					this.scanBranch(entries, path);
@@ -499,6 +526,7 @@ export class ChildEvidenceCollector {
 					this.visited.add(path);
 					const entries = this.transcript(path, child.entries.some(e => e.message?.role === "user"));
 					child.entries = joined(child.entries, entries);
+					this.recordSource(child, path, false);
 					this.scanBranch(entries, path);
 				}
 				const inlineKey = `${child.key}:inline`;
@@ -506,6 +534,7 @@ export class ChildEvidenceCollector {
 					this.visited.add(inlineKey);
 					const { messages } = child.inline;
 					child.entries = this.memory.once(messages, "entries", () => messages.map((message: any) => ({ type: "message", timestamp: "", message })));
+					child.sources = undefined;
 					this.scanBranch(child.entries, inlineKey);
 				}
 			}

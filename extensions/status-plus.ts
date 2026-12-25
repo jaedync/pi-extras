@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { CONFIG_DIR_NAME, copyToClipboard, getAgentDir, SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { compactionPoint, contextShare, type CompactionLimits } from "../lib/compaction-point.ts";
 import { fileIdentity } from "../lib/file-identity.ts";
+import { processBusy } from "../lib/idle-gc.ts";
 import { isOffline } from "../lib/offline.ts";
 import { errorText, operationalError, operationalLine } from "../lib/operational-log.ts";
 import { truncateToWidth, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
@@ -198,6 +199,9 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	const transcripts = new TranscriptCollector();
 	/** The leaf the last walk saw; an event that left it unchanged has nothing new to count. */
 	let walkedLeaf: string | undefined;
+	/** The team index stat identity from the last walk, and whether children were active then. */
+	let lastChildIndexId: string | undefined;
+	let childrenWereActive = false;
 	let pendingRefresh: ReturnType<typeof setImmediate> | undefined;
 	let catchUpTimer: ReturnType<typeof setTimeout> | undefined;
 	let catchUps = 0;
@@ -217,10 +221,22 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		return typeof ctx.sessionManager.getLeafId === "function" ? ctx.sessionManager.getLeafId() ?? undefined : undefined;
 	}
 
+	function childIndexPath(ctx: ExtensionContext): string | undefined {
+		const id = typeof ctx.sessionManager.getSessionId === "function" ? ctx.sessionManager.getSessionId() : undefined;
+		return id ? join(AGENT_DIR, "sessions", "subagents", id, "index.json") : undefined;
+	}
+
+	function childIndexIdentity(ctx: ExtensionContext): string | undefined {
+		const path = childIndexPath(ctx);
+		return path ? fileIdentity(path) : undefined;
+	}
+
 	function refreshStats(ctx: ExtensionContext): SessionStats {
 		walkedLeaf = leafOf(ctx);
+		lastChildIndexId = childIndexIdentity(ctx);
 		const loading = transcriptStats?.partial === true;
 		transcriptStats = transcripts.collect(transcriptSource(ctx));
+		childrenWereActive = transcripts.hasActiveChildren() || processBusy();
 		// What the last walk could not read yet is loading, not spend: no animation for it.
 		if (loading) costTween = undefined;
 		catchUp(ctx, transcriptStats.partial === true);
@@ -345,9 +361,16 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		compaction: CompactionLimits | undefined;
 	} | undefined;
 
+	function settingsKey(ctx: ExtensionContext): string {
+		const trusted = typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
+		// Pi does not read an untrusted project's file, so its changes don't count.
+		const project = trusted && typeof ctx.cwd === "string" ? fileIdentity(join(ctx.cwd, CONFIG_DIR_NAME, "settings.json")) : "";
+		return `${ctx.cwd}|${trusted}|${fileIdentity(GLOBAL_SETTINGS)}|${project}`;
+	}
+
 	function readSessionFacts(ctx: ExtensionContext): NonNullable<typeof sessionFacts> {
 		const leaf = typeof ctx.sessionManager.getLeafId === "function" ? ctx.sessionManager.getLeafId() : undefined;
-		const key = `${leaf ?? ""}|${ctx.model?.contextWindow ?? ""}`;
+		const key = `${leaf ?? ""}|${ctx.model?.contextWindow ?? ""}|${settingsKey(ctx)}`;
 		if (leaf !== undefined && sessionFacts?.key === key && sessionFacts.model === ctx.model) return sessionFacts;
 		sessionFacts = {
 			key, model: ctx.model, usage: ctx.getContextUsage(), name: ctx.sessionManager.getSessionName(), routed: routedModel(ctx),
@@ -370,9 +393,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	 */
 	function compactionLimits(ctx: ExtensionContext): CompactionLimits | undefined {
 		const trusted = typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-		// Pi does not read an untrusted project's file, so its changes don't count.
-		const project = trusted && typeof ctx.cwd === "string" ? fileIdentity(join(ctx.cwd, CONFIG_DIR_NAME, "settings.json")) : "";
-		const key = `${ctx.cwd}|${trusted}|${fileIdentity(GLOBAL_SETTINGS)}|${project}`;
+		const key = settingsKey(ctx);
 		if (settingsRead?.key !== key) settingsRead = { key, settings: readSettings(ctx, trusted) ?? settingsRead?.settings };
 		try {
 			return settingsRead.settings?.getCompactionSettings(ctx.model);
@@ -563,10 +584,29 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		}
 	}
 
-	/** Walk the transcript again and repaint. The timer always walks: subagents add spend in files of their own. */
+	/** Walk the transcript again and repaint after an event that may have changed session facts. */
 	function update(ctx: ExtensionContext): void {
 		sessionFacts = undefined;
 		walk(ctx);
+		requestFooterRender?.();
+	}
+
+	/**
+	 * 30s idle tick: keep clock/cache warmth repainting, preserve sessionFacts when leaf, model,
+	 * and settings stat are unchanged, and skip walking when complete and no children are active or just ended.
+	 */
+	function idleTick(ctx: ExtensionContext): void {
+		const leaf = leafOf(ctx);
+		const liveSwarm = (swarmSource()?.runs?.() ?? []).some((run) => run.endedAt === undefined);
+		const needsWalk = !transcriptStats || transcriptStats.partial === true
+			|| leaf !== walkedLeaf
+			|| childIndexIdentity(ctx) !== lastChildIndexId
+			|| liveSwarm || swarmWasLive
+			|| transcripts.hasActiveChildren() || childrenWereActive || processBusy();
+		if (needsWalk) {
+			walk(ctx);
+			swarmWasLive = liveSwarm;
+		}
 		requestFooterRender?.();
 	}
 
@@ -582,7 +622,10 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	/** What a swarm's workers spend moves between main's replies: count it while one works, and once more after its end. */
 	function followSwarms(ctx: ExtensionContext): void {
 		const live = (swarmSource()?.runs?.() ?? []).some((run) => run.endedAt === undefined);
-		if (live || swarmWasLive) update(ctx);
+		if (live || swarmWasLive) {
+			walk(ctx);
+			requestFooterRender?.();
+		}
 		swarmWasLive = live;
 	}
 
@@ -923,7 +966,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		// Keep the clock, cache warmth, and live airtime ticking between events.
 		if (timer) clearInterval(timer);
 		timer = setInterval(() => {
-			update(ctx);
+			idleTick(ctx);
 			schedulePolls(ctx);
 		}, REFRESH_INTERVAL_MS);
 		if (swarmTimer) clearInterval(swarmTimer);
