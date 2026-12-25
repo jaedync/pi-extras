@@ -353,15 +353,42 @@ function keyNamesCycle(key: string, provider: string, entry: LimitEntry): boolea
 	const windowPrefix = `${provider}|${entry.key ?? entry.label}|`;
 	if (!key.startsWith(windowPrefix)) return false;
 	const tail = key.slice(key.lastIndexOf("|") + 1);
-	if (tail === "none" || entry.resetMs === undefined) return tail === "none" && entry.resetMs === undefined;
+	if (tail === "none") return true;
+	if (entry.resetMs === undefined) return false;
 	const firedReset = Number(tail);
 	return Number.isFinite(firedReset) && Math.abs(firedReset - entry.resetMs) <= CYCLE_TOLERANCE_MS;
 }
 
+function keyIsExhausted(key: string): boolean {
+	return key.split("|").at(-2) === "x";
+}
+
+/**
+ * Upgrades fired keys whose reset time was unknown (`|none`) once the window
+ * reports a future `resetMs`, keeping the key scoped to the active cycle.
+ */
+export function bindResetKeys(
+	snapshots: Iterable<[string, LimitSnapshot]>,
+	model: ActiveModel,
+	fired: ReadonlySet<string>,
+	now: number,
+): Array<{ readonly oldKey: string; readonly newKey: string }> {
+	const updates: Array<{ readonly oldKey: string; readonly newKey: string }> = [];
+	for (const { provider, entry } of activeWindows(snapshots, model, now)) {
+		if (entry.resetMs === undefined) continue;
+		const windowPrefix = `${provider}|${entry.key ?? entry.label}|`;
+		for (const key of fired) {
+			if (!key.startsWith(windowPrefix) || !key.endsWith("|none")) continue;
+			updates.push({ oldKey: key, newKey: `${key.slice(0, -4)}${entry.resetMs}` });
+		}
+	}
+	return updates;
+}
+
 /**
  * Fired keys whose window, in the same reset cycle, now reads at least
- * REARM_DROP_PCT below the percent that fired them: a granted reset. `fired`
- * maps each key to that percent; keys without one never re-arm.
+ * REARM_DROP_PCT below the percent that fired them: a granted reset. Also
+ * clears exhausted keys once an exact non-exhausted reading arrives.
  */
 export function rearmableKeys(
 	snapshots: Iterable<[string, LimitSnapshot]>,
@@ -373,7 +400,12 @@ export function rearmableKeys(
 	for (const { provider, entry } of activeWindows(snapshots, model, now)) {
 		if (entry.approximate || entry.exhausted || entry.usedPct === undefined) continue;
 		for (const [key, firedPct] of fired) {
-			if (firedPct === undefined || !keyNamesCycle(key, provider, entry)) continue;
+			if (!keyNamesCycle(key, provider, entry)) continue;
+			if (keyIsExhausted(key) && (entry.exhausted === false || entry.usedPct < 100)) {
+				keys.push(key);
+				continue;
+			}
+			if (firedPct === undefined) continue;
 			if (entry.usedPct <= firedPct - REARM_DROP_PCT) keys.push(key);
 		}
 	}

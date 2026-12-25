@@ -35,6 +35,7 @@ import { providerFamily } from "../lib/provider-family.ts";
 import {
 	FRESH_EVIDENCE_MS,
 	antigravityWarnings,
+	bindResetKeys,
 	entryApplies,
 	hotProviders,
 	isUnmetered,
@@ -215,10 +216,11 @@ export interface UsageGuardOptions {
  */
 const POLL_BUDGET_MS = 2_000;
 
-/** A notice in a request, with the sample time of its reading. */
+/** A notice in a request, with the sample time of its reading and the turn token that queued it. */
 interface Queued {
 	notice: CustomMessage;
 	sampledMs: number;
+	turnToken: number;
 }
 
 /**
@@ -276,10 +278,11 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 	 * shows each one that the newest reading still supports and drops the rest.
 	 */
 	let queued: Queued[] = [];
+	let turnToken = 0;
 	/** By limit family, then model id: when a response last succeeded, which disproves an older block. */
 	const succeededAt = new Map<string, Map<string, number>>();
-	/** Limit families with a quota rejection that no turn end has handled yet. */
-	const rejectedInRun = new Set<string>();
+	/** Limit families with a quota rejection that no turn end has handled yet, with the rejection timestamp. */
+	const rejectedInRun = new Map<string, number>();
 	/** By limit family: when a stale final warning last asked for a forced poll. */
 	const confirmAskedAt = new Map<string, number>();
 	let budget: SessionBudget | undefined;
@@ -365,6 +368,27 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		return now() - sampledAt(warning) <= FRESH_EVIDENCE_MS;
 	}
 
+	/** Bind any `|none` fired keys in place once the window reports its cycle's resetMs. */
+	function bindResets(snapshots: Array<[string, LimitSnapshot]>, model: ActiveModel): void {
+		for (const { oldKey, newKey } of bindResetKeys(snapshots, model, fired, now())) {
+			const pct = firedPct.get(oldKey);
+			fired.delete(oldKey);
+			firedPct.delete(oldKey);
+			fired.add(newKey);
+			firedPct.set(newKey, pct);
+			let updatedQueued = false;
+			queued = queued.map((item) => {
+				const details = item.notice.details as Record<string, unknown> | undefined;
+				if (details?.key !== oldKey) return item;
+				updatedQueued = true;
+				return { ...item, notice: { ...item.notice, details: { ...details, key: newKey } } };
+			});
+			if (!updatedQueued) {
+				pi.appendEntry(GUARD_CUSTOM_TYPE, { rearmed: [oldKey], fired: [newKey], ...(pct !== undefined ? { pct } : {}) } satisfies GuardEntry);
+			}
+		}
+	}
+
 	/** A granted reset arms the window's warnings again. */
 	function rearm(snapshots: Array<[string, LimitSnapshot]>, model: ActiveModel): void {
 		const keys = rearmableKeys(snapshots, model, firedPct, now());
@@ -381,10 +405,11 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 	 * still supports. A dropped one leaves its key unfired, so it can fire
 	 * again when it is true.
 	 */
-	function flush(ctx: ExtensionContext): void {
+	function flush(ctx: ExtensionContext, onlyToken?: number): void {
 		if (!queued.length) return;
-		const items = queued;
-		queued = [];
+		const items = onlyToken === undefined ? queued : queued.filter((item) => item.turnToken === onlyToken);
+		if (!items.length) return;
+		queued = onlyToken === undefined ? [] : queued.filter((item) => item.turnToken !== onlyToken);
 		const model = activeModel(ctx);
 		const snapshot = model.provider ? store.get(limitKey(model.provider)) : undefined;
 		for (const { notice, sampledMs } of items) {
@@ -498,20 +523,23 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 	 * new reading supports: a proxy samples the window that rejected the
 	 * request, and the request may have been built on an older reading.
 	 */
-	async function showRejected(ctx: ExtensionContext): Promise<void> {
+	async function showRejected(ctx: ExtensionContext, clearRest = false): Promise<void> {
 		const provider = activeModel(ctx).provider;
-		// Another family's rejection waits for a turn end on that family: evaluate sees only the active one.
-		if (!provider || !rejectedInRun.delete(limitKey(provider))) return;
-		const family = limitKey(provider);
+		const family = provider ? limitKey(provider) : undefined;
+		const rejectedAt = family !== undefined ? rejectedInRun.get(family) : undefined;
+		if (family !== undefined) rejectedInRun.delete(family);
+		if (clearRest) rejectedInRun.clear();
+		if (family === undefined || rejectedAt === undefined || now() - rejectedAt > FRESH_EVIDENCE_MS) return;
 		confirmAskedAt.set(family, now());
 		await withinBudget([[family, store.refresh(planMember(family), true)]]);
 		if (closed) return;
-		evaluate(ctx, true, (warning) => warning.reason === "exhausted");
-		flush(ctx);
+		const token = ++turnToken;
+		evaluate(ctx, true, (warning) => warning.reason === "exhausted", false, token);
+		flush(ctx, token);
 	}
 
 	/** Antigravity notices for a session that ran agy; they enter the request and the turn end shows them, like the others. */
-	function antigravityNotices(snapshots: Array<[string, LimitSnapshot]>): CustomMessage[] {
+	function antigravityNotices(snapshots: Array<[string, LimitSnapshot]>, token: number): CustomMessage[] {
 		if (!ranAgy) return [];
 		return antigravityWarnings(snapshots, config, fired, now()).map((warning) => {
 			const notice: CustomMessage = {
@@ -520,20 +548,21 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			};
 			fired.add(warning.key);
 			firedPct.set(warning.key, warning.details.pct);
-			queued.push({ notice, sampledMs: warning.entry.sampledMs ?? -Infinity });
+			queued.push({ notice, sampledMs: warning.entry.sampledMs ?? -Infinity, turnToken: token });
 			return notice;
 		});
 	}
 
-	function evaluate(ctx: ExtensionContext, deliverWarnings = false, only: (warning: Warning) => boolean = () => true, external = false): CustomMessage[] {
+	function evaluate(ctx: ExtensionContext, deliverWarnings = false, only: (warning: Warning) => boolean = () => true, external = false, token = 0): CustomMessage[] {
 		try {
 			const snapshots = store.entries();
 			const model = activeModel(ctx);
+			bindResets(snapshots, model);
 			rearm(snapshots, model);
 			const hot = hotProviders(snapshots, model, config, budget, now());
 			for (const [provider] of snapshots) store.setHot(provider, hot.has(provider));
 			if (!deliverWarnings) return [];
-			const agy = external ? antigravityNotices(snapshots) : [];
+			const agy = external ? antigravityNotices(snapshots, token) : [];
 			return [...agy, ...pendingWarnings(snapshots, model, config, budget, fired, now()).filter((warning) => only(warning) && supported(warning)).map((warning) => {
 				// A block counts as 100% when its reading has no exact percent, so a granted reset can re-arm it.
 				const pct = warning.entry.approximate && !warning.entry.stale ? (warning.reason === "exhausted" ? warning.entry.usedPct ?? 100 : undefined) : warning.entry.usedPct;
@@ -552,7 +581,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 				firedPct.set(warning.key, pct);
 				// The returned projection reaches this request now. The turn end shows and
 				// records it, if a newer reading has not disproved it by then (flush).
-				queued.push({ notice, sampledMs });
+				queued.push({ notice, sampledMs, turnToken: token });
 				return notice;
 			})];
 		} catch (error) {
@@ -721,6 +750,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		if (message.role !== "assistant") return;
 		const family = limitKey(message.provider);
 		if (["stop", "toolUse"].includes(message.stopReason)) {
+			rejectedInRun.delete(family);
 			store.recordSuccess(family, message.model, acceptedAtMs(message, now()));
 			succeededAt.set(family, new Map(succeededAt.get(family)).set(message.model, now()));
 			return;
@@ -730,7 +760,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			? parsePlanHint(message.errorMessage, atMs)
 			: undefined;
 		if (planHint) {
-			rejectedInRun.add(family);
+			rejectedInRun.set(family, atMs);
 			const recorded = recordPlanLimitExhaustion({
 				member: message.provider,
 				...(planHint.windowMinutes !== undefined ? { window: windowName(planHint.windowMinutes) } : {}),
@@ -748,7 +778,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		const limit = message.stopReason === "error" ? parseRateLimit(message.errorMessage) : undefined;
 		// A burst limit does not name a quota window, so it is no evidence that one is blocked.
 		if (!limit || (limit.retryAfterSeconds !== undefined && limit.retryAfterSeconds < BURST_RETRY_SECONDS)) return;
-		rejectedInRun.add(family);
+		rejectedInRun.set(family, atMs);
 		store.recordRejection(family, message.model, atMs);
 	});
 
@@ -773,7 +803,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		if (closed) return;
 		latestCtx = ctx;
 		flush(ctx);
-		await showRejected(ctx);
+		await showRejected(ctx, true);
 	});
 
 	// Prompts, automatic job wakes and queued follow-ups all share this request
@@ -783,7 +813,8 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		latestCtx = ctx;
 		await confirmStale(ctx);
 		if (closed) return undefined;
-		const notices = evaluate(ctx, true, undefined, true);
+		const token = ++turnToken;
+		const notices = evaluate(ctx, true, undefined, true, token);
 		const model = activeModel(ctx);
 		return {
 			messages: [...event.messages.filter((message) => message.role !== "custom" ||

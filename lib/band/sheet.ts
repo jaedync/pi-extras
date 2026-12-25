@@ -198,23 +198,29 @@ interface CompositePatchState {
 	orig: CompositeOverlaysFn;
 	hadOwn: boolean;
 	refs: number;
+	readonly sheets: Set<Sheet>;
 }
 
 const compositePatches = new WeakMap<SheetTui, CompositePatchState>();
 
-function installOverlayImagePassThrough(tui: SheetTui): () => void {
+function installOverlayImagePassThrough(tui: SheetTui, sheet: Sheet): () => void {
 	const existingFn: unknown = Reflect.get(tui, "compositeOverlays");
 	if (typeof existingFn !== "function") return () => {};
 	const existing = compositePatches.get(tui);
 	if (existing) {
 		existing.refs++;
+		existing.sheets.add(sheet);
 	} else {
 		const orig = existingFn as CompositeOverlaysFn;
 		const hadOwn = Object.prototype.hasOwnProperty.call(tui, "compositeOverlays");
-		const state: CompositePatchState = { orig, hadOwn, refs: 1 };
+		const state: CompositePatchState = { orig, hadOwn, refs: 1, sheets: new Set([sheet]) };
 		compositePatches.set(tui, state);
 		const patched: CompositeOverlaysFn = function patchedCompositeOverlays(this: object, lines: string[], termWidth: number, termHeight: number): string[] {
 			const out = orig.call(this, lines, termWidth, termHeight);
+			// Dispose static sheets evicted by Pi without close() so the patch refcount and Kitty IDs never leak.
+			for (const tracked of [...state.sheets]) {
+				if (tracked.isEvicted()) tracked.dispose();
+			}
 			const layouts: unknown = Reflect.get(this, "renderedOverlayLayouts");
 			if (!Array.isArray(layouts) || layouts.length === 0) return out;
 			const viewportStart = Math.max(0, out.length - termHeight);
@@ -269,6 +275,7 @@ function installOverlayImagePassThrough(tui: SheetTui): () => void {
 		released = true;
 		const state = compositePatches.get(tui);
 		if (!state) return;
+		state.sheets.delete(sheet);
 		state.refs--;
 		if (state.refs <= 0) {
 			compositePatches.delete(tui);
@@ -324,6 +331,8 @@ interface BuiltBody {
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
 const noClipboard = async () => { throw new Error("no clipboard here"); };
 
+export type SheetLifecycle = "opening" | "active" | "stepped_aside" | "closed";
+
 export class Sheet implements Component, Focusable {
 	private hasKeys = false;
 	private hadKeys = false;
@@ -346,7 +355,7 @@ export class Sheet implements Component, Focusable {
 	private placedGraphicSpans: PlacedGraphicSpan[] = [];
 	private releaseOverlayPassThrough: (() => void) | null = null;
 	private stopFrames: (() => void) | null = null;
-	private closed = false;
+	private state: SheetLifecycle = "opening";
 	private readonly screen = new OnScreen();
 	private readonly copyText: (text: string) => Promise<unknown>;
 	private readonly tui: SheetTui;
@@ -365,13 +374,20 @@ export class Sheet implements Component, Focusable {
 
 	/** Pi's handle for this overlay, from `onHandle`. */
 	attach(handle: OverlayPresence): void {
+		if (this.state === "closed") return;
 		this.screen.attach(handle);
-		if (!this.releaseOverlayPassThrough) this.releaseOverlayPassThrough = installOverlayImagePassThrough(this.tui);
+		if (this.state === "opening") this.state = "active";
+		if (!this.releaseOverlayPassThrough) this.releaseOverlayPassThrough = installOverlayImagePassThrough(this.tui, this);
 	}
 
 	/** Output rows from the last render that hold validated Kitty/iTerm2 image sequences with their full vertical spans. */
 	graphicScreenSpans(): readonly PlacedGraphicSpan[] {
 		return this.placedGraphicSpans;
+	}
+
+	/** True when Pi took this overlay off screen while it was neither closed nor stepped aside. */
+	isEvicted(): boolean {
+		return this.state !== "closed" && this.state !== "stepped_aside" && !this.screen.shown();
 	}
 
 	/** Set by Pi when the keyboard comes to or leaves this view. */
@@ -380,13 +396,22 @@ export class Sheet implements Component, Focusable {
 	}
 
 	set focused(value: boolean) {
+		if (this.state === "closed") return;
+		const wasSteppedAside = this.state === "stepped_aside";
 		this.hasKeys = value;
 		this.hadKeys ||= value;
+		this.state = this.hadKeys && !this.hasKeys ? "stepped_aside" : "active";
+		if (wasSteppedAside && this.state === "active") this.tick();
 		this.tui.requestRender();
 	}
 
 	isOpen(): boolean {
-		return !this.closed && this.screen.shown();
+		if (this.state === "closed") return false;
+		if (this.isEvicted()) {
+			this.dispose();
+			return false;
+		}
+		return true;
 	}
 
 	private fg(key: string, text: string): string {
@@ -404,10 +429,10 @@ export class Sheet implements Component, Focusable {
 	}
 
 	private tick(): void {
-		if (this.closed || this.stopFrames !== null || !this.busy()) return;
+		if (this.state === "closed" || this.stopFrames !== null || !this.busy()) return;
 		this.stopFrames = everyFrame(() => {
 			// Taken off screen without being closed: nothing else will stop this.
-			if (!this.screen.shown()) return this.dispose();
+			if (this.isEvicted()) return this.dispose();
 			this.tui.requestRender();
 			if (!this.busy()) this.stopTimer();
 		});
@@ -419,6 +444,7 @@ export class Sheet implements Component, Focusable {
 	}
 
 	handleInput(data: string): void {
+		if (this.state === "closed") return;
 		if (this.source.key?.(data)) {
 			this.tick();
 			return this.tui.requestRender();
@@ -472,6 +498,7 @@ export class Sheet implements Component, Focusable {
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (this.state === "closed") return undefined;
 		const hits = this.hits;
 		const onBar = event.x === hits.bar && event.y >= hits.bodyTop && event.y < hits.bodyTop + hits.bodyRows && hits.thumb !== null;
 		switch (event.type) {
@@ -569,20 +596,29 @@ export class Sheet implements Component, Focusable {
 		this.scrollTo(room === 0 ? 0 : Math.round((top / room) * this.maxScroll));
 	}
 
+	private isClosed(): boolean {
+		return this.state === "closed";
+	}
+
 	private async copy(index: number): Promise<void> {
+		if (this.isClosed()) return;
 		const text = this.source.copies?.()[index]?.text();
 		if (!text) return this.say("Nothing to copy yet.", "dim");
 		try {
 			await this.copyText(text);
+			if (this.isClosed()) return;
 			this.copiedAt.set(index, Date.now());
 		} catch (error) {
+			if (this.isClosed()) return;
 			this.say(`Couldn't copy: ${(error as Error).message}`, "error");
+			return;
 		}
 		this.tick();
 		this.tui.requestRender();
 	}
 
 	private say(text: string, color: string): void {
+		if (this.state === "closed") return;
 		this.flash = { text, color, at: Date.now() };
 		this.tick();
 		this.tui.requestRender();
@@ -598,7 +634,10 @@ export class Sheet implements Component, Focusable {
 	invalidate(): void {}
 
 	dispose(): void {
-		this.closed = true;
+		if (this.state === "closed") return;
+		this.state = "closed";
+		this.copiedAt.clear();
+		this.flash = null;
 		this.stopTimer();
 		this.releaseOverlayPassThrough?.();
 		this.releaseOverlayPassThrough = null;
@@ -641,18 +680,19 @@ export class Sheet implements Component, Focusable {
 	}
 
 	private close(): void {
-		if (this.closed) return;
+		if (this.state === "closed") return;
 		this.dispose();
 		this.onClose();
 	}
 
 	render(width: number): string[] {
-		this.screen.drew();
+		if (this.state === "closed") return [];
 		// Stepped aside for whatever took the keyboard; still open, so Pi can hand it back.
-		if (this.hadKeys && !this.hasKeys) {
+		if (this.state === "stepped_aside") {
 			this.clearActiveKittyImages();
 			return [];
 		}
+		this.screen.drew();
 		this.source.frame?.();
 		const w = Math.max(1, width);
 		const h = Math.max(1, this.tui.terminal.rows);
@@ -1121,6 +1161,6 @@ export function openSheet(ui: SheetHost, make: (theme: SheetTheme, tui: SheetTui
 	const closed = ui.custom<void>(
 		(tui, theme, _keybindings, done) => (sheet = new Sheet(tui, theme, make(theme, tui, close), () => done(undefined), options)),
 		{ overlay: true, overlayOptions: SHEET_OVERLAY, onHandle: (handle) => sheet?.attach(handle) },
-	);
+	).finally(() => sheet?.dispose());
 	return { closed, isOpen: () => sheet?.isOpen() ?? false };
 }
