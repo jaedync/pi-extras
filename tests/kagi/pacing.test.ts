@@ -206,7 +206,7 @@ describe('when Kagi asks for fewer requests', () => {
     const diagDir = folder();
     const secret = 'kagi-super-secret-token-999';
     const query = 'sensitive-medical-query-xyz';
-    const rawHtml = `<html><head><title>${query}</title></head><body><main class="kagi-new-layout"><div class="unexpected-card">${secret}</div></main></body></html>`;
+    const rawHtml = `<html><head><title>${query}</title></head><body><main class="kagi-new-layout ${query} ${secret}"><div class="unexpected-card">${secret}</div></main></body></html>`;
     const markupClient = new KagiClient({
       credential: async () => secret,
       fetcher: (async () => new Response(rawHtml, { headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch,
@@ -222,6 +222,8 @@ describe('when Kagi asks for fewer requests', () => {
     const entry = JSON.parse(rawLog.trim());
     expect(entry).toMatchObject({ resultLinks: 0, emptyMarkers: 0, hasMain: true });
     expect(entry.topClasses).toContain('kagi-new-layout');
+    expect(entry.topClasses).not.toContain(query);
+    expect(entry.topClasses).not.toContain(secret);
   });
 
   it('heeds the hold of another process after it could not write one itself', () => {

@@ -9,6 +9,7 @@
  */
 import type { ChildEvidence } from "./status-plus-children.ts";
 import type { SourceStamp } from "./status-plus-evidence.ts";
+import { CONTENT_HASH } from "./status-plus-slim.ts";
 import { continues, EntryTotals } from "./status-plus-totals.ts";
 import type { AssistantLike, BranchEntry, SessionStats, TranscriptSource } from "./status-plus-transcript.ts";
 import { addChild, messageIdentity, supplementChild } from "./status-plus-usage.ts";
@@ -41,23 +42,37 @@ function sourcesContinue(prev: readonly SourceStamp[] | undefined, next: readonl
 	for (let i = 0; i < prev.length; i++) {
 		const a = prev[i], b = next[i];
 		if (!a || !b || a.path !== b.path || a.ino !== b.ino) return false;
+		if (a.offset === 0 || a.hasFragment) return false;
 		if (i < prev.length - 1 ? a.offset !== b.offset : a.offset > b.offset) return false;
+		if (a.offset === b.offset && !a.seam.equals(b.seam)) return false;
 		const len = Math.min(a.start.length, b.start.length);
 		if (len > 0 && !a.start.subarray(0, len).equals(b.start.subarray(0, len))) return false;
 	}
 	return true;
 }
 
+function sameJsonValue(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (a === undefined || b === undefined) return false;
+	return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /** Fast structural check confirming an evicted-and-reread prefix still matches the prior entries. */
 function sameEntryShallow(a: BranchEntry, b: BranchEntry): boolean {
 	if (a === b) return true;
 	if (a.type !== b.type || a.id !== b.id || a.timestamp !== b.timestamp || a.customType !== b.customType) return false;
-	const ma = a.message as Partial<AssistantLike> & { toolCallId?: unknown; toolName?: unknown } | undefined;
-	const mb = b.message as Partial<AssistantLike> & { toolCallId?: unknown; toolName?: unknown } | undefined;
+	if (a.provider !== b.provider || a.modelId !== b.modelId || a.model !== b.model || a.kind !== b.kind) return false;
+	if (!sameJsonValue(a.usage, b.usage) || !sameJsonValue(a.data, b.data)) return false;
+	const ma = a.message as Partial<AssistantLike> & { toolCallId?: unknown; toolName?: unknown; responseId?: unknown; [CONTENT_HASH]?: unknown } | undefined;
+	const mb = b.message as Partial<AssistantLike> & { toolCallId?: unknown; toolName?: unknown; responseId?: unknown; [CONTENT_HASH]?: unknown } | undefined;
 	if (!ma || !mb) return ma === mb;
 	return ma.role === mb.role && ma.timestamp === mb.timestamp && ma.provider === mb.provider && ma.model === mb.model
 		&& ma.stopReason === mb.stopReason && ma.toolCallId === mb.toolCallId && ma.toolName === mb.toolName
-		&& ma.usage?.cost?.total === mb.usage?.cost?.total;
+		&& ma.responseId === mb.responseId && ma[CONTENT_HASH] === mb[CONTENT_HASH]
+		&& ma.usage?.cost?.total === mb.usage?.cost?.total
+		&& ma.usage?.input === mb.usage?.input && ma.usage?.output === mb.usage?.output
+		&& ma.usage?.cacheRead === mb.usage?.cacheRead && ma.usage?.cacheWrite === mb.usage?.cacheWrite
+		&& ma.usage?.cacheWrite1h === mb.usage?.cacheWrite1h;
 }
 
 function samePrefix(seen: readonly BranchEntry[], entries: readonly BranchEntry[]): boolean {

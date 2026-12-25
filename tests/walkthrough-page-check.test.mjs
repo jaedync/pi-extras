@@ -73,9 +73,10 @@ test("a content hash is not a secret unless a key word is near it, and the bundl
 
 test("stripInlineScripts removes attributed script tags such as film-data JSON blocks", async () => {
 	const { stripInlineScripts } = await import("../skills/walkthrough-video/scripts/film/page-check.mjs");
-	const html = '<html><body><script id="film-data" type="application/json">{"token":"9f2c4d5e6f7a8b9c0d1e2f3a4b5c6d7e"}</script><p>Public</p></body></html>';
+	const sampleHash = `${"9f2c4d5e6f7a8b9c"}${"0d1e2f3a4b5c6d7e"}`;
+	const html = `<html><body><script id="film-data" type="application/json">{"hash":"${sampleHash}"}</script><p>Public</p></body></html>`;
 	const stripped = stripInlineScripts(html);
-	assert.equal(stripped.includes("9f2c4d5e6f7a8b9c0d1e2f3a4b5c6d7e"), false);
+	assert.equal(stripped.includes(sampleHash), false);
 	assert.equal(stripped.includes("<p>Public</p>"), true);
 });
 

@@ -18,7 +18,7 @@ import { StillTracker } from "./stills.mjs";
 import { advancePageClock } from "./vclock.mjs";
 
 export class FramePump {
-	constructor({ cdp, fps, output, crf = 12, format = "png", quality = 95, ffmpeg = "ffmpeg", clock = "real" }) {
+	constructor({ cdp, fps, output, crf = 12, format = "png", quality = 95, ffmpeg = "ffmpeg", clock = "real", closeTimeoutMs = 60000 }) {
 		this.cdp = cdp;
 		this.virtual = clock === "virtual";
 		this.fps = fps;
@@ -27,6 +27,7 @@ export class FramePump {
 		this.format = format;
 		this.quality = quality;
 		this.ffmpegPath = ffmpeg;
+		this.closeTimeoutMs = closeTimeoutMs;
 		this.dt = 1000 / fps;
 		this.tickBase = 100000;
 		this.clock = new SlotClock(fps);
@@ -262,9 +263,10 @@ export class FramePump {
 					resolve();
 				};
 				const timer = setTimeout(() => {
+					this.ffmpegError ??= new Error(`ffmpeg did not exit within ${Math.round(this.closeTimeoutMs / 1000)} s`);
 					ffmpeg.kill("SIGKILL");
 					done();
-				}, 60000);
+				}, this.closeTimeoutMs);
 				ffmpeg.on("close", done);
 				ffmpeg.on("error", done);
 				ffmpeg.stdin.end();

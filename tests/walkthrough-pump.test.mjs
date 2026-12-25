@@ -116,3 +116,21 @@ test("FramePump.stop() rejects promptly when ffmpeg fails to spawn (ENOENT)", { 
 	pump.start();
 	await assert.rejects(pump.stop(), /ENOENT|ffmpeg|no frames/);
 });
+
+test("FramePump.stop() rejects with a timeout error when ffmpeg hangs after stdin closes", { timeout: 5000 }, async () => {
+	const { EventEmitter } = await import("node:events");
+	const pump = new FramePump({ cdp: { send: async () => ({}) }, fps: 30, output: "/dev/null", clock: "virtual", closeTimeoutMs: 40 });
+	let killed = "";
+	const fakeFfmpeg = Object.assign(new EventEmitter(), {
+		exitCode: null,
+		signalCode: null,
+		stdin: { end() {} },
+		kill(sig) { killed = sig; },
+	});
+	pump.ffmpeg = fakeFfmpeg;
+	pump.ffmpegClosed = false;
+	pump.written = 3;
+	pump.loop = Promise.resolve();
+	await assert.rejects(pump.stop(), /ffmpeg did not exit within/);
+	assert.equal(killed, "SIGKILL");
+});

@@ -42,14 +42,18 @@ export interface MarkupDiagnostic {
 
 const SAFE_CLASS_TOKEN = /^[A-Za-z_][A-Za-z0-9_-]{0,31}$/;
 
-function collectTopClasses(root: ReturnType<typeof parse>, limit = 12): string[] {
+function collectTopClasses(root: ReturnType<typeof parse>, query: string, token?: string, limit = 12): string[] {
+  const queryWords = new Set(query.toLowerCase().split(/[^a-z0-9_-]+/).filter(w => w.length >= 3));
   const seen = new Set<string>();
   for (const el of root.querySelectorAll('main, section, div, form, a')) {
     const raw = el.getAttribute('class');
     if (!raw) continue;
-    for (const token of raw.split(/\s+/)) {
-      if (!SAFE_CLASS_TOKEN.test(token) || seen.has(token)) continue;
-      seen.add(token);
+    for (const cls of raw.split(/\s+/)) {
+      if (!SAFE_CLASS_TOKEN.test(cls) || seen.has(cls)) continue;
+      if (token && credentialBearing(cls, token)) continue;
+      const lower = cls.toLowerCase();
+      if (queryWords.has(lower)) continue;
+      seen.add(cls);
       if (seen.size >= limit) return [...seen];
     }
   }
@@ -137,7 +141,7 @@ export function parsePage(html: string, query: string, token?: string, onMarkupD
       hasMain: Boolean(root.querySelector('main, #main, .search-results, #results')),
       hasForm: Boolean(root.querySelector('form')),
       hasChallengeLike: Boolean(root.querySelector('[id*="challenge"], [class*="challenge"], [id*="captcha"], [class*="captcha"]')),
-      topClasses: collectTopClasses(root),
+      topClasses: collectTopClasses(root, query, token),
     });
     throw new KagiError('markup');
   }

@@ -37,6 +37,8 @@ export interface SourceStamp {
 	readonly ino: number;
 	readonly offset: number;
 	readonly start: Buffer;
+	readonly seam: Buffer;
+	readonly hasFragment: boolean;
 }
 
 const cache = new Map<string, Entry>();
@@ -59,8 +61,11 @@ export function withPinnedEvidence<T>(fn: () => T): T {
 
 /** Per-file continuity identity for a cached JSONL transcript. */
 export function evidenceLinesStamp(path: string): SourceStamp | undefined {
-	const lines = cache.get(`lines:${path}`)?.lines;
-	return lines ? { path, ino: lines.ino, offset: lines.offset, start: lines.start } : undefined;
+	const entry = cache.get(`lines:${path}`);
+	const lines = entry?.lines;
+	if (!lines) return undefined;
+	const hasFragment = Array.isArray(entry.value) && entry.value.length > lines.head.length;
+	return { path, ino: lines.ino, offset: lines.offset, start: lines.start, seam: lines.seam, hasFragment };
 }
 
 function evict(): void {

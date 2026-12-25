@@ -256,4 +256,29 @@ test("ChildMerge keeps continuity by per-source (path, ino, offset) when a child
 	merge.add(stats2, [], [child2], source);
 	assert.equal(resets, 0, "ChildMerge preserved continuity across LRU eviction without resetting");
 	assert.equal(stats2.providers.get("anthropic")?.cost, 0.75);
+
+	// In-place rewrite keeping the same inode and 64-byte header but changing usage tokens/cost MUST reset and recompute.
+	const header = JSON.stringify({ type: "session", id: "child-session-header-padding-for-64-bytes-check", timestamp: new Date(1_750_000_000_000).toISOString() });
+	const comp1 = { type: "compaction", id: "cmp1", timestamp: new Date(1_750_000_003_000).toISOString(), usage: { input: 100, output: 10, cost: { total: 0.1 } } };
+	const comp2 = { type: "compaction", id: "cmp1", timestamp: new Date(1_750_000_003_000).toISOString(), usage: { input: 100, output: 10, cost: { total: 0.9 } } };
+	const rewriteFile = join(dir, "rewrite.jsonl");
+	writeFileSync(rewriteFile, `${header}\n${JSON.stringify(e1)}\n${JSON.stringify(comp1)}\n`);
+	const rMerge = new ChildMerge();
+	const rLines1 = evidenceLines(rewriteFile) as any[];
+	const rStamp1 = evidenceLinesStamp(rewriteFile)!;
+	const rStats1 = emptyStats();
+	rMerge.add(rStats1, [], [{ key: "r1", index: 0, metadataPaths: new Set(), sessionFiles: new Set([rewriteFile]), transcriptPaths: new Set(), entries: rLines1, sources: [rStamp1] } as any], source);
+	assert.equal(rStats1.providers.get("anthropic")?.cost, 0.35);
+	// Evict, then rewrite in place with modified compaction cost.
+	for (let i = 0; i < 6; i++) {
+		const f = join(dir, `evict-r-${i}.json`);
+		writeFileSync(f, JSON.stringify({ pad: String(i).repeat(3 * 1024 * 1024) }));
+		evidenceJson(f);
+	}
+	writeFileSync(rewriteFile, `${header}\n${JSON.stringify(e1)}\n${JSON.stringify(comp2)}\n`);
+	const rLines2 = evidenceLines(rewriteFile) as any[];
+	const rStamp2 = evidenceLinesStamp(rewriteFile)!;
+	const rStats2 = emptyStats();
+	rMerge.add(rStats2, [], [{ key: "r1", index: 0, metadataPaths: new Set(), sessionFiles: new Set([rewriteFile]), transcriptPaths: new Set(), entries: rLines2, sources: [rStamp2] } as any], source);
+	assert.equal(rStats2.providers.get("anthropic")?.cost, 1.15, "in-place rewrite after eviction updates totals");
 });

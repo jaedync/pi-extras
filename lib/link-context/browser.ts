@@ -256,7 +256,7 @@ export function resetBrowserCache(): void {
 /** Finds and caches the default local browser binary; re-scans if the environment changes or the binary disappears. */
 export function findDefaultBrowser(
 	candidates: () => readonly string[] = () => browserCandidates(here()),
-	key = `${process.env.PLAYWRIGHT_BROWSERS_PATH ?? ""}\0${process.env.PATH ?? ""}`,
+	key = `${homedir()}\0${process.env.PLAYWRIGHT_BROWSERS_PATH ?? ""}\0${process.env.PATH ?? ""}`,
 ): string | undefined {
 	if (cachedBrowser && cachedBrowser.key === key && existsSync(cachedBrowser.binary)) return cachedBrowser.binary;
 	const found = findBrowser(candidates());

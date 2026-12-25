@@ -4,3 +4,5 @@ e02a437584dc7bb2bb8d1e5990cce8df439ec217:tests/auto-update-cycle.test.ts:generic
 e02a437584dc7bb2bb8d1e5990cce8df439ec217:tests/auto-update-sources.test.ts:generic-api-key:15
 # A made-up ingest key in a meter test.
 fe7719357fbf76607f91a27be2dcd25ee6b606f1:tests/status-plus-tokenfold-meter.test.mjs:generic-api-key:112
+# A fake hex fixture in walkthrough-page-check test (replaced in follow-up review fix commit).
+b8df7f025d4dee5d09e37f70a62ff2ac235ac300:tests/walkthrough-page-check.test.mjs:generic-api-key:76

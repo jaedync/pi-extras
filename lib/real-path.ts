@@ -6,8 +6,8 @@ export const errorCode = (error: unknown): string | undefined => (error as NodeJ
 
 const MAX_SYMLINK_DEPTH = 40;
 
-function resolveTarget(path: string, seen: Set<string>): string {
-	if (seen.has(path) || seen.size >= MAX_SYMLINK_DEPTH) return path;
+function resolveTarget(path: string, seen: Set<string>, hops: number): string {
+	if (seen.has(path) || hops >= MAX_SYMLINK_DEPTH) return path;
 	seen.add(path);
 	try { return realpathSync(path); }
 	catch (error) {
@@ -18,7 +18,7 @@ function resolveTarget(path: string, seen: Set<string>): string {
 	let link: string | undefined;
 	try { link = lstatSync(path).isSymbolicLink() ? readlinkSync(path) : undefined; }
 	catch (error) { if (errorCode(error) !== "ENOENT" && errorCode(error) !== "ENOTDIR") return path; }
-	return link === undefined ? join(resolveTarget(parent, seen), basename(path)) : resolveTarget(resolve(parent, link), seen);
+	return link === undefined ? join(resolveTarget(parent, seen, hops), basename(path)) : resolveTarget(resolve(parent, link), seen, hops + 1);
 }
 
 /**
@@ -28,5 +28,5 @@ function resolveTarget(path: string, seen: Set<string>): string {
  * returned as written; the write fails there anyway.
  */
 export function realTarget(path: string): string {
-	return resolveTarget(path, new Set());
+	return resolveTarget(path, new Set(), 0);
 }

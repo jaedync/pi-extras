@@ -87,10 +87,22 @@ async function search(worker: MachineWorker, argv: string[], cwd: string, lines:
 			return;
 		}
 		const trailing = data.length - end;
-		if (restBytes + end > MAX_EVENT || trailing > MAX_EVENT) {
+		const firstNl = data.indexOf(0x0a);
+		if (restBytes + firstNl + 1 > MAX_EVENT || trailing > MAX_EVENT) {
 			oversized = true;
 			enough.abort();
 			return;
+		}
+		// Check each intermediate line when data contains multiple newlines.
+		for (let pos = firstNl + 1; pos < end; ) {
+			const nextNl = data.indexOf(0x0a, pos);
+			if (nextNl < 0 || nextNl >= end) break;
+			if (nextNl - pos + 1 > MAX_EVENT) {
+				oversized = true;
+				enough.abort();
+				return;
+			}
+			pos = nextNl + 1;
 		}
 		const whole = Buffer.concat([...rest, data.subarray(0, end)]);
 		rest = trailing > 0 ? [data.subarray(end)] : [];
