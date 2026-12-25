@@ -186,13 +186,42 @@ describe('when Kagi asks for fewer requests', () => {
     expect(seen).toHaveLength(1);
   });
 
-  it('fails no search while the refusals last less than five minutes, however often one is refused', async () => {
+  it('fails no search while the refusals last under two minutes, then caps rate-limit retries', async () => {
     const clock = new SimClock(); const dir = folder(); const began = clock.now();
-    const { seen, fetcher } = kagi(clock, () => (clock.now() - began < 200_000 ? refused(429) : page()));
+    const { seen, fetcher } = kagi(clock, () => (clock.now() - began < 100_000 ? refused(429) : page()));
     const agents = Array.from({ length: 5 }, () => agent(dir, clock, fetcher));
     const results = await clock.run(Promise.all(agents.map((client, n) => client.search({ query: `q${n}` }))));
     expect(results.every(result => result.resultCount === 1)).toBe(true);
     expect(seen.length).toBeLessThan(20);
+  });
+
+  it('caps RateLimited retries per search even with short Retry-After and writes redacted markup diagnostics', async () => {
+    const clock = new SimClock(); const dir = folder();
+    const { seen, fetcher } = kagi(clock, () => refused(429, '5'));
+    const client = agent(dir, clock, fetcher);
+    await expect(clock.run(client.search({ query: 'bounded-429' }))).rejects.toMatchObject({ code: 'rate', until: expect.any(Number) });
+    expect(seen.length).toBeLessThanOrEqual(3);
+
+    // Unrecognized markup records structural diagnostics with zero query, raw HTML, or credential text.
+    const diagDir = folder();
+    const secret = 'kagi-super-secret-token-999';
+    const query = 'sensitive-medical-query-xyz';
+    const rawHtml = `<html><head><title>${query}</title></head><body><main class="kagi-new-layout"><div class="unexpected-card">${secret}</div></main></body></html>`;
+    const markupClient = new KagiClient({
+      credential: async () => secret,
+      fetcher: (async () => new Response(rawHtml, { headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch,
+      clock,
+      turns: new FileTurns(diagDir),
+    });
+    await expect(clock.run(markupClient.search({ query }))).rejects.toMatchObject({ code: 'markup' });
+    const { readFileSync } = await import('node:fs');
+    const rawLog = readFileSync(join(diagDir, 'parser-diagnostics.jsonl'), 'utf8');
+    expect(rawLog).not.toContain(secret);
+    expect(rawLog).not.toContain(query);
+    expect(rawLog).not.toContain('<html');
+    const entry = JSON.parse(rawLog.trim());
+    expect(entry).toMatchObject({ resultLinks: 0, emptyMarkers: 0, hasMain: true });
+    expect(entry.topClasses).toContain('kagi-new-layout');
   });
 
   it('heeds the hold of another process after it could not write one itself', () => {

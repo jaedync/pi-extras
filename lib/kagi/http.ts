@@ -20,11 +20,17 @@ export class AnswerTime {
   constructor(ms: number) { this.left = ms; }
 
   async run<T>(signal: AbortSignal, step: (live: AbortSignal) => Promise<T>): Promise<T> {
+    if (signal.aborted) throw new KagiError('cancelled');
+    if (this.left <= 0) throw new KagiError('timeout');
     const started = performance.now();
     const over = new AbortController();
     const timer = setTimeout(() => over.abort(), this.left);
     const live = AbortSignal.any([signal, over.signal]);
     try { return await abortable(step(live), live); }
+    catch (error) {
+      if (over.signal.aborted && !signal.aborted) throw new KagiError('timeout');
+      throw error;
+    }
     finally { clearTimeout(timer); this.left = Math.max(0, this.left - (performance.now() - started)); }
   }
 }

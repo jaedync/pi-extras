@@ -59,6 +59,50 @@ test("http: a 404 says that the page was not found", async () => {
 	await assert.rejects(get("https://e.test/gone", { fetcher: fakeFetch().fetcher }), /e\.test answered HTTP 404 \(page not found\)/);
 });
 
+test("http: 404, 410 and 451 short-circuit UA retries while 403 still falls back", async () => {
+	for (const code of [404, 410, 451]) {
+		const seen: string[] = [];
+		const fetcher = (async (_url: string, init: RequestInit) => {
+			seen.push((init.headers as Record<string, string>)["User-Agent"] ?? "");
+			return new Response("nope", { status: code });
+		}) as typeof fetch;
+		await assert.rejects(get("https://e.test/gone", { fetcher, agents: ["ua-1", "ua-2", "ua-3"] }), (e: HttpError) => e.status === code);
+		assert.deepEqual(seen, ["ua-1"], `HTTP ${code} must stop after the first UA`);
+	}
+	const seen403: string[] = [];
+	const fallback403 = (async (_url: string, init: RequestInit) => {
+		const ua = (init.headers as Record<string, string>)["User-Agent"] ?? "";
+		seen403.push(ua);
+		return ua === "ua-2" ? new Response("ok", { status: 200 }) : new Response("denied", { status: 403 });
+	}) as typeof fetch;
+	const ok = await get("https://e.test/gated", { fetcher: fallback403, agents: ["ua-1", "ua-2"] });
+	assert.equal(ok.body, "ok");
+	assert.deepEqual(seen403, ["ua-1", "ua-2"], "HTTP 403 keeps trying fallback UAs");
+});
+
+test("browser: findBrowser caches default discovery and avoids re-scanning on repeat calls", async () => {
+	const { findDefaultBrowser, resetBrowserCache } = await import("../lib/link-context/browser.ts");
+	const dir = mkdtempSync(join(tmpdir(), "plf-find-cache-"));
+	try {
+		const fake = join(dir, "chromium");
+		writeFileSync(fake, "#!/bin/sh\nexit 0\n");
+		chmodSync(fake, 0o755);
+		let scans = 0;
+		resetBrowserCache();
+		const probe = () => { scans++; return [fake]; };
+		assert.equal(findDefaultBrowser(probe, "k1"), fake);
+		assert.equal(findDefaultBrowser(probe, "k1"), fake);
+		assert.equal(scans, 1, "cached default browser should not re-scan");
+		// Removal invalidates the cached path.
+		rmSync(fake);
+		assert.equal(findDefaultBrowser(probe, "k1"), undefined);
+		assert.equal(scans, 2);
+	} finally {
+		resetBrowserCache();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("browser: a challenge page is recognized, and a normal page is not", () => {
 	assert.ok(isChallenge(CHALLENGE));
 	assert.ok(isChallenge("<title>Attention Required! | Cloudflare</title>"));

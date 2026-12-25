@@ -1,4 +1,4 @@
-export type ErrorCode = 'input' | 'credential' | 'auth' | 'challenge' | 'markup' | 'redirect' | 'rate' | 'body' | 'content' | 'network' | 'http' | 'requestCap' | 'cancelled';
+export type ErrorCode = 'input' | 'credential' | 'auth' | 'challenge' | 'markup' | 'redirect' | 'rate' | 'body' | 'content' | 'network' | 'http' | 'requestCap' | 'timeout' | 'cancelled';
 const messages: Record<ErrorCode, string> = {
   input: 'Kagi input is invalid. Check query (1-512 characters), limit (1-20), domain, and unsupported fields.',
   credential: 'Kagi credential is unavailable or invalid. Check the token file exists, is readable and contains a raw token or Kagi session link; never paste credentials into chat.',
@@ -12,7 +12,8 @@ const messages: Record<ErrorCode, string> = {
   network: 'Kagi network failure.',
   http: 'Kagi HTTP request failed.',
   requestCap: 'Kagi request cap reached.',
-  cancelled: 'Kagi search cancelled or timed out.',
+  timeout: 'Kagi search timed out waiting for a response.',
+  cancelled: 'Kagi search cancelled.',
 };
 const clockTime = (at: number): string => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 export class KagiError extends Error {

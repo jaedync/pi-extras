@@ -55,8 +55,8 @@ const triesAfter = ({ since, first }: Asker, now: number): number =>
 
 /** The first wait after a refusal that names no time; each refusal in a row doubles it. */
 const HOLD_MS: Readonly<Record<HoldCode, number>> = { rate: 60_000, challenge: 900_000, auth: 600_000 };
-/** A search waits out a rate limit up to this long. When it takes longer, the agent hears the time and goes on with other work. */
-const WAITED_OUT_MS = 300_000;
+/** A search waits out a rate limit up to this long (never below HOLD_MS.rate). When it takes longer, the agent hears the time and goes on with other work. */
+const WAITED_OUT_MS = 120_000;
 
 /** The machine's line: each request to Kagi, of any agent in any process, waits here for its turn. */
 export class TurnLine {

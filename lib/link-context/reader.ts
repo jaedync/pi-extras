@@ -70,6 +70,7 @@ export function resolveOptions(params: Params, isVideo: boolean, whole = false):
 		range: parseRange(params.range),
 		...(at ? { at } : {}),
 		images: params.images ?? true,
+		...(params.images !== undefined ? { imagesExplicit: true } : {}),
 	};
 }
 

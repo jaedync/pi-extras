@@ -234,9 +234,27 @@ export function findBrowser(candidates: readonly string[]): string | undefined {
 	return candidates.find((path) => existsSync(path));
 }
 
+let cachedBrowser: { key: string; binary: string } | undefined;
+
+/** Resets the cached default browser path (for tests). */
+export function resetBrowserCache(): void {
+	cachedBrowser = undefined;
+}
+
+/** Finds and caches the default local browser binary; re-scans if the environment changes or the binary disappears. */
+export function findDefaultBrowser(
+	candidates: () => readonly string[] = () => browserCandidates(here()),
+	key = `${process.env.PLAYWRIGHT_BROWSERS_PATH ?? ""}\0${process.env.PATH ?? ""}`,
+): string | undefined {
+	if (cachedBrowser && cachedBrowser.key === key && existsSync(cachedBrowser.binary)) return cachedBrowser.binary;
+	const found = findBrowser(candidates());
+	cachedBrowser = found ? { key, binary: found } : undefined;
+	return found;
+}
+
 /** The page's HTML after its scripts ran in a local headless browser. */
 export const renderPage: Renderer = async (url, options = {}) => {
-	const binary = options.browser ?? findBrowser(options.candidates ?? browserCandidates(here()));
+	const binary = options.browser ?? (options.candidates ? findBrowser(options.candidates) : findDefaultBrowser());
 	if (!binary) throw new Error(`No local browser was found to read it. Install Chromium with: ${INSTALL_COMMAND}`);
 	if (!existsSync(binary)) throw new Error(`The browser ${binary} (linkContext.browser) does not exist.`);
 	const timeoutMs = options.timeoutMs ?? BROWSER_TIMEOUT_MS;

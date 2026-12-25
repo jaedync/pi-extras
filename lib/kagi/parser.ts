@@ -27,6 +27,35 @@ export interface ParsedPage {
   rejectedCount: number;
 }
 
+/** Redacted structural summary logged on markup failures: zero query text, HTML, URLs, or credentials. */
+export interface MarkupDiagnostic {
+  readonly ts: string;
+  readonly htmlBytes: number;
+  readonly resultLinks: number;
+  readonly rejectedCount: number;
+  readonly emptyMarkers: number;
+  readonly hasMain: boolean;
+  readonly hasForm: boolean;
+  readonly hasChallengeLike: boolean;
+  readonly topClasses: readonly string[];
+}
+
+const SAFE_CLASS_TOKEN = /^[A-Za-z_][A-Za-z0-9_-]{0,31}$/;
+
+function collectTopClasses(root: ReturnType<typeof parse>, limit = 12): string[] {
+  const seen = new Set<string>();
+  for (const el of root.querySelectorAll('main, section, div, form, a')) {
+    const raw = el.getAttribute('class');
+    if (!raw) continue;
+    for (const token of raw.split(/\s+/)) {
+      if (!SAFE_CLASS_TOKEN.test(token) || seen.has(token)) continue;
+      seen.add(token);
+      if (seen.size >= limit) return [...seen];
+    }
+  }
+  return [...seen];
+}
+
 function cleanText(value: string, token?: string): string {
   return redactText(value, token).replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -69,7 +98,7 @@ function parseNextUrl(root: ReturnType<typeof parse>, query: string): { nextUrl?
   } catch { return { rejected: true }; }
 }
 
-export function parsePage(html: string, query: string, token?: string): ParsedPage {
+export function parsePage(html: string, query: string, token?: string, onMarkupDiagnostic?: (diag: MarkupDiagnostic) => void): ParsedPage {
   const root = parse(html, { blockTextElements: { script: true, style: true, noscript: true } });
   // Page titles contain the query, so only verified structural markers classify
   // auth/challenge incidents. Unknown title-only pages still fail closed as markup.
@@ -98,7 +127,20 @@ export function parsePage(html: string, query: string, token?: string): ParsedPa
 
   const emptyMarkers = root.querySelectorAll('.error-content > div').filter(node => cleanText(node.textContent) === EMPTY_TEXT);
   const empty = links.length === 0 && emptyMarkers.length === 1;
-  if (results.length === 0 && !empty) throw new KagiError('markup');
+  if (results.length === 0 && !empty) {
+    onMarkupDiagnostic?.({
+      ts: new Date().toISOString(),
+      htmlBytes: Buffer.byteLength(html, 'utf8'),
+      resultLinks: links.length,
+      rejectedCount,
+      emptyMarkers: emptyMarkers.length,
+      hasMain: Boolean(root.querySelector('main, #main, .search-results, #results')),
+      hasForm: Boolean(root.querySelector('form')),
+      hasChallengeLike: Boolean(root.querySelector('[id*="challenge"], [class*="challenge"], [id*="captcha"], [class*="captcha"]')),
+      topClasses: collectTopClasses(root),
+    });
+    throw new KagiError('markup');
+  }
   const next = parseNextUrl(root, query);
   return { results, empty, nextUrl: next.nextUrl, nextRejected: next.rejected, rejectedCount };
 }

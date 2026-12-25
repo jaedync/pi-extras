@@ -73,11 +73,12 @@ const TURN_FILE = /^turn-(\d+)$/;
 const codeOf = (error: unknown): unknown => (error as { code?: unknown } | undefined)?.code;
 
 export class FileTurns implements Turns {
+  readonly folder: string;
   private readonly dir: string;
   private readonly file: string;
   private readonly own: OwnTurns;
 
-  constructor(dir: string = turnsFolder()) { this.dir = dir; this.own = ownTurns(dir); this.file = join(dir, 'hold.json'); }
+  constructor(dir: string = turnsFolder()) { this.folder = dir; this.dir = dir; this.own = ownTurns(dir); this.file = join(dir, 'hold.json'); }
 
   take(turn: number): boolean {
     try {
