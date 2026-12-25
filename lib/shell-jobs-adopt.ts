@@ -151,6 +151,7 @@ function handoverStart(job: Job): string | null {
 
 export function toHandoverJob(job: Job): HandoverJob {
 	const done = job.state === "done";
+	const killRequested = job.killRequested ?? job.claimed;
 	return {
 		id: job.id, title: typeof job.title === "string" ? job.title : null, command: job.command, cwd: job.cwd,
 		toolCallId: job.toolCallId ?? null, pid: job.pid, pidStart: handoverStart(job),
@@ -158,7 +159,10 @@ export function toHandoverJob(job: Job): HandoverJob {
 		// A job that is stopping has exited already, or a kill has it: the next process reads how it ended.
 		state: done ? "done" : "running",
 		code: done ? job.code : null, signal: done ? job.signal : null, endedAt: done ? job.endedAt : null,
-		claimed: job.claimed, attempts: job.attempts, delivered: job.delivered, deliveryFailed: job.deliveryFailed,
+		// An unfinished kill never returned a synchronous result before restart, so completion must not be suppressed.
+		claimed: done ? job.claimed : false,
+		...(killRequested ? { killRequested: true } : {}),
+		attempts: job.attempts, delivered: job.delivered, deliveryFailed: job.deliveryFailed,
 		cleanupError: done ? job.cleanupError : null, stoppedBackground: job.stoppedBackground ?? 0,
 		...(job.codeUnknown === true ? { codeUnknown: true } : {}),
 		...(typeof job.memoryNote === "string" ? { memoryNote: job.memoryNote } : {}),
@@ -183,9 +187,14 @@ export function jobsFromHandover(record: Handover, runtimeId: string, epoch: num
 	return record.jobs.map(({ scope, ...saved }) => {
 		// Only a shell-jobs scope of this user's slice: a record must not point the kill at other processes.
 		if (typeof scope === "string" && isJobScope(scope)) adoptScope(saved.pid, scope);
-		const undelivered = saved.state === "done" && !saved.delivered && !saved.claimed;
+		const done = saved.state === "done";
+		const claimed = done ? saved.claimed : false;
+		const killRequested = saved.killRequested ?? saved.claimed;
+		const undelivered = done && !saved.delivered && !claimed;
 		return {
 			...saved,
+			claimed,
+			...(killRequested ? { killRequested: true } : {}),
 			epoch,
 			runtimeId,
 			adopted: true,

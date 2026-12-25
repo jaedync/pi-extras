@@ -236,7 +236,7 @@ export function renderStartCall(args: unknown, theme: Theme, context?: RowContex
 			if (live !== undefined) {
 				if (live.state === "stopping") return undefined;
 				if ((live.state === "done" || live.deliveryFailed) && live.startedAt !== undefined && live.endedAt == null) return undefined;
-				return `j|${live.state}|${live.code ?? ""}|${live.signal ?? ""}|${live.startedAt ?? ""}|${live.endedAt ?? ""}|${live.deliveryFailed ? 1 : 0}|${live.claimed ? 1 : 0}|${live.title ?? ""}|${live.command}`;
+				return `j|${live.state}|${live.code ?? ""}|${live.signal ?? ""}|${live.startedAt ?? ""}|${live.endedAt ?? ""}|${live.deliveryFailed ? 1 : 0}|${live.claimed ? 1 : 0}|${(live.killRequested ?? live.claimed) ? 1 : 0}|${live.title ?? ""}|${live.command}`;
 			}
 			if (context?.isPartial) return undefined;
 			return `s|${context?.isError ? 1 : 0}`;

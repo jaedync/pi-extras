@@ -145,7 +145,7 @@ export async function stopJob(runtime: Runtime, job: Job): Promise<ToolResult> {
 	if (!mayStop(job)) {
 		return errResult(`Job ${job.id} was taken over from the Pi process before a restart, and its process cannot be confirmed as the job's, so it was not signalled. Its completion arrives when it ends.`, { id: job.id, state: job.state });
 	}
-	runtime.jobs.set(job.id, { ...job, claimed: true, state: "stopping" });
+	runtime.jobs.set(job.id, { ...job, claimed: true, killRequested: true, state: "stopping" });
 	runtime.widget.update();
 	const cleanup = await stopGroup(job.pid);
 	recordResidual(runtime, job.pid, cleanup.cleaned);

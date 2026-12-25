@@ -18,6 +18,7 @@ import { TERM_GRACE_MS } from "./shell-jobs-core.ts";
 import type { JobsWidget } from "./shell-jobs-widget.ts";
 
 export type JobState = "running" | "stopping" | "done";
+export type RuntimeLifecycle = "active" | "parked" | "closing" | "released";
 
 export interface Job {
 	readonly id: string;
@@ -36,6 +37,8 @@ export interface Job {
 	readonly signal: string | null;
 	readonly endedAt: number | null;
 	readonly claimed: boolean;
+	/** User or model asked to stop this job through `shell_job kill`; persists past kill-wait timeout and handover. */
+	readonly killRequested?: boolean;
 	readonly attempts: number;
 	readonly delivered: boolean;
 	readonly deliveryFailed: boolean;
@@ -92,6 +95,8 @@ export interface Runtime {
 	epoch: number;
 	pending: number;
 	closing: boolean;
+	/** Explicit lifecycle phase mirrored alongside legacy closing/released flags for pre-upgrade compatibility. */
+	lifecycle?: RuntimeLifecycle;
 	/** Set when cleanup has ended, so the reaper may take the runtime out of the exit net. */
 	released?: boolean;
 	readonly outbox: Set<string>;
@@ -154,7 +159,7 @@ export function createRuntime(widget: JobsWidget, runtimeId = randomUUID().repla
 		runtimeId,
 		jobs: new Map(), finals: new Map(), pendingPids: new Set(), residualClaims: new Map(),
 		outbox: new Set(), delivery: null, abandoned: 0, residualTimer: null,
-		logDir: null, counter: 0, epoch: 0, pending: 0, closing: false, widget,
+		logDir: null, counter: 0, epoch: 0, pending: 0, closing: false, lifecycle: "active", widget,
 		released: false,
 	};
 	defineLegacyAlias(runtime);
@@ -198,6 +203,7 @@ export function upgradeRuntime(runtime: Runtime): Runtime {
 		if (runtime.residualClaims.size > 0) scheduleResidualReaper(runtime);
 	}
 	runtime.released ??= false;
+	runtime.lifecycle ??= runtime.released ? "released" : runtime.closing ? "closing" : "active";
 	return runtime;
 }
 
@@ -215,7 +221,10 @@ export function takeReload(session: object): Runtime | undefined {
 	registry().reloads.delete(session);
 	if (runtime?.reloadTimer) clearTimeout(runtime.reloadTimer);
 	if (runtime) runtime.reloadTimer = null;
-	return runtime && !runtime.closing && registry().runtimes.has(runtime) ? upgradeRuntime(runtime) : undefined;
+	if (!runtime || runtime.closing || runtime.released === true || !registry().runtimes.has(runtime)) return undefined;
+	const upgraded = upgradeRuntime(runtime);
+	upgraded.lifecycle = "active";
+	return upgraded;
 }
 
 /**
@@ -224,8 +233,12 @@ export function takeReload(session: object): Runtime | undefined {
  * `abandon` (the old load's shutdown) rather than running until Pi exits.
  */
 export function parkForReload(session: object, runtime: Runtime, abandon: () => void, claimMs = RELOAD_CLAIM_MS): void {
+	if (runtime.closing || runtime.released === true) return;
+	runtime.lifecycle = "parked";
 	runtime.delivery = null;
 	runtime.widget.detach();
+	if (runtime.adoptTimer) clearInterval(runtime.adoptTimer);
+	runtime.adoptTimer = null;
 	registry().reloads.set(session, runtime);
 	if (runtime.reloadTimer) clearTimeout(runtime.reloadTimer);
 	const timer = setTimeout(() => {
@@ -397,6 +410,7 @@ async function stopTree(pgid: number, scope: string | undefined, graceMs: number
 export function recordResidual(runtime: Runtime, pgid: number, cleaned: boolean): void {
 	if (cleaned) {
 		runtime.residualClaims.delete(pgid);
+		forgetScope(pgid);
 		// No claim is left to recheck.
 		if (runtime.residualClaims.size === 0) stopResidualReaper(runtime);
 		return;
@@ -462,7 +476,10 @@ export function scheduleResidualReaper(
 		const now = Date.now();
 		for (const [pgid, claimedAt] of [...runtime.residualClaims]) {
 			// Each claim gets its own wait: a group first rechecked late must not lose its claim early.
-			if (now - claimedAt >= deadlineMs || !treeAlive(pgid)) runtime.residualClaims.delete(pgid);
+			if (now - claimedAt >= deadlineMs || !treeAlive(pgid)) {
+				runtime.residualClaims.delete(pgid);
+				forgetScope(pgid);
+			}
 		}
 		if (runtime.residualClaims.size > 0) return;
 		stopResidualReaper(runtime);

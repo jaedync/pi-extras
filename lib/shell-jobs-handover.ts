@@ -36,6 +36,7 @@ export interface HandoverJob {
 	readonly signal: string | null;
 	readonly endedAt: number | null;
 	readonly claimed: boolean;
+	readonly killRequested?: boolean;
 	readonly attempts: number;
 	readonly delivered: boolean;
 	readonly deliveryFailed: boolean;
@@ -196,7 +197,7 @@ function parseJob(raw: unknown, logDir: string): HandoverJob | string {
 	if (job.state !== "running" && job.state !== "done") return `${where}: the state is wrong`;
 	const fields = isTextOrNull(job.title) && isText(job.command) && isText(job.cwd) && isTextOrNull(job.toolCallId) && isTextOrNull(job.pidStart) &&
 		isCount(job.startedAt) && isCode(job.code) && isTextOrNull(job.signal) && (job.endedAt === null || isCount(job.endedAt)) &&
-		isBool(job.claimed) && isCount(job.attempts) && isBool(job.delivered) && isBool(job.deliveryFailed) && isTextOrNull(job.cleanupError) &&
+		isBool(job.claimed) && (job.killRequested === undefined || isBool(job.killRequested)) && isCount(job.attempts) && isBool(job.delivered) && isBool(job.deliveryFailed) && isTextOrNull(job.cleanupError) &&
 		(job.stoppedBackground === null || isCount(job.stoppedBackground)) && (job.codeUnknown === undefined || isBool(job.codeUnknown)) &&
 		(job.memoryNote === undefined || isText(job.memoryNote)) && (job.scope === undefined || isTextOrNull(job.scope));
 	if (!fields) return `${where}: a field is missing or wrong`;
