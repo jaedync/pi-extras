@@ -85,7 +85,7 @@ export function nextPollMs(localTriedMs: number, shared: SharedPoll | undefined,
 	return Math.max(Math.max(localTriedMs, shared?.triedAtMs ?? 0) + gapMs, shared?.retryAtMs ?? 0);
 }
 
-const SHARE_LOCK_WAIT_MS = 150;
+const SHARE_LOCK_WAIT_MS = 2_000;
 
 /**
  * Atomically reads, mutates, and replaces the shared file for `provider` under

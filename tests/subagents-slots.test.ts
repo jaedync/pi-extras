@@ -13,6 +13,24 @@ import { teamHarness } from "./support/team-harness.ts";
 
 const flush = async (rounds = 6) => { for (let i = 0; i < rounds; i++) await tick(); };
 
+/** Controllable pause for bash-rest tests so rest durations never depend on wall-clock timers. */
+function fakeRests() {
+	const pending: Array<() => void> = [];
+	const pause = (_ms: number, signal?: AbortSignal): Promise<void> => new Promise((resolve) => {
+		if (signal?.aborted) { resolve(); return; }
+		const finish = () => {
+			signal?.removeEventListener("abort", finish);
+			resolve();
+		};
+		signal?.addEventListener("abort", finish, { once: true });
+		pending.push(finish);
+	});
+	const releaseAll = () => {
+		for (const finish of pending.splice(0)) finish();
+	};
+	return { pause, releaseAll };
+}
+
 const activeNames = (h: ReturnType<typeof teamHarness>) => h.team.list().filter((record) => ACTIVE_STATES.has(record.state)).map((record) => record.name);
 
 test("children that wait on their own subagents (wait: true) lend them their slots", async () => {
@@ -130,18 +148,18 @@ test("a parent whose wait: true child ended while another agent had their slot w
 });
 
 test("a child that rests in a bash sleep lends its slot, and waits in line for one after", async () => {
-	const h = teamHarness({ maxConcurrent: 1 });
+	const rests = fakeRests();
+	const h = teamHarness({ maxConcurrent: 1, pause: rests.pause });
 	h.spawn("A", { name: "a" });
 	h.spawn("B", { name: "b" });
 	await flush();
 	h.hooks.get("a")!.update({ activity: "bash sleep 240; git status" });
 	let rested = false;
-	// The rest must outlast the flush and the two checks below; 20 ms ran out first on a slow macOS CI runner.
 	const resting = h.hooks.get("a")!.rest!(200).then(() => { rested = true; });
 	await flush();
 	assert.equal(h.team.get("b")!.state, "running", "the sleeper's slot went to the next in line");
 	assert.equal(h.team.get("a")!.state, "running", "its bash call still runs");
-	await new Promise((resolve) => setTimeout(resolve, 260)); await flush();
+	rests.releaseAll(); await flush();
 	assert.equal(rested, false, "b holds the slot, so a waits for it");
 	assert.equal(h.team.get("a")!.state, "queued");
 	h.lastCall("b").finish("b done"); await flush();
@@ -152,20 +170,24 @@ test("a child that rests in a bash sleep lends its slot, and waits in line for o
 });
 
 test("a rest that ends with a slot free goes on at once", async () => {
-	const h = teamHarness({ maxConcurrent: 2 });
+	const rests = fakeRests();
+	const h = teamHarness({ maxConcurrent: 2, pause: rests.pause });
 	h.spawn("A", { name: "a" }); await flush();
-	assert.equal(await h.hooks.get("a")!.rest!(5), true, "the rest of the command runs");
+	const resting = h.hooks.get("a")!.rest!(5);
+	rests.releaseAll();
+	assert.equal(await resting, true, "the rest of the command runs");
 	assert.equal(h.team.get("a")!.state, "running");
 	assert.deepEqual(slotsUsed(h), ["a"]);
 });
 
 test("a stop of a child that waits for its slot back after a rest ends the wait", async () => {
-	const h = teamHarness({ maxConcurrent: 1 });
+	const rests = fakeRests();
+	const h = teamHarness({ maxConcurrent: 1, pause: rests.pause });
 	h.spawn("A", { name: "a" });
 	h.spawn("B", { name: "b" });
 	await flush();
 	const resting = h.hooks.get("a")!.rest!(5);
-	await new Promise((resolve) => setTimeout(resolve, 20)); await flush();
+	rests.releaseAll(); await flush();
 	assert.equal(h.team.get("a")!.state, "queued");
 	await h.team.stop("a");
 	assert.equal(await resting, false, "nothing more of the command runs");
@@ -188,13 +210,14 @@ test("each agent in line for a slot says its place, and a resumed one does not k
 });
 
 test("a stop of a resting child with a live subagent ends the rest before the abort, with no slot", async () => {
-	const h = teamHarness({ maxConcurrent: 2 });
+	const rests = fakeRests();
+	const h = teamHarness({ maxConcurrent: 2, pause: rests.pause });
 	h.spawn("A", { name: "a" });
 	h.spawn("B", { name: "b" });
 	await flush();
 	h.spawn("Helper", { name: "helper", parent: "a" });
 	const resting = h.hooks.get("a")!.rest!(5);
-	await new Promise((resolve) => setTimeout(resolve, 20)); await flush();
+	rests.releaseAll(); await flush();
 	assert.equal(h.team.get("a")!.state, "queued");
 	let settled: boolean | undefined;
 	void resting.then((held) => { settled = held; });
@@ -206,14 +229,15 @@ test("a stop of a resting child with a live subagent ends the rest before the ab
 });
 
 test("an abort of the bash call while it waits in line after a rest ends the wait at once", async () => {
-	const h = teamHarness({ maxConcurrent: 1 });
+	const rests = fakeRests();
+	const h = teamHarness({ maxConcurrent: 1, pause: rests.pause });
 	h.spawn("A", { name: "a" });
 	h.spawn("B", { name: "b" });
 	await flush();
 	h.hooks.get("a")!.update({ activity: "bash sleep 60; ls" });
 	const controller = new AbortController();
 	const resting = h.hooks.get("a")!.rest!(5, controller.signal);
-	await new Promise((resolve) => setTimeout(resolve, 20)); await flush();
+	rests.releaseAll(); await flush();
 	assert.equal(h.team.get("a")!.state, "queued");
 	controller.abort();
 	assert.equal(await resting, false);
@@ -223,12 +247,13 @@ test("an abort of the bash call while it waits in line after a rest ends the wai
 });
 
 test("mail to a child that waits in line after a rest is steered to it when it goes on", async () => {
-	const h = teamHarness({ maxConcurrent: 1 });
+	const rests = fakeRests();
+	const h = teamHarness({ maxConcurrent: 1, pause: rests.pause });
 	h.spawn("A", { name: "a" });
 	h.spawn("B", { name: "b" });
 	await flush();
 	const resting = h.hooks.get("a")!.rest!(5);
-	await new Promise((resolve) => setTimeout(resolve, 20)); await flush();
+	rests.releaseAll(); await flush();
 	assert.equal(h.team.get("a")!.state, "queued");
 	assert.equal((await h.team.send("main", "a", "Also check the docs.")).ok, true);
 	h.lastCall("b").finish("b done"); await flush();
@@ -239,17 +264,20 @@ test("mail to a child that waits in line after a rest is steered to it when it g
 });
 
 test("a resting child's row says its slot is lent, and the old activity comes back", async () => {
-	const h = teamHarness({ maxConcurrent: 2 });
+	const rests = fakeRests();
+	const h = teamHarness({ maxConcurrent: 2, pause: rests.pause });
 	h.spawn("A", { name: "a" }); await flush();
 	h.hooks.get("a")!.update({ activity: "bash sleep 60; ls" });
 	const resting = h.hooks.get("a")!.rest!(15);
 	assert.equal(h.team.get("a")!.activity, "bash sleep 60; ls (slot lent)");
+	rests.releaseAll();
 	assert.equal(await resting, true);
 	assert.equal(h.team.get("a")!.activity, "bash sleep 60; ls");
 });
 
 test("an abort during a rest puts the old activity back", async () => {
-	const h = teamHarness({ maxConcurrent: 2 });
+	const rests = fakeRests();
+	const h = teamHarness({ maxConcurrent: 2, pause: rests.pause });
 	h.spawn("A", { name: "a" }); await flush();
 	h.hooks.get("a")!.update({ activity: "bash sleep 240; gh run view" });
 	const controller = new AbortController();
