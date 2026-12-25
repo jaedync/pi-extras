@@ -6,7 +6,7 @@
 // run home goes at the end), tests that give a child their own TMPDIR, or Windows, where os.tmpdir() ignores TMPDIR.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TEST_TRANSFORM_CACHE } from '../tests/support/transform-cache.mjs';
 
@@ -21,7 +21,9 @@ const RUN_PREFIX = 'pxt-';
 export const SHARED_CACHES = ['jiti', 'node-compile-cache'];
 // jiti's ESM fallback removes its files but keeps this folder.
 const IGNORED = [...SHARED_CACHES, 'jiti-esm'];
-const CACHE_ROOT = fileURLToPath(new URL('../node_modules/.cache/', import.meta.url));
+const CACHE_ROOT = process.env.PI_TEST_CACHE_DIR
+  ? resolve(process.env.PI_TEST_CACHE_DIR)
+  : fileURLToPath(new URL('../node_modules/.cache/', import.meta.url));
 
 // jiti uses the cache that the smoke and codemode SDK tests link (tests/support/transform-cache.mjs): one warm cache,
 // named by the Pi and jiti versions, serves the whole suite.

@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { SHARED_CACHES, leakReport, runTmpDir, sharedLeakWarning, testTmpPrefixes, tmpLeakFailure } from '../scripts/tmp-guard.mjs';
 
 function scratch(t) {
@@ -65,4 +66,19 @@ test("the run folder's jiti links to the transform cache of the smoke and SDK te
   const run = runTmpDir(scratch(t));
   assert.equal(readlinkSync(join(run, 'jiti')).replace(/[/\\]$/, ''), TEST_TRANSFORM_CACHE.replace(/[/\\]$/, ''));
   assert.match(readlinkSync(join(run, 'node-compile-cache')), /pi-extras-test-node-compile-cache[/\\]?$/);
+});
+
+test('PI_TEST_CACHE_DIR redirects both shared cache links outside node_modules', (t) => {
+  const base = scratch(t);
+  const cacheDir = join(base, 'external-cache');
+  const result = spawnSync(process.execPath, [
+    '-e',
+    `import { readlinkSync } from 'node:fs'; import { join } from 'node:path'; import { runTmpDir } from './scripts/tmp-guard.mjs';
+     const run = runTmpDir(${JSON.stringify(base)});
+     console.log(JSON.stringify({ jiti: readlinkSync(join(run, 'jiti')), compile: readlinkSync(join(run, 'node-compile-cache')) }));`,
+  ], { encoding: 'utf8', env: { ...process.env, PI_TEST_CACHE_DIR: cacheDir } });
+  assert.equal(result.status, 0, result.stderr);
+  const links = JSON.parse(result.stdout.trim());
+  assert.equal(dirname(links.jiti.replace(/[/\\]$/, '')), cacheDir);
+  assert.equal(links.compile.replace(/[/\\]$/, ''), join(cacheDir, 'pi-extras-test-node-compile-cache'));
 });

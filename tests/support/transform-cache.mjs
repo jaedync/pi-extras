@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, parse } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentRoot } from "./pi-runtime.mjs";
 
@@ -20,7 +20,10 @@ function cacheName() {
 	return `pi-extras-test-jiti-pi-${pi}${jiti ? `-jiti-${jiti}` : ""}`;
 }
 
-export const TEST_TRANSFORM_CACHE = join(fileURLToPath(new URL("../../node_modules/.cache/", import.meta.url)), cacheName());
+const DEFAULT_CACHE_ROOT = fileURLToPath(new URL("../../node_modules/.cache/", import.meta.url));
+const CACHE_ROOT = process.env.PI_TEST_CACHE_DIR ? resolve(process.env.PI_TEST_CACHE_DIR) : DEFAULT_CACHE_ROOT;
+
+export const TEST_TRANSFORM_CACHE = join(CACHE_ROOT, cacheName());
 
 /** Makes `<tmpDir>/jiti` a link to the checkout's transform cache, so a new TMPDIR keeps a warm cache. */
 export function linkTransformCache(tmpDir) {

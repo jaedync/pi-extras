@@ -22,6 +22,23 @@ export function parseShard(value) {
   return { index: Number(match[1]), count: Number(match[2]) };
 }
 
+/** Positive integer from PI_TEST_CONCURRENCY, or undefined for node --test's default. @param {string | undefined} value */
+export function parseConcurrency(value) {
+  if (value === undefined || value === '') return undefined;
+  if (!/^[1-9]\d*$/.test(value)) throw new Error(`PI_TEST_CONCURRENCY must be a positive integer, not ${JSON.stringify(value)}`);
+  return Number(value);
+}
+
+/**
+ * Commands that `scripts/test.mjs` runs for this invocation. CI `test` shards pass `unitOnly: true` because parallel
+ * `checks` owns `lint:slop` and `test:kagi`; local `npm test` and shard 1 of `test:pi` run all three.
+ * @param {{ index: number, count: number } | undefined} shard
+ * @param {boolean} [unitOnly]
+ */
+export function selectedCommands(shard, unitOnly = false) {
+  return unitOnly || (shard && shard.index > 1) ? ['test:unit'] : ['lint:slop', 'test:unit', 'test:kagi'];
+}
+
 /** Recorded seconds for each file, or none: a missing or unreadable file gives a split by count. @param {string} path */
 function readTimings(path) {
   if (!existsSync(path)) return {};

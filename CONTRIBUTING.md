@@ -26,7 +26,15 @@ be no install/prepare lifecycle hooks. Keep the Pi resource manifest and package
 file allowlist explicit. Do not bundle Pi itself.
 
 CI splits `npm test` over shards: `PI_TEST_SHARD=2/4 npm test` runs the second
-of four parts of `test:unit` (shard 1 also runs `lint:slop` and `test:kagi`).
+of four parts of `test:unit` (local `npm test` and shard 1 without
+`PI_TEST_UNIT_ONLY=1` also run `lint:slop` and `test:kagi`; CI runs those in a
+parallel `checks` job and sets `PI_TEST_UNIT_ONLY=1` on test shards). To run
+fast local checks (< 9 s) before each push, enable the bundled hook once:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 `scripts/test-files.mjs` packs the files by the seconds in `.ci/timings.json`.
 A new test file gets the median time, so an old timings file is slower, never
 wrong. To refresh it, download the timings of a recent green `main` run and

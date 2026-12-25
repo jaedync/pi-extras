@@ -1,82 +1,250 @@
 name: Test package
 on:
-  # Branches only: a release pushes main and its tag together, and a tag run tested the same commit a second time.
-  # The two runs need 8 macOS jobs, above the 5 that GitHub runs at a time, so main's run waited about 5 minutes.
+  # Run push only on main so feature branches do not duplicate pull_request runs and saturate the 5-macOS-job limit.
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
   # A new Pi release must fail CI the day it ships, before the owner updates Pi.
   schedule:
     - cron: '17 11 * * *'
 permissions:
   contents: read
-# A new commit on a PR cancels the PR's run in progress. Pushes and the schedule get a group of their own run, so
-# no run on main is ever cancelled.
+# A new commit on a PR cancels the PR's run in progress. Main pushes, merge queues and schedules get a group of their
+# own run, so no full run before or on main is ever cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # Each OS and Node pair runs the whole suite, split over shards: scripts/test-files.mjs packs the unit test files by
-  # the seconds in .ci/timings.json, and tests/test-shards.test.mjs checks that the shards of every count cover each
-  # file exactly once and that this matrix lists shards 1 to `shards`. Shard 1 also runs the short checks.
-  test:
-    name: test (${{ matrix.os }}, ${{ matrix.node }}, ${{ matrix.shard }}/${{ matrix.shards }})
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        node: [22, 24]
-        shard: [1, 2, 3, 4]
-        # GitHub runs at most 5 macOS jobs at a time on the free plan, so macOS gets 2 shards for each Node.
-        exclude:
-          - { os: macos-latest, shard: 3 }
-          - { os: macos-latest, shard: 4 }
-        include:
-          - { os: ubuntu-latest, shards: 4 }
-          - { os: macos-latest, shards: 2 }
-    runs-on: ${{ matrix.os }}
-    # A whole macOS run took 8 to 9 minutes and once went past 10 (0.37.0); a shard runs half of it.
-    timeout-minutes: 10
+  # Fast repository-wide checks run once in parallel so they do not lengthen shard 1 of every OS/Node test job.
+  checks:
+    name: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
+        with:
+          filter: blob:none
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci --ignore-scripts
-      # Pi's jiti transforms and Node's compile cache (scripts/tmp-guard.mjs SHARED_CACHES) live in node_modules/.cache,
-      # which npm ci empties: a cold cache costs about 40 s of CPU on each shard. Both key each entry by its source, so
-      # an older cache can only miss, never serve a wrong file. main saves it; every branch and PR can read it.
+          node-version: 24
       - uses: actions/cache/restore@v4
+        id: deps
         with:
-          path: node_modules/.cache
-          key: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
-          restore-keys: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ hashFiles('package-lock.json') }}-
-      - if: matrix.shard == 1
-        run: npm run typecheck
-      - name: Run npm test (shard ${{ matrix.shard }} of ${{ matrix.shards }})
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
+      - if: steps.deps.outputs.cache-hit != 'true'
+        run: npm ci --ignore-scripts
+      - run: npm run lint:slop
+      - run: npm run typecheck
+      - run: npm run audit:package
+      - name: Run Kagi tests
+        env:
+          PI_OFFLINE: '1'
+          PI_TELEMETRY: '0'
+          STATUSLINE_TZ: America/Chicago
+          TZ: UTC
+          CI: 'true'
+        run: npm run test:kagi
+  # Install smoke runs in parallel with test shards on Linux and macOS (1 macOS slot; leaves 4 for test shards).
+  install-smoke:
+    name: install-smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
+      - if: steps.deps.outputs.cache-hit != 'true'
+        run: npm ci --ignore-scripts
+      - run: npm run test:install
+  # Ubuntu runs Node 22 and Node 24 across 4 balanced unit-test shards on every event.
+  # scripts/test-files.mjs packs files by .ci/timings.json; tests/test-shards.test.mjs checks matrix shard coverage.
+  test-ubuntu:
+    name: test (ubuntu-latest, ${{ matrix.node }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+        shard: [1, 2, 3, 4]
+        include:
+          - { node: 22, shards: 4 }
+          - { node: 24, shards: 4 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        id: setup-node
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.deps.outputs.cache-hit != 'true'
+        run: npm ci --ignore-scripts
+      # Save pure node_modules right after npm ci on shard 1 so parallel jobs do not race and tests cannot pollute it.
+      - if: steps.deps.outputs.cache-hit != 'true' && matrix.shard == 1
+        uses: actions/cache/save@v4
+        with:
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+      # Pi's jiti transforms and Node's V8 compile cache live in runner.temp via PI_TEST_CACHE_DIR, outside node_modules.
+      # main saves them; branches and PRs read exact-shard or same-lockfile fallback caches.
+      - uses: actions/cache/restore@v4
+        id: transforms
+        with:
+          path: ${{ runner.temp }}/pi-extras-cache
+          key: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ github.sha }}
+          restore-keys: |
+            test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-
+            test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-
+      - name: Run unit tests (shard ${{ matrix.shard }} of ${{ matrix.shards }})
         env:
           PI_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          PI_TEST_UNIT_ONLY: '1'
+          PI_TEST_CACHE_DIR: ${{ runner.temp }}/pi-extras-cache
           PI_TEST_TIMINGS: test-timings.xml
         run: npm test
-      - if: matrix.shard == 1
-        run: npm run test:install
-      - if: matrix.shard == 1
-        run: npm run audit:package
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-timings-ubuntu-latest-node${{ matrix.node }}-${{ matrix.shard }}of${{ matrix.shards }}
+          path: test-timings.xml
+          retention-days: 30
+          if-no-files-found: ignore
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.transforms.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/pi-extras-cache
+          key: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ github.sha }}
+  # On pull requests, macOS runs Node 24 across 4 shards (4 + 1 install-smoke = 5 macOS jobs, matching the Free limit)
+  # to cut PR critical-path wall time in half. Merge queue, main pushes, schedule and manual runs execute Node 22 + 24.
+  test-macos-pr:
+    name: test (macos-latest, ${{ matrix.node }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24]
+        shard: [1, 2, 3, 4]
+        include:
+          - { node: 24, shards: 4 }
+    runs-on: macos-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        id: setup-node
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.deps.outputs.cache-hit != 'true'
+        run: npm ci --ignore-scripts
+      - if: steps.deps.outputs.cache-hit != 'true' && matrix.shard == 1
+        uses: actions/cache/save@v4
+        with:
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/pi-extras-cache
+          key: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ github.sha }}
+          restore-keys: |
+            test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-
+            test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-
+      - name: Run unit tests (shard ${{ matrix.shard }} of ${{ matrix.shards }})
+        env:
+          PI_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          PI_TEST_UNIT_ONLY: '1'
+          PI_TEST_CACHE_DIR: ${{ runner.temp }}/pi-extras-cache
+        run: npm test
+  # Full macOS matrix (Node 22 and Node 24, 2 shards each = 4 + 1 install-smoke = 5 macOS jobs) before/on main.
+  test-macos-full:
+    name: test (macos-latest, ${{ matrix.node }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+        shard: [1, 2]
+        include:
+          - { node: 22, shards: 2 }
+          - { node: 24, shards: 2 }
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        id: setup-node
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.deps.outputs.cache-hit != 'true'
+        run: npm ci --ignore-scripts
+      - if: steps.deps.outputs.cache-hit != 'true' && matrix.shard == 1
+        uses: actions/cache/save@v4
+        with:
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+      - uses: actions/cache/restore@v4
+        id: transforms
+        with:
+          path: ${{ runner.temp }}/pi-extras-cache
+          key: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ github.sha }}
+          restore-keys: |
+            test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-
+            test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-
+      - name: Run unit tests (shard ${{ matrix.shard }} of ${{ matrix.shards }})
+        env:
+          PI_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          PI_TEST_UNIT_ONLY: '1'
+          PI_TEST_CACHE_DIR: ${{ runner.temp }}/pi-extras-cache
+          PI_TEST_TIMINGS: test-timings.xml
+        run: npm test
       # The seconds of each test file, for the next .ci/timings.json (CONTRIBUTING.md, periodic upkeep).
       - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@v4
         with:
-          name: test-timings-${{ matrix.os }}-node${{ matrix.node }}-${{ matrix.shard }}of${{ matrix.shards }}
+          name: test-timings-macos-latest-node${{ matrix.node }}-${{ matrix.shard }}of${{ matrix.shards }}
           path: test-timings.xml
           retention-days: 30
           if-no-files-found: ignore
-      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.transforms.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
-          path: node_modules/.cache
-          key: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ matrix.node }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
-  # pi-extras supports only the latest Pi. The job above tests the Pi in package-lock, which is also the minimum in
+          path: ${{ runner.temp }}/pi-extras-cache
+          key: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ github.sha }}
+  # pi-extras supports only the latest Pi. The jobs above test the Pi in package-lock, which is also the minimum in
   # the README and the peer ranges (a test checks it). This one tests the newest Pi that npm serves now.
   pi-versions:
     name: Pi ${{ matrix.pi }} (${{ matrix.shard }}/${{ matrix.shards }})
@@ -88,19 +256,42 @@ jobs:
         include:
           - { pi: latest, shards: 4 }
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
+        with:
+          filter: blob:none
       - uses: actions/setup-node@v4
+        id: setup-node
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - name: Typecheck and test with Pi ${{ matrix.pi }}
+      # Restore-only: test:pi installs @latest into node_modules, so this job must never overwrite the lockfile cache.
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: node_modules
+          key: deps-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
+      - if: steps.deps.outputs.cache-hit != 'true'
+        run: npm ci --ignore-scripts
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/pi-extras-cache
+          key: test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-${{ github.sha }}
+          restore-keys: |
+            test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-${{ matrix.shard }}of${{ matrix.shards }}-
+            test-transforms-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}-
+      - name: Test with Pi ${{ matrix.pi }} (shard ${{ matrix.shard }} of ${{ matrix.shards }})
         env:
           PI_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          PI_TEST_CACHE_DIR: ${{ runner.temp }}/pi-extras-cache
           PI_VERSION: ${{ matrix.pi }}
-        run: npm run test:pi -- "$PI_VERSION" --no-restore
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$SHARD" = "1" ]; then
+            npm run test:pi -- "$PI_VERSION" --no-restore
+          else
+            npm run test:pi -- "$PI_VERSION" --no-restore --no-typecheck
+          fi
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -111,3 +302,34 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  # Single stable gate job for branch protection and merge queue: fails closed if any required job fails or is skipped.
+  ci-ok:
+    name: CI ok
+    needs: [checks, install-smoke, test-ubuntu, test-macos-pr, test-macos-full, pi-versions, secrets]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify all required jobs succeeded
+        env:
+          EVENT: ${{ github.event_name }}
+          CHECKS: ${{ needs.checks.result }}
+          INSTALL_SMOKE: ${{ needs.install-smoke.result }}
+          TEST_UBUNTU: ${{ needs.test-ubuntu.result }}
+          TEST_MACOS_PR: ${{ needs.test-macos-pr.result }}
+          TEST_MACOS_FULL: ${{ needs.test-macos-full.result }}
+          PI_VERSIONS: ${{ needs.pi-versions.result }}
+          SECRETS: ${{ needs.secrets.result }}
+        run: |
+          test "$CHECKS" = success
+          test "$INSTALL_SMOKE" = success
+          test "$TEST_UBUNTU" = success
+          test "$PI_VERSIONS" = success
+          test "$SECRETS" = success
+          if [ "$EVENT" = pull_request ]; then
+            test "$TEST_MACOS_PR" = success
+            test "$TEST_MACOS_FULL" = skipped
+          else
+            test "$TEST_MACOS_FULL" = success
+            test "$TEST_MACOS_PR" = skipped
+          fi

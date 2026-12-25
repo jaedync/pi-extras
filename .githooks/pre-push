@@ -1,0 +1,143 @@
+#!/bin/sh
+# Fast local pre-push hook (< 9 s target).
+# Install once: git config core.hooksPath .githooks
+set -eu
+
+ZERO="0000000000000000000000000000000000000000"
+EMPTY_TREE="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+EXPLICIT_BASE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base)
+      if [ $# -lt 2 ]; then
+        echo "pre-push: --base requires a git revision" >&2
+        exit 2
+      fi
+      EXPLICIT_BASE="$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+
+resolve_base() {
+  local_oid="$1"
+  remote_oid="$2"
+
+  if [ -n "$EXPLICIT_BASE" ]; then
+    mb=$(git merge-base "$local_oid" "$EXPLICIT_BASE" 2>/dev/null || true)
+    if [ -n "$mb" ]; then
+      printf '%s\n' "$mb"
+      return
+    fi
+    printf '%s\n' "$EXPLICIT_BASE"
+    return
+  fi
+
+  if [ -n "$remote_oid" ] && [ "$remote_oid" != "$ZERO" ] && git cat-file -e "${remote_oid}^{commit}" 2>/dev/null; then
+    mb=$(git merge-base "$local_oid" "$remote_oid" 2>/dev/null || true)
+    if [ -n "$mb" ]; then
+      printf '%s\n' "$mb"
+      return
+    fi
+  fi
+
+  for candidate in "@{u}" "origin/main" "main"; do
+    if git rev-parse --verify "${candidate}^{commit}" >/dev/null 2>&1; then
+      mb=$(git merge-base "$local_oid" "$candidate" 2>/dev/null || true)
+      if [ -n "$mb" ] && [ "$mb" != "$local_oid" ]; then
+        printf '%s\n' "$mb"
+        return
+      fi
+    fi
+  done
+
+  if git rev-parse --verify "${local_oid}~1^{commit}" >/dev/null 2>&1; then
+    git rev-parse "${local_oid}~1"
+    return
+  fi
+
+  printf '%s\n' "$EMPTY_TREE"
+}
+
+NEED_SLOP=0
+NEED_TYPECHECK=0
+NEED_ACTIONLINT=0
+SAW_STDIN=0
+
+inspect_range() {
+  local_oid="$1"
+  remote_oid="$2"
+  base=$(resolve_base "$local_oid" "$remote_oid")
+
+  git diff --check "$base" "$local_oid"
+
+  # Classify added, copied, modified, renamed, and deleted files so deletions still trigger checks.
+  changed=$(git -c core.quotePath=false diff --name-only --diff-filter=ACMRD "$base" "$local_oid")
+  if [ -n "$changed" ]; then
+    while IFS= read -r file; do
+      case "$file" in
+        *.ts|*.mts|*.cts|*.d.ts|*.d.mts|*.js|*.mjs|*.cjs|tsconfig.json|*/tsconfig.json|vitest.config.ts|package.json|package-lock.json)
+          NEED_TYPECHECK=1
+          NEED_SLOP=1
+          ;;
+        sgconfig.yml|lint/*)
+          NEED_SLOP=1
+          ;;
+      esac
+    done <<EOF
+$changed
+EOF
+  fi
+
+  # Only run actionlint when an existing workflow file was added or modified.
+  workflows=$(git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$base" "$local_oid" -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+  if [ -n "$workflows" ]; then
+    NEED_ACTIONLINT=1
+  fi
+}
+
+if [ -z "$EXPLICIT_BASE" ] && [ ! -t 0 ]; then
+  while IFS=' ' read -r local_ref local_oid remote_ref remote_oid; do
+    [ -z "${local_ref:-}" ] && continue
+    SAW_STDIN=1
+    if [ "${local_oid:-}" = "$ZERO" ]; then
+      continue
+    fi
+    inspect_range "$local_oid" "${remote_oid:-}"
+  done
+fi
+
+if [ "$SAW_STDIN" -eq 0 ]; then
+  head_oid=$(git rev-parse HEAD)
+  inspect_range "$head_oid" ""
+fi
+
+if [ "$NEED_SLOP" -eq 1 ] || [ "$NEED_TYPECHECK" -eq 1 ]; then
+  if [ ! -d node_modules ]; then
+    echo "pre-push: node_modules missing; run 'npm ci --ignore-scripts' first" >&2
+    exit 1
+  fi
+fi
+
+if [ "$NEED_SLOP" -eq 1 ]; then
+  npm run lint:slop
+fi
+
+if [ "$NEED_TYPECHECK" -eq 1 ]; then
+  npm run typecheck
+fi
+
+if [ "$NEED_ACTIONLINT" -eq 1 ]; then
+  if command -v actionlint >/dev/null 2>&1; then
+    actionlint
+  else
+    echo "pre-push: actionlint not found on PATH; skipping local workflow lint" >&2
+  fi
+fi

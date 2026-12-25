@@ -19,6 +19,13 @@ test('test:pi accepts latest and skips the restore on request', () => {
   assert.doesNotMatch(result.stdout, /npm ci/);
 });
 
+test('test:pi skips typecheck on request for non-first CI shards', () => {
+  const result = run('latest', '--no-restore', '--no-typecheck');
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.stdout.trim().split('\n');
+  assert.deepEqual(lines.slice(1), ['npm test']);
+});
+
 test('test:pi refuses a version that is not a release number or latest', () => {
   for (const bad of ['', 'github:evil/repo', '1.2.0; rm -rf ~', '^1.0.0']) {
     const result = run(...(bad ? [bad] : []));

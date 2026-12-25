@@ -9,14 +9,15 @@ const flags = new Set(process.argv.slice(2).filter((arg) => arg.startsWith('--')
 const [version] = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
 
 if (!version || !VERSION.test(version)) {
-  console.error('Usage: npm run test:pi -- <release number or latest> [--no-restore]');
+  console.error('Usage: npm run test:pi -- <release number or latest> [--no-restore] [--no-typecheck]');
   process.exit(2);
 }
 
 const restore = !flags.has('--no-restore');
+const typecheck = !flags.has('--no-typecheck');
 const steps = [
   ['npm', 'install', '--no-save', '--ignore-scripts', ...PACKAGES.map((name) => `${name}@${version}`)],
-  ['npm', 'run', 'typecheck'],
+  ...(typecheck ? [['npm', 'run', 'typecheck']] : []),
   ['npm', 'test'],
 ];
 // npm ci puts the locked Pi back, so the next local run does not test a Pi that nobody chose.

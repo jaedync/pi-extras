@@ -5,7 +5,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { parseShard, shardFiles, unitTestFiles } from '../scripts/test-files.mjs';
+import { parseConcurrency, parseShard, selectedCommands, shardFiles, unitTestFiles } from '../scripts/test-files.mjs';
 import { fileName } from '../scripts/test-timings-reporter.mjs';
 
 const expected = ['ts', 'mjs', 'mts'].flatMap((ext) => readdirSync('tests').filter((name) => name.endsWith(`.test.${ext}`)).sort()
@@ -45,8 +45,15 @@ test('a shard is i/n with 1 <= i <= n, and anything else is refused', () => {
   for (const bad of ['0/4', '5/4', '1/0', '1', 'a/b', '1/4 ', '-1/4']) assert.throws(() => parseShard(bad), /PI_TEST_SHARD/, bad);
 });
 
-// The matrix form that ci.yml uses: `shard: [1, 2, ...]`, excludes `- { os: x, shard: n }` and includes
-// `- { os: x, shards: n }` that give each OS (or Pi version) its shard count.
+test('PI_TEST_CONCURRENCY accepts positive integers and refuses anything else', () => {
+  assert.equal(parseConcurrency(undefined), undefined);
+  assert.equal(parseConcurrency(''), undefined);
+  assert.equal(parseConcurrency('4'), 4);
+  for (const bad of ['0', '-1', '1.5', 'abc', '4 ']) assert.throws(() => parseConcurrency(bad), /PI_TEST_CONCURRENCY/, bad);
+});
+
+// The matrix form that ci.yml uses: `shard: [1, 2, ...]`, optional excludes `- { key: x, shard: n }` and includes
+// `- { key: x, shards: n }` that give each Node or Pi version its shard count.
 function shardedJobs(workflow) {
   const jobs = workflow.split(/^ {2}(?=[\w-]+:$)/m).slice(1);
   return jobs.filter((job) => /^\s+shard: \[/m.test(job)).map((job) => {
@@ -58,9 +65,10 @@ function shardedJobs(workflow) {
   });
 }
 
-test('the CI matrix runs shards 1 to `shards` for each OS, so no shard of the plan is left without a job', () => {
-  const jobs = shardedJobs(readFileSync('.github/workflows/ci.yml', 'utf8'));
-  assert.deepEqual(jobs.map((job) => job.name), ['test', 'pi-versions']);
+test('the CI matrix runs shards 1 to `shards` for each job, so no shard of the plan is left without a job', () => {
+  const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const jobs = shardedJobs(workflow);
+  assert.deepEqual(jobs.map((job) => job.name), ['test-ubuntu', 'test-macos-pr', 'test-macos-full', 'pi-versions']);
   for (const { name, job, all, excludes, includes } of jobs) {
     assert.ok(includes.length > 0, `${name}: no shard count`);
     for (const { key, value, n } of includes) {
@@ -68,7 +76,36 @@ test('the CI matrix runs shards 1 to `shards` for each OS, so no shard of the pl
       assert.deepEqual(left, Array.from({ length: n }, (_, k) => k + 1), `${name} ${value}`);
     }
     assert.match(job, /PI_TEST_SHARD: \$\{\{ matrix\.shard \}\}\/\$\{\{ matrix\.shards \}\}/, `${name} passes its shard to npm test`);
+    if (name.startsWith('test-')) {
+      assert.match(job, /PI_TEST_UNIT_ONLY: '1'/, `${name} runs unit tests only so side checks stay in parallel jobs`);
+      assert.match(job, /PI_TEST_CACHE_DIR:/, `${name} keeps transform caches outside node_modules`);
+    }
   }
+  const byName = Object.fromEntries(jobs.map((job) => [job.name, job.job]));
+  assert.match(byName['test-macos-pr'], /^\s+if: github\.event_name == 'pull_request'$/m);
+  assert.match(byName['test-macos-full'], /^\s+if: github\.event_name != 'pull_request'$/m);
+  assert.match(workflow, /^ {2}ci-ok:\n[\s\S]*?needs: \[checks, install-smoke, test-ubuntu, test-macos-pr, test-macos-full, pi-versions, secrets\]/m);
+});
+
+test('selectedCommands skips side checks on unit-only runs and non-first shards', () => {
+  assert.deepEqual(selectedCommands(undefined, false), ['lint:slop', 'test:unit', 'test:kagi']);
+  assert.deepEqual(selectedCommands({ index: 1, count: 4 }, false), ['lint:slop', 'test:unit', 'test:kagi']);
+  assert.deepEqual(selectedCommands({ index: 2, count: 4 }, false), ['test:unit']);
+  assert.deepEqual(selectedCommands({ index: 1, count: 4 }, true), ['test:unit']);
+  assert.deepEqual(selectedCommands(undefined, true), ['test:unit']);
+});
+
+test('test:unit handles an empty shard without running full discovery', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'empty-shard-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const timingsOut = join(dir, 'timings.xml');
+  const count = expected.length + 1;
+  const result = spawnSync(process.execPath, ['scripts/test-unit.mjs'], {
+    encoding: 'utf8',
+    env: { ...process.env, PI_TEST_SHARD: `${count}/${count}`, PI_TEST_TIMINGS: timingsOut },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(timingsOut, 'utf8'), /<testsuites>\s*<\/testsuites>/);
 });
 
 test('the timings reporter names each file by its repository path with forward slashes', () => {

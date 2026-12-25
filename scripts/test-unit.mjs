@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { parseShard, shardFiles, unitTestFiles } from './test-files.mjs';
 
 // `npm run test:unit`: node --test over the unit test files, or over one CI shard of them with PI_TEST_SHARD=i/n.
@@ -29,7 +31,17 @@ if (shard) console.error(`test:unit shard ${shard.index}/${shard.count}: ${files
 if (dryRun) {
   // No process.exit here: it drops what a slow reader has not taken yet.
   console.log([['node', ...nodeArgs].join(' '), ...files].join('\n'));
+} else if (files.length === 0) {
+  // Passing zero files to `node --test` triggers default discovery of the full suite.
+  if (timings) {
+    const out = resolve(timings);
+    mkdirSync(dirname(out), { recursive: true });
+    const temp = `${out}.${process.pid}.tmp`;
+    writeFileSync(temp, '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n</testsuites>\n');
+    renameSync(temp, out);
+  }
 } else {
+  if (timings) mkdirSync(dirname(resolve(timings)), { recursive: true });
   const result = spawnSync(process.execPath, [...nodeArgs, ...files], { stdio: 'inherit' });
   if (result.error) console.error(`test:unit did not start: ${result.error.message}`);
   process.exitCode = result.status ?? 1;
