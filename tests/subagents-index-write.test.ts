@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -29,6 +29,10 @@ class HeldWrites implements IndexIO {
 			});
 			this.maxInFlight = Math.max(this.maxInFlight, this.held.length);
 		});
+	}
+
+	writeDurableSync(file: string, text: string): void {
+		writeFileNow(file, text);
 	}
 
 	/** Ends the oldest held write and lets its continuation run. */
@@ -246,6 +250,9 @@ test("the default writer puts the index on disk with no injected io", async (t) 
 	assert.deepEqual(savedTasks(dir), ["real"]);
 	assert.equal(readFileSync(join(dir, "index.json"), "utf8").endsWith("\n"), true);
 	assert.deepEqual(temporaries(dir), []);
+	index.save([record({ task: "synced" })]);
+	assert.deepEqual(savedTasks(dir), ["synced"]);
+	assert.deepEqual(temporaries(dir), []);
 });
 
 /** A small deterministic PRNG, so a failing order of events can be replayed from its seed. */
@@ -257,53 +264,82 @@ function prng(seed: number): () => number {
 const savedVersion = (dir: string): number => Number(savedTasks(dir)[0]?.slice(1) ?? 0);
 
 test("property: in every order of updates, saves, finished and failed writes, the index never goes back and the newest records win", async (t) => {
+	const root = scratch(t);
 	for (let seed = 1; seed <= 200; seed++) {
-		const dir = mkdtempSync(join(tmpdir(), "child-index-prop-"));
-		try {
-			const random = prng(seed);
-			const io = new HeldWrites();
-			const index = new ChildIndex(dir, "parent-1", dir, io);
-			let version = 0;
-			const onError = () => {};
-			let highest = 0;
-			for (let step = 0; step < 25; step++) {
-				const roll = random();
-				if (roll < 0.45) index.update([record({ task: `v${++version}` })], onError);
-				else if (roll < 0.55) index.save([record({ task: `v${++version}` })]);
-				else if (roll < 0.9) await io.finishNext(true);
-				else await io.finishNext(false);
-				assert.ok(io.held.length <= 1, `seed ${seed}: more than one write in flight`);
-				// An older write that lands after a newer one would give a restore stale children.
-				const onDisk = savedVersion(dir);
-				assert.ok(onDisk >= highest, `seed ${seed}, step ${step}: the index went back from v${highest} to v${onDisk}`);
-				highest = onDisk;
-			}
-			// A failed last write leaves the newest records unsaved until the next change; Pi always has one.
-			index.update([record({ task: `v${++version}` })], onError);
-			while (io.held.length > 0) await io.finishNext(true);
-			await index.flush();
-			assert.deepEqual(savedTasks(dir), [`v${version}`], `seed ${seed}: the newest records are not the saved ones`);
-			assert.deepEqual(temporaries(dir), [], `seed ${seed}: a temporary file was left`);
-		} finally { rmSync(dir, { recursive: true, force: true }); }
+		const dir = join(root, `s${seed}`);
+		mkdirSync(dir);
+		const random = prng(seed);
+		const io = new HeldWrites();
+		const index = new ChildIndex(dir, "parent-1", dir, io);
+		let version = 0;
+		const onError = () => {};
+		let highest = 0;
+		for (let step = 0; step < 25; step++) {
+			const roll = random();
+			if (roll < 0.45) index.update([record({ task: `v${++version}` })], onError);
+			else if (roll < 0.55) index.save([record({ task: `v${++version}` })]);
+			else if (roll < 0.9) await io.finishNext(true);
+			else await io.finishNext(false);
+			assert.ok(io.held.length <= 1, `seed ${seed}: more than one write in flight`);
+			// An older write that lands after a newer one would give a restore stale children.
+			const onDisk = savedVersion(dir);
+			assert.ok(onDisk >= highest, `seed ${seed}, step ${step}: the index went back from v${highest} to v${onDisk}`);
+			highest = onDisk;
+		}
+		// A failed last write leaves the newest records unsaved until the next change; Pi always has one.
+		index.update([record({ task: `v${++version}` })], onError);
+		while (io.held.length > 0) await io.finishNext(true);
+		await index.flush();
+		assert.deepEqual(savedTasks(dir), [`v${version}`], `seed ${seed}: the newest records are not the saved ones`);
+		assert.deepEqual(temporaries(dir), [], `seed ${seed}: a temporary file was left`);
 	}
 	t.diagnostic("200 seeds x 25 events");
 });
 
-test("the index of thousands of agents takes only a small part of the main thread, and the last change still lands", async (t) => {
+test("the index of many agents rests 9x its own work time between bursts, and the last change still lands", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	let now = 1_000;
+	t.mock.method(performance, "now", () => now);
 	const dir = scratch(t);
-	const index = new ChildIndex(dir, "parent-1", dir);
-	const many = (turn: number) => Array.from({ length: 4_000 }, (_, id) => record({ name: `run-${id}`, swarm: "run-1a2b", task: "x".repeat(500), state: id === turn % 4_000 ? "running" : "idle", runs: turn }));
-	const versions = Array.from({ length: 12 }, (_, turn) => many(turn));
-	index.update(versions[0] ?? [], failOnError);
-	await index.flush();
-	const began = performance.now(), loop = performance.eventLoopUtilization();
-	for (let turn = 1; performance.now() - began < 2_000; turn++) {
-		index.update(versions[turn % versions.length] ?? [], failOnError);
-		await new Promise((resolve) => setTimeout(resolve, 5));
+	const io = new HeldWrites();
+	const originalStart = io.writeDurable.bind(io);
+	io.writeDurable = (file, text) => {
+		// Simulate 20 ms of synchronous JSON work before worked() records restUntil.
+		now += 20;
+		return originalStart(file, text);
+	};
+	const index = new ChildIndex(dir, "parent-1", dir, io);
+	const many = (turn: number) => Array.from({ length: 600 }, (_, id) => record({
+		name: `run-${id}`, swarm: "run-1a2b", task: "x".repeat(64),
+		state: id === turn % 600 ? "running" : "idle", runs: turn,
+	}));
+
+	// First large update runs and arms the 9 * 20 ms = 180 ms rest window.
+	index.update(many(0), failOnError);
+	assert.equal(io.started, 1);
+	await io.finishNext();
+
+	// Rapid updates during the 180 ms rest window coalesce with zero new writes.
+	for (let turn = 1; turn <= 50; turn++) {
+		now += 3; // total +150 ms (< 180 ms)
+		index.update(many(turn), failOnError);
 	}
-	const share = performance.eventLoopUtilization(loop).utilization;
-	assert.ok(share < 0.25, `${Math.round(share * 100)}% of the main thread`);
+	assert.equal(io.started, 1, "updates inside the 9x rest window do not re-serialize");
+
+	// Once the rest timer expires, one coalesced write carries the newest version (turn 50).
+	now += 35;
+	t.mock.timers.tick(180);
+	assert.equal(io.started, 2, "rest timer wakes once with the latest coalesced state");
+	await io.finishNext();
+	const written = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")).records as AgentRecord[];
+	assert.equal(written[0]?.runs, 50);
+
+	// Final change lands cleanly on flush even during the next rest window.
 	index.update([record({ task: "last" })], failOnError);
-	await index.flush();
+	const flushed = index.flush();
+	await settle();
+	while (io.held.length > 0) await io.finishNext();
+	await flushed;
 	assert.deepEqual(savedTasks(dir), ["last"]);
+	assert.deepEqual(temporaries(dir), []);
 });

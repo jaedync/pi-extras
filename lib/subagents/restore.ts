@@ -190,6 +190,8 @@ function placeSessions(dir: string, records: readonly AgentRecord[], warn: (mess
 /** The slow half of an index write: the data reaches the disk. Tests replace it to try every order of events. */
 export interface IndexIO {
 	writeDurable(file: string, text: string): Promise<void>;
+	/** Optional synchronous durable write for `save()`; defaults to writeFileSync + fsyncSync. */
+	writeDurableSync?(file: string, text: string): void;
 }
 
 /**
@@ -425,11 +427,16 @@ export class ChildIndex {
 		mkdirSync(this.dir, { recursive: true });
 		const temporary = this.temporaryFile();
 		try {
-			timedSync("subagents index save", () => {
-				const fd = openSync(temporary, "wx", 0o600);
-				try { writeFileSync(fd, `${JSON.stringify(data)}\n`); fsyncSync(fd); }
-				finally { closeSync(fd); }
-			});
+			const text = `${JSON.stringify(data)}\n`;
+			if (this.io.writeDurableSync) {
+				this.io.writeDurableSync(temporary, text);
+			} else {
+				timedSync("subagents index save", () => {
+					const fd = openSync(temporary, "wx", 0o600);
+					try { writeFileSync(fd, text); fsyncSync(fd); }
+					finally { closeSync(fd); }
+				});
+			}
 			renameSync(temporary, this.file);
 			// Only a save that landed supersedes the background work; a failed one leaves it to run.
 			// No continuation runs between the rename and this, so no older write can land in between.

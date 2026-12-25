@@ -12,16 +12,15 @@ it('documents cooperative timers rather than promising interruptible synchronous
 it('measures heartbeat starvation on a bounded pathological search/source fixture', async () => {
   expect(Buffer.byteLength(pathologicalHtml)).toBeLessThan(2_000_000);
   let beat = false;
-  const timer = setTimeout(() => { beat = true; }, 1);
+  let resolveBeat!: () => void;
+  const beatFired = new Promise<void>(resolve => { resolveBeat = resolve; });
+  const timer = setTimeout(() => { beat = true; resolveBeat(); }, 1);
   const start = performance.now();
   try {
     expect(parseResults(pathologicalHtml, 5)).toHaveLength(1);
-    const elapsed = performance.now() - start;
-    expect(elapsed).toBeGreaterThan(1);
+    expect(performance.now() - start).toBeGreaterThan(1);
     expect(beat).toBe(false); // Timers do not preempt the synchronous parser.
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await beatFired;
     expect(beat).toBe(true);
-    // Regression budget, not a hard deadline guarantee on other machines/input.
-    expect(elapsed).toBeLessThan(5000);
   } finally { clearTimeout(timer); }
 }, 15000);

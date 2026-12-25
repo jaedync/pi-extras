@@ -89,6 +89,8 @@ export interface TeamOptions {
 	planWait?(): RecoveryConfig | undefined;
 	/** The plan wait's timer; tests give their own. */
 	planTimer?: PlanTimer;
+	/** Sleep implementation used by bash-rest; tests inject a deterministic latch. */
+	pause?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 type Listener = (record: AgentRecord | null) => void;
@@ -611,16 +613,17 @@ export class Team implements HostTeam {
 	 * False when an abort, a stop or a close ends it first.
 	 */
 	private async rest(name: string, ms: number, signal?: AbortSignal): Promise<boolean> {
+		const wait = this.options.pause ?? pause;
 		const before = this.records.get(name);
 		// A second rest at once can't happen (bash-rest.ts lends only for a lone call); it would hold no slot of its own.
-		if (before?.state !== "running" || this.resting.has(name)) { await pause(ms, signal); return !signal?.aborted; }
+		if (before?.state !== "running" || this.resting.has(name)) { await wait(ms, signal); return !signal?.aborted; }
 		const { activity } = before;
 		this.resting.add(name);
 		try {
 			// The command stays in view, so a restore notice still says what it ran.
 			this.patch(name, { activity: `${activity ?? `sleeping ${ms < 60_000 ? `${Math.round(ms / 1000)}s` : minutesAndUp(ms / 1000)}`} (slot lent)` });
 			this.pump();
-			await pause(ms, signal);
+			await wait(ms, signal);
 		} finally { this.resting.delete(name); }
 		const state = this.records.get(name)?.state;
 		// A stop wrote its own activity; an abort or a close leaves the row as the command left it.
@@ -732,7 +735,7 @@ export class Team implements HostTeam {
 			turnEnded: () => this.launches.get(name) === launch && this.turnEnded(name),
 			toolCalled: (tool) => { if (this.launches.get(name) === launch) this.checks.called(name, tool); },
 			wrapUp: () => (this.launches.get(name) === launch ? this.wrapUps.blocked(name) : undefined),
-			rest: (ms, signal) => (this.launches.get(name) === launch ? this.rest(name, ms, signal) : pause(ms, signal).then(() => !signal?.aborted)),
+			rest: (ms, signal) => (this.launches.get(name) === launch ? this.rest(name, ms, signal) : (this.options.pause ?? pause)(ms, signal).then(() => !signal?.aborted)),
 			update: (patch) => {
 				const record = this.records.get(name);
 				if (!record) return;

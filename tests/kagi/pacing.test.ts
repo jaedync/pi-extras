@@ -11,7 +11,9 @@ import { FreeTurns, SimClock } from './support/line.js';
 const html = (url: string) => `<div class="search-result"><a class="__sri_title_link" href="${url}">Safe</a></div>`;
 const page = (url = 'https://example.test/') => new Response(html(url), { headers: { 'content-type': 'text/html' } });
 const refused = (status: number, retryAfter?: string) => new Response('', { status, headers: retryAfter ? { 'retry-after': retryAfter } : {} });
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const flushTurns = async (rounds = 4) => {
+  for (let i = 0; i < rounds; i++) await new Promise(resolve => setImmediate(resolve));
+};
 const MINUTE = 60_000;
 /** 30 a minute, and the turns that a quiet spell left. */
 const MOST_A_MINUTE = MINUTE / TURN_MS + TURNS_KEPT + 1;
@@ -94,16 +96,36 @@ describe('one line for every agent of the machine', () => {
     const dir = folder();
     const script = `import { FileTurns } from ${JSON.stringify(resolve('lib/kagi/turns.ts'))};
       const turns = new FileTurns(process.argv[1]); const mine = [];
-      while (Date.now() < Number(process.argv[2])) {}
+      process.stdout.write('READY\\n');
+      process.stdin.resume();
+      await new Promise(resolve => process.stdin.once('data', resolve));
       for (let turn = 1000; turn < 1050; turn++) if (turns.take(turn)) mine.push(turn);
-      console.log(JSON.stringify(mine));`;
-    const at = Date.now() + 700;
-    const mine = await Promise.all(Array.from({ length: 4 }, () => new Promise<number[]>((done, fail) => {
-      const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir, String(at)], { stdio: ['ignore', 'pipe', 'inherit'] });
+      process.stdout.write(JSON.stringify(mine) + '\\n');`;
+    const children = Array.from({ length: 4 }, () => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir], { stdio: ['pipe', 'pipe', 'inherit'] });
       let text = '';
-      child.stdout.on('data', chunk => { text += chunk; });
-      child.on('close', code => (code === 0 ? done(JSON.parse(text)) : fail(new Error(`exit ${code}`))));
-    })));
+      let readyResolve!: () => void;
+      const ready = new Promise<void>(r => { readyResolve = r; });
+      let sawReady = false;
+      const done = new Promise<number[]>((resolve, reject) => {
+        child.stdout.on('data', chunk => {
+          text += String(chunk);
+          if (!sawReady && text.includes('READY\n')) {
+            sawReady = true;
+            text = text.replace('READY\n', '');
+            readyResolve();
+          }
+        });
+        child.once('error', reject);
+        child.once('close', code => (code === 0 ? resolve(JSON.parse(text.trim())) : reject(new Error(`exit ${code}`))));
+      });
+      return { child, ready, done };
+    });
+    await Promise.all(children.map(entry => entry.ready));
+    for (const entry of children) {
+      entry.child.stdin.end('go\n');
+    }
+    const mine = await Promise.all(children.map(entry => entry.done));
     expect(mine.flat().sort((a, b) => a - b)).toEqual(Array.from({ length: 50 }, (_, n) => 1000 + n));
   });
 
@@ -285,24 +307,43 @@ describe('when Kagi asks for fewer requests', () => {
 
 describe('a search', () => {
   const create = (fetcher: typeof fetch, options = {}) => new KagiClient({ credential: async () => 'test-secret', fetcher, turns: new FreeTurns(), ...options });
-  /** A fetcher that records overlap, answering after `ms`. */
-  function slowFetcher(ms: number) {
+  /** A fetcher controlled by deferred promises so concurrency tests never depend on wall-clock timers. */
+  function gatedFetcher() {
     const seen = { active: 0, max: 0 };
+    const inflight: Array<() => void> = [];
+    const waiters: Array<() => void> = [];
+    const notify = () => { for (const wake of waiters.splice(0)) wake(); };
     const fetcher = vi.fn(async (url: URL) => {
       seen.active++; seen.max = Math.max(seen.max, seen.active);
-      await sleep(ms);
+      await new Promise<void>(resolve => {
+        inflight.push(resolve);
+        notify();
+      });
       seen.active--;
       return page(`https://example.test/${new URL(url).searchParams.get('q')}`);
     });
-    return { fetcher: fetcher as unknown as typeof fetch, calls: fetcher, seen };
+    const waitForActive = async (count: number) => {
+      while (inflight.length < count) {
+        await new Promise<void>(resolve => waiters.push(resolve));
+      }
+    };
+    const releaseWave = () => { for (const resolve of inflight.splice(0)) resolve(); };
+    return { fetcher: fetcher as unknown as typeof fetch, calls: fetcher, seen, inflight, waitForActive, releaseWave };
   }
 
   it('has at most four of its agent under way at once, and waits for a place however many there are', async () => {
-    const { fetcher, seen } = slowFetcher(5);
-    const client = create(fetcher);
-    const results = await Promise.all(Array.from({ length: 40 }, (_, n) => client.search({ query: `q${n}` })));
+    const gate = gatedFetcher();
+    const client = create(gate.fetcher);
+    const pending = Promise.all(Array.from({ length: 40 }, (_, n) => client.search({ query: `q${n}` })));
+    for (let remaining = 40; remaining > 0; remaining -= 4) {
+      await gate.waitForActive(Math.min(4, remaining));
+      await flushTurns(2);
+      expect(gate.seen.active).toBeLessThanOrEqual(4);
+      gate.releaseWave();
+    }
+    const results = await pending;
     expect(results).toHaveLength(40);
-    expect(seen.max).toBe(4);
+    expect(gate.seen.max).toBe(4);
   });
 
   it('does not count the wait for its turn as time that Kagi took', async () => {
@@ -328,10 +369,15 @@ describe('a search', () => {
   });
 
   it('shares one request with an identical search', async () => {
-    const { fetcher, calls } = slowFetcher(20);
-    const client = create(fetcher);
-    const [first, second] = await Promise.all([client.search({ query: 'same' }), client.search({ query: 'same' })]);
-    expect(calls).toHaveBeenCalledTimes(1);
+    const gate = gatedFetcher();
+    const client = create(gate.fetcher);
+    const pending = Promise.all([client.search({ query: 'same' }), client.search({ query: 'same' })]);
+    await gate.waitForActive(1);
+    await flushTurns(2);
+    expect(gate.calls).toHaveBeenCalledTimes(1);
+    gate.releaseWave();
+    const [first, second] = await pending;
+    expect(gate.calls).toHaveBeenCalledTimes(1);
     expect([first.cached, second.cached]).toEqual([false, true]);
   });
 
@@ -343,23 +389,28 @@ describe('a search', () => {
     const again = await slots.acquire(signal);
     let second = false;
     void slots.acquire(signal).then(() => { second = true; });
-    await sleep(5);
+    await flushTurns();
     expect(second).toBe(false);
     again();
-    await sleep(0);
+    await flushTurns();
     expect(second).toBe(true);
   });
 
   it('frees a waiting place when its caller cancels', async () => {
-    const { fetcher, calls } = slowFetcher(40);
-    const client = create(fetcher, { concurrency: 1 });
+    const gate = gatedFetcher();
+    const client = create(gate.fetcher, { concurrency: 1 });
     const controller = new AbortController();
     const running = client.search({ query: 'a' });
+    await gate.waitForActive(1);
     const waiting = client.search({ query: 'b' }, { signal: controller.signal });
     controller.abort();
     await expect(waiting).rejects.toMatchObject({ code: 'cancelled' });
+    gate.releaseWave();
     await running;
-    await client.search({ query: 'c' });
-    expect(calls).toHaveBeenCalledTimes(2);
+    const next = client.search({ query: 'c' });
+    await gate.waitForActive(1);
+    gate.releaseWave();
+    await next;
+    expect(gate.calls).toHaveBeenCalledTimes(2);
   });
 });

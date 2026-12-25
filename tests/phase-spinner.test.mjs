@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -18,7 +17,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const phaseSpinner = await jiti.import("../extensions/phase-spinner.ts", { default: true });
 const { TopBorderLink } = await jiti.import("../lib/top-border.ts");
-const { MODE_SPINNERS, REDUCED_FRAME, SPINNER_FRAMES, slotGlyph } = await jiti.import("../lib/band/glyph.ts");
+const { MODE_SPINNERS, REDUCED_FRAME, slotGlyph } = await jiti.import("../lib/band/glyph.ts");
 const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT } = await jiti.import("../lib/extras-config.ts");
 const { liveRow, offerLiveRow } = await jiti.import("../lib/live-row.ts");
 const { CHAIN_STEP_EVENT } = await jiti.import("../lib/chain/run.ts");
@@ -421,8 +420,8 @@ function indicator(kind, message) {
 	};
 }
 
-const COMPACT_FRAMES = /\S/;
-const RETRY_FRAMES = /\S/;
+const COMPACT_FRAMES = new RegExp(`^─ (?:${MODE_SPINNERS.compaction.frames.map(f => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}) `);
+const RETRY_FRAMES = new RegExp(`^─ (?:${MODE_SPINNERS.retry.frames.map(f => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}) `);
 
 test("compaction replaces the phase slot with its own spinner, timer, and Pi's label", async t => {
 	const h = harness(t);
@@ -432,7 +431,7 @@ test("compaction replaces the phase slot with its own spinner, timer, and Pi's l
 	const line = h.render(9300)[0];
 	assert.match(line, /Auto-compacting 00:07\.3 Esc cancel /);
 	assert.match(line, /Time 00:09\.3 ─$/);
-	assert.match(line.slice(0, 3), COMPACT_FRAMES);
+	assert.match(line, COMPACT_FRAMES);
 	assert.doesNotMatch(line, /⠋|Prep|\.\.\./);
 	h.show(undefined, 9400);
 	await Promise.resolve();
@@ -447,7 +446,7 @@ test("retry keeps one event timer across attempts and yields to live request pha
 	first.setMessage("Retrying (1/3) in 2s... (Esc to cancel)");
 	let line = h.render(3000)[0];
 	assert.match(line, /Retrying \(1\/3\) in 2s Esc cancel /);
-	assert.match(line.slice(0, 3), RETRY_FRAMES);
+	assert.match(line, RETRY_FRAMES);
 	h.emit("before_provider_request", {}, 5000);
 	assert.match(h.render(5500)[0], /… sending request 00:00\.5 ↑ /);
 	h.show(indicator("retry", "Retrying (2/3) in 8s... (Esc to cancel)"), 8000);
@@ -557,7 +556,7 @@ test("changing Tool Display motion makes the spinner static immediately", t => {
  assert.match(h.render(800)[0],/00:00\.8/);
 });
 
-for (const continuation of ["retry", "overflow recovery", "queued follow-up"]) test(`${continuation} retains one verb and one settled end line per prompt`, t => {
+test("non-idle continuation retains one verb and one settled end line per prompt", t => {
 	t.mock.method(Math, "random", () => 0);
 	const { h } = laidOut(t);
 	h.emit("agent_start");
@@ -1106,12 +1105,15 @@ test("Pi's statuses take the divider, idle or during a run", async t => {
 });
 
 test("ending the session removes the thinking tail and leaves Pi's queue", t => {
-	const { h, layout } = laidOut(t);
+	const events = eventBus();
+	const { h, layout } = laidOut(t, events);
+	events.emit(DISPLAY_SETTINGS_EVENT, { hidesLiveThinking: true });
 	h.emit("agent_start");
+	h.update("thinking_delta", "thought ".repeat(40) + "newest", 100);
 	layout.queue.lines = QUEUED;
-	assert.deepEqual(h.queue(),QUEUED);
+	assert.ok(h.queue(3000).some(line => line.includes("newest")), "thinking tail is visible before shutdown");
 	h.emit("session_shutdown");
-	assert.deepEqual(h.queue(), QUEUED);
+	assert.deepEqual(h.queue(3100), QUEUED);
 });
 
 test("without Pi's layout the phase stays in the editor border", t => {
@@ -1149,6 +1151,7 @@ test("a status ends when Pi disposes it, even if Pi no longer tells this editor"
 	compaction.dispose();
 	await Promise.resolve();
 	assert.equal(disposed, 1, "Pi's own dispose still runs");
+	assert.doesNotMatch(h.render(700)[0], /Compacting context/);
 	assert.deepEqual(h.queue(), []);
 });
 
