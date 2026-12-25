@@ -111,7 +111,10 @@ function transcriptSource(ctx: ExtensionContext): TranscriptSource {
 		getSessionDir: () => ctx.sessionManager.getSessionDir(),
 		getSessionFile: () => ctx.sessionManager.getSessionFile(),
 		// Where the subagents extension keeps this session's team (lib/subagents/host-state.ts).
-		getChildIndex: () => join(AGENT_DIR, "sessions", "subagents", ctx.sessionManager.getSessionId(), "index.json"),
+		getChildIndex: () => {
+			const id = typeof ctx.sessionManager.getSessionId === "function" ? ctx.sessionManager.getSessionId() : undefined;
+			return id ? join(AGENT_DIR, "sessions", "subagents", id, "index.json") : undefined;
+		},
 		getSwarmRuns: () => swarmSource()?.runs?.() ?? [],
 		getParentSession: () => ctx.sessionManager.getHeader?.()?.parentSession,
 		costOf: (message) => assistantMessageCost(ctx, message),
@@ -370,7 +373,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 
 	function readSessionFacts(ctx: ExtensionContext): NonNullable<typeof sessionFacts> {
 		const leaf = typeof ctx.sessionManager.getLeafId === "function" ? ctx.sessionManager.getLeafId() : undefined;
-		const key = `${leaf ?? ""}|${ctx.model?.contextWindow ?? ""}|${settingsKey(ctx)}`;
+		const key = `${leaf ?? ""}|${ctx.model?.contextWindow ?? ""}`;
 		if (leaf !== undefined && sessionFacts?.key === key && sessionFacts.model === ctx.model) return sessionFacts;
 		sessionFacts = {
 			key, model: ctx.model, usage: ctx.getContextUsage(), name: ctx.sessionManager.getSessionName(), routed: routedModel(ctx),
@@ -607,6 +610,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			walk(ctx);
 			swarmWasLive = liveSwarm;
 		}
+		if (settingsRead !== undefined && settingsKey(ctx) !== settingsRead.key) sessionFacts = undefined;
 		requestFooterRender?.();
 	}
 

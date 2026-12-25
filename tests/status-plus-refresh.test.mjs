@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -154,10 +154,7 @@ test("providers whose models cost nothing get a $0.00 row with their tokens and 
 	];
 	const footer = app([reply("anthropic", 0.5), reply("local-bonsai", 0, 130)], models);
 	await footer.emit("session_start");
-	t.after(() => {
-		footer.emit("session_shutdown");
-		rmSync(agentDir, { recursive: true, force: true });
-	});
+	t.after(() => footer.emit("session_shutdown"));
 	const rows = footer.lines().slice(2);
 	assert.equal(rows.length, 2, rows.join("\n"));
 	assert.match(rows[0], /^Ant /);
@@ -234,7 +231,6 @@ test("30s idle ticks walk while a subagent child is active and once after it end
 	const teamDir = join(agentDir, "sessions", "subagents", sessionId);
 	const childFile = join(teamDir, "worker.jsonl");
 	const indexFile = join(teamDir, "index.json");
-	const { mkdirSync } = await import("node:fs");
 	mkdirSync(teamDir, { recursive: true });
 	t.after(() => rmSync(teamDir, { recursive: true, force: true }));
 	const childReply = (cost, seconds) => ({
@@ -267,3 +263,46 @@ test("30s idle ticks walk while a subagent child is active and once after it end
 	t.mock.timers.tick(60_000);
 	assert.equal(footer.counts.walks, afterEnd, "idle ticks rest once no children are active");
 });
+
+test("30s idle ticks invalidate sessionFacts when settings.json changes while frame renders do not", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const branch = [reply("anthropic", 0.5)];
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { reserveTokens: 500 } }));
+	const handlers = new Map();
+	let component;
+	const ctx = {
+		mode: "tui",
+		cwd: agentDir,
+		isProjectTrusted: () => false,
+		model: { id: "m", provider: "anthropic", contextWindow: 1000 },
+		modelRegistry: { getAll: () => [], find: () => undefined },
+		sessionManager: {
+			getBranch: () => [...branch],
+			getEntries: () => [...branch],
+			getLeafId: () => branch.at(-1)?.id ?? null,
+			getSessionId: () => "settings-idle-session",
+			getSessionDir: () => "/nonexistent-status-plus-test",
+			getSessionFile: () => undefined,
+			getCwd: () => "~",
+			getSessionName: () => undefined,
+		},
+		getContextUsage: () => ({ tokens: 200, contextWindow: 1000, percent: 20 }),
+		ui: { setWidget() {}, setStatus() {}, setFooter(factory) {
+			component = factory({ requestRender() {} }, { fg: (_tone, text) => text }, {
+				getGitBranch: () => null, getExtensionStatuses: () => new Map(), onBranchChange: () => () => {},
+			});
+		} },
+	};
+	statusPlus({ on: (name, handler) => handlers.set(name, handler), events: { on() {}, emit() {} }, appendEntry() {} });
+	await handlers.get("session_start")({}, ctx);
+	t.after(() => handlers.get("session_shutdown")({}, ctx));
+	await settle();
+	const figure = () => stripAnsi(component.render(200).join("\n")).match(/\S+ \/ (\S+)/)?.[1];
+	assert.equal(figure(), "500");
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { reserveTokens: 200 } }));
+	assert.equal(figure(), "500", "per-frame render reads no settings");
+	t.mock.timers.tick(30_000);
+	assert.equal(figure(), "800", "30s idle tick picks up changed settings.json");
+});
+
+after(() => rmSync(agentDir, { recursive: true, force: true }));

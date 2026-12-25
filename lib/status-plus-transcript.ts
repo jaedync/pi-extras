@@ -129,8 +129,8 @@ export class TranscriptCollector {
 			children.scanBranch(branch, source.getSessionFile?.() ?? "parent");
 			const resolved = children.resolve();
 			this.scans.sweep();
-			this.activeChildren = children.hasActiveChildren;
 			if (children.partial) stats.partial = true;
+			this.activeChildren = children.hasActiveChildren;
 			if (resolved.length > 0) this.merge.add(stats, branch, resolved, source);
 			addSwarms(stats, branch, source);
 			return stats;
