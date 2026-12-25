@@ -71,6 +71,14 @@ test("a content hash is not a secret unless a key word is near it, and the bundl
 	assert.deepEqual(privateFindings("api key 9f2c4d5e6f7a8b9c0d1e2f3a4b5c6d7e", { hashes: false }), [], "the bundle scan skips the hash rule");
 });
 
+test("stripInlineScripts removes attributed script tags such as film-data JSON blocks", async () => {
+	const { stripInlineScripts } = await import("../skills/walkthrough-video/scripts/film/page-check.mjs");
+	const html = '<html><body><script id="film-data" type="application/json">{"token":"9f2c4d5e6f7a8b9c0d1e2f3a4b5c6d7e"}</script><p>Public</p></body></html>';
+	const stripped = stripInlineScripts(html);
+	assert.equal(stripped.includes("9f2c4d5e6f7a8b9c0d1e2f3a4b5c6d7e"), false);
+	assert.equal(stripped.includes("<p>Public</p>"), true);
+});
+
 const fact = (over) => ({ shot: "a", t: 1, text: "Hello", selector: "h1", px: 60, color: "rgb(255, 255, 255)", rect: { x: 100, y: 100, w: 300, h: 60 }, ...over });
 
 test("text: small text and cut text count only when they hold for two samples", () => {

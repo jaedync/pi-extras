@@ -109,3 +109,10 @@ test("a navigation that computes an earlier time cannot publish it (M2)", async 
 	assert.ok(model.documents.length >= 1, "the app navigated");
 	assert.ok(model.documents[0].start >= 40, `the document started at ${model.documents[0].start} ms, behind the forecast of 40 ms`);
 });
+
+test("FramePump.stop() rejects promptly when ffmpeg fails to spawn (ENOENT)", { timeout: 5000 }, async () => {
+	const pump = new FramePump({ cdp: { send: async () => ({}) }, fps: 30, output: "/dev/null", ffmpeg: "/nonexistent-ffmpeg-binary-w3", clock: "virtual" });
+	pump.last = Buffer.from("frame");
+	pump.start();
+	await assert.rejects(pump.stop(), /ENOENT|ffmpeg|no frames/);
+});

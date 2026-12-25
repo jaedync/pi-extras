@@ -102,6 +102,24 @@ test("runCommand passes arguments without a shell, closes stdin and stops at the
 	assert.match(missing.error ?? "", /ENOENT/);
 });
 
+test("runCommand cancels its SIGKILL grace timer when a timed-out child exits on SIGTERM", async (t) => {
+	const created = new Set<ReturnType<typeof setTimeout>>();
+	const origSet = globalThis.setTimeout;
+	const origClear = globalThis.clearTimeout;
+	t.mock.method(globalThis, "setTimeout", ((...args: Parameters<typeof setTimeout>) => {
+		const handle = origSet(...args);
+		created.add(handle);
+		return handle;
+	}) as typeof setTimeout);
+	t.mock.method(globalThis, "clearTimeout", ((handle: ReturnType<typeof setTimeout>) => {
+		created.delete(handle);
+		return origClear(handle);
+	}) as typeof clearTimeout);
+	const res = await runCommand(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeoutMs: 150 });
+	assert.equal(res.timedOut, true);
+	assert.equal(created.size, 0, "no uncancelled SIGKILL timer remains after child closes");
+});
+
 test("the cycle's commands run in the store root unless a step names its own folder, so a project's .npmrc has no effect", async () => {
 	const seen: (string | undefined)[] = [];
 	const inner: Runner = async (_command, _args, options) => {

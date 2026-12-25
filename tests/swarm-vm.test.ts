@@ -231,3 +231,26 @@ test("a run opens its own VM from the setting, and leaves nothing behind", { ski
 	assert.match(said2.join(), /this run has no VM/);
 	assert.deepEqual(readdirSync(vmHome()), []);
 });
+
+test("grepInVm rejects an oversized newline-terminated event even when rg exits 0", async () => {
+	const { grepInVm } = await import("../lib/swarm-vm/grep.ts");
+	const chunkA = Buffer.alloc(33 * 1024 * 1024, 0x61);
+	const chunkB = Buffer.alloc(33 * 1024 * 1024, 0x62);
+	chunkB[chunkB.length - 1] = 0x0a;
+	const worker = {
+		home: "/w/one",
+		bash: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+		run: async (argv: string[], opts: { onData?: (d: Buffer) => void }) => {
+			if (argv[0] === "rg") {
+				opts.onData?.(chunkA);
+				opts.onData?.(chunkB);
+				return { stdout: "", stderr: "", exitCode: 0 };
+			}
+			// placeOf stat check: return directory
+			return { stdout: "dir\n", stderr: "", exitCode: 0 };
+		},
+		close: async () => {},
+	};
+	const tool = grepInVm({ name: "grep", label: "grep", description: "", parameters: {} as never, execute: async () => ({ content: [], details: undefined }) }, worker as never, "/w/one");
+	await assert.rejects(tool.execute("id", { pattern: "a", path: "." } as never, undefined, undefined, {} as never), /too long for this tool/);
+});

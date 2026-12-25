@@ -150,6 +150,13 @@ function drivePi(drive: Drive): Promise<SmokeResult> {
 		let stderr = "";
 		let buffer = "";
 		let replied = false;
+		let killTimer: ReturnType<typeof setTimeout> | undefined;
+		let resolveTimer: ReturnType<typeof setTimeout> | undefined;
+		const settle = (result: SmokeResult) => {
+			clearTimeout(killTimer);
+			clearTimeout(resolveTimer);
+			resolve(result);
+		};
 		// The result is known first; the promise settles once Pi has exited, so its home can be removed.
 		const finish = (result: SmokeResult) => {
 			if (outcome) return;
@@ -157,8 +164,10 @@ function drivePi(drive: Drive): Promise<SmokeResult> {
 			clearTimeout(timer);
 			child.stdin.end();
 			stop("SIGTERM");
-			setTimeout(() => stop("SIGKILL"), KILL_GRACE_MS).unref();
-			setTimeout(() => resolve(result), 2 * KILL_GRACE_MS).unref();
+			killTimer = setTimeout(() => stop("SIGKILL"), KILL_GRACE_MS);
+			killTimer.unref();
+			resolveTimer = setTimeout(() => settle(result), 2 * KILL_GRACE_MS);
+			resolveTimer.unref();
 		};
 		const timer = setTimeout(() => finish({ ok: false, reason: `no reply within ${Math.round(drive.timeoutMs / 1000)} s`, inconclusive: true }), drive.timeoutMs);
 		// After the verdict stdin is ended: a record later in the same chunk must not write to it.
@@ -195,14 +204,14 @@ function drivePi(drive: Drive): Promise<SmokeResult> {
 		});
 		child.on("error", (error) => {
 			finish({ ok: false, reason: `Pi did not start: ${sanitize(error.message)}`, inconclusive: true });
-			resolve(outcome!);
+			settle(outcome!);
 		});
 		child.on("close", (code, signal) => {
 			// Our own stop comes only after the outcome is set, so a signal here
 			// came from outside (the OOM killer, another user command): no verdict.
 			if (signal) finish({ ok: false, reason: `Pi was stopped by ${signal} before the reply: ${firstLine(stderr) || "no error text"}`, inconclusive: true });
 			finish({ ok: false, reason: `Pi exited (${code}) before the reply: ${firstLine(stderr) || "no error text"}` });
-			resolve(outcome!);
+			settle(outcome!);
 		});
 		send({ type: "get_state", id: "state" });
 	});

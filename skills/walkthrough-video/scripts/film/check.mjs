@@ -210,7 +210,7 @@ export function videoDefects(facts, sb) {
 export function audioDefects(facts, limits = LOUDNESS) {
 	if (!facts) return [{ kind: "no_audio", frame: 0, message: "the film has no audio stream; every reference film carries sound for its whole length", fix: "mix the sound with wv sound and mux it, or pass --no-audio while the picture is still in work" }];
 	const defects = [];
-	if (facts.lufs === null || (Math.abs(facts.lufs - limits.target) > limits.tolerance && !peakBound(facts, limits)))
+	if (facts.lufs === null || !Number.isFinite(facts.lufs) || (Math.abs(facts.lufs - limits.target) > limits.tolerance && !peakBound(facts, limits)))
 		defects.push({ kind: "loudness", frame: 0, message: `integrated loudness is ${facts.lufs} LUFS; the range is ${limits.target - limits.tolerance} to ${limits.target + limits.tolerance} LUFS`, fix: "master with wv sound mix (it sets -16 LUFS), then mux again" });
 	if (facts.truePeak !== null && facts.truePeak > limits.truePeakMax)
 		defects.push({ kind: "true_peak", frame: 0, message: `true peak is ${facts.truePeak} dBTP; the ceiling is ${limits.truePeakMax} dBTP`, fix: "master with wv sound mix (its limiter keeps the true peak at -1 dBTP), and mux with -c:a aac -b:a 256k or higher" });

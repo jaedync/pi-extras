@@ -40,6 +40,7 @@ export class FramePump {
 		this.lastBuffer = null;
 		this.last = null;
 		this.ffmpeg = null;
+		this.ffmpegClosed = false;
 		this.ffmpegError = null;
 		this.error = null;
 		this.stopping = false;
@@ -128,15 +129,18 @@ export class FramePump {
 			"-movflags", "+faststart",
 			this.output,
 		];
+		this.ffmpegClosed = false;
 		this.ffmpeg = spawnChild(this.ffmpegPath, args, { stdio: ["pipe", "ignore", "pipe"] });
 		this.ffmpeg.stderr.on("data", (chunk) => {
 			const text = chunk.toString().trim();
 			if (text) this.ffmpegError = new Error(`ffmpeg: ${text}`);
 		});
 		this.ffmpeg.on("error", (error) => {
+			this.ffmpegClosed = true;
 			this.ffmpegError = error;
 		});
 		this.ffmpeg.on("close", (code) => {
+			this.ffmpegClosed = true;
 			if (code !== 0 && !this.ffmpegError) this.ffmpegError = new Error(`ffmpeg exited with code ${code}`);
 		});
 	}
@@ -247,17 +251,22 @@ export class FramePump {
 		const ffmpeg = this.ffmpeg;
 		if (ffmpeg) {
 			await new Promise(/** @param {(value?: void) => void} resolve */ (resolve) => {
-				if (ffmpeg.exitCode !== null || ffmpeg.signalCode !== null) {
+				if (this.ffmpegClosed || ffmpeg.exitCode !== null || ffmpeg.signalCode !== null) {
 					resolve();
 					return;
 				}
+				const done = () => {
+					clearTimeout(timer);
+					ffmpeg.off("close", done);
+					ffmpeg.off("error", done);
+					resolve();
+				};
 				const timer = setTimeout(() => {
 					ffmpeg.kill("SIGKILL");
+					done();
 				}, 60000);
-				ffmpeg.on("close", () => {
-					clearTimeout(timer);
-					resolve();
-				});
+				ffmpeg.on("close", done);
+				ffmpeg.on("error", done);
 				ffmpeg.stdin.end();
 			});
 		}

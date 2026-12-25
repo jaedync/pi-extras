@@ -98,7 +98,7 @@ class Loader:
         except Exception as error:
             raise SoundError(f"cannot read {path}: {error}")
         if rate != SR:
-            converted = os.path.join(self.tmp, f"resampled-{len(self.cache)}-{os.path.basename(path)}")
+            converted = os.path.join(self.tmp, f"resampled-{len(self.cache)}-{os.path.basename(path)}.wav")
             run_tool(["ffmpeg", "-v", "error", "-y", "-i", path, "-ar", str(SR), "-ac", "2", "-c:a", "pcm_f32le", converted], f"resampling {path} to 48 kHz")
             data, rate = sf.read(converted, always_2d=True, dtype="float64")
         if data.size == 0:

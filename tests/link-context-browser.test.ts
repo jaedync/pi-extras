@@ -314,6 +314,17 @@ test("browser: with no browser, the error gives the install command", async () =
 	await assert.rejects(renderPage("https://e.test/a", { candidates: ["/nonexistent/chrome"] }), /No local browser.*npx playwright install chromium/);
 });
 
+test("browser: a non-executable browser binary rejects immediately instead of hanging", { skip: process.platform === "win32" }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "plf-eacces-"));
+	try {
+		const nonExec = join(dir, "chrome-noexec");
+		writeFileSync(nonExec, "#!/bin/sh\necho hi\n", { mode: 0o644 });
+		await assert.rejects(renderPage("https://e.test/a", { browser: nonExec, timeoutMs: 2_000 }), /did not start/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("guard: refuses private names and names that resolve to private addresses", async () => {
 	const lookup = async (host: string) => (host === "inside.test" ? [{ address: "10.0.0.5", family: 4 }] : [{ address: "93.184.216.34", family: 4 }]);
 	assert.equal(await publicAddress("e.test", lookup), "93.184.216.34");

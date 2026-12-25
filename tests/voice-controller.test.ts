@@ -350,3 +350,16 @@ test("an all-zero mic suggests picking another one", async () => {
 	for (let i = 0; i < 20; i++) h.frame(0);
 	assert.match(h.views.at(-1) ?? "", /^error:no sound from Jump Desktop Microphone: .*\/voice mic/);
 });
+
+test("a rejected daemon connect stops capture and resets recording state", async () => {
+	const h = harness("", { connect: () => Promise.reject(new Error("daemon unavailable")) });
+	h.key(PRESS);
+	await h.flush();
+	assert.equal(h.captureStops, 1, "capture stops when connect rejects");
+	assert.equal(h.controller.isRecording, false, "recording clears when connect rejects");
+	assert.match(h.views.at(-1) ?? "", /^error:daemon unavailable/);
+	// Next press starts a fresh recording rather than stopping a ghost one.
+	h.key(PRESS);
+	await h.flush();
+	assert.equal(h.captureStops, 2);
+});

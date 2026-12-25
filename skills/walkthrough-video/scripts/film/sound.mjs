@@ -107,7 +107,7 @@ function positional(positionals, name, command) {
 }
 
 /** Reads and checks the cue sheet, so a typo costs no Python run. */
-function readCueSheet(file) {
+export function readCueSheet(file) {
 	const path = resolve(file);
 	if (!existsSync(path)) throw new Error(`${path} does not exist. Give the path of the cue sheet JSON.`);
 	let raw;
@@ -119,6 +119,11 @@ function readCueSheet(file) {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${path} must be an object with duration and cues`);
 	const duration = Number(raw.duration);
 	if (!Number.isFinite(duration) || duration <= 0) throw new Error(`${path}: duration must be a number of seconds above 0 (got ${JSON.stringify(raw.duration)})`);
+	let fps;
+	if (raw.fps !== undefined && raw.fps !== null) {
+		fps = Number(raw.fps);
+		if (!Number.isInteger(fps) || fps < 1 || fps > 240) throw new Error(`${path}: fps must be a whole number from 1 to 240 (got ${JSON.stringify(raw.fps)})`);
+	}
 	if (!Array.isArray(raw.cues)) throw new Error(`${path}: cues must be a list of {"t", "sound", "peak"}`);
 	const cues = raw.cues.map((cue, index) => {
 		const where = `${path}: cue ${index + 1}`;
@@ -130,7 +135,7 @@ function readCueSheet(file) {
 		if (typeof cue.sound !== "string" || !cue.sound.trim()) throw new Error(`${where} has no sound; give a family name or a .wav name`);
 		return { t, sound: cue.sound.trim(), peak };
 	});
-	return { duration, cues, music: readMusic(path, raw.music) };
+	return { duration, cues, music: readMusic(path, raw.music), ...(fps !== undefined ? { fps } : {}) };
 }
 
 /**

@@ -202,6 +202,15 @@ function run(binary: string, args: readonly string[], signal: AbortSignal | unde
 		let bytes = 0;
 		let stderr = "";
 		let failure: unknown;
+		let settled = false;
+		const finish = (err: unknown, html?: string) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+			if (err !== undefined) reject(err);
+			else resolve(html ?? "");
+		};
 		const stop = (error: unknown) => {
 			failure ??= error;
 			killTree(child);
@@ -217,15 +226,18 @@ function run(binary: string, args: readonly string[], signal: AbortSignal | unde
 		child.stderr.on("data", (chunk: Buffer) => {
 			if (stderr.length < 8000) stderr += chunk.toString("utf8");
 		});
-		child.on("error", (error) => stop(new Error(`The local browser ${binary} did not start: ${error.message}`)));
+		child.on("error", (error) => {
+			const wrapped = new Error(`The local browser ${binary} did not start: ${error.message}`);
+			stop(wrapped);
+			// When spawn fails before creating a process (e.g. EACCES/ENOEXEC), close may never fire.
+			if (child.pid === undefined) finish(failure ?? wrapped);
+		});
 		child.on("close", (code) => {
-			clearTimeout(timer);
-			signal?.removeEventListener("abort", onAbort);
 			// Helpers can outlive a browser that exited by itself.
 			killTree(child);
-			if (failure !== undefined) reject(failure);
-			else if (code !== 0) reject(new Error(`The local browser exited with code ${code}: ${lastLine(stderr) || "no message"}`));
-			else resolve(Buffer.concat(chunks).toString("utf8"));
+			if (failure !== undefined) finish(failure);
+			else if (code !== 0) finish(new Error(`The local browser exited with code ${code}: ${lastLine(stderr) || "no message"}`));
+			else finish(undefined, Buffer.concat(chunks).toString("utf8"));
 		});
 	});
 }
