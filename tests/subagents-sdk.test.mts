@@ -273,7 +273,6 @@ test("main resumes a finished child, which keeps its context", { timeout: 20_000
 	team.spawn({ task: "Remember a secret", parent: "main", model: "faux/cheap", readOnly: false, fork: false, blocking: false });
 	await team.whenDone("remember-secret");
 	assert.deepEqual(await team.send("main", "remember-secret", "What was it?"), { ok: true, delivered: "resumed" });
-	await new Promise((r) => setTimeout(r, 50));
 	const done = await team.whenDone("remember-secret");
 	assert.equal(done.report, "I still remember 42.");
 	assert.equal(done.runs, 2);
@@ -294,13 +293,11 @@ test("a resumed child that answers main then keeps working wakes main with its r
 	team.spawn({ task: "Review notes", parent: "main", model: "faux/cheap", readOnly: false, fork: false, blocking: false });
 	await team.whenDone("review-notes");
 	await team.send("main", "review-notes", "Fix the rest too?", { expectReply: true });
-	await new Promise((r) => setTimeout(r, 50));
 	const worked = await team.whenDone("review-notes");
 	assert.equal(worked.report, "Fixed both files.");
 	assert.deepEqual(main.map((d) => d.kind), ["report", "reply", "report"]);
 	assert.equal(worked.answeredMain, undefined, "work after the answer makes the report wake main");
 	await team.send("main", "review-notes", "Which file was it?", { expectReply: true });
-	await new Promise((r) => setTimeout(r, 50));
 	const answered = await team.whenDone("review-notes");
 	assert.equal(answered.report, "It is notes.txt.");
 	assert.deepEqual(main.slice(3).map((d) => d.kind), ["reply", "report"]);

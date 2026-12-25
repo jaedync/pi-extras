@@ -288,7 +288,6 @@ test("an overlay for a provider an extension registered from config is checked a
 		runtime.registerProvider("ext", { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "unused", models: [e1] } as never);
 		const warnings: string[] = [];
 		await freshModels(runtime, join(agentDir, "models.json"), piModelsCheck(sdk, runtime), (message) => warnings.push(message));
-		await new Promise((resolve) => setTimeout(resolve, 20));
 		writeFileSync(join(agentDir, "models.json"), JSON.stringify(overlay));
 		await freshModels(runtime, join(agentDir, "models.json"), piModelsCheck(sdk, runtime), (message) => warnings.push(message));
 		assert.ok(runtime.getProvider("ext"), `${label}: main keeps the provider`);

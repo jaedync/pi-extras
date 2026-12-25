@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stripAnsi } from "../lib/ansi.ts";
 import { meshText, splitMeshStatuses } from "../lib/status-plus-mesh.ts";
 
 const paint = { fg: (tone: string, text: string) => `<${tone}>${text}</${tone}>` };
@@ -39,7 +38,6 @@ test("mesh cell tones each part by meaning and stays empty without state", () =>
 	assert.equal(meshText(paint, undefined, false), "");
 	const full = meshText(paint, { session: "backend", peerCount: 2, relay: "paired", device: "ab12" }, false);
 	assert.equal(full, "<text>backend</text><dim> (2)</dim><dim> · </dim><success>relay</success><dim> · </dim><accent>ab12</accent>");
-	assert.equal(stripAnsi(full), "<text>backend</text><dim> (2)</dim><dim> · </dim><success>relay</success><dim> · </dim><accent>ab12</accent>");
 	assert.equal(meshText(paint, { relay: "unpaired" }, false), "<warning>relay unpaired</warning>");
 	assert.equal(meshText(paint, { relay: "unpaired", session: "x" }, true), "<text>x</text><dim> </dim><warning>relay ?</warning>");
 });

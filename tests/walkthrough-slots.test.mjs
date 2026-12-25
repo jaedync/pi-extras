@@ -68,7 +68,6 @@ test("a long stall fills the video with the last image, not with a gap", () => {
 	const taken = clock.take(1000);
 	assert.equal(taken.slot, 60);
 	assert.equal(taken.repeats, 59);
-	assert.equal(taken.repeats + 1 + 1, 61);
 });
 
 test("thirty fps gives thirty slots in one second", () => {

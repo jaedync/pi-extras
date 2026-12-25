@@ -287,7 +287,6 @@ test("yt-dlp: an ftp:// video, or HLS segments on ftp://, never reach ffmpeg's F
 		const result = await runPython(mediaPython as string, ["-I", "-B", HELPER, "download"], JSON.stringify(request));
 		assert.equal(result.code, 1, `${path} ${kind}: ${result.stdout}`);
 	}
-	await new Promise((resolve) => setTimeout(resolve, 600));
 	assert.deepEqual(ftp.hits, [], "the FTP listener got no connection");
 });
 
@@ -324,7 +323,6 @@ test("yt-dlp: media and captions on rtmp:// or ftp:// stop the call, and no exte
 		const captions = { url: `http://127.0.0.1:${page.port}/${scheme}/captions`, dir, testAllowTargets: [`127.0.0.1:${page.port}`] };
 		await runPython(mediaPython as string, ["-I", "-B", HELPER, "captions"], JSON.stringify(captions), env);
 	}
-	await new Promise((resolve) => setTimeout(resolve, 600));
 	assert.equal(rtmpdump.calls().split("\n").filter((line) => line && !/-h|--help/.test(line)).join("\n"), "", "rtmpdump never ran for a download");
 	assert.deepEqual(ftp.hits, [], "nothing connected to the listener");
 });

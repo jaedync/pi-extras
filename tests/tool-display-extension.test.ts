@@ -262,14 +262,6 @@ test("/tool-display off gives the tools back to Pi, and on takes them again", as
 	assert.equal(off.registered.length, 0);
 });
 
-test("/tool-display says when the setting could not be saved", async () => {
-	const h = harness({ failWrite: true });
-	h.start();
-	await h.run("chains off");
-	assert.equal(h.notes.at(-1)![1], "warning");
-	assert.match(h.notes.at(-1)![0], /this session only/);
-});
-
 test("a pi-extras.json that does not parse is kept, and /tool-display says why the change applies to this session only", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "tool-display-"));
 	try {

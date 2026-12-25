@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { setImmediate as tick, setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as tick } from "node:timers/promises";
 import { Team } from "../lib/subagents/team.ts";
 import { MainMail } from "../lib/subagents/deliver.ts";
 import type { OutgoingMessage } from "../lib/subagents/contract.ts";
@@ -171,6 +171,5 @@ test("a quiet report reaches main at once without starting a turn, and stays pen
 	assert.equal(box.waiting(), false, "a headless run does not wait for main to read it");
 	box.acknowledge((sent[0]!.message.details as { id: string }).id);
 	assert.deepEqual(box.pending(), []);
-	await sleep(5);
 	box.dispose();
 });

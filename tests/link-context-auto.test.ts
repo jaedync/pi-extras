@@ -189,7 +189,7 @@ test("in the TUI the wait is a running band above the editor, with each link in 
 	const on = { ...h.ctx(), hasUI: true, mode: "tui", ui: { setStatus: (_key: string, text: unknown) => statuses.push(text), setWidget: (key: string, content: unknown) => widgets.push({ key, content }) } };
 	await h.emit("input", input("https://e.test/fast https://e.test/slow"), on);
 	const run = h.emit("before_agent_start", start("x"), on);
-	await new Promise((resolve) => setTimeout(resolve, 20));
+	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(widgets.length, 1);
 	assert.equal(typeof widgets[0]!.content, "function");
 	const component = (widgets[0]!.content as (tui: unknown, theme: unknown) => { render(width: number): string[]; dispose?(): void })(tui, theme);

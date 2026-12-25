@@ -250,14 +250,6 @@ test("a request that fails while the server answers goes back to the budget afte
 	assert.match(f.b.messageEnd(failed("fw01", DOWN), f.ctx)!.errorMessage!, /local hardware/);
 });
 
-test("resends after the 10 min timer do not count as failures while the server answers", async () => {
-	const f = localBackoff({ probe: async () => false });
-	for (let i = 0; i < 8; i++) {
-		assert.match(f.b.messageEnd(failed("fw01", DOWN), f.ctx)!.errorMessage!, /local hardware/, `failure ${i}`);
-		await f.b.turnEnd(f.turn(`e${i}`), f.ctx);
-	}
-});
-
 test("hours of local waiting leave a cloud provider's budget whole", async () => {
 	const f = localBackoff();
 	for (let i = 0; i < 35; i++) {

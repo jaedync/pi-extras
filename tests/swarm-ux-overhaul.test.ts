@@ -3,7 +3,6 @@ import test from "node:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { bandLine, bandParts, segmentedBar } from "../lib/swarm/band.ts";
-import { liveFrame } from "../lib/swarm/hive.ts";
 import { SwarmView, colorless } from "../lib/swarm/view.ts";
 import { detailLines, toolCalls } from "../lib/swarm/view-lines.ts";
 import { RedrawGate } from "../lib/swarm/redraw.ts";
@@ -71,11 +70,6 @@ test("segmentedBar uses largest-remainder rounding so 1 error in 52 agents still
 	assert.equal(visibleWidth(plain), 12); // ▕ + 10 cells + ▏
 	// Must contain error color escape for the 1 failed agent
 	assert.ok(bar.includes("242;131;131"), `expected error color in segmented bar: ${JSON.stringify(bar)}`);
-});
-
-test("hive liveFrame is synced across all live cells", () => {
-	assert.equal(liveFrame(1, 320), liveFrame(2, 320));
-	assert.equal(liveFrame(1, 320), liveFrame(9, 320));
 });
 
 test("agent detail toolCalls unpacks nestedCalls file targets instead of generic 'codemode: read'", () => {

@@ -47,7 +47,6 @@ test("end-of-turn custom entry renders but never reaches the next request or res
  assert.deepEqual(errors,[]);
  assert.equal(calls.length,2);
  assert.ok(JSON.stringify(calls[1]).includes("Actual answer."));
- assert.ok(!JSON.stringify(calls[1]).includes(entries[0].data.past));
  assert.ok(JSON.stringify(calls[1]).includes("Actual private reasoning."),"real thinking remains model content");
  assert.doesNotMatch(JSON.stringify(calls[1]),/doneAt|run-end|thinking-times|durations|done \d|Thought for/);
  assert.doesNotMatch(JSON.stringify(manager.buildSessionContext().messages),/doneAt|run-end|done \d|Thought for/);

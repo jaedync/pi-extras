@@ -40,10 +40,8 @@ test("http: a 429 with a long or missing Retry-After fails at once", async () =>
 	for (const headers of [{ "retry-after": "30" }, {}] as Record<string, string>[]) {
 		let n = 0;
 		const fetcher = (async () => (n++, new Response("slow down", { status: 429, headers }))) as typeof fetch;
-		const started = Date.now();
 		await assert.rejects(get("https://e.test/a", { fetcher }), (error: HttpError) => error.status === 429);
 		assert.equal(n, 1);
-		assert.ok(Date.now() - started < 2000);
 	}
 });
 

@@ -337,10 +337,6 @@ test("F11: codemode body does not fabricate result when undefined and refreshes 
 	assert.deepEqual(spec.body(resView, 80), ["second"]);
 });
 
-test("F14: unused wholeKinds dead code is removed from codemode.ts", () => {
-	assert.equal("wholeKinds" in codemodeMod, false);
-});
-
 test("F15: codemode outputLines stays within width even at ultra-narrow widths (1..16)", () => {
 	const h = harness();
 	const calls = new NestedCalls(h.now);

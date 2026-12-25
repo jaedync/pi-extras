@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { setImmediate as tick, setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as tick } from "node:timers/promises";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,12 +27,11 @@ test("a held answer stays held when a quiet host is renewed after a /reload", as
 		const session = {};
 		parkHost(session, host, { log: () => undefined });
 		const asked = host.team.send(name, "main", "Which branch?", { expectReply: true });
-		await sleep(10);
+		await tick();
 		await takeParked(session)!.close("reload");
 		await asked;
 		const reopened = h.open(h.portsFor("next"));
 		await reopened.restore("startup");
-		await sleep(20);
 		for (const item of reopened.mail.pending()) reopened.mail.acknowledge(item.id);
 		assert.equal(reopened.team.get(name)?.state, "interrupted");
 		// What Service.renew does once an adopted host from an older generation is quiet.
