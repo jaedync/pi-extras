@@ -83,9 +83,13 @@ export const runCommand: Runner = (command, args, options) =>
 			detached: process.platform !== "win32",
 		});
 		trackChild(child, process.platform !== "win32");
+		let killTimer: ReturnType<typeof setTimeout> | undefined;
 		const stop = (): void => {
 			killGroup(child.pid, "SIGTERM");
-			setTimeout(() => killGroup(child.pid, "SIGKILL"), KILL_GRACE_MS).unref();
+			if (!killTimer) {
+				killTimer = setTimeout(() => killGroup(child.pid, "SIGKILL"), KILL_GRACE_MS);
+				killTimer.unref();
+			}
 		};
 		const timer = setTimeout(() => {
 			timedOut = true;
@@ -93,6 +97,7 @@ export const runCommand: Runner = (command, args, options) =>
 		}, options.timeoutMs);
 		const settle = (): void => {
 			clearTimeout(timer);
+			clearTimeout(killTimer);
 			options.signal?.removeEventListener("abort", stop);
 		};
 		if (options.signal?.aborted) stop();

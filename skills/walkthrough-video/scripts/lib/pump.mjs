@@ -18,7 +18,7 @@ import { StillTracker } from "./stills.mjs";
 import { advancePageClock } from "./vclock.mjs";
 
 export class FramePump {
-	constructor({ cdp, fps, output, crf = 12, format = "png", quality = 95, ffmpeg = "ffmpeg", clock = "real" }) {
+	constructor({ cdp, fps, output, crf = 12, format = "png", quality = 95, ffmpeg = "ffmpeg", clock = "real", closeTimeoutMs = 60000 }) {
 		this.cdp = cdp;
 		this.virtual = clock === "virtual";
 		this.fps = fps;
@@ -27,6 +27,7 @@ export class FramePump {
 		this.format = format;
 		this.quality = quality;
 		this.ffmpegPath = ffmpeg;
+		this.closeTimeoutMs = closeTimeoutMs;
 		this.dt = 1000 / fps;
 		this.tickBase = 100000;
 		this.clock = new SlotClock(fps);
@@ -40,6 +41,7 @@ export class FramePump {
 		this.lastBuffer = null;
 		this.last = null;
 		this.ffmpeg = null;
+		this.ffmpegClosed = false;
 		this.ffmpegError = null;
 		this.error = null;
 		this.stopping = false;
@@ -128,15 +130,18 @@ export class FramePump {
 			"-movflags", "+faststart",
 			this.output,
 		];
+		this.ffmpegClosed = false;
 		this.ffmpeg = spawnChild(this.ffmpegPath, args, { stdio: ["pipe", "ignore", "pipe"] });
 		this.ffmpeg.stderr.on("data", (chunk) => {
 			const text = chunk.toString().trim();
 			if (text) this.ffmpegError = new Error(`ffmpeg: ${text}`);
 		});
 		this.ffmpeg.on("error", (error) => {
+			this.ffmpegClosed = true;
 			this.ffmpegError = error;
 		});
 		this.ffmpeg.on("close", (code) => {
+			this.ffmpegClosed = true;
 			if (code !== 0 && !this.ffmpegError) this.ffmpegError = new Error(`ffmpeg exited with code ${code}`);
 		});
 	}
@@ -247,17 +252,23 @@ export class FramePump {
 		const ffmpeg = this.ffmpeg;
 		if (ffmpeg) {
 			await new Promise(/** @param {(value?: void) => void} resolve */ (resolve) => {
-				if (ffmpeg.exitCode !== null || ffmpeg.signalCode !== null) {
+				if (this.ffmpegClosed || ffmpeg.exitCode !== null || ffmpeg.signalCode !== null) {
 					resolve();
 					return;
 				}
-				const timer = setTimeout(() => {
-					ffmpeg.kill("SIGKILL");
-				}, 60000);
-				ffmpeg.on("close", () => {
+				const done = () => {
 					clearTimeout(timer);
+					ffmpeg.off("close", done);
+					ffmpeg.off("error", done);
 					resolve();
-				});
+				};
+				const timer = setTimeout(() => {
+					this.ffmpegError ??= new Error(`ffmpeg did not exit within ${Math.round(this.closeTimeoutMs / 1000)} s`);
+					ffmpeg.kill("SIGKILL");
+					done();
+				}, this.closeTimeoutMs);
+				ffmpeg.on("close", done);
+				ffmpeg.on("error", done);
 				ffmpeg.stdin.end();
 			});
 		}

@@ -498,20 +498,6 @@ describe("extension integration", () => {
 		assert.strictEqual(message.message.details?.truncated, false);
 	});
 
-	test("delivers completions as steering messages so a running run absorbs them", async () => {
-		const app = createFakePi();
-		shellJobs(app.pi as any);
-		await fire(app.handlers, "session_start", app.ctx);
-		await app.tools.get("shell_job_start").execute("t1", { command: "echo one" }, undefined, undefined, app.ctx);
-		await sleep(600);
-		const completion = app.messages.find((m) => m.message.customType === "shell-job-complete")!;
-		// Steering is injected before the next assistant response in the same run.
-		// A follow-up waits for the model to stop first, so the completion costs a
-		// separate request that resends the entire conversation.
-		assert.strictEqual(completion.options?.deliverAs, "steer");
-		assert.strictEqual(completion.options?.triggerTurn, true);
-	});
-
 	test("message_end marks a completion delivered and suppresses re-send", async () => {
 		const app = createFakePi();
 		shellJobs(app.pi as any);

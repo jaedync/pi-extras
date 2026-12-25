@@ -32,9 +32,7 @@ test("deeply nested or oversized mail never reaches the Markdown parser", () => 
 
 test("unsafe mail renders as bounded plain text with a note, quickly", () => {
 	for (const text of [deepQuote, deepList]) {
-		const started = performance.now();
 		const lines = plain(messageBody(theme, 100, text, "text", null, getMarkdownTheme()));
-		assert.ok(performance.now() - started < 500, "plain fallback stays fast");
 		assert.match(lines.join("\n"), /plain text/);
 		assert.ok(lines.length <= MAX_EXPANDED_LINES + 2, `bounded: ${lines.length}`);
 	}

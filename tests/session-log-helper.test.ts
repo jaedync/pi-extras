@@ -70,3 +70,9 @@ test("the helper ends when Pi is killed in the middle of a query", { skip: proce
 	while (isAlive()) await new Promise((resolve) => { setImmediate(resolve); });
 });
 
+test("parseHelperAnswer rejects malformed stdout instead of crashing", async () => {
+	const { parseHelperAnswer } = await import("../lib/session-log/client.ts");
+	assert.throws(() => parseHelperAnswer("not-json\n"), SyntaxError);
+	assert.deepEqual(parseHelperAnswer('{"kind":"error","message":"ok"}\n'), { kind: "error", message: "ok" });
+});
+

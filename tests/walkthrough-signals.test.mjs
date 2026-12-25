@@ -35,6 +35,26 @@ async function waitForFile(file, { tries = 200, ms = 50 } = {}) {
 	assert.fail(`${file} never appeared`);
 }
 
+async function waitForPid(file, { tries = 200, ms = 50 } = {}) {
+	for (let i = 0; i < tries; i++) {
+		if (existsSync(file)) {
+			const text = readFileSync(file, "utf8").trim();
+			if (/^\d+$/.test(text) && Number(text) > 0) return Number(text);
+		}
+		await sleep(ms);
+	}
+	assert.fail(`${file} never held a positive pid`);
+}
+
+function killPid(pid) {
+	if (!Number.isInteger(pid) || pid <= 0) return;
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		// Already gone.
+	}
+}
+
 /** True when the process still exists. */
 const alive = (pid) => {
 	try {
@@ -87,8 +107,7 @@ describe("wv stop and signal handling", { concurrency: 4 }, () => {
 	`,
 		);
 		const watcher = spawn(process.execPath, [script], { stdio: "ignore" });
-		await waitForFile(childPidFile);
-		const childPid = Number(readFileSync(childPidFile, "utf8"));
+		const childPid = await waitForPid(childPidFile);
 		watcher.kill("SIGTERM");
 		const code = await new Promise((resolve) => watcher.on("exit", (value) => resolve(value)));
 		assert.equal(code, 143, "SIGTERM exits with 143");
@@ -149,9 +168,8 @@ describe("wv stop and signal handling", { concurrency: 4 }, () => {
 		// The stand-in for wv: it starts a tree and waits, as a render does.
 		writeFileSync(parent, `import { runStreaming } from ${JSON.stringify(join(SKILL, "lib/proc.mjs"))};\nawait runStreaming(${JSON.stringify(tree)}, []);\n`);
 		const holder = spawn(process.execPath, [parent], { detached: true, stdio: "ignore" });
-		await waitForFile(join(dir, "sleep.pid"));
-		const shellPid = Number(readFileSync(join(dir, "shell.pid"), "utf8"));
-		const sleepPid = Number(readFileSync(join(dir, "sleep.pid"), "utf8"));
+		const sleepPid = await waitForPid(join(dir, "sleep.pid"));
+		const shellPid = await waitForPid(join(dir, "shell.pid"));
 		try {
 			// What the Pi bash tool does to stop a command: one SIGKILL to the process group.
 			process.kill(-holder.pid, "SIGKILL");
@@ -167,13 +185,7 @@ describe("wv stop and signal handling", { concurrency: 4 }, () => {
 			assert.equal(await gone(shellPid), true, `the shell ${shellPid} outlived the group kill`);
 			assert.equal(await gone(sleepPid), true, `the sleep ${sleepPid} outlived the group kill`);
 		} finally {
-			for (const pid of [shellPid, sleepPid]) {
-				try {
-					process.kill(pid, "SIGKILL");
-				} catch {
-					// Already gone.
-				}
-			}
+			for (const pid of [shellPid, sleepPid]) killPid(pid);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -202,8 +214,7 @@ describe("wv stop and signal handling", { concurrency: 4 }, () => {
 	`,
 		);
 		const watcher = spawn(process.execPath, [script], { stdio: "ignore" });
-		await waitForFile(childPidFile);
-		const childPid = Number(readFileSync(childPidFile, "utf8"));
+		const childPid = await waitForPid(childPidFile);
 		watcher.kill("SIGHUP");
 		await sleep(150);
 		watcher.kill("SIGHUP");
@@ -238,7 +249,7 @@ describe("wv stop and signal handling", { concurrency: 4 }, () => {
 	`,
 		);
 		const watcher = spawn(process.execPath, [script], { stdio: "ignore" });
-		await waitForFile(childPidFile);
+		await waitForPid(childPidFile);
 		watcher.kill("SIGTERM");
 		await new Promise((resolve) => watcher.on("exit", resolve));
 		assert.equal(readFileSync(orderFile, "utf8"), "child-already-stopped", "the render cannot write into its cache folder after the cleanup removed it");
@@ -271,19 +282,16 @@ describe("wv stop and signal handling", { concurrency: 4 }, () => {
 	`,
 			);
 			const watcher = spawn(process.execPath, [script], { stdio: "ignore" });
+			let grandchildPid = 0;
 			try {
-				await waitForFile(pidFile);
+				grandchildPid = await waitForPid(pidFile);
 				await sleep(200);
 				watcher.kill("SIGTERM");
 				const code = await new Promise((resolve) => watcher.on("exit", (value) => resolve(value)));
 				assert.equal(code, 143, `${mode}: SIGTERM exits with 143`);
 				assert.equal(readFileSync(orderFile, "utf8"), "grandchild-already-stopped", `${mode}: the cleanup ran after the grandchild died`);
 			} finally {
-				try {
-					process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL");
-				} catch {
-					// Already gone.
-				}
+				killPid(grandchildPid);
 				rmSync(dir, { recursive: true, force: true });
 			}
 		}

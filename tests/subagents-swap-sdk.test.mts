@@ -70,7 +70,6 @@ test("a settings change moves a child to a new session at its next turn boundary
 		assert.equal(p.record("multi").runs, 1);
 		assert.equal(p.record("multi").unread, undefined);
 		await until("its report reaches main", () => p.reports("multi done") > 0);
-		await new Promise((resolve) => setTimeout(resolve, 200));
 		assert.equal(p.reports("multi done"), 1, "one report");
 		assert.equal(swapLog().split("multi:").length - 1, 1, "one move");
 	} finally { await p.close(); }

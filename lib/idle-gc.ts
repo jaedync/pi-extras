@@ -45,8 +45,32 @@ export function lastResortCollector(): (() => void) | undefined {
 	return () => collect({ type: "major", execution: "sync", flavor: "last-resort" });
 }
 
-// Each extension gets its own copy of this module, so the count lives on the global object.
+// Each extension gets its own copy of this module, so the count and cleanups live on the global object.
 const BUSY = Symbol.for("pi-extras.idle-gc.busy.v1");
+const CLEANUPS = Symbol.for("pi-extras.idle-gc.cleanups.v1");
+
+function cleanups(): Set<() => void> {
+	const shared = globalThis as { [CLEANUPS]?: Set<() => void> };
+	shared[CLEANUPS] ??= new Set();
+	return shared[CLEANUPS];
+}
+
+/** Registers a cache-flush callback to run right before an idle last-resort collection. Returns an unregister function. */
+export function registerIdleCleanup(fn: () => void): () => void {
+	const set = cleanups();
+	set.add(fn);
+	return () => { set.delete(fn); };
+}
+
+function runCleanups(onError: (error: unknown) => void): void {
+	for (const fn of [...cleanups()]) {
+		try {
+			fn();
+		} catch (error) {
+			onError(error);
+		}
+	}
+}
 
 function busyCount(): { count: number } {
 	const shared = globalThis as { [BUSY]?: { count: number } };
@@ -107,6 +131,7 @@ export function idleGc(deps: IdleGcDeps): IdleGc {
 		// A subagent still streams; look again after another idle wait.
 		if (processBusy()) return arm(IDLE_MS);
 		if (deps.rss() < lastRss + MIN_GROWTH_BYTES) return;
+		runCleanups(deps.onError);
 		try {
 			deps.collect();
 		} catch (error) {

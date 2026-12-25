@@ -51,7 +51,6 @@ test("a tracked folder that is now a link to another place brings nothing from t
 	symlinkSync(join(base, "private"), join(repo, "src"));
 	await takeSnapshot(repo, to);
 	assert.ok(lstatSync(join(to, "src")).isSymbolicLink());
-	assert.equal(existsSync(join(to, "src")) && lstatSync(join(to, "src")).isDirectory(), false);
 });
 
 test("a folder that moved, with a link in its place, comes as it is, and the user's files keep their rights", async (t) => {

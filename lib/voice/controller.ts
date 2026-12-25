@@ -184,7 +184,7 @@ export class VoiceController {
 		this.stallTimer.unref?.();
 		this.options.link.connect().then(
 			() => session.attach(this.options.link),
-			(error: Error) => session.fail(error.message),
+			(error: Error) => this.abort(session, error.message),
 		);
 	}
 

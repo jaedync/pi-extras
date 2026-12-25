@@ -109,3 +109,28 @@ test("a navigation that computes an earlier time cannot publish it (M2)", async 
 	assert.ok(model.documents.length >= 1, "the app navigated");
 	assert.ok(model.documents[0].start >= 40, `the document started at ${model.documents[0].start} ms, behind the forecast of 40 ms`);
 });
+
+test("FramePump.stop() rejects promptly when ffmpeg fails to spawn (ENOENT)", { timeout: 5000 }, async () => {
+	const pump = new FramePump({ cdp: { send: async () => ({}) }, fps: 30, output: "/dev/null", ffmpeg: "/nonexistent-ffmpeg-binary-w3", clock: "virtual" });
+	pump.last = Buffer.from("frame");
+	pump.start();
+	await assert.rejects(pump.stop(), /ENOENT|ffmpeg|no frames/);
+});
+
+test("FramePump.stop() rejects with a timeout error when ffmpeg hangs after stdin closes", { timeout: 5000 }, async () => {
+	const { EventEmitter } = await import("node:events");
+	const pump = new FramePump({ cdp: { send: async () => ({}) }, fps: 30, output: "/dev/null", clock: "virtual", closeTimeoutMs: 40 });
+	let killed = "";
+	const fakeFfmpeg = Object.assign(new EventEmitter(), {
+		exitCode: null,
+		signalCode: null,
+		stdin: { end() {} },
+		kill(sig) { killed = sig; },
+	});
+	pump.ffmpeg = fakeFfmpeg;
+	pump.ffmpegClosed = false;
+	pump.written = 3;
+	pump.loop = Promise.resolve();
+	await assert.rejects(pump.stop(), /ffmpeg did not exit within/);
+	assert.equal(killed, "SIGKILL");
+});

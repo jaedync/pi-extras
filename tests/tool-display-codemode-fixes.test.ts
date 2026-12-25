@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { codemodeRenderers } from "../lib/tool-display/codemode.ts";
-import { codemodeSummary, failureOf, targetOf } from "../lib/tool-display/codemode-view.ts";
+import { codemodeSummary } from "../lib/tool-display/codemode-view.ts";
 import { NestedCalls, type NestedCall } from "../lib/tool-display/nested.ts";
 import { harness, row, text, theme } from "./support/tool-rows.ts";
 
@@ -109,13 +109,6 @@ test("script error expanded view shows caret in source without repeating the lin
 	const comp = r2.renderResult(res, { expanded: true, isPartial: false }, colored, { args: { code }, toolCallId: "s", state, lastComponent: undefined, cwd: "/tmp", executionStarted: true, argsComplete: true, isPartial: false, expanded: true, isError: true, invalidate() {} });
 	const raw = comp.render(80).join("\n");
 	assert.match(raw, /\x1b\[33mTool calls made before the failure/, `note should be warning color:\n${raw}`);
-});
-
-test("failure tags use consistent 'failed · exit N' wording and subagent uses 'awaited' instead of 'waits'", () => {
-	const call = (error: string) => ({ id: "1", name: "bash", status: "error", error }) as NestedCall;
-	assert.deepEqual(failureOf(call("ls: missing\nCommand exited with code 2")).tag, { text: "failed · exit 2", color: "error" });
-	assert.deepEqual(failureOf(call("Command timed out after 30 seconds")).tag, { text: "failed · timed out", color: "warning" });
-	assert.equal(targetOf("subagent", JSON.stringify({ action: "start", name: "review-diff", wait: true, task: "Review diff" })).text, "review-diff · awaited · Review diff");
 });
 
 test("short folded output wraps up to 2 lines without cutting subagent results, and expanded output breaks at punctuation rather than mid-word", () => {

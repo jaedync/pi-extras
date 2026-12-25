@@ -137,6 +137,8 @@ export function deadline(signal: AbortSignal | undefined, ms = TIMEOUT_MS): Abor
 }
 
 const STATUS_NOTES: Readonly<Record<number, string>> = { 404: " (page not found)", 410: " (page not found)", 429: " (rate limited; try again later)" };
+/** Terminal statuses where trying additional user agents wastes requests (403 keeps fallback). */
+const TERMINAL_STATUSES = new Set([404, 410, 451]);
 
 /**
  * GET with each user agent in turn; the last failure is thrown when none is
@@ -159,6 +161,7 @@ export async function get(url: string, options: GetOptions = {}): Promise<HttpRe
 			continue;
 		}
 		if (accept(last)) return last;
+		if (TERMINAL_STATUSES.has(last.status)) break;
 		if (!retried && last.status === 429 && last.retryAfter !== undefined && last.retryAfter <= MAX_RETRY_AFTER_MS) {
 			retried = true;
 			await sleep(last.retryAfter, undefined, { signal });

@@ -157,6 +157,15 @@ test("loudness out of range, a true peak over -1 dBTP and clipped samples are de
 	assert.deepEqual(kinds(audioDefects(null)), ["no_audio"]);
 });
 
+test("parseEbur128 parses -inf as -Infinity and audioDefects flags silent audio", async () => {
+	const { parseEbur128 } = await import("../skills/walkthrough-video/scripts/film/audio.mjs");
+	const silent = "Summary:\n  Integrated loudness:\n    I:         -inf LUFS\n    Threshold: -70.0 LUFS\n  Loudness range:\n    LRA:        0.0 LU\n  True peak:\n    Peak:      -inf dBFS\n";
+	const parsed = parseEbur128(silent);
+	assert.equal(parsed.lufs, -Infinity);
+	assert.equal(parsed.truePeak, -Infinity);
+	assert.deepEqual(kinds(audioDefects({ ...parsed, clipped: 0 })), ["loudness"]);
+});
+
 /** Writes a 640x360 60 fps film from a frame function, with an optional tone (dB over ffmpeg's -18 dBFS sine). */
 function renderSynthetic(file, frameAt, frames, { tone = null } = {}) {
 	const W = 640;

@@ -87,8 +87,9 @@ export async function pull(raw: string, ctx: AdapterContext, deps: PullDeps = DE
 	const video = target.kind !== "video" && wantsVideo ? attachVideo(pulled, videoCtx, deps) : undefined;
 	video?.catch(() => {});
 	let images: Awaited<ReturnType<PullDeps["images"]>> | undefined;
+	const wantImages = ctx.options.images && (pulled.platform !== "web" || ctx.options.imagesExplicit === true);
 	try {
-		images = ctx.options.images && photos.length ? await deps.images(photos, { fetcher: ctx.fetcher, signal: ctx.signal }) : undefined;
+		images = wantImages && photos.length ? await deps.images(photos, { fetcher: ctx.fetcher, signal: ctx.signal }) : undefined;
 		if (images && target.kind === "image" && !images.length) throw new Error(UNLOADABLE_IMAGE);
 	} catch (error) {
 		stopVideo.abort();

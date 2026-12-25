@@ -164,7 +164,10 @@ test("the tool pages a long result from its cache with the offset of the next pa
 	registerLinkTool({ registerTool: (tool: never) => tools.push(tool) } as never, { fetcher, config: () => parseConfig({}), deps: fakeDeps({}, []), saveDir });
 	const tool = tools[0];
 	assert.equal(tool.name, TOOL_NAME);
-	const first = await tool.execute("id", { url: "https://e.test/long" }, undefined, undefined);
+	// Default pull on platform === "web" skips og:image downloads unless explicitly requested.
+	const defaultWeb = await tool.execute("id0", { url: "https://e.test/long" }, undefined, undefined);
+	assert.equal(defaultWeb.content.length, 1, "default web pull skips og:image");
+	const first = await tool.execute("id", { url: "https://e.test/long", images: true }, undefined, undefined);
 	const saved = String(first.details.saved);
 	assert.equal(dirname(saved), saveDir);
 	const next = Number(first.details.next);
@@ -176,11 +179,11 @@ test("the tool pages a long result from its cache with the offset of the next pa
 	const whole = readFileSync(saved, "utf8");
 	assert.ok(whole.startsWith('<untrusted-content source="https://e.test/long">\n# Long') && whole.includes("line 2999 x") && whole.endsWith("</untrusted-content>\n"), "the file holds the whole result in its wrapper");
 	assert.equal(statSync(saved).mode & 0o777, 0o600);
-	const second = await tool.execute("id", { url: "https://e.test/long", offset: next }, undefined, undefined);
+	const second = await tool.execute("id", { url: "https://e.test/long", images: true, offset: next }, undefined, undefined);
 	assert.equal(second.details.cached, true);
 	assert.equal(second.content.length, 1);
 	assert.match(second.content[0].text ?? "", new RegExp(`\\(characters ${next}-`));
-	assert.equal(calls.filter((c) => c.url === "https://e.test/long").length, 1);
+	assert.equal(calls.filter((c) => c.url === "https://e.test/long").length, 2);
 	await assert.rejects(tool.execute("id", { url: "http://localhost:3000/" }, undefined, undefined), /private or local/);
 	rmSync(saveDir, { recursive: true, force: true });
 });

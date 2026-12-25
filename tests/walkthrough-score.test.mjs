@@ -28,6 +28,24 @@ test("the score runs, then the hit check and the harmony check, with the film's 
 	assert.ok(existsSync(SCORE_TEMPLATE));
 });
 
+test("readCueSheet preserves validated fps and sound.py writes resampled files as .wav", async () => {
+	const { readCueSheet } = await import("../skills/walkthrough-video/scripts/film/sound.mjs");
+	const dir = mkdtempSync(join(tmpdir(), "wv-cues-fps-"));
+	try {
+		const cuePath = join(dir, "cues.json");
+		writeFileSync(cuePath, JSON.stringify({ duration: 10, fps: 30, cues: [] }));
+		assert.equal(readCueSheet(cuePath).fps, 30);
+		writeFileSync(cuePath, JSON.stringify({ duration: 10, cues: [] }));
+		assert.equal(readCueSheet(cuePath).fps, undefined);
+		writeFileSync(cuePath, JSON.stringify({ duration: 10, fps: 999, cues: [] }));
+		assert.throws(() => readCueSheet(cuePath), /fps/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	const soundPy = readFileSync(new URL("../skills/walkthrough-video/scripts/py/sound.py", import.meta.url), "utf8");
+	assert.match(soundPy, /resampled-\{len\(self\.cache\)\}-\{os\.path\.basename\(path\)\}\.wav/);
+});
+
 test("a score run clears the earlier hit table and plan, and a run that writes no table fails", () => {
 	const out = mkdtempSync(join(tmpdir(), "wv-score-stale-"));
 	try {

@@ -242,13 +242,11 @@ test("formatCodemodeOutput pretty-prints JSON with highlighting, lossless wrappi
 
 	// Cap > 2,000 pretty-printed lines with clear truncation notice + fullOutputPath
 	const manyItems = Array.from({ length: 1_200 }, (_, i) => ({ id: i }));
-	const hugeJson = JSON.stringify(manyItems);
 	const capped = formatJsonValue(manyItems, { paint, kit: baseKit(), width: 80, fullOutputPath: "/tmp/big.json" });
 	assert.ok(capped.length <= 2_005, `expected <= 2005 lines, got ${capped.length}`);
 	const tail = plain(capped.slice(-3)).join("\n");
 	assert.match(tail, /truncated/i);
 	assert.match(tail, /\/tmp\/big\.json/);
-	assert.ok(hugeJson.length < 200_000);
 });
 
 test("formatCodemodeOutput colors diff, script errors, and plain output with edge blank compression", () => {

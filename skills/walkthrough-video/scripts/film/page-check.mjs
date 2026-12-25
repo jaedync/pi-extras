@@ -477,7 +477,7 @@ export async function pageDefects({ page, tokens = null, storyboard: sb, log = (
 				defects.push({ kind: "private", shot: null, frame: 0, message: `the built bundle has ${f.kind} "${f.match}"`, fix: "remove it from a scene module or a storyboard field" });
 			}
 		}
-		for (const f of privateFindings(source.replace(/<script>[\s\S]*?<\/script>/g, ""))) {
+		for (const f of privateFindings(stripInlineScripts(source))) {
 			if (seen.has(f.match)) continue;
 			seen.add(f.match);
 			defects.push({ kind: "private", shot: null, frame: 0, message: `the page source has ${f.kind} "${f.match}"`, fix: "remove it from the storyboard, the scenes or the assets paths" });
@@ -487,4 +487,9 @@ export async function pageDefects({ page, tokens = null, storyboard: sb, log = (
 		await browser.close().catch(() => {});
 	}
 	return defects;
+}
+
+/** Strips inline script blocks (including attributed tags like film-data JSON) so they are not re-scanned with hash rules. */
+export function stripInlineScripts(source) {
+	return source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
 }

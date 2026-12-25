@@ -49,7 +49,7 @@ describe('security regressions', () => {
   });
   it('gives up on a credential that never comes, and honors cancellation in helpers', async () => {
     const c = create(vi.fn(async () => response()), { credential: async () => new Promise(() => {}), timeoutMs: 30 });
-    await expect(c.search({ query: 'x' })).rejects.toThrow('cancelled');
+    await expect(c.search({ query: 'x' })).rejects.toMatchObject({ code: 'timeout' });
     const controller = new AbortController(); controller.abort();
     await expect(delay(1, controller.signal)).rejects.toThrow('cancelled');
     await expect(abortable(Promise.resolve(), controller.signal)).rejects.toThrow('cancelled');

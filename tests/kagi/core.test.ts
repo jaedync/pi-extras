@@ -88,8 +88,11 @@ describe('HTTP integration with adversarial responses', () => {
   it('times out body and queued work, supports caller cancellation', async () => {
     const fetcher = vi.fn(async () => new Response(new ReadableStream({ start() {} }), { headers: { 'content-type': 'text/html' } }));
     const search = client(fetcher, { timeoutMs: 30 });
-    await Promise.all([expect(search.search({ query: 'x' })).rejects.toThrow('cancelled'), expect(search.search({ query: 'y' })).rejects.toThrow('cancelled')]);
+    await Promise.all([
+      expect(search.search({ query: 'x' })).rejects.toMatchObject({ code: 'timeout', message: expect.stringMatching(/timed out/i) }),
+      expect(search.search({ query: 'y' })).rejects.toMatchObject({ code: 'timeout', message: expect.stringMatching(/timed out/i) }),
+    ]);
     const controller = new AbortController(); controller.abort();
-    await expect(client().search({ query: 'x' }, { signal: controller.signal })).rejects.toThrow('cancelled');
+    await expect(client().search({ query: 'x' }, { signal: controller.signal })).rejects.toMatchObject({ code: 'cancelled', message: expect.stringMatching(/cancelled/i) });
   });
 });

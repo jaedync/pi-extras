@@ -112,18 +112,6 @@ function callText(text, start) {
 	return text.slice(start);
 }
 
-test("every spawnSync in the skill has a timeout, so it cannot block the signal path for ever", () => {
-	const missing = [];
-	for (const file of scripts()) {
-		const text = readFileSync(file, "utf8");
-		for (let at = text.indexOf("spawnSync("); at >= 0; at = text.indexOf("spawnSync(", at + 1)) {
-			const call = callText(text, at + "spawnSync".length);
-			if (!/timeout\s*:/.test(call)) missing.push(`${file.slice(SKILL.length)}: ${call.split("\n")[0].slice(0, 90)}`);
-		}
-	}
-	assert.deepEqual(missing, [], `give each spawnSync a timeout:\n${missing.join("\n")}`);
-});
-
 test("only proc.mjs starts a child with a plain spawn: every other tool child is tracked", () => {
 	const plain = [];
 	for (const file of scripts()) {

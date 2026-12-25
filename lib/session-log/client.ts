@@ -27,6 +27,11 @@ function helperEnv(): NodeJS.ProcessEnv {
 	return env;
 }
 
+/** Parses one newline-terminated JSON response from the session_log helper. */
+export function parseHelperAnswer(output: string): Answer {
+	return JSON.parse(output) as Answer;
+}
+
 function launch(request: Request): { child: ChildProcess; answer: Promise<Answer> } {
 	// Its stderr is dropped: a crash of Node could show a line of a session there.
 	const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", HELPER], { cwd: dirname(HELPER), env: helperEnv(), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
@@ -38,8 +43,15 @@ function launch(request: Request): { child: ChildProcess; answer: Promise<Answer
 	const answer = new Promise<Answer>((resolve, reject) => {
 		child.once("error", reject);
 		child.once("close", (code, signal) => {
-			if (output.endsWith("\n")) resolve(JSON.parse(output));
-			else reject(new Error(`The session_log helper ended without an answer (${signal ?? `code ${code}`}).`));
+			if (!output.endsWith("\n")) {
+				reject(new Error(`The session_log helper ended without an answer (${signal ?? `code ${code}`}).`));
+				return;
+			}
+			try {
+				resolve(parseHelperAnswer(output));
+			} catch (error) {
+				reject(error);
+			}
 		});
 	});
 	return { child, answer };

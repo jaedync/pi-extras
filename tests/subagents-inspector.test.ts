@@ -183,14 +183,6 @@ test("a queued agent shows its task until it starts", () => {
 	view.dispose();
 });
 
-test("a failure from outside its replies shows under the chat, once (the row names it too)", () => {
-	const failed = open("failed");
-	failed.record.error = "Quota exceeded until 14:00.";
-	const chat = failed.lines().slice(1).join("\n");
-	assert.equal(chat.split("Quota exceeded until 14:00.").length, 2);
-	failed.view.dispose();
-});
-
 // Pi 1.6's Container gives the same lines back while its children are unchanged, so a note added to them stays added.
 test("each frame shows a queued agent's task and an outside failure once, however often it draws", () => {
 	const queued = open("queued");

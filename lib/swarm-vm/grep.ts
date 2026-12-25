@@ -71,30 +71,56 @@ async function search(worker: MachineWorker, argv: string[], cwd: string, lines:
 	const enough = new AbortController();
 	const errors: Buffer[] = [];
 	// A long line comes in many pieces: they are joined once, at its end.
-	let rest: Buffer[] = [], size = 0;
+	let rest: Buffer[] = [], restBytes = 0;
+	let oversized = false;
 	const onData = (data: Buffer): void => {
-		if (lines.full) return;
+		if (lines.full || oversized) return;
 		const end = data.lastIndexOf(0x0a) + 1;
-		size += data.length - end;
 		if (end === 0) {
-			if (size > MAX_EVENT) enough.abort(); else rest.push(data);
+			restBytes += data.length;
+			if (restBytes > MAX_EVENT) {
+				oversized = true;
+				enough.abort();
+			} else {
+				rest.push(data);
+			}
 			return;
 		}
-		size = data.length - end;
+		const trailing = data.length - end;
+		const firstNl = data.indexOf(0x0a);
+		if (restBytes + firstNl + 1 > MAX_EVENT || trailing > MAX_EVENT) {
+			oversized = true;
+			enough.abort();
+			return;
+		}
+		// Check each intermediate line when data contains multiple newlines.
+		for (let pos = firstNl + 1; pos < end; ) {
+			const nextNl = data.indexOf(0x0a, pos);
+			if (nextNl < 0 || nextNl >= end) break;
+			if (nextNl - pos + 1 > MAX_EVENT) {
+				oversized = true;
+				enough.abort();
+				return;
+			}
+			pos = nextNl + 1;
+		}
 		const whole = Buffer.concat([...rest, data.subarray(0, end)]);
-		rest = [data.subarray(end)];
+		rest = trailing > 0 ? [data.subarray(end)] : [];
+		restBytes = trailing;
 		for (const line of whole.toString().split("\n")) if (line) lines.take(JSON.parse(line) as Event);
 		if (lines.full) enough.abort();
 	};
+	let caught: unknown;
 	try {
 		const { exitCode } = await worker.run(["rg", ...argv], { cwd, onData, onError: (data) => errors.push(data), signal: signal ? AbortSignal.any([signal, enough.signal]) : enough.signal });
 		// rg ends with 1 when nothing matches.
-		if (exitCode > 1 && !lines.full) throw new Error(Buffer.concat(errors).toString().trim() || `ripgrep exited with code ${exitCode}`);
+		if (exitCode > 1 && !lines.full && !oversized) throw new Error(Buffer.concat(errors).toString().trim() || `ripgrep exited with code ${exitCode}`);
 	} catch (error) {
 		if (signal?.aborted) throw new Error("Operation aborted", { cause: error });
 		if (!enough.signal.aborted) throw error;
-		if (size > MAX_EVENT) throw new Error("A line that matches is too long for this tool. Use rg in bash, for example with -o.", { cause: error });
+		caught = error;
 	}
+	if (oversized) throw new Error("A line that matches is too long for this tool. Use rg in bash, for example with -o.", caught ? { cause: caught } : undefined);
 }
 
 /** The path that a call names; as in Pi, an `@` before it counts only when a file has that name. */

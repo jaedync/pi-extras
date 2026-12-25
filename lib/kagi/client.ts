@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { abortable } from './async.js';
 import { parseCredential, readCredential } from './credential.js';
 import { KagiError, safeError } from './errors.js';
 import { validateInput, type SearchInput, type ValidInput } from './input.js';
 import { AnswerTime, initialSearchUrl, MAX_REQUESTS, RateLimited, request, type RequestBudget } from './http.js';
-import { parsePage, type SearchResult } from './parser.js';
+import { parsePage, type MarkupDiagnostic, type SearchResult } from './parser.js';
 import { formatOutput, type FormattedOutput } from './output.js';
 import { REAL_CLOCK, SearchSlots, TurnLine, type Asker, type PacerClock } from './pacing.js';
 import { FileTurns, type HoldCode, type Turns } from './turns.js';
@@ -23,6 +25,8 @@ interface Options {
   cacheSize?: number;
   retries?: number;
   markupCooldownMs?: number;
+  /** Path for redacted structural markup diagnostics; defaults beside FileTurns, or false to disable. */
+  diagnosticsFile?: string | false;
 }
 
 interface CachedSearch {
@@ -67,6 +71,10 @@ interface Job {
 }
 
 const isHold = (code: string): code is HoldCode => code === 'auth' || code === 'challenge' || code === 'rate';
+/** Bound 429 retries per search even when Kagi returns short Retry-After values. */
+const MAX_RATE_RETRIES = 3;
+/** Cap parser-diagnostics.jsonl growth so unrecognized markup never fills disk. */
+const MAX_DIAGNOSTICS_BYTES = 512 * 1024;
 
 /** `run`, the first time only: a search of several pages waits several times. */
 function once(run: (() => void) | undefined): () => void {
@@ -81,13 +89,21 @@ export class KagiClient {
   private markupUntil = new Map<string, number>();
   private identity?: string;
   private cache = new Map<string, CachedSearch>();
-  private readonly options: Required<Options>;
+  private readonly diagnosticsFile?: string;
+  private diagnosticError?: string;
+  private readonly options: Omit<Required<Options>, 'diagnosticsFile'>;
 
   constructor(options: Options = {}) {
-    this.options = { credential: readCredential, fetcher: fetch, turns: options.turns ?? new FileTurns(), clock: REAL_CLOCK, timeoutMs: 20000, concurrency: 4, ttlMs: 300000, cacheSize: 64, retries: 1, markupCooldownMs: 30000, ...options };
+    const turns = options.turns ?? new FileTurns();
+    const { diagnosticsFile, ...rest } = options;
+    this.options = { credential: readCredential, fetcher: fetch, turns, clock: REAL_CLOCK, timeoutMs: 20000, concurrency: 4, ttlMs: 300000, cacheSize: 64, retries: 1, markupCooldownMs: 30000, ...rest };
+    this.diagnosticsFile = diagnosticsFile === false ? undefined : diagnosticsFile ?? (turns instanceof FileTurns ? join(turns.folder, 'parser-diagnostics.jsonl') : undefined);
     this.slots = new SearchSlots(this.options.concurrency);
     this.line = new TurnLine(this.options.turns, this.options.clock);
   }
+
+  /** Reason the last parser-diagnostics write failed, if any. */
+  lastDiagnosticError(): string | undefined { return this.diagnosticError; }
 
   /** Waits for its turn however long that takes: only its caller, or a long refusal by Kagi, ends the wait. */
   async search(input: SearchInput, options: SearchOptions = {}): Promise<SearchOutput> {
@@ -156,7 +172,7 @@ export class KagiClient {
       try {
         html = await this.fetchHtml(pageUrl, job);
         state.pagesFetched++;
-        const page = parsePage(html, input.query, token);
+        const page = parsePage(html, input.query, token, (diag) => this.recordMarkupDiagnostic(diag));
         this.line.answered(job.asker.id, job.sentAt);
         state.rejectedCount += page.rejectedCount;
         const seen = new Set(state.results.map(result => result.url));
@@ -203,21 +219,36 @@ export class KagiClient {
 
   private async fetchHtml(url: URL, job: Job): Promise<string> {
     const { input, token, signal, time, budget } = job;
-    for (let failures = 0; ;) {
+    for (let failures = 0, rateRetries = 0; ;) {
       try {
         return await request(url, { query: input.query, token, signal, fetcher: this.options.fetcher, beforeRequest: () => this.turn(job), budget, time });
       } catch (error) {
         if (error instanceof RateLimited) {
           // The next turn waits out the hold, or says when searches start again if that is long.
-          this.line.refused(job.asker.id, 'rate', job.sentAt, error.retryAfterMs);
+          const until = this.line.refused(job.asker.id, 'rate', job.sentAt, error.retryAfterMs);
           // A refused request brought nothing, so it is not one of the search's own.
           budget.used--;
+          if (++rateRetries >= MAX_RATE_RETRIES) throw new KagiError('rate', until);
           continue;
         }
         const safe = safeError(error);
         if (signal.aborted || safe.code !== 'network' || failures++ >= Math.min(this.options.retries, 1) || budget.used >= MAX_REQUESTS) throw safe;
         await this.options.clock.wait(250, signal);
       }
+    }
+  }
+
+  private recordMarkupDiagnostic(diag: MarkupDiagnostic): void {
+    const file = this.diagnosticsFile;
+    if (!file) return;
+    try {
+      const existing = statSync(file, { throwIfNoEntry: false });
+      if (existing && existing.size >= MAX_DIAGNOSTICS_BYTES) return;
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      appendFileSync(file, `${JSON.stringify(diag)}\n`, { mode: 0o600 });
+      this.diagnosticError = undefined;
+    } catch (error) {
+      this.diagnosticError = error instanceof Error ? error.message : String(error);
     }
   }
 

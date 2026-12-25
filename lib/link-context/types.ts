@@ -22,6 +22,8 @@ export interface PullOptions {
 	readonly at?: readonly number[];
 	/** Attach a post's photos as images. */
 	readonly images: boolean;
+	/** True when the caller explicitly passed `images`; web pages skip default og:image downloads unless opted in. */
+	readonly imagesExplicit?: boolean;
 	/** Video: transcribe speech when there are no captions (default true). Auto-pull reads captions only. */
 	readonly speech?: boolean;
 	/** X and Bluesky: a shorter time limit for the optional requests of a whole conversation. Auto-pull sets it, so the model does not wait. */

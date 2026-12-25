@@ -429,3 +429,15 @@ test("a lock that frees soon gets the write on a later try, and the thread never
 	const saved = JSON.parse(readFileSync(join(dir, "usage-dollars", "window-readings.json"), "utf8"));
 	assert.ok(saved["anthropic|seven_day"], JSON.stringify(saved));
 });
+
+test("non-ENOENT state read errors preserve the existing file instead of wiping it", async () => {
+	const dir = agentDirWithTurns([[NOW - HOUR, 1]]);
+	mkdirSync(join(dir, "usage-dollars"), { recursive: true });
+	const readingsFile = join(dir, "usage-dollars", "window-readings.json");
+	const broken = '{"anthropic|seven_day": {corrupted';
+	writeFileSync(readingsFile, broken);
+	const collector = createDollarsCollector({ agentDir: dir, timeZone: TZ, fetch: noFetch });
+	const { notes } = await collector.collect(context({ snapshots: weekly(10, NOW), now: NOW }));
+	assert.equal(readFileSync(readingsFile, "utf8"), broken, "corrupted state file must not be overwritten");
+	assert.ok(notes.some((note) => /window-readings\.json/.test(note)), notes.join(" | "));
+});

@@ -19,7 +19,8 @@ export function parseEbur128(text) {
 	const summary = text.slice(text.lastIndexOf("Summary:"));
 	const pick = (re) => {
 		const m = re.exec(summary);
-		return m ? Number(m[1]) : null;
+		if (!m) return null;
+		return m[1] === "-inf" ? -Infinity : Number(m[1]);
 	};
 	return { lufs: pick(/I:\s+(-?[0-9.]+|-inf) LUFS/), lra: pick(/LRA:\s+(-?[0-9.]+) LU/), truePeak: pick(/Peak:\s+(-?[0-9.]+|-inf) dBFS/) };
 }

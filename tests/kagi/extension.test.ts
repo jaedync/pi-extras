@@ -79,7 +79,7 @@ it('says that a search waits for its turn, and tells the agent when that was lon
   expect(short.content[0].text).toBe('fixture output');
   waited = 95_000;
   const long = await tool.execute('id', { query: 'x' }, undefined, update, { hasUI: false });
-  expect(long.content[0].text).toMatch(/^fixture output\n\nThis search waited 1m35s for its turn: .*30 searches a minute.*fetch it directly/);
+  expect(long.content[0].text).toMatch(/^fixture output\n\nThis search waited 1m35s for its turn: .*30 searches a minute\. Fetch a URL directly only when that URL or host already appeared in this conversation/);
 });
 it('notifies once for each time that Kagi stops the searches', async () => {
   const search = vi.fn().mockImplementation(async () => { throw new KagiError('rate', 1_800_000_000_000); });

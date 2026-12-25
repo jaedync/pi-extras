@@ -149,3 +149,62 @@ test("PI_IDLE_GC=off leaves the session alone; otherwise it follows the agent's 
 	handlers.get("session_start")!({}, {});
 	handlers.get("session_shutdown")!({}, {});
 });
+
+test("idleGc runs registered cache cleanups before collect, and ledger refuses release while unsaved or pending", async () => {
+	const { registerIdleCleanup } = await import("../lib/idle-gc.ts");
+	const { createSpendLedger } = await import("../lib/usage-dollars/ledger.ts");
+	const { IDLE_RELEASE_MS } = await import("../lib/subagents/sessions.ts");
+	assert.ok(IDLE_RELEASE_MS >= 45_000 && IDLE_RELEASE_MS <= 60_000, `IDLE_RELEASE_MS=${IDLE_RELEASE_MS}`);
+
+	const order: string[] = [];
+	const time = fakeTime();
+	const unregister = registerIdleCleanup(() => order.push("cleanup"));
+	try {
+		const gc = idleGc({ collect: () => order.push("collect"), rss: () => 200 * MB, now: time.now, timers: time.timers, onError: () => {} });
+		gc.idle();
+		time.advance(IDLE_MS);
+		assert.deepEqual(order, ["cleanup", "collect"]);
+	} finally {
+		unregister();
+	}
+
+	// Verify ledger.release() never drops state while unsaved or while a refresh is pending.
+	const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const dir = mkdtempSync(join(tmpdir(), "ledger-release-"));
+	try {
+		const sessions = join(dir, "sessions");
+		const { mkdirSync } = await import("node:fs");
+		mkdirSync(sessions, { recursive: true });
+		const indexFile = join(dir, "index.json");
+		const now = 1_750_000_000_000;
+		const line = JSON.stringify({ type: "message", id: "m1", timestamp: new Date(now).toISOString(), message: { role: "assistant", provider: "anthropic", model: "m", timestamp: now, usage: { cost: { total: 1.5 } }, content: [] } });
+		writeFileSync(join(sessions, "s1.jsonl"), `${line}\n`);
+		// Hold the lock so refresh leaves unsaved=true.
+		writeFileSync(`${indexFile}.lock`, String(process.pid));
+		const ledger = createSpendLedger({ root: sessions, maxAgeMs: 86_400_000, minRefreshMs: 0, indexFile, lockWaitMs: 20 });
+		await ledger.refresh(now);
+		assert.equal(ledger.release(), false, "must not clear while unsaved is true");
+		assert.equal(ledger.byProvider(now - 1000, now + 1000).anthropic, 1.5);
+		// Release lock and save cleanly; now release() succeeds.
+		rmSync(`${indexFile}.lock`);
+		await ledger.refresh(now + 10);
+		assert.equal(ledger.release(), true, "clears once saved and idle");
+		// While pending, release() must refuse.
+		let resume!: () => void;
+		let entered!: () => void;
+		const inFlightEntered = new Promise<void>((r) => { entered = r; });
+		const gate = new Promise<void>((r) => { resume = r; });
+		const slow = createSpendLedger({ root: sessions, maxAgeMs: 86_400_000, minRefreshMs: 0, indexFile, testing: { afterFile: () => { entered(); return gate; } } });
+		writeFileSync(join(sessions, "s2.jsonl"), `${line.replace("m1", "m2")}\n`);
+		const inflight = slow.refresh(now + 20);
+		await inFlightEntered;
+		assert.equal(slow.release(), false, "must not clear while pending");
+		resume();
+		await inflight;
+		assert.equal(slow.release(), true, "clears after refresh finishes");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

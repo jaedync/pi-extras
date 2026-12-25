@@ -8,8 +8,10 @@
  * whenever one of them gained an entry.
  */
 import type { ChildEvidence } from "./status-plus-children.ts";
+import type { SourceStamp } from "./status-plus-evidence.ts";
+import { CONTENT_HASH } from "./status-plus-slim.ts";
 import { continues, EntryTotals } from "./status-plus-totals.ts";
-import type { BranchEntry, SessionStats, TranscriptSource } from "./status-plus-transcript.ts";
+import type { AssistantLike, BranchEntry, SessionStats, TranscriptSource } from "./status-plus-transcript.ts";
 import { addChild, messageIdentity, supplementChild } from "./status-plus-usage.ts";
 
 /**
@@ -26,11 +28,60 @@ class Messages {
 /** One child's entries, and the ones of them that count. */
 class Part {
 	seen: readonly BranchEntry[] = [];
+	sources?: readonly SourceStamp[];
 	kept: BranchEntry[] = [];
 	/** Whether it holds messages that main or an earlier child has counted. */
 	copied = false;
 	readonly own = new Messages();
 	readonly totals = new EntryTotals();
+}
+
+/** Whether per-source (path, ino, offset) lists prove append-only continuity across cache eviction. */
+function sourcesContinue(prev: readonly SourceStamp[] | undefined, next: readonly SourceStamp[] | undefined): boolean {
+	if (!prev?.length || !next || prev.length !== next.length) return false;
+	for (let i = 0; i < prev.length; i++) {
+		const a = prev[i], b = next[i];
+		if (!a || !b || a.path !== b.path || a.ino !== b.ino) return false;
+		if (a.offset === 0 || a.hasFragment) return false;
+		if (i < prev.length - 1 ? a.offset !== b.offset : a.offset > b.offset) return false;
+		if (a.offset === b.offset && !a.seam.equals(b.seam)) return false;
+		const len = Math.min(a.start.length, b.start.length);
+		if (len > 0 && !a.start.subarray(0, len).equals(b.start.subarray(0, len))) return false;
+	}
+	return true;
+}
+
+function sameJsonValue(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (a === undefined || b === undefined) return false;
+	return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Fast structural check confirming an evicted-and-reread prefix still matches the prior entries. */
+function sameEntryShallow(a: BranchEntry, b: BranchEntry): boolean {
+	if (a === b) return true;
+	if (a.type !== b.type || a.id !== b.id || a.timestamp !== b.timestamp || a.customType !== b.customType) return false;
+	if (a.provider !== b.provider || a.modelId !== b.modelId || a.model !== b.model || a.kind !== b.kind) return false;
+	if (!sameJsonValue(a.usage, b.usage) || !sameJsonValue(a.data, b.data)) return false;
+	const ma = a.message as Partial<AssistantLike> & { toolCallId?: unknown; toolName?: unknown; responseId?: unknown; [CONTENT_HASH]?: unknown } | undefined;
+	const mb = b.message as Partial<AssistantLike> & { toolCallId?: unknown; toolName?: unknown; responseId?: unknown; [CONTENT_HASH]?: unknown } | undefined;
+	if (!ma || !mb) return ma === mb;
+	return ma.role === mb.role && ma.timestamp === mb.timestamp && ma.provider === mb.provider && ma.model === mb.model
+		&& ma.stopReason === mb.stopReason && ma.toolCallId === mb.toolCallId && ma.toolName === mb.toolName
+		&& ma.responseId === mb.responseId && ma[CONTENT_HASH] === mb[CONTENT_HASH]
+		&& ma.usage?.cost?.total === mb.usage?.cost?.total
+		&& ma.usage?.input === mb.usage?.input && ma.usage?.output === mb.usage?.output
+		&& ma.usage?.cacheRead === mb.usage?.cacheRead && ma.usage?.cacheWrite === mb.usage?.cacheWrite
+		&& ma.usage?.cacheWrite1h === mb.usage?.cacheWrite1h;
+}
+
+function samePrefix(seen: readonly BranchEntry[], entries: readonly BranchEntry[]): boolean {
+	if (seen.length > entries.length) return false;
+	for (let i = 0; i < seen.length; i++) {
+		const a = seen[i], b = entries[i];
+		if (!a || !b || !sameEntryShallow(a, b)) return false;
+	}
+	return true;
 }
 
 /** Whether an entry counts within its own transcript: an artifact's copy of a row, or the row twice, does not. */
@@ -83,8 +134,13 @@ export class ChildMerge {
 	/** Whether every transcript only gained entries since the last walk, and none is gone. */
 	private follows(branch: readonly BranchEntry[], children: readonly ChildEvidence[]): boolean {
 		if (!continues(this.branch, branch)) return false;
-		const now = new Map(children.map((child) => [child.key, child.entries]));
-		return [...this.parts].every(([key, part]) => continues(part.seen, now.get(key) ?? []));
+		const now = new Map(children.map((child) => [child.key, child]));
+		return [...this.parts].every(([key, part]) => {
+			const child = now.get(key);
+			if (!child) return false;
+			if (continues(part.seen, child.entries)) return true;
+			return sourcesContinue(part.sources, child.sources) && samePrefix(part.seen, child.entries);
+		});
 	}
 
 	private part(key: string): Part {
@@ -117,10 +173,13 @@ export class ChildMerge {
 	/** Takes in a child's new entries. True when a comparison may come out differently now. */
 	private growChild(child: ChildEvidence): boolean {
 		const part = this.part(child.key);
+		part.sources = child.sources;
 		const from = part.seen.length;
 		if (child.entries.length === from) return false;
-		part.seen = child.entries.slice();
-		for (const entry of part.seen.slice(from)) {
+		const added = child.entries.slice(from);
+		// Keep prior prefix object references so EntryTotals and messageIdentity stay incremental across cache evictions.
+		part.seen = from === 0 ? added : [...part.seen, ...added];
+		for (const entry of added) {
 			const id = messageIdentity(entry, true, child.key);
 			const copy = messageIdentity(entry, false);
 			if (id === undefined || copy === undefined) { part.kept.push(entry); continue; }
@@ -145,12 +204,13 @@ export class ChildMerge {
 		for (const child of children) {
 			if (!this.tangled.has(child.key)) continue;
 			const part = this.part(child.key);
+			const entries = part.seen;
 			// Independent parallel children never share a response, so only a child that
 			// repeats an already-counted reply is a copy whose prompts may be repeats too.
-			const alias = child.entries.some((entry) => entry.message?.role === "assistant" && counted(messageIdentity(entry, false)));
+			const alias = entries.some((entry) => entry.message?.role === "assistant" && counted(messageIdentity(entry, false)));
 			const own = new Messages();
 			part.copied = alias;
-			part.kept = child.entries.filter((entry) => {
+			part.kept = entries.filter((entry) => {
 				const id = messageIdentity(entry, true, child.key);
 				const copy = messageIdentity(entry, false);
 				if (id === undefined || copy === undefined) return true;

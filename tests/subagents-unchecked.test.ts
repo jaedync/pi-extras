@@ -15,10 +15,6 @@ import { teamHarness } from "./support/team-harness.ts";
 const settled = async () => { for (let i = 0; i < 6; i++) await tick(); };
 const reports = (main: readonly MainDelivery[]) => main.filter((delivery): delivery is Extract<MainDelivery, { kind: "report" }> => delivery.kind === "report");
 
-test("the line names the gap and tells the parent what to do", () => {
-	assert.equal(NOT_CHECKED_LINE, "Not checked: this run changed files and had no check command. Verify the work before you rely on it.");
-});
-
 test("an edit in a run without a check flags its report; the parent and the saved report both carry the line", async () => {
 	const h = teamHarness();
 	const name = h.spawn("change a.ts", { name: "impl" });

@@ -82,8 +82,9 @@ type Readings = Record<string, WindowReading>;
 function readJson(file: string): unknown {
 	try {
 		return JSON.parse(readFileSync(file, "utf8"));
-	} catch {
-		return undefined;
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+		throw error;
 	}
 }
 
@@ -211,8 +212,24 @@ export function createDollarsCollector(options: CollectorOptions) {
 	 * timers for up to LOCK_WAIT_MS. When they all find the lock busy, the
 	 * report names the file. An error from `change` goes to the caller.
 	 */
+	function readOrMark<T>(file: string, read: (file: string) => T, empty: T): T {
+		let value = empty;
+		try {
+			value = read(file);
+		} catch {
+			mark(basename(file), false);
+		}
+		return value;
+	}
 	function update<T>(file: string, read: (file: string) => T, change: (current: T) => T): T {
-		const current = read(file);
+		let current: T;
+		try {
+			current = read(file);
+		} catch {
+			// Preserve unreadable or corrupted state files on disk rather than overwriting them with a single reading.
+			mark(basename(file), false);
+			return change({} as T);
+		}
 		const next = change(current);
 		if (next === current) {
 			// The file already holds this, so a note about an earlier skipped write no longer applies.
@@ -234,7 +251,13 @@ export function createDollarsCollector(options: CollectorOptions) {
 			}
 			if (!lock) return undefined;
 			try {
-				const fresh = read(file);
+				let fresh: T;
+				try {
+					fresh = read(file);
+				} catch {
+					mark(basename(file), false);
+					return "failed";
+				}
 				const merged = change(fresh);
 				if (merged !== fresh) save(file, merged);
 				else mark(basename(file), true);
@@ -292,7 +315,7 @@ export function createDollarsCollector(options: CollectorOptions) {
 	function observeMeters(snapshots: Array<[string, LimitSnapshot]>, now: number): Anchors {
 		const dayStart = localDayStartMs(now, timeZone);
 		const readings = meterReadings(snapshots).filter((reading) => reading.atMs >= dayStart && reading.atMs <= now);
-		if (readings.length === 0) return readAnchors(anchorFile);
+		if (readings.length === 0) return readOrMark(anchorFile, readAnchors, {});
 		return update(anchorFile, readAnchors, (stored) => readings.reduce((next, reading) => {
 			const anchor = advanceMeterDay(next[reading.provider], reading.usedUsd, reading.atMs, timeZone);
 			return anchor === next[reading.provider] ? next : { ...next, [reading.provider]: anchor };
@@ -307,8 +330,8 @@ export function createDollarsCollector(options: CollectorOptions) {
 	 */
 	function observe(snapshots: Array<[string, LimitSnapshot]>, now: number): { anchors: Anchors; resetEvidence: Record<string, WindowEvidence> } {
 		return {
-			anchors: attempt("meter readings", () => observeMeters(snapshots, now), () => readAnchors(anchorFile)),
-			resetEvidence: attempt("window readings", () => observeWindows(snapshots, now), () => evidenceMap(readReadings(readingsFile))),
+			anchors: attempt("meter readings", () => observeMeters(snapshots, now), () => readOrMark(anchorFile, readAnchors, {})),
+			resetEvidence: attempt("window readings", () => observeWindows(snapshots, now), () => evidenceMap(readOrMark(readingsFile, readReadings, {}))),
 		};
 	}
 
@@ -321,7 +344,7 @@ export function createDollarsCollector(options: CollectorOptions) {
 			if (!Number.isFinite(snapshot.atMs) || snapshot.atMs > now) return [];
 			return windowReadings(provider, snapshot);
 		});
-		if (readings.length === 0) return evidenceMap(readReadings(readingsFile));
+		if (readings.length === 0) return evidenceMap(readOrMark(readingsFile, readReadings, {}));
 		// Read under the lock, so another process's newer readings are the base.
 		const next = update(readingsFile, readReadings, (stored) => readings.reduce((current, { key, ...reading }) => {
 			const record = advanceReading(current[key], reading);
@@ -374,7 +397,7 @@ export function createDollarsCollector(options: CollectorOptions) {
 				sizes.push([sizeKey(provider, entry), { limitUsd: dollars.limitUsd, atMs: inputs.now, source: dollars.source === "tokenfold" ? "tokenfold" : "local" }]);
 			}
 		}
-		if (sizes.length === 0) return readSizes(sizesFile);
+		if (sizes.length === 0) return readOrMark(sizesFile, readSizes, {});
 		return update(sizesFile, readSizes, (stored) => sizes.reduce((next, [key, size]) =>
 			next[key]?.limitUsd === size.limitUsd ? next : { ...next, [key]: size }, stored));
 	}
@@ -401,7 +424,13 @@ export function createDollarsCollector(options: CollectorOptions) {
 
 	async function collect(context: CollectContext): Promise<{ inputs: DollarInputs; notes: string[] }> {
 		const notes: string[] = [];
-		const config = normalizeDollarsConfig((readJson(configFile) as Record<string, unknown> | undefined)?.[CONFIG_SECTION]);
+		let rawConfig: unknown;
+		try {
+			rawConfig = readJson(configFile);
+		} catch {
+			notes.push("Could not read pi-extras.json; using default usage-dollar settings.");
+		}
+		const config = normalizeDollarsConfig((rawConfig as Record<string, unknown> | undefined)?.[CONFIG_SECTION]);
 		const [snapshot, openRouterKey, goList, ledgerOk] = await Promise.all([
 			tokenfoldFor(config, context.now, context.force === true, notes),
 			openRouterFor(context),

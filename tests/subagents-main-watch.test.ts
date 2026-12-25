@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { setTimeout as sleep } from "node:timers/promises";
 import { watchMain } from "../lib/subagents/main-watch.ts";
 
 /** watchMain over a fake event bus and clock, with a mail that records what it was asked. */
@@ -129,7 +128,6 @@ test("every turn's end tells the mail what main has replied after", async () => 
 	await h.emit("turn_end", {}, { sessionManager: { getBranch: () => [] } });
 	assert.deepEqual(h.calls, ["answered"]);
 	await h.emit("turn_end", {}, { sessionManager: { getBranch: () => { throw new Error("stale"); } } });
-	await sleep(0);
 });
 
 test("input from long ago doesn't hold mail after every later compaction", async () => {
@@ -148,14 +146,12 @@ test("a headless hold keeps main from settling, holds its mail, and hands the ma
 	h.idle(false);
 	await h.emit("agent_start");
 	const settling = h.emit("agent_before_settle", { context: {} });
-	await sleep(1);
 	assert.equal(routeDuringHold, "hold", "mail waits to go in as entries, not as a message Pi might not run");
 	const report = { type: "custom_message", customType: "subagent-report", content: "r", display: true, details: {} };
 	release({ entries: [report as never], wakes: true });
 	assert.deepEqual(await settling, [{ entries: [report], continue: true }], "one more turn to read it");
 	await h.emit("agent_start");
 	const quiet = h.emit("agent_before_settle", { context: {} });
-	await sleep(1);
 	release({ entries: [], wakes: false });
 	assert.deepEqual(await quiet, [undefined], "nothing more: main settles");
 	h.idle(true);

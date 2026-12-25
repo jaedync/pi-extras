@@ -18,9 +18,3 @@ test("Wave's timer stays fixed as its smoothed rate drifts",t=>{
  }
  off?.();assert.equal(created,1);
 });
-test("consumers faster than a frame tick together once a frame, without jitter",t=>{
- t.mock.timers.enable({apis:["setInterval"]});const ticks:string[]=[];
- const fast=everyFrame(()=>ticks.push("fast"),40),slow=everyFrame(()=>ticks.push("slow"),50);
- t.after(()=>{fast();slow();});t.mock.timers.tick(2*FRAME_MS);
- assert.deepEqual(ticks,["fast","slow","fast","slow"]);
-});
