@@ -428,7 +428,6 @@ export class UpdateSession {
 			if (stuckRequest !== undefined) {
 				const request = stuckRequest;
 				this.phase = { kind: "restarting_stuck" };
-				stuckRestarts().add(request);
 				stopExit = this.host.setOnce(() => {
 					stuckRestarts().delete(request);
 					this.host.log(`Pi did not quit ${SHUTDOWN_STUCK_MS / 1000} s after the stuck reload to ${target}: exit for the launcher's restart`);
@@ -465,6 +464,8 @@ export class UpdateSession {
 			return undefined;
 		}
 		this.warn(STUCK_RESTART);
+		// Record before shutdown() so synchronous stop("quit") inside shutdown() cleans it up in order.
+		stuckRestarts().add(request);
 		try {
 			actions.shutdown();
 			this.host.log("asked Pi to quit; the launcher restarts the session");

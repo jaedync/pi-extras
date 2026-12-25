@@ -307,12 +307,12 @@ export function stopAdoptPoll(runtime: Runtime): void {
 export function watchAdopted(runtime: Runtime, ended: (id: string, ending: Ending) => Promise<void>, log: Log): void {
 	stopAdoptPoll(runtime);
 	const running = () => [...runtime.jobs.values()].filter((job) => job.adopted === true && job.state !== "done");
-	if (running().length === 0) return;
+	if (runtime.closing || runtime.lifecycle === "parked" || runtime.released === true || running().length === 0) return;
 	// A job whose end is being recorded is not looked at again, so its end is recorded once.
 	const ending = new Set<string>();
 	const timer = setInterval(() => {
 		const jobs = running();
-		if (runtime.closing || jobs.length === 0) {
+		if (runtime.closing || runtime.lifecycle === "parked" || runtime.released === true || jobs.length === 0) {
 			if (runtime.adoptTimer === timer) stopAdoptPoll(runtime);
 			return;
 		}

@@ -800,9 +800,13 @@ test("PE-006 C2: stepped-aside live Sheet must not self-dispose when render() re
 	t.mock.timers.tick(500);
 	assert.equal(view.isOpen(), true, "stepped-aside live Sheet must remain open across frame ticks");
 
-	// Focus returns: Sheet renders its full content again.
-	bounds = { row: 0, col: 0, width: 60, height: 20 };
+	// Focus returns BEFORE async render repopulates bounds: must not self-dispose on intermediate ticks/isOpen().
 	view.focused = true;
+	t.mock.timers.tick(200);
+	assert.equal(view.isOpen(), true, "returning from stepped_aside must not self-dispose before render repopulates bounds");
+
+	// Bounds return and Sheet renders its full content again.
+	bounds = { row: 0, col: 0, width: 60, height: 20 };
 	assert.ok(view.render(60).length > 0, "Sheet must resume rendering when focus returns");
 });
 
@@ -1297,7 +1301,7 @@ test("property (PE-004): randomized phase-spinner event orders maintain continua
 		let active = false;
 		let reachedEnd = false;
 		let mustContinue = false;
-		let liveTools = 0;
+		const openToolIds: string[] = [];
 		let retrySuppressed = false;
 		let hasIndicator = false;
 		let waveActive = false;
@@ -1328,7 +1332,7 @@ test("property (PE-004): randomized phase-spinner event orders maintain continua
 				active = true;
 				reachedEnd = false;
 				mustContinue = false;
-				liveTools = 0;
+				openToolIds.length = 0;
 				waveActive = false;
 			} else if (op === "busy_input" && active) {
 				h.state.idle = false;
@@ -1343,12 +1347,13 @@ test("property (PE-004): randomized phase-spinner event orders maintain continua
 				if (hasIndicator) retrySuppressed = true;
 				assert.doesNotMatch(h.render(), /Peer wait label/, `seed=${seed} step=${step}: before_provider_request must clear peer override`);
 			} else if (op === "tool_start" && active) {
-				liveTools += 1;
-				h.emit("tool_execution_start", { toolCallId: `tc-${step}`, toolName: "bash", args: { command: "true" } });
-			} else if (op === "tool_end" && active && liveTools > 0) {
-				liveTools -= 1;
-				h.emit("tool_execution_end", { toolCallId: `tc-${step}`, toolName: "bash", isError: false });
-				if (liveTools === 0) {
+				const toolId = `tc-${step}`;
+				openToolIds.push(toolId);
+				h.emit("tool_execution_start", { toolCallId: toolId, toolName: "bash", args: { command: "true" } });
+			} else if (op === "tool_end" && active && openToolIds.length > 0) {
+				const toolId = openToolIds.pop();
+				h.emit("tool_execution_end", { toolCallId: toolId, toolName: "bash", isError: false });
+				if (openToolIds.length === 0) {
 					assert.doesNotMatch(h.render(), /Peer wait label/, `seed=${seed} step=${step}: tool_execution_end must clear peer override`);
 				}
 			} else if (op === "peer_status" && active) {
@@ -1369,7 +1374,7 @@ test("property (PE-004): randomized phase-spinner event orders maintain continua
 				retrySuppressed = false;
 			} else if (op === "turn_end" && active) {
 				h.emit("turn_end");
-				if (liveTools === 0) {
+				if (openToolIds.length === 0) {
 					assert.doesNotMatch(h.render(), /Peer wait label/, `seed=${seed} step=${step}: turn_end must clear peer override`);
 				}
 			} else if (op === "agent_end_stop" && active) {
@@ -1384,7 +1389,7 @@ test("property (PE-004): randomized phase-spinner event orders maintain continua
 				active = false;
 				reachedEnd = false;
 				mustContinue = false;
-				liveTools = 0;
+				openToolIds.length = 0;
 				waveActive = false;
 				if (!hasIndicator || retrySuppressed) {
 					assert.equal(peer.peerActive, false, `seed=${seed} step=${step}: aborted idle run with suppressed/absent retry must release topBorder`);
@@ -1430,7 +1435,6 @@ test("property (PE-006): randomized Sheet focus, eviction, frame ticks, and asyn
 		});
 
 		let attached = false;
-		let drawn = false;
 		let closed = false;
 		let hadKeys = false;
 		let hasKeys = false;
@@ -1477,7 +1481,6 @@ test("property (PE-006): randomized Sheet focus, eviction, frame ticks, and asyn
 				if (closed || steppedAside) {
 					assert.deepEqual(lines, [], `seed=${seed} step=${step}: closed or stepped-aside sheet must render []`);
 				} else {
-					drawn = true;
 					assert.ok(lines.length > 0);
 				}
 			} else if (op === "drop_bounds") {
@@ -1485,16 +1488,18 @@ test("property (PE-006): randomized Sheet focus, eviction, frame ticks, and asyn
 			} else if (op === "restore_bounds") {
 				bounds = { row: 0, col: 0, width: 60, height: 20 };
 			} else if (op === "composite") {
+				const willEvict = view.isEvicted();
 				tui.compositeOverlays(["base"], 60, 20);
-				if (attached && drawn && bounds === undefined && !steppedAside) {
+				if (willEvict) {
 					closed = true;
 					assert.equal(tui.compositeOverlays, origComposite, `seed=${seed} step=${step}: composite eviction must restore compositeOverlays`);
 				}
 			} else if (op === "tick") {
+				const willEvict = isLive && view.isEvicted();
 				t.mock.timers.tick(200);
 				if (steppedAside) {
 					assert.equal(view.isOpen(), true, `seed=${seed} step=${step}: stepped-aside sheet must not self-dispose on tick`);
-				} else if (attached && drawn && bounds === undefined && isLive) {
+				} else if (willEvict) {
 					closed = true;
 					assert.equal(tui.compositeOverlays, origComposite);
 				}

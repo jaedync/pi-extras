@@ -376,7 +376,6 @@ export class Sheet implements Component, Focusable {
 	attach(handle: OverlayPresence): void {
 		if (this.state === "closed") return;
 		this.screen.attach(handle);
-		if (this.state === "opening") this.state = "active";
 		if (!this.releaseOverlayPassThrough) this.releaseOverlayPassThrough = installOverlayImagePassThrough(this.tui, this);
 	}
 
@@ -385,9 +384,9 @@ export class Sheet implements Component, Focusable {
 		return this.placedGraphicSpans;
 	}
 
-	/** True when Pi took this overlay off screen while it was neither closed nor stepped aside. */
+	/** True when Pi took an active rendered overlay off screen without closing or stepping aside. */
 	isEvicted(): boolean {
-		return this.state !== "closed" && this.state !== "stepped_aside" && !this.screen.shown();
+		return this.state === "active" && !this.screen.shown();
 	}
 
 	/** Set by Pi when the keyboard comes to or leaves this view. */
@@ -400,8 +399,10 @@ export class Sheet implements Component, Focusable {
 		const wasSteppedAside = this.state === "stepped_aside";
 		this.hasKeys = value;
 		this.hadKeys ||= value;
-		this.state = this.hadKeys && !this.hasKeys ? "stepped_aside" : "active";
-		if (wasSteppedAside && this.state === "active") this.tick();
+		// Returning from stepped_aside waits in "opening" until render() repopulates bounds.
+		if (this.hadKeys && !this.hasKeys) this.state = "stepped_aside";
+		else if (wasSteppedAside) this.state = "opening";
+		if (wasSteppedAside && this.state === "opening") this.tick();
 		this.tui.requestRender();
 	}
 
@@ -693,6 +694,7 @@ export class Sheet implements Component, Focusable {
 			return [];
 		}
 		this.screen.drew();
+		if (this.state === "opening") this.state = "active";
 		this.source.frame?.();
 		const w = Math.max(1, width);
 		const h = Math.max(1, this.tui.terminal.rows);
