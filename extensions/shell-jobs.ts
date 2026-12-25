@@ -808,15 +808,16 @@ export default function shellJobs(pi: ExtensionAPI): void {
 		promptSnippet: "Inspect or cancel shell jobs",
 		promptGuidelines: [
 			"Read logs only when the completion notification did not include enough detail.",
+			`Keep op set to "list", "logs", or "kill" (not "action"), keep list limit <= ${MAX_LIST_LIMIT}, and keep optional intent <= 120 characters.`,
 		],
 		parameters: Type.Object(
 			{
-				op: Type.Union([Type.Literal("list"), Type.Literal("logs"), Type.Literal("kill")], { description: "Operation to perform." }),
+				op: Type.Union([Type.Literal("list"), Type.Literal("logs"), Type.Literal("kill")], { description: "Operation to perform: list, logs, or kill (use op, not action)." }),
 				id: Type.Optional(Type.String({ pattern: JOB_ID_PATTERN, maxLength: 32, description: "Job id returned by shell_job_start, such as run-tests." })),
 				offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Byte offset to read forward from." })),
 				tail: Type.Optional(Type.Boolean({ description: "Read the last 'bytes' bytes instead of from 'offset'." })),
 				bytes: Type.Optional(Type.Integer({ minimum: 1, maximum: LOG_READ_BYTES, description: "Maximum bytes to return." })),
-				limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Maximum jobs to list." })),
+				limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LIST_LIMIT, description: `Maximum jobs to list (1 to ${MAX_LIST_LIMIT}; values above ${MAX_LIST_LIMIT} fail validation).` })),
 				intent: INTENT_SCHEMA,
 			},
 			{ additionalProperties: false },

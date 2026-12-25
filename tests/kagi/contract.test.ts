@@ -18,7 +18,8 @@ describe('public tool contract', () => {
     const tool = pi.registerTool.mock.calls[0][0];
     expect(Object.keys(tool.parameters.properties)).toEqual(['query', 'limit', 'domain', 'intent']);
     expect(tool.parameters.properties.limit.maximum).toBe(20);
-    expect(tool.description).toContain('Max 20 results');
+    expect(tool.description).toContain('limit (1-20, default 5)');
+    expect(tool.description).toContain('fetch_content and pull_link refuse hosts not already named in this conversation');
     expect(tool.description).not.toMatch(/snippetChars|maxOutputBytes|24KB|1000 characters/);
   });
 
