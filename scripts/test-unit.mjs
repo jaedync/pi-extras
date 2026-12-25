@@ -32,8 +32,11 @@ if (dryRun) {
   // No process.exit here: it drops what a slow reader has not taken yet.
   console.log([['node', ...nodeArgs].join(' '), ...files].join('\n'));
 } else if (files.length === 0) {
-  // Passing zero files to `node --test` triggers default discovery of the full suite.
-  if (timings) {
+  if (!shard) {
+    console.error('test:unit found no unit test files');
+    process.exitCode = 1;
+  } else if (timings) {
+    // Passing zero files to `node --test` triggers default discovery of the full suite.
     const out = resolve(timings);
     mkdirSync(dirname(out), { recursive: true });
     const temp = `${out}.${process.pid}.tmp`;

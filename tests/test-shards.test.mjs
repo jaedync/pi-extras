@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { parseConcurrency, parseShard, selectedCommands, shardFiles, unitTestFiles } from '../scripts/test-files.mjs';
 import { fileName } from '../scripts/test-timings-reporter.mjs';
@@ -106,6 +106,19 @@ test('test:unit handles an empty shard without running full discovery', (t) => {
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(readFileSync(timingsOut, 'utf8'), /<testsuites>\s*<\/testsuites>/);
+});
+
+test('unsharded test:unit fails closed when no unit test files exist', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'empty-unit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'tests'));
+  const result = spawnSync(process.execPath, [resolve('scripts/test-unit.mjs')], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, PI_TEST_SHARD: '' },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no unit test files/);
 });
 
 test('the timings reporter names each file by its repository path with forward slashes', () => {

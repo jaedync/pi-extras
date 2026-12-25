@@ -125,3 +125,26 @@ test('pre-push exits cleanly on pure remote branch deletion', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(calls(logFile), []);
 });
+
+test('pre-push runs lint:slop on Python-only commits', (t) => {
+  const { dir, binDir, logFile, baseSha } = makeFixtureRepo(t);
+  writeFileSync(join(dir, 'helper.py'), 'print("ok")\n');
+  git(dir, ['add', 'helper.py']);
+  git(dir, ['commit', '-m', 'feat: add python helper']);
+  const headSha = git(dir, ['rev-parse', 'HEAD']);
+
+  const result = runHook(dir, binDir, { input: `refs/heads/main ${headSha} refs/heads/main ${baseSha}\n` });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(calls(logFile), ['npm run lint:slop']);
+});
+
+test('pre-push classifies the old path when a TypeScript file is renamed to markdown', (t) => {
+  const { dir, binDir, logFile, baseSha } = makeFixtureRepo(t);
+  git(dir, ['mv', 'index.ts', 'notes.md']);
+  git(dir, ['commit', '-m', 'refactor: rename ts to md']);
+  const headSha = git(dir, ['rev-parse', 'HEAD']);
+
+  const result = runHook(dir, binDir, { input: `refs/heads/main ${headSha} refs/heads/main ${baseSha}\n` });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(calls(logFile), ['npm run lint:slop', 'npm run typecheck']);
+});

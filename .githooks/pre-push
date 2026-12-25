@@ -78,8 +78,8 @@ inspect_range() {
 
   git diff --check "$base" "$local_oid"
 
-  # Classify added, copied, modified, renamed, and deleted files so deletions still trigger checks.
-  changed=$(git -c core.quotePath=false diff --name-only --diff-filter=ACMRD "$base" "$local_oid")
+  # Classify added, copied, modified, renamed (both sides), and deleted files so removals still trigger checks.
+  changed=$(git -c core.quotePath=false diff --name-only --no-renames --diff-filter=ACMRD "$base" "$local_oid")
   if [ -n "$changed" ]; then
     while IFS= read -r file; do
       case "$file" in
@@ -87,7 +87,7 @@ inspect_range() {
           NEED_TYPECHECK=1
           NEED_SLOP=1
           ;;
-        sgconfig.yml|lint/*)
+        *.py|sgconfig.yml|lint/*)
           NEED_SLOP=1
           ;;
       esac
