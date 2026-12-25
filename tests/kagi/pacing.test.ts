@@ -105,9 +105,17 @@ describe('one line for every agent of the machine', () => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir], { stdio: ['pipe', 'pipe', 'inherit'] });
       let text = '';
       let readyResolve!: () => void;
-      const ready = new Promise<void>(r => { readyResolve = r; });
+      let readyReject!: (error: Error) => void;
+      const ready = new Promise<void>((resolve, reject) => {
+        readyResolve = resolve;
+        readyReject = reject;
+      });
       let sawReady = false;
-      const done = new Promise<number[]>((resolve, reject) => {
+      const done = new Promise<{ ok: true; mine: number[] } | { ok: false; error: Error }>((resolve) => {
+        const fail = (error: Error) => {
+          if (!sawReady) readyReject(error);
+          resolve({ ok: false, error });
+        };
         child.stdout.on('data', chunk => {
           text += String(chunk);
           if (!sawReady && text.includes('READY\n')) {
@@ -116,17 +124,30 @@ describe('one line for every agent of the machine', () => {
             readyResolve();
           }
         });
-        child.once('error', reject);
-        child.once('close', code => (code === 0 ? resolve(JSON.parse(text.trim())) : reject(new Error(`exit ${code}`))));
+        child.once('error', fail);
+        child.once('close', code => {
+          if (code === 0 && sawReady) resolve({ ok: true, mine: JSON.parse(text.trim()) });
+          else fail(new Error(`exit ${code}`));
+        });
       });
       return { child, ready, done };
     });
-    await Promise.all(children.map(entry => entry.ready));
-    for (const entry of children) {
-      entry.child.stdin.end('go\n');
+    try {
+      await Promise.all(children.map(entry => entry.ready));
+      for (const entry of children) {
+        entry.child.stdin.end('go\n');
+      }
+      const results = await Promise.all(children.map(entry => entry.done));
+      const mine = results.map(result => {
+        if (!result.ok) throw result.error;
+        return result.mine;
+      });
+      expect(mine.flat().sort((a, b) => a - b)).toEqual(Array.from({ length: 50 }, (_, n) => 1000 + n));
+    } finally {
+      for (const entry of children) {
+        if (entry.child.exitCode === null && entry.child.signalCode === null) entry.child.kill('SIGKILL');
+      }
     }
-    const mine = await Promise.all(children.map(entry => entry.done));
-    expect(mine.flat().sort((a, b) => a - b)).toEqual(Array.from({ length: 50 }, (_, n) => 1000 + n));
   });
 
   it('keeps a few files, none of them with a query', async () => {

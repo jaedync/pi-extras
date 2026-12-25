@@ -427,13 +427,12 @@ export class ChildIndex {
 		mkdirSync(this.dir, { recursive: true });
 		const temporary = this.temporaryFile();
 		try {
-			const text = `${JSON.stringify(data)}\n`;
 			if (this.io.writeDurableSync) {
-				this.io.writeDurableSync(temporary, text);
+				this.io.writeDurableSync(temporary, `${JSON.stringify(data)}\n`);
 			} else {
 				timedSync("subagents index save", () => {
 					const fd = openSync(temporary, "wx", 0o600);
-					try { writeFileSync(fd, text); fsyncSync(fd); }
+					try { writeFileSync(fd, `${JSON.stringify(data)}\n`); fsyncSync(fd); }
 					finally { closeSync(fd); }
 				});
 			}
