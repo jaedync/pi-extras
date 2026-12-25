@@ -4,6 +4,14 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ## Unreleased
 
+## 0.55.1 - 2026-12-24
+
+### Fixed
+
+- Computer Use: find the signed `codex` helper in the `codex-cli/CodexCLI.app/Contents/MacOS/codex`
+  layout introduced by recent macOS ChatGPT app updates (while keeping the legacy
+  `Contents/Resources/codex` fallback for older app versions).
+
 ## 0.55.0 - 2026-12-24
 
 ### Added

@@ -16,6 +16,21 @@ test("finds the signed codex helper and Computer Use client", () => {
 	assert.deepEqual(found, { ok: true, codex: CODEX_CANDIDATES[0], client: clientPath(HOME) });
 });
 
+test("finds the signed codex helper across both legacy and codex-cli app bundle layouts", () => {
+	const chatGptNew = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+	const chatGptLegacy = "/Applications/ChatGPT.app/Contents/Resources/codex";
+	const codexAppNew = "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+	const codexAppLegacy = "/Applications/Codex.app/Contents/Resources/codex";
+	const client = { [clientPath(HOME)]: signed("com.openai.sky.CUAService.cli") };
+
+	for (const path of [chatGptNew, chatGptLegacy, codexAppNew, codexAppLegacy]) {
+		const found = locate({ [path]: signed("codex"), ...client });
+		assert.deepEqual(found, { ok: true, codex: path, client: clientPath(HOME) }, path);
+	}
+	const both = locate({ [chatGptNew]: signed("codex"), [chatGptLegacy]: signed("codex"), ...client });
+	assert.deepEqual(both, { ok: true, codex: chatGptNew, client: clientPath(HOME) });
+});
+
 test("explains what is missing before anything runs", () => {
 	const noChatGpt = locate({ [clientPath(HOME)]: signed("com.openai.sky.CUAService.cli") });
 	assert.equal(noChatGpt.ok, false);

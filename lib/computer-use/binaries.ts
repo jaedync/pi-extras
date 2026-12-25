@@ -12,7 +12,9 @@ export const OPENAI_TEAM_ID = "2DC432GLL2";
 const CODEX_SIGNING_ID = "codex";
 
 export const CODEX_CANDIDATES = [
+	"/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
 	"/Applications/ChatGPT.app/Contents/Resources/codex",
+	"/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
 	"/Applications/Codex.app/Contents/Resources/codex",
 ];
 
