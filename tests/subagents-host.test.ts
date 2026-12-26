@@ -3,6 +3,16 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setImmediate as tick, setTimeout as sleep } from "node:timers/promises";
+
+async function waitFor(check: () => boolean, timeoutMs = 2_000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!check() && Date.now() < deadline) {
+		await sleep(5);
+	}
+	if (!check()) {
+		throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+	}
+}
 import type { HostState, ParkedHost } from "../lib/subagents/contract.ts";
 import { HOST_VERSION } from "../lib/subagents/contract.ts";
 import { closingHost, parkHost, takeParked } from "../lib/subagents/host.ts";
@@ -21,7 +31,8 @@ function setup() {
 
 const index = (file: string) => JSON.parse(readFileSync(file, "utf8")) as { shutdown?: string; shutdownOwner?: string; records: Array<{ name: string; state: string; interruptedBy?: string; report?: string; restored?: boolean }> };
 
-test("while Pi reloads, a report waits for the next module and reaches main once", async () => {
+test("while Pi reloads, a report waits for the next module and reaches main once", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const h = setup();
 	const first = h.portsFor("first");
 	const host = h.open(first);
@@ -31,12 +42,12 @@ test("while Pi reloads, a report waits for the next module and reaches main once
 	host.park();
 	h.call(name).finish("Counted 3.");
 	await host.team.whenDone(name);
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.deepEqual(h.reports(first, name), [], "nothing goes to the module Pi is replacing");
 	assert.equal(host.quiet(), false, "the report has not reached main");
 	const second = h.portsFor("second");
 	host.rebind(second.ports);
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.equal(h.reports(second, name).length, 1);
 	assert.equal(h.reports(first, name).length, 0);
 });
@@ -48,7 +59,7 @@ test("a launch while Pi reloads waits for the next module's launcher", async () 
 	cleanups.push(() => host.close());
 	host.park();
 	const name = h.spawn(host, "Start during the gap");
-	await sleep(10);
+	await waitFor(() => host.team.get(name)?.state === "starting");
 	assert.equal(host.team.get(name)?.state, "starting", "waiting for a launcher");
 	assert.deepEqual(first.launched, [], "the old module's code does not start it");
 	const second = h.portsFor("second");
@@ -66,7 +77,7 @@ test("a child's question to main crosses the reload: main's answer through the n
 	const name = h.spawn(host, "Ask main something");
 	await tick();
 	const asked = host.team.send(name, "main", "Which branch?", { expectReply: true });
-	await sleep(10);
+	await waitFor(() => host.team.get(name)?.state === "asking");
 	assert.equal(host.team.get(name)?.state, "asking");
 	host.park();
 	const second = h.portsFor("second");
@@ -142,7 +153,7 @@ test("the host is quiet only when nothing is live and all mail has reached main,
 	h.call(name).finish("Seen.");
 	await host.team.whenDone(name);
 	assert.equal(host.quiet(), false, "its report is batched");
-	await sleep(20);
+	await waitFor(() => h.reports(first, name).length >= 1);
 	const [report] = h.reports(first, name);
 	assert.ok(report);
 	assert.equal(host.quiet(), false, "sent, but main has not shown it yet");
@@ -168,7 +179,8 @@ test("a parked host nobody claims closes as a reload did before: interrupted, sa
 	const logs: string[] = [];
 	host.park();
 	parkHost(session, host, { timeoutMs: 20, log: (message) => logs.push(message) });
-	await sleep(60);
+	await waitFor(() => logs.length > 0);
+	await closingHost(session);
 	assert.equal(takeParked(session), undefined, "it is off the shelf");
 	assert.match(logs.join("\n"), /no module took over the subagents within 0\.02 s/);
 	const saved = index(h.indexFile);
@@ -184,7 +196,8 @@ test("a parked host nobody claims closes as a reload did before: interrupted, sa
 	assert.match(h.call(name).text, /Continue your interrupted task/);
 });
 
-test("claiming a parked host ends its timeout and exit watch", async () => {
+test("claiming a parked host ends its timeout and exit watch", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const h = setup();
 	const host = h.open(h.portsFor("first"));
 	cleanups.push(() => host.close());
@@ -196,7 +209,7 @@ test("claiming a parked host ends its timeout and exit watch", async () => {
 	assert.equal(parked.version, HOST_VERSION);
 	assert.equal(parked.claim(), host);
 	assert.equal(process.listenerCount("exit"), exits);
-	await sleep(40);
+	t.mock.timers.tick(40);
 	assert.equal(host.quiet(), true, "still open");
 });
 
@@ -258,54 +271,70 @@ test("a session start that fails before it takes over a parked host interrupts i
 });
 
 /** A child finishes while its host is parked, so its report waits for a module that never takes the host over. */
-async function reportWhileParked(h: ReturnType<typeof setup>, timeoutMs?: number) {
+async function reportWhileParked(h: ReturnType<typeof setup>, t: { mock: { timers: { enable: (opts: { apis: ["setTimeout"] }) => void; tick: (ms: number) => void } } }, timeoutMs?: number) {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const first = h.portsFor("first");
 	const host = h.open(first);
 	const name = h.spawn(host, "Count files");
 	await tick();
 	host.park();
 	const session = {};
-	parkHost(session, host, { log: () => undefined, ...(timeoutMs ? { timeoutMs } : {}) });
+	const logs: string[] = [];
+	parkHost(session, host, { log: (message) => logs.push(message), ...(timeoutMs ? { timeoutMs } : {}) });
 	h.call(name).finish("Counted 3.");
 	await host.team.whenDone(name);
-	await sleep(20);
+	// Advance past batchMs (1ms) so MainMail's batch timer fires while parked, proving park() holds it.
+	t.mock.timers.tick(5);
 	assert.deepEqual(h.reports(first, name), [], "held while parked");
-	return { first, host, name, session };
+	return { first, host, name, session, logs };
 }
 
 /** The next start of the session, as after a fallback: it opens the index and restores; its mail is `module`'s. */
-async function nextStart(h: ReturnType<typeof setup>, label: string) {
+async function nextStart(
+	h: ReturnType<typeof setup>,
+	label: string,
+	t?: { mock: { timers: { tick: (ms: number) => void } } },
+	waitForReport?: string,
+) {
 	const module = h.portsFor(label);
 	const host = h.open(module);
 	await host.restore("reload");
-	await sleep(20);
+	if (t) {
+		t.mock.timers.tick(20);
+	} else if (waitForReport) {
+		await waitFor(() => h.reports(module, waitForReport).length > 0);
+	} else {
+		for (let i = 0; i < 4; i++) await tick();
+	}
 	await host.close();
 	return module;
 }
 
 for (const [fallback, end] of [
 	["a closing fallback (version mismatch, failed takeover, failed start)", async (_host: HostState, session: object) => { await takeParked(session)!.close("reload"); }],
-	["an exit", async () => { (process.listeners("exit").at(-1) as () => void)(); await sleep(10); }],
+	["an exit", async () => { (process.listeners("exit").at(-1) as () => void)(); await tick(); }],
 ] as const) {
-	test(`mail held while parked reaches main once after ${fallback}`, async () => {
+	test(`mail held while parked reaches main once after ${fallback}`, async (t) => {
 		const h = setup();
-		const { name, host, session } = await reportWhileParked(h);
+		const { name, host, session } = await reportWhileParked(h, t);
 		await end(host, session);
-		const next = await nextStart(h, "next");
+		const next = await nextStart(h, "next", t, name);
 		assert.equal(h.reports(next, name).length, 1, "the next start posts it");
 		assert.equal(h.reports(next, name)[0]!.options.triggerTurn, true, "and wakes main, as the report would have");
-		const later = await nextStart(h, "later");
+		const later = await nextStart(h, "later", t);
 		assert.equal(h.reports(later, name).length, 0, "only once");
 	});
 }
 
-test("mail held while parked reaches main once after the parked host times out", async () => {
+test("mail held while parked reaches main once after the parked host times out", async (t) => {
 	const h = setup();
-	const { name } = await reportWhileParked(h, 10);
-	await sleep(60);
-	const next = await nextStart(h, "next");
+	const { name, session, logs } = await reportWhileParked(h, t, 10);
+	t.mock.timers.tick(10);
+	assert.ok(logs.length > 0, "parked host timeout should fire after 10ms");
+	await closingHost(session);
+	const next = await nextStart(h, "next", t, name);
 	assert.equal(h.reports(next, name).length, 1);
-	assert.equal(h.reports(await nextStart(h, "later"), name).length, 0);
+	assert.equal(h.reports(await nextStart(h, "later", t), name).length, 0);
 });
 
 test("a host that closes while bound hands main the mail it still holds, without waking it, and keeps none of it", async () => {
@@ -327,18 +356,22 @@ test("a host that closes while bound hands main the mail it still holds, without
 test("a start after a parked host timed out waits for its close to let go of the lease, so it can open the index", async () => {
 	const h = setup();
 	const first = h.portsFor("first");
-	// A child whose abort takes a while, as a tool that cleans up does.
+	// A child whose abort waits on an explicit gate, as a tool that cleans up does.
+	let releaseAbort!: () => void;
+	const abortGate = new Promise<void>((resolve) => { releaseAbort = resolve; });
 	const launch = first.ports.launcher.launch;
-	const slow = { ...first.ports, launcher: { ...first.ports.launcher, launch: async (...args: Parameters<typeof launch>) => ({ ...(await launch(...args)), abort: () => sleep(150) }) } };
+	const slow = { ...first.ports, launcher: { ...first.ports.launcher, launch: async (...args: Parameters<typeof launch>) => ({ ...(await launch(...args)), abort: () => abortGate }) } };
 	const host = h.open({ ...first, ports: slow });
 	h.spawn(host, "Slow to stop");
 	await tick();
 	host.park();
 	const session = {};
-	parkHost(session, host, { timeoutMs: 10, log: () => undefined });
-	await sleep(40);
+	let timedOut = false;
+	parkHost(session, host, { timeoutMs: 10, log: () => { timedOut = true; } });
+	await waitFor(() => timedOut);
 	assert.equal(takeParked(session), undefined, "the timeout took it off the shelf");
 	assert.throws(() => h.open(h.portsFor("too-soon")), /already owned/, "its close still holds the lease");
+	releaseAbort();
 	await closingHost(session);
 	const next = h.open(h.portsFor("next"));
 	cleanups.push(() => next.close());
@@ -360,14 +393,14 @@ async function questionAcrossFallback(policy: "notify" | "reload" | "always", re
 	const session = {};
 	parkHost(session, host, { log: () => undefined });
 	const asked = host.team.send(name, "main", "Which branch?", { expectReply: true });
-	await sleep(10);
+	await waitFor(() => host.team.get(name)?.state === "asking");
 	await takeParked(session)!.close("reload");
 	assert.equal((await asked).ok, false, "its wait ended with the interruption");
 	const next = h.portsFor("next");
 	const reopened = h.open(next);
 	cleanups.push(() => reopened.close());
 	await reopened.restore(reason);
-	await sleep(20);
+	await waitFor(() => next.sent.some(({ message }) => (message.details as { kind?: string }).kind === "question"));
 	const posted = next.sent.map(({ message, options }) => ({ type: message.customType, kind: (message.details as { kind?: string }).kind, content: message.content, wakes: options.triggerTurn }));
 	const question = posted.find((item) => item.kind === "question");
 	assert.ok(question, "the kept question is posted");
@@ -393,7 +426,7 @@ test("under resumePolicy reload, a child a /reload paused resumes, and its kept 
 	const { name, reopened, question } = await questionAcrossFallback("reload", "reload");
 	assert.equal(question.wakes, true);
 	assert.match(question.content, /resumed/);
-	await sleep(20);
+	await waitFor(() => ["queued", "starting", "running"].includes(reopened.team.get(name)?.state ?? ""));
 	assert.ok(["queued", "starting", "running"].includes(reopened.team.get(name)!.state));
 	const answer = await reopened.team.send("main", name, "release/2.0");
 	assert.equal(answer.ok && answer.delivered, "steered");
@@ -410,7 +443,7 @@ test("under resumePolicy reload, after a restart the child stays paused: its kep
 test("under resumePolicy always, the child resumes after a restart, and its kept question reaches main with the answer going to its new run", async () => {
 	const { name, reopened, question } = await questionAcrossFallback("always", "startup");
 	assert.equal(question.wakes, true);
-	await sleep(20);
+	await waitFor(() => reopened.team.get(name)?.state === "running");
 	const answer = await reopened.team.send("main", name, "release/2.0");
 	assert.equal(answer.ok && answer.delivered, "steered");
 });
@@ -453,7 +486,7 @@ test("under resumePolicy notify, an answer is held only while the child is still
 	const { h, name, reopened } = await questionAcrossFallback("notify", "reload");
 	const resumed = await reopened.team.send("user", name, "Carry on.");
 	assert.equal(resumed.ok && resumed.delivered, "resumed");
-	await sleep(20);
+	await waitFor(() => reopened.team.get(name)?.state === "running");
 	h.call(name).finish("Carried on.");
 	await reopened.team.whenDone(name);
 	assert.equal(reopened.team.get(name)?.state, "idle");
@@ -477,7 +510,7 @@ async function heldAcrossReload(order: "spawn first" | "impl first", impl: Recor
 	const reopened = h.open(next);
 	cleanups.push(() => reopened.close());
 	await reopened.restore("reload");
-	await sleep(20);
+	await waitFor(() => next.launched.length > 0);
 	return { h, next, reopened };
 }
 
@@ -490,7 +523,7 @@ for (const order of ["spawn first", "impl first"] as const) {
 		const notice = next.sent.find(({ message }) => message.customType === "subagent-restore")!.message.content;
 		assert.match(notice, order === "spawn first" ? /review: task Review[\s\S]*impl: task Implement/ : /impl: task Implement[\s\S]*review: task Review/, "the notice keeps the index's order");
 		h.call("impl").finish("Implemented.");
-		await sleep(20);
+		await waitFor(() => next.launched.includes("review"));
 		assert.deepEqual(next.launched, ["impl", "review"]);
 		assert.match(h.call("review").text, /- impl finished\./);
 	});

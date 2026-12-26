@@ -10,7 +10,7 @@ const plain = (lines: string[]) => lines.map((line) => stripTerminalSequences(li
 const THUMB = "\x1b[48;2;154;164;178m \x1b[49m";
 /** What the scrollbar shows at the end of a raw body row: thumb, track or nothing. */
 const barOf = (raw: string) => (raw.includes(THUMB) ? "thumb" : /\x1b\[48;2;[\d;]+m \x1b\[49m\S*$/.test(raw) ? "track" : "none");
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 interface Options {
 	lines?: number;
@@ -156,7 +156,7 @@ test("c and o copy what their buttons copy, and the button says so", async () =>
 	const s = sheet(source());
 	s.view.handleInput("c");
 	s.view.handleInput("o");
-	await sleep(0);
+	await nextTurn();
 	assert.deepEqual(s.copied, ["a && b && c", "line 1"]);
 	assert.match(s.lines()[0]!, new RegExp(`${COPIED} {3,}${COPIED} {3,}✕ $`));
 });
@@ -169,7 +169,7 @@ test("the wheel scrolls; a click on a copy button copies, on ✕ closes, on a he
 	assert.match(s.lines()[5]!, /line 84/);
 	const copyAt = lines[0]!.indexOf("copy output");
 	assert.deepEqual(s.view.handleMouse(mouse("click", copyAt + 2, 0)), { handled: true });
-	await sleep(0);
+	await nextTurn();
 	assert.deepEqual(s.copied, ["line 1"]);
 	s.view.handleMouse(mouse("click", 5, 3));
 	assert.deepEqual(src.picked, [1]);
@@ -202,7 +202,7 @@ test("a copy that fails says why in the footer", async () => {
 	const tui = { requestRender: () => undefined, terminal: { rows: 20, columns: 60 } };
 	const view = new Sheet(tui, quiet(), source(), () => undefined, { copy: async () => { throw new Error("no clipboard"); } });
 	view.handleInput("c");
-	await sleep(0);
+	await nextTurn();
 	assert.match(plain(view.render(60)).at(-1)!, /Couldn't copy: no clipboard/);
 });
 
@@ -231,7 +231,10 @@ test("taken off screen without being closed, it stops its timer", async () => {
 	const s = sheet(source({ live: true }));
 	s.view.attach({ getBounds: () => undefined });
 	s.lines();
-	await sleep(250);
+	const deadline = Date.now() + 1_500;
+	while (s.view.isOpen() && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 15));
+	}
 	assert.equal(frameSubscribers(), before);
 	assert.equal(s.view.isOpen(), false);
 });

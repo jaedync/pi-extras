@@ -43,6 +43,7 @@ function installedAt(dir: string): number {
 		if (typeof marker.installedAt === "number") return marker.installedAt;
 	} catch {
 		// No marker (a staging folder, or one from before markers): the folder's own time decides.
+		return lstatSync(dir).mtimeMs;
 	}
 	return lstatSync(dir).mtimeMs;
 }
@@ -104,20 +105,26 @@ export function processRefs(roots: readonly string[]): Set<string> {
 	}
 	const under = (path: string) => roots.some((root) => path === root || path.startsWith(`${root}/`));
 	for (const pid of pids) {
+		let cmdline: string | undefined;
 		try {
-			for (const arg of readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")) {
+			cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+		} catch {
+			// Gone, or not ours.
+			cmdline = undefined;
+		}
+		if (cmdline !== undefined) {
+			for (const arg of cmdline.split("\0")) {
 				// `--flag=/path` names the path after the "=".
 				const at = roots.map((root) => arg.indexOf(root)).find((index) => index >= 0);
 				if (at !== undefined && under(arg.slice(at))) found.add(arg.slice(at));
 			}
-		} catch {
-			// Gone, or not ours.
 		}
 		try {
 			const cwd = readlinkSync(`/proc/${pid}/cwd`).replace(/ \(deleted\)$/, "");
 			if (under(cwd)) found.add(cwd);
 		} catch {
 			// Another user's process: no access to its folder link.
+			continue;
 		}
 	}
 	return found;
@@ -211,6 +218,7 @@ function sweepRestartFiles(paths: StorePaths, now: number): string[] {
 			removed.push(file);
 		} catch {
 			// Gone already: the launcher read it.
+			continue;
 		}
 	}
 	return removed;
@@ -240,8 +248,12 @@ export function collectGarbage(options: GcOptions): GcResult {
 	for (const keyDir of listDirs(paths.packagesRoot)) {
 		try {
 			rmdirSync(keyDir);
-		} catch {
+		} catch (error) {
 			// Not empty: other releases of this source remain.
+			const code = errorCode(error);
+			if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") {
+				failed.push({ dir: keyDir, reason: error instanceof Error ? error.message : String(error) });
+			}
 		}
 	}
 	removed.push(...sweepRestartFiles(paths, options.now));

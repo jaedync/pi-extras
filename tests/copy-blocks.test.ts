@@ -366,7 +366,7 @@ test("a copy that fails reports it and takes the copied mark back", async () => 
 		const component = new AssistantMessageComponent(message(said(REPLY)), false);
 		const header = rowOf(component.render(WIDTH), "ts");
 		click(component, header, 5);
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setImmediate(resolve));
 		assert.equal((errors[0] as Error).message, "no clipboard");
 		assert.ok(!plain(component.render(WIDTH)[header]!).includes(DONE));
 	} finally {
@@ -443,10 +443,11 @@ test("/copy-block copies the last block of the latest reply, or the nth", async 
 test("a click in Pi's fullscreen transcript reaches the label", async () => {
 	const { TuiAltScreen } = await import("@earendil-works/pi-tui");
 	let input: (data: string) => void = () => undefined;
+	let rendered = false;
 	const terminal = {
 		columns: WIDTH, rows: 20, kittyProtocolActive: false,
 		start(onInput: (data: string) => void) { input = onInput; },
-		stop() {}, drainInput: async () => {}, write() {}, moveBy() {}, hideCursor() {}, showCursor() {},
+		stop() {}, drainInput: async () => {}, write(data: string) { if (stripTerminalSequences(data).includes("echo hi")) rendered = true; }, moveBy() {}, hideCursor() {}, showCursor() {},
 		clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {},
 	} as never;
 	const copy = host();
@@ -457,12 +458,18 @@ test("a click in Pi's fullscreen transcript reaches the label", async () => {
 		tui.addChild(component);
 		tui.start();
 		tui.requestRender();
-		await new Promise((resolve) => setTimeout(resolve, 40));
+		const renderDeadline = Date.now() + 1_500;
+		while (!rendered && Date.now() < renderDeadline) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
 		const header = rowOf(component.render(WIDTH), "sh");
 		// SGR mouse reports are 1-based: a left press and release on the header.
 		input(`\x1b[<0;6;${header + 1}M`);
 		input(`\x1b[<0;6;${header + 1}m`);
-		await new Promise((resolve) => setTimeout(resolve, 40));
+		const copyDeadline = Date.now() + 1_500;
+		while (copy.copies.length === 0 && Date.now() < copyDeadline) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
 		assert.deepEqual(copy.copies, ["echo hi"]);
 	} finally {
 		tui.stop();

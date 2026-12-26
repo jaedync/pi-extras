@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { setTimeout as sleep } from "node:timers/promises";
 import { MainMail } from "../lib/subagents/deliver.ts";
 import { MESSAGE_TYPE, REPORT_TYPE, type OutgoingMessage, type ReportSummary, type Route } from "../lib/subagents/contract.ts";
 import { NO_USAGE, type AgentRecord } from "../lib/subagents/types.ts";
@@ -63,12 +62,13 @@ test("everything stays pending until Pi appends it", () => {
 	assert.equal(box.pending().length, 0);
 });
 
-test("nothing is sent or scheduled after dispose", async () => {
+test("nothing is sent or scheduled after dispose", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent } = mail(5);
 	box.dispose();
 	box.deliver({ kind: "report", record: record("late") });
 	box.deliver({ kind: "note", from: "late", text: "hi" });
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.equal(sent.length, 0);
 	assert.equal(box.pending().length, 0);
 });
@@ -82,13 +82,14 @@ test("messages Pi appended silently are found in the transcript", () => {
 	assert.deepEqual(box.pending().map((item) => item.text), ["two"]);
 });
 
-test("reports close together become one message and one turn", async () => {
+test("reports close together become one message and one turn", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent } = mail(20);
 	box.deliver({ kind: "report", record: record("alpha") });
 	box.deliver({ kind: "report", record: record("beta") });
 	assert.equal(sent.length, 0);
 	assert.deepEqual(box.pending().map((item) => item.from), ["alpha", "beta"]);
-	await sleep(40);
+	t.mock.timers.tick(40);
 	assert.equal(sent.length, 1);
 	const [{ message, options }] = sent;
 	assert.equal(message.customType, REPORT_TYPE);
@@ -98,7 +99,8 @@ test("reports close together become one message and one turn", async () => {
 	box.dispose();
 });
 
-test("a report waits for the rest of its group, then all arrive as one message", async () => {
+test("a report waits for the rest of its group, then all arrive as one message", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const sent: OutgoingMessage[] = [];
 	let busy = new Set(["beta"]);
 	const box = new MainMail({
@@ -106,40 +108,44 @@ test("a report waits for the rest of its group, then all arrive as one message",
 		groupBusy: (_group, except) => [...busy].some((name) => name !== except),
 	});
 	box.deliver({ kind: "report", record: record("alpha", { group: "turn-1" }) });
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.equal(sent.length, 0);
 	busy = new Set();
 	box.deliver({ kind: "report", record: record("beta", { group: "turn-1" }) });
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.equal(sent.length, 1);
 	assert.match(sent[0]!.content, /^alpha[\s\S]*---[\s\S]*beta/);
 	box.dispose();
 });
 
-test("a held report is released after groupWaitMs even if the group is still busy", async () => {
+test("a held report is released after groupWaitMs even if the group is still busy", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const sent: OutgoingMessage[] = [];
 	const box = new MainMail({ port: { send: (message) => sent.push(message) }, batchMs: 5, groupWaitMs: 30, groupBusy: () => true });
 	box.deliver({ kind: "report", record: record("alpha", { group: "turn-1" }) });
-	await sleep(15);
+	t.mock.timers.tick(15);
 	assert.equal(sent.length, 0);
-	await sleep(40);
+	t.mock.timers.tick(20);
+	t.mock.timers.tick(10);
 	assert.equal(sent.length, 1);
 	box.dispose();
 });
 
-test("a report of a child the user stopped does not wake main", async () => {
+test("a report of a child the user stopped does not wake main", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent } = mail(5);
 	box.deliver({ kind: "report", record: record("gamma", { state: "stopped" }) });
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.equal(sent[0]!.options.triggerTurn, false);
 	assert.match(sent[0]!.message.content, /gamma .* was stopped after/);
 });
 
-test("a report whose run already answered main shows its counters without waking main", async () => {
+test("a report whose run already answered main shows its counters without waking main", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent } = mail(5);
 	const usage = { input: 1_200, output: 300, cacheRead: 40_000, cacheWrite: 500, cost: 0.0042 };
 	box.deliver({ kind: "report", record: record("reader", { answeredMain: true, usage }) });
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.equal(sent.length, 1);
 	assert.equal(sent[0]!.message.customType, REPORT_TYPE);
 	assert.equal(sent[0]!.options.triggerTurn, false);
@@ -150,11 +156,12 @@ test("a report whose run already answered main shows its counters without waking
 	assert.deepEqual(summary.tokens, { input: 41_700, output: 300 });
 });
 
-test("an ordinary report summary carries tokens but is not marked answered", async () => {
+test("an ordinary report summary carries tokens but is not marked answered", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent } = mail(5);
 	box.deliver({ kind: "report", record: record("scout", { usage: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0 } }) });
 	box.deliver({ kind: "report", record: record("idle-cost") });
-	await sleep(20);
+	t.mock.timers.tick(20);
 	const [scout, empty] = (sent[0]!.message.details as { reports: ReportSummary[] }).reports;
 	assert.equal(scout!.answered, undefined);
 	assert.deepEqual(scout!.tokens, { input: 10, output: 20 });
@@ -188,13 +195,14 @@ test("while main compacts, mail waits, still shown as pending, and goes out in o
 	assert.deepEqual(sent.map((s) => [(s.message.details as { text: string }).text, s.options.triggerTurn]), [["one", true], ["two", false], ["three?", true]]);
 });
 
-test("held mail goes out on its own, in order, once main can take it", async () => {
+test("held mail goes out on its own, in order, once main can take it", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent, set } = routed("hold", 5);
 	box.deliver({ kind: "note", from: "scout", text: "first" });
 	box.deliver({ kind: "note", from: "scout", text: "second" });
 	set("wake");
 	assert.equal(sent.length, 0, "nothing told it yet");
-	await sleep(25);
+	t.mock.timers.tick(25);
 	assert.deepEqual(sent.map((s) => (s.message.details as { text: string }).text), ["first", "second"]);
 });
 
@@ -209,11 +217,12 @@ test("while main works, mail lands at its next turn boundary instead of the queu
 	assert.equal(box.owed({ contextMessages: [user, reply, custom(id)], pendingMessages: [] }), false, "once read, it stays read");
 });
 
-test("mail main need not answer is never owed, and mail compacted away stops being owed rather than looping", async () => {
+test("mail main need not answer is never owed, and mail compacted away stops being owed rather than looping", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent } = routed("queue");
 	box.deliver({ kind: "relay", from: "user", to: "scout", text: "fyi", answered: false });
 	box.deliver({ kind: "report", record: record("halted", { state: "stopped" }) });
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.deepEqual(sent.map((s) => s.options.triggerTurn), [false, false]);
 	const ids = sent.map((s) => s.message.details.id);
 	assert.equal(box.owed({ contextMessages: [user, reply, ...ids.map(custom)], pendingMessages: [] }), false);
@@ -221,21 +230,23 @@ test("mail main need not answer is never owed, and mail compacted away stops bei
 	assert.equal(box.owed({ contextMessages: [user, reply], pendingMessages: [] }), false);
 });
 
-test("a report that wakes main is owed a reply when it lands mid-run", async () => {
+test("a report that wakes main is owed a reply when it lands mid-run", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent } = routed("queue");
 	box.deliver({ kind: "report", record: record("scout") });
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.deepEqual(sent[0]!.options, { triggerTurn: false });
 	const landed = { role: "custom", customType: REPORT_TYPE, details: { id: sent[0]!.message.details.id } };
 	assert.equal(box.owed({ contextMessages: [user, reply, landed], pendingMessages: [] }), true);
 });
 
-test("held mail is dropped with the session", async () => {
+test("held mail is dropped with the session", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { box, sent, set } = routed("hold", 5);
 	box.deliver({ kind: "note", from: "scout", text: "late" });
 	box.dispose();
 	set("wake");
-	await sleep(20);
+	t.mock.timers.tick(20);
 	assert.equal(sent.length, 0);
 });
 
@@ -448,14 +459,15 @@ test("a send that fails keeps the mail to main and tries it again", () => {
 	box.dispose();
 });
 
-test("a failed send is tried again on the retry timer", async () => {
+test("a failed send is tried again on the retry timer", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	let fail = true;
 	const sent: OutgoingMessage[] = [];
 	const box = new MainMail({ batchMs: 5, route: () => "queue", retryMs: 5,
 		port: { send: (message) => { if (fail) throw new Error("This session's subagents are closed."); sent.push(message); } } });
 	box.deliver({ kind: "note", from: "scout", text: "found it" });
 	fail = false;
-	await sleep(30);
+	t.mock.timers.tick(30);
 	assert.deepEqual(sent.map((message) => message.content), ["Message from scout:\nfound it"]);
 	assert.equal(box.waiting(), false);
 	box.dispose();
