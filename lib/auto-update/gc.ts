@@ -105,16 +105,19 @@ export function processRefs(roots: readonly string[]): Set<string> {
 	}
 	const under = (path: string) => roots.some((root) => path === root || path.startsWith(`${root}/`));
 	for (const pid of pids) {
+		let cmdline: string | undefined;
 		try {
-			for (const arg of readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")) {
+			cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+		} catch {
+			// Gone, or not ours.
+			cmdline = undefined;
+		}
+		if (cmdline !== undefined) {
+			for (const arg of cmdline.split("\0")) {
 				// `--flag=/path` names the path after the "=".
 				const at = roots.map((root) => arg.indexOf(root)).find((index) => index >= 0);
 				if (at !== undefined && under(arg.slice(at))) found.add(arg.slice(at));
 			}
-		} catch (error) {
-			// Gone, or not ours.
-			const code = errorCode(error);
-			if (code !== "ENOENT" && code !== "EACCES" && code !== "ESRCH" && code !== "EPERM") throw error;
 		}
 		try {
 			const cwd = readlinkSync(`/proc/${pid}/cwd`).replace(/ \(deleted\)$/, "");
@@ -248,7 +251,9 @@ export function collectGarbage(options: GcOptions): GcResult {
 		} catch (error) {
 			// Not empty: other releases of this source remain.
 			const code = errorCode(error);
-			if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw error;
+			if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") {
+				failed.push({ dir: keyDir, reason: error instanceof Error ? error.message : String(error) });
+			}
 		}
 	}
 	removed.push(...sweepRestartFiles(paths, options.now));
