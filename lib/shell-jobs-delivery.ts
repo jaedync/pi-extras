@@ -217,6 +217,7 @@ async function sendCompletion(
 				// Renderer only; Pi does not send details to the model.
 				command: commandPreview(job.command, COMMAND_PREVIEW_BYTES),
 				title,
+				...(latest.killRequested === true ? { killRequested: true } : {}),
 			},
 		}, { triggerTurn: true, deliverAs: "steer" });
 	} catch {

@@ -26,8 +26,10 @@ export interface JobFacts {
 	readonly startedAt?: number;
 	readonly endedAt?: number | null;
 	readonly deliveryFailed?: boolean;
-	/** Stopped through shell_job kill, so the end was asked for. */
+	/** Completion suppressed because `shell_job kill` is waiting synchronously. */
 	readonly claimed?: boolean;
+	/** Stopped through `shell_job kill`, so the end was asked for even after timeout or restart. */
+	readonly killRequested?: boolean;
 }
 
 export const JOB_COMMAND_BYTES = 200;
@@ -37,8 +39,8 @@ export const QUIET_FRAME_MS = 1000;
  * A kill through shell_job was asked for, so it reads as stopped, not failed.
  * Any other signal came from elsewhere (the OOM killer, say): a failure.
  */
-export function jobOutcome(facts: Pick<JobFacts, "code" | "signal" | "claimed">): Outcome {
-	if (facts.claimed) return "aborted";
+export function jobOutcome(facts: Pick<JobFacts, "code" | "signal" | "claimed" | "killRequested">): Outcome {
+	if (facts.killRequested ?? facts.claimed) return "aborted";
 	return facts.signal === null && facts.code === 0 ? "ok" : "fail";
 }
 
@@ -53,6 +55,7 @@ export function factsOf(job: Job): JobFacts {
 		endedAt: job.endedAt,
 		deliveryFailed: job.deliveryFailed,
 		claimed: job.claimed,
+		...(job.killRequested !== undefined ? { killRequested: job.killRequested } : {}),
 	};
 }
 

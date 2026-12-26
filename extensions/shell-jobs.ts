@@ -212,9 +212,10 @@ async function finalize(runtime: Runtime, id: string, code: number | null, signa
 	const left = touch && treeAlive(current.pid) ? await groupSize(current.pid) : 0;
 	const cleanup = touch ? await stopGroup(current.pid) : { cleaned: true, denied: false };
 	if (!touch) forgetScope(current.pid);
-	// Re-read after the await: an explicit kill may have claimed this job while
-	// the group was draining, and that claim must win over the earlier snapshot.
-	const latest = runtime.jobs.get(id) ?? current;
+	// Re-read after the await: stopEverything or another finalize may have
+	// already settled or removed this job, or an explicit kill may have claimed it.
+	const latest = runtime.jobs.get(id);
+	if (!latest || latest.state === "done") return;
 	const done: Job = {
 		...latest,
 		state: "done",
@@ -511,6 +512,7 @@ function defer<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 async function beginClosing(runtime: Runtime): Promise<boolean> {
 	if (runtime.closing) return false;
 	runtime.closing = true;
+	runtime.lifecycle = "closing";
 	runtime.delivery = null;
 	runtime.outbox.clear();
 	runtime.held?.clear();
@@ -572,6 +574,7 @@ async function stopEverything(runtime: Runtime): Promise<void> {
 	// not be confirmed dead, keep it registered and recheck it so the runtime is
 	// eventually released instead of being retained for the life of the process.
 	runtime.released = true;
+	runtime.lifecycle = "released";
 	if (runtime.residualClaims.size === 0) registry().runtimes.delete(runtime);
 	else scheduleResidualReaper(runtime);
 }
@@ -603,6 +606,7 @@ async function handOver(runtime: Runtime, session: { file: string; id: string | 
 	runtime.finals.clear();
 	runtime.logDir = null;
 	runtime.released = true;
+	runtime.lifecycle = "released";
 	if (runtime.residualClaims.size === 0) registry().runtimes.delete(runtime);
 	else scheduleResidualReaper(runtime);
 }
@@ -637,6 +641,8 @@ let testGroup: WorkGroup | undefined;
 
 export const __testing = {
 	getRuntimes: () => registry().runtimes,
+	finalize,
+	stopEverything,
 	/** Replace the gap-wait retry timer of the next attachments; undefined restores it. */
 	setRetryScheduler: (scheduler: ((flush: () => void) => void) | undefined) => { retryScheduler = scheduler; },
 	/** Start the jobs of the next attachments in this memory group; undefined goes back to the settings. */
@@ -664,14 +670,20 @@ export const __testing = {
 	},
 };
 
+type Attachment =
+	| { readonly kind: "detached" }
+	| { readonly kind: "attached"; readonly runtime: Runtime; readonly ctx: ExtensionContext }
+	| { readonly kind: "retired" };
+
 export default function shellJobs(pi: ExtensionAPI): void {
 	const motion = watchMotion(pi.events);
-	let runtime: Runtime;
-	let active = false;
-	let started = false;
-	let backgroundCtx: ExtensionContext | undefined;
+	let attachment: Attachment = { kind: "detached" };
+	let lastRuntime: Runtime | undefined;
+	let attachEpoch = 0;
+	const registeredTools = new Set<string>();
 	let shellSettings: ShellSettings | undefined;
 	const group = testGroup ?? shellMemory();
+	const currentRuntime = (): Runtime | undefined => (attachment.kind === "attached" ? attachment.runtime : lastRuntime);
 	/** Read at session start; read again here only when that read failed, with Pi's defaults while it still fails. */
 	const currentShellSettings = (ctx: ExtensionContext, cwd: string): ShellSettings => {
 		if (shellSettings !== undefined) return shellSettings;
@@ -683,10 +695,11 @@ export default function shellJobs(pi: ExtensionAPI): void {
 		}
 	};
 	const publishBackground = () => {
-		if (!active || !backgroundCtx) return;
+		if (attachment.kind !== "attached") return;
+		const { runtime, ctx } = attachment;
 		const live = [...runtime.jobs.values()].filter((job) => job.state !== "done");
 		// The model's title, never the command: a command can hold a credential.
-		announceBackground(pi, backgroundCtx, "shell-jobs", live.length, live.map((job) => ({ key: job.id, label: job.title ?? "shell job", state: job.state })));
+		announceBackground(pi, ctx, "shell-jobs", live.length, live.map((job) => ({ key: job.id, label: job.title ?? "shell job", state: job.state })));
 	};
 	pi.events?.on(BACKGROUND_REQUEST_EVENT, publishBackground);
 	// The TUI's UI handle, kept so a click on a transcript row can open the
@@ -695,7 +708,8 @@ export default function shellJobs(pi: ExtensionAPI): void {
 	let inspected: ShownOverlay | undefined;
 
 	const findJobByCall = (toolCallId: unknown): Job | undefined => {
-		if (typeof toolCallId !== "string") return undefined;
+		const runtime = currentRuntime();
+		if (!runtime || typeof toolCallId !== "string") return undefined;
 		for (const job of runtime.jobs.values()) if (job.toolCallId === toolCallId) return job;
 		return undefined;
 	};
@@ -703,7 +717,8 @@ export default function shellJobs(pi: ExtensionAPI): void {
 	/** Open the overlay for one of this session's jobs; one at a time, and one Pi took off screen without closing it no longer counts. */
 	const inspect = (id: string): void => {
 		const ui = inspectorUi;
-		if (ui === null || inspected?.isOpen() || !runtime.jobs.has(id)) return;
+		const runtime = attachment.kind === "attached" ? attachment.runtime : undefined;
+		if (ui === null || !runtime || inspected?.isOpen() || !runtime.jobs.has(id)) return;
 		const shown = openInspector(ui, () => runtime.jobs.get(id), motion, (job, now) => ({ progress: runtime.widget.progressOf(job, now), quiet: runtime.widget.isQuiet(job, now) }));
 		inspected = shown;
 		shown.closed
@@ -727,14 +742,15 @@ export default function shellJobs(pi: ExtensionAPI): void {
 
 	/** A manage row opens only a job this runtime owns; anything else keeps pi's expand toggle. */
 	const manageTarget = (context: RowContext): ClickTarget => {
+		const runtime = currentRuntime();
 		const record = inspectRecord(context);
-		if (record === null || record.runtimeId !== runtime.runtimeId || !runtime.jobs.has(record.id)) return null;
+		if (!runtime || record === null || record.runtimeId !== runtime.runtimeId || !runtime.jobs.has(record.id)) return null;
 		return { id: record.id, known: true };
 	};
 
 	/** A job this session knows is named by its title, as the user sees it in the widget. */
 	const titleOf = (id: string): string | null => {
-		const job = runtime.jobs.get(id);
+		const job = currentRuntime()?.jobs.get(id);
 		return job === undefined ? null : jobTitle(job);
 	};
 
@@ -772,7 +788,8 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			{ additionalProperties: false },
 		),
 		async execute(toolCallId: string, params: unknown, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
-			if (!active) return errResult("This shell-jobs attachment is inactive; use the tools from the current session.");
+			if (attachment.kind !== "attached") return errResult("This shell-jobs attachment is inactive; use the tools from the current session.");
+			const { runtime } = attachment;
 			const validation = validateStartParams(params);
 			if (!validation.ok) return errResult(validation.error);
 			const sessionCwd = sessionCwdOf(ctx);
@@ -823,7 +840,8 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			{ additionalProperties: false },
 		),
 		async execute(_toolCallId: string, params: unknown) {
-			if (!active) return errResult("This shell-jobs attachment is inactive; use the tools from the current session.");
+			if (attachment.kind !== "attached") return errResult("This shell-jobs attachment is inactive; use the tools from the current session.");
+			const { runtime } = attachment;
 			const validation = validateManageParams(params);
 			const result = await manageJob(runtime, validation);
 			// A row about one job carries the runtime, so a resumed transcript's j1
@@ -853,14 +871,17 @@ export default function shellJobs(pi: ExtensionAPI): void {
 		description: "Inspect a background shell job: full command and live output",
 		getArgumentCompletions: (prefix: string) => {
 			// A complete id offers no menu, or Pi's first Enter would pick the completion instead of running the command.
-			if (!active || runtime.jobs.has(prefix)) return null;
+			if (attachment.kind !== "attached") return null;
+			const { runtime } = attachment;
+			if (runtime.jobs.has(prefix)) return null;
 			return [...runtime.jobs.values()]
 				.reverse()
 				.filter((job) => job.id.startsWith(prefix))
 				.map((job) => ({ value: job.id, label: job.id, description: jobTitle(job) ?? commandPreview(job.command, OPTION_COMMAND_BYTES) }));
 		},
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			if (!active) return;
+			if (attachment.kind !== "attached") return;
+			const { runtime } = attachment;
 			if (inspectorUi === null) {
 				ctx.ui.notify("The job inspector needs the interactive TUI.", "info");
 				return;
@@ -891,17 +912,18 @@ export default function shellJobs(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_start", async (event, ctx) => {
-		if (started) return;
-		started = true;
+		if (attachment.kind !== "detached") return;
+		const token = ++attachEpoch;
 		const retained = event.reason === "reload" ? takeReload(ctx.sessionManager) : undefined;
 		const handedOver = retained ? undefined : claimForSession(getAgentDir(), event.reason, sessionFacts(ctx), logError);
 		// Jobs that a failed restart left with no owner stop here, a day later, as a quit would have stopped them.
 		if (!retained) sweepHandovers(getAgentDir(), Date.now(), logError).catch((error: unknown) => logError("hand-over sweep failed", error));
-		runtime = retained ?? createRuntime(jobsWidget(motion), handedOver?.runtimeId);
+		const runtime = retained ?? createRuntime(jobsWidget(motion), handedOver?.runtimeId);
 		// Refresh the UI implementation without moving process ownership or callbacks.
 		if (retained) runtime.widget = jobsWidget(motion);
-		active = true;
-		backgroundCtx = ctx;
+		attachment = { kind: "attached", runtime, ctx };
+		lastRuntime = runtime;
+		shellSettings = undefined;
 		try {
 			shellSettings = readShellSettings(ctx, sessionCwdOf(ctx));
 		} catch (error) {
@@ -916,6 +938,10 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			} catch (error) {
 				logError("could not take over the jobs from before the restart", error);
 			}
+			if (attachEpoch !== token || attachment.kind !== "attached") return;
+		} else if (retained) {
+			// Re-attach adopted-job polling to this module's finalize closure after parkForReload stopped the old one.
+			watchAdopted(runtime, (id, ending) => finalize(runtime, id, ending.code, null, ending), logError);
 		}
 		const delivery = attachDelivery(runtime, pi, undefined, {
 			signal: () => ctx.signal,
@@ -928,17 +954,22 @@ export default function shellJobs(pi: ExtensionAPI): void {
 		}
 		const taken = new Set(pi.getAllTools().map((tool) => tool.name));
 		for (const tool of [startTool, manageTool]) {
+			if (registeredTools.has(tool.name)) continue;
 			if (taken.has(tool.name)) {
 				ctx.ui.notify(`shell-jobs: tool name "${tool.name}" is already registered; skipping it.`, "warning");
 				continue;
 			}
 			// Its rows draw their own band, so Tool Display leaves them alone.
 			pi.registerTool(offerRows(markRow(tool, "band")) as never);
+			registeredTools.add(tool.name);
 			taken.add(tool.name);
 		}
 		// A busy Pi gets no reconcile; the outbox from before the reload is still sent.
 		// After a reconcile, a second flush would only read again a completion that waits in a gap.
-		if (!(await reconcileDeliveries(runtime, ctx))) await delivery.flush();
+		if (!(await reconcileDeliveries(runtime, ctx))) {
+			if (attachEpoch !== token || attachment.kind !== "attached") return;
+			await delivery.flush();
+		}
 	});
 
 	// Completion messages render like a bash tool result rather than a label and blob.
@@ -949,7 +980,8 @@ export default function shellJobs(pi: ExtensionAPI): void {
 
 	// Mark a completion delivered the moment it enters the conversation.
 	pi.on("message_end", (event) => {
-		if (!active) return;
+		if (attachment.kind !== "attached") return;
+		const { runtime } = attachment;
 		const message = (event as { message?: { role?: string; customType?: string; details?: { id?: string; runtimeId?: string } } }).message;
 		const id = message?.details?.id;
 		if (message?.role !== "custom" || message.customType !== COMPLETION_CUSTOM_TYPE || typeof id !== "string") return;
@@ -959,31 +991,32 @@ export default function shellJobs(pi: ExtensionAPI): void {
 
 	// A pending completion starts its own run; from here a settled run proves where it went.
 	pi.on("before_agent_start", (event) => {
-		if (active) noteRunStart(runtime, event);
+		if (attachment.kind === "attached") noteRunStart(attachment.runtime, event);
 	});
 
 	// An agent loop starts, so ctx.signal exists: a completion that waited in the gap before it goes into this loop.
 	pi.on("agent_start", () => {
-		if (active) runtime.delivery?.flush().catch((error: unknown) => logError("could not send a waiting job completion", error));
+		if (attachment.kind === "attached") attachment.runtime.delivery?.flush().catch((error: unknown) => logError("could not send a waiting job completion", error));
 	});
 
 	// Pi may clear the follow-up queue on abort; recover any completion that
 	// never reached session history once the agent is fully settled.
 	pi.on("agent_settled", async (event, ctx) => {
-		if (active) await settleDeliveries(runtime, ctx, event);
+		if (attachment.kind === "attached") await settleDeliveries(attachment.runtime, ctx, event);
 	});
 
 	pi.on("session_shutdown", async (event, ctx) => {
-		if (!active) return;
-		active = false;
-		if (backgroundCtx && event.reason !== "reload") announceBackground(pi, backgroundCtx, "shell-jobs", 0);
-		backgroundCtx = undefined;
+		if (attachment.kind !== "attached") return;
+		const { runtime, ctx: attachedCtx } = attachment;
+		attachEpoch += 1;
+		attachment = event.reason === "reload" ? { kind: "retired" } : { kind: "detached" };
+		if (event.reason !== "reload") announceBackground(pi, attachedCtx, "shell-jobs", 0);
+		shellSettings = undefined;
 		inspectorUi = null;
 		inspected = undefined;
 		if (event.reason === "reload") {
-			const parked = runtime;
-			parkForReload(ctx.sessionManager, parked, () => {
-				shutdown(parked).catch((error: unknown) => logError("parked runtime shutdown failed", error));
+			parkForReload(ctx.sessionManager, runtime, () => {
+				shutdown(runtime).catch((error: unknown) => logError("parked runtime shutdown failed", error));
 			});
 			return;
 		}

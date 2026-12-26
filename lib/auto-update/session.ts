@@ -141,17 +141,31 @@ function safeState(paths: StorePaths): UpdateState | undefined {
 	}
 }
 
+const STUCK_RESTARTS = Symbol.for("pi-extras.auto-update.stuck-restarts.v1");
+
+function stuckRestarts(): Set<string> {
+	const slot = globalThis as { [STUCK_RESTARTS]?: Set<string> };
+	return (slot[STUCK_RESTARTS] ??= new Set());
+}
+
 function undoRestart(request: string): void {
+	stuckRestarts().delete(request);
 	clearRestart();
 	rmSync(request, { force: true });
 }
+
+export type UpdateSessionPhase =
+	| { readonly kind: "active" }
+	| { readonly kind: "applying"; readonly mode: "reload" | "restart" }
+	| { readonly kind: "restarting_stuck" }
+	| { readonly kind: "stopped" };
 
 export class UpdateSession {
 	private readonly host: SessionHost;
 	private own: OwnSet;
 	private lastActivityAt: number;
 	private stops: (() => void)[] = [];
-	private stopped = false;
+	private phase: UpdateSessionPhase = { kind: "active" };
 	private lastStatus: string | undefined;
 	private launcherNoticeShown = false;
 	/** Since when a reload or restart to `target` waits for idle. */
@@ -192,8 +206,18 @@ export class UpdateSession {
 		if (start !== undefined) removeLease(this.host.paths, { pid: process.pid, start });
 	}
 
+	private restartRequestPath(): string | undefined {
+		return this.host.restartToken ? join(this.host.paths.restart, this.host.restartToken) : undefined;
+	}
+
 	/** Session start: the "Updated" line after an adoption, then the timers (TUI and RPC only). */
 	start(reason: string): void {
+		const pendingStuck = this.restartRequestPath();
+		// A stuck reload already asked Pi to quit for a launcher restart: do not adopt or arm timers in the dying reload.
+		if (reason === "reload" && pendingStuck !== undefined && stuckRestarts().has(pendingStuck)) {
+			this.phase = { kind: "restarting_stuck" };
+			return;
+		}
 		this.writeLease();
 		this.reportAdoption();
 		if (this.host.mode !== "tui" && this.host.mode !== "rpc") return;
@@ -205,9 +229,11 @@ export class UpdateSession {
 	}
 
 	stop(reason: string): void {
-		this.stopped = true;
+		this.phase = { kind: "stopped" };
 		for (const stop of this.stops.splice(0)) stop();
 		if (reason === "quit") {
+			const pendingStuck = this.restartRequestPath();
+			if (pendingStuck !== undefined) stuckRestarts().delete(pendingStuck);
 			this.removeLease();
 			this.host.history.clear();
 		}
@@ -310,7 +336,7 @@ export class UpdateSession {
 
 	/** Every 15 s: the status line, and a move to the current set when the session is idle. */
 	poll(): void {
-		if (this.stopped) return;
+		if (this.phase.kind !== "active") return;
 		const state = safeState(this.host.paths);
 		const decision = this.decision(state);
 		const activity = state?.activity && this.host.now() - state.activity.since < ACTIVITY_MAX_AGE_MS ? `updating: ${state.activity.text}` : undefined;
@@ -331,20 +357,33 @@ export class UpdateSession {
 
 	/** The apply command: checks again, then reloads or restarts. Runs as a command, where `reload` is safe. */
 	async apply(actions: { readonly reload: () => Promise<void>; readonly shutdown: () => void }): Promise<void> {
+		if (this.phase.kind !== "active") return;
 		const state = safeState(this.host.paths);
 		// A package can change on disk while the move waits for idle: check again before acting.
 		this.onDisk = undefined;
 		const decision = this.decision(state);
 		if ((decision.kind !== "reload" && decision.kind !== "restart") || !this.idle(decision.kind) || !state?.current) return;
 		const after = `Updated ${decision.change}`;
-		this.announce({ phase: "start", target: decision.target, text: decision.text, after, from: this.host.extrasVersion });
-		if (decision.kind === "reload") return this.watchedReload(actions, decision.target, after);
+		if (decision.kind === "reload") {
+			this.phase = { kind: "applying", mode: "reload" };
+			try {
+				this.announce({ phase: "start", target: decision.target, text: decision.text, after, from: this.host.extrasVersion });
+				await this.watchedReload(actions, decision.target, after);
+			} finally {
+				if (this.phase.kind === "applying") this.phase = { kind: "active" };
+			}
+			return;
+		}
+		// Stage and validate the restart request before appending phase:"start" so a refused restart burns no attempt.
 		const request = this.requestRestart(decision.target, after);
 		if (request === undefined) return;
+		this.phase = { kind: "applying", mode: "restart" };
 		try {
+			this.announce({ phase: "start", target: decision.target, text: decision.text, after, from: this.host.extrasVersion });
 			actions.shutdown();
 		} catch (error) {
 			undoRestart(request);
+			if (this.phase.kind === "applying") this.phase = { kind: "active" };
 			throw error;
 		}
 	}
@@ -382,12 +421,15 @@ export class UpdateSession {
 	 * stuck reload is exactly when the watchdog must still run.
 	 */
 	private async watchedReload(actions: { readonly reload: () => Promise<void>; readonly shutdown: () => void }, target: string, after: string): Promise<void> {
-		let shutDown = false;
+		let stuckRequest: string | undefined;
 		let stopExit: (() => void) | undefined;
 		const stopWatch = this.host.setOnce(() => {
-			shutDown = this.reloadStuck(actions, target, after);
-			if (shutDown) {
+			stuckRequest = this.reloadStuck(actions, target, after);
+			if (stuckRequest !== undefined) {
+				const request = stuckRequest;
+				this.phase = { kind: "restarting_stuck" };
 				stopExit = this.host.setOnce(() => {
+					stuckRestarts().delete(request);
 					this.host.log(`Pi did not quit ${SHUTDOWN_STUCK_MS / 1000} s after the stuck reload to ${target}: exit for the launcher's restart`);
 					this.host.exit(0);
 				}, SHUTDOWN_STUCK_MS);
@@ -403,12 +445,12 @@ export class UpdateSession {
 			// After a shutdown() that worked, Pi has stopped its TUI and quits whatever the reload does now.
 			// The exit timer stays: if that quit hangs, the process would live on with no screen, and the
 			// launcher, with the restart request on disk, waits for it to end.
-			if (!shutDown) stopExit?.();
+			if (stuckRequest === undefined) stopExit?.();
 		}
 	}
 
-	/** The watchdog fired: restart through the launcher when possible, else tell the user. True when Pi was asked to quit. */
-	private reloadStuck(actions: { readonly shutdown: () => void }, target: string, after: string): boolean {
+	/** The watchdog fired: restart through the launcher when possible, else tell the user. Returns the request path when Pi was asked to quit. */
+	private reloadStuck(actions: { readonly shutdown: () => void }, target: string, after: string): string | undefined {
 		this.host.log(`reload to ${target} did not finish in ${RELOAD_STUCK_MS / 1000} s: an extension's session_shutdown handler does not end`);
 		let request: string | undefined;
 		try {
@@ -419,19 +461,21 @@ export class UpdateSession {
 		}
 		if (request === undefined) {
 			this.warn(STUCK_QUIT);
-			return false;
+			return undefined;
 		}
 		this.warn(STUCK_RESTART);
+		// Record before shutdown() so synchronous stop("quit") inside shutdown() cleans it up in order.
+		stuckRestarts().add(request);
 		try {
 			actions.shutdown();
 			this.host.log("asked Pi to quit; the launcher restarts the session");
-			return true;
+			return request;
 		} catch (error) {
 			// A stale context: the old extensions were already let go, so the hang is later in the reload.
 			undoRestart(request);
 			this.host.log(`could not ask Pi to quit: ${error instanceof Error ? error.message : String(error)}`);
 			this.warn(STUCK_QUIT);
-			return false;
+			return undefined;
 		}
 	}
 

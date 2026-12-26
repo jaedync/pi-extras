@@ -236,7 +236,7 @@ export function renderStartCall(args: unknown, theme: Theme, context?: RowContex
 			if (live !== undefined) {
 				if (live.state === "stopping") return undefined;
 				if ((live.state === "done" || live.deliveryFailed) && live.startedAt !== undefined && live.endedAt == null) return undefined;
-				return `j|${live.state}|${live.code ?? ""}|${live.signal ?? ""}|${live.startedAt ?? ""}|${live.endedAt ?? ""}|${live.deliveryFailed ? 1 : 0}|${live.claimed ? 1 : 0}|${live.title ?? ""}|${live.command}`;
+				return `j|${live.state}|${live.code ?? ""}|${live.signal ?? ""}|${live.startedAt ?? ""}|${live.endedAt ?? ""}|${live.deliveryFailed ? 1 : 0}|${live.claimed ? 1 : 0}|${(live.killRequested ?? live.claimed) ? 1 : 0}|${live.title ?? ""}|${live.command}`;
 			}
 			if (context?.isPartial) return undefined;
 			return `s|${context?.isError ? 1 : 0}`;
@@ -365,7 +365,7 @@ export function createCompletionRenderer(): MessageRenderer {
 
 /** The band facts of a completion, from the details the message was sent with. */
 export function completionFacts(view: CompletionView, details: unknown): JobFacts {
-	const record = (details ?? {}) as { code?: unknown; signal?: unknown; durationMs?: unknown; command?: unknown; title?: unknown };
+	const record = (details ?? {}) as { code?: unknown; signal?: unknown; durationMs?: unknown; command?: unknown; title?: unknown; killRequested?: unknown };
 	const durationMs = typeof record.durationMs === "number" ? record.durationMs : undefined;
 	return {
 		title: view.label.length > 0 ? view.label : view.command.length > 0 ? null : view.title,
@@ -373,6 +373,7 @@ export function completionFacts(view: CompletionView, details: unknown): JobFact
 		state: "done",
 		code: typeof record.code === "number" ? record.code : null,
 		signal: typeof record.signal === "string" ? record.signal : null,
+		...(record.killRequested === true ? { killRequested: true } : {}),
 		...(durationMs === undefined ? {} : { startedAt: 0, endedAt: durationMs }),
 	};
 }

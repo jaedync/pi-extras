@@ -126,8 +126,20 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 	let prompts = 0;
 	let bashStarts: BashStart[] = [];
 	let tui: FocusView | undefined;
+	let focusWidgetMounted = false;
 	const background = new Map<string, number>();
 	const holds = new HoldList();
+
+	const clearFocusWidget = (targetCtx: ExtensionContext | undefined): void => {
+		if (!focusWidgetMounted && tui === undefined) return;
+		focusWidgetMounted = false;
+		tui = undefined;
+		try {
+			targetCtx?.ui.setWidget(FOCUS_WIDGET, undefined);
+		} catch {
+			// A context that went stale with its session.
+		}
+	};
 
 	/** True while a user `!` command runs. The starts are kept until all have ended: an end matches the oldest open start. */
 	const bashRunning = (context: ExtensionContext): boolean => {
@@ -157,6 +169,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_start", (event, context) => {
+		clearFocusWidget(ctx);
 		session?.stop("reload");
 		session = undefined;
 		paths = storeRoot();
@@ -182,6 +195,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 				tui = view as unknown as FocusView;
 				return { render: () => [], invalidate() {} };
 			});
+			focusWidgetMounted = true;
 		}
 		// The launcher's note is for the first main session of this process only: a later reload must not repeat it.
 		const updateNote = process.env.PI_EXTRAS_UPDATE_DONE || undefined;
@@ -257,6 +271,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 		} catch (error) {
 			// Fail-open: the session runs without auto-update, and the log says why.
 			session = undefined;
+			clearFocusWidget(context);
 			report("could not start")(error);
 		}
 		// Shell jobs and subagents publish their counts on request.
@@ -311,14 +326,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 		}
 	});
 	pi.on("session_shutdown", (event) => {
-		if (session && tui) {
-			try {
-				ctx?.ui.setWidget(FOCUS_WIDGET, undefined);
-			} catch {
-				// A context that went stale with its session.
-			}
-		}
-		tui = undefined;
+		clearFocusWidget(ctx);
 		session?.stop(event.reason);
 		session = undefined;
 		ctx = undefined;

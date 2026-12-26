@@ -236,8 +236,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	}
 
 	/** Voice records in the top row only while this is false. */
-	function announceBusy(): void {
-		topBorder?.set(active || statusIndicator !== undefined || wave !== undefined);
+	function announceBusy(now = performance.now()): void {
+		topBorder?.set(active || statusView(now) !== undefined || wave !== undefined);
 	}
 
 	function ensureTimer(): void {
@@ -397,7 +397,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 			}
 			if (now - lastDebugAt >= DEBUG_HEARTBEAT_MS) debugState("heartbeat", currentContext, now);
 			if (paintedOver && !stillLoader) holdLoaderStill(currentContext);
-		} else if (!statusIndicator && !wave && !compactionShown(now)) {
+		} else if (!statusView(now) && !wave && !compactionShown(now)) {
+			announceBusy(now);
 			releaseTimer();
 			return;
 		}
@@ -548,6 +549,10 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (active && persistLastRun) lastTotalElapsedMs = performance.now() - agentStartedAt;
 		else if (!persistLastRun) lastTotalElapsedMs = undefined;
 		active = false;
+		reachedAgentEnd = false;
+		continuationPending = false;
+		endReason = undefined;
+		cancelled = false;
 		currentContext = undefined;
 		workingStatus = undefined;
 		calls.clear();
@@ -801,10 +806,12 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	pi.on("turn_start", (_event, ctx) => setPhase("prep", ctx, "turn_start", true));
 	pi.on("context", (_event, ctx) => setPhase("prep", ctx, "context", true));
 	pi.on("before_provider_request", (_event, ctx) => {
+		workingStatus = undefined;
 		lastRequestAt = performance.now();
 		lastTokenAt = lastRequestAt;
 		metrics = updateRunMetrics(metrics, { type: "request", at: lastRequestAt });
 		live = emptyLiveRate(lastRequestAt);
+		announceBusy(lastRequestAt);
 		setPhase("api", ctx, "before_provider_request", true);
 	});
 	pi.on("after_provider_response", (event, ctx) => setPhase("first_token", ctx, "after_provider_response", true, { status: event.status }));
@@ -875,20 +882,24 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	});
 	pi.on("tool_execution_end", (event, ctx) => {
 		calls.end(event.toolCallId);
+		if (calls.size === 0) workingStatus = undefined;
 		setPhase(calls.size > 0 ? "run" : "prep", ctx, "tool_execution_end", true, {
 			tool: event.toolName,
 			isError: event.isError,
 		});
 	});
 	pi.on("turn_end", (_event, ctx) => {
-		if (calls.size === 0) setPhase("prep", ctx, "turn_end", true);
+		if (calls.size === 0) {
+			workingStatus = undefined;
+			setPhase("prep", ctx, "turn_end", true);
+		}
 	});
 	pi.on("agent_end", (_event, ctx) => {
 		debugState("agent_end", ctx);
 		// Under a line that is still live the thought stays, and goes with it.
 		if (!foldLive) thinking.clear();
 		reachedAgentEnd = true;
-		continuationPending = (endReason !== "stop" && endReason !== "toolUse") || ctx.hasPendingMessages();
+		continuationPending ||= (endReason !== "stop" && endReason !== "toolUse") || ctx.hasPendingMessages();
 		if (cancelled || endReason === "aborted") finishPrompt(ctx);
 	});
 	pi.on("agent_settled", (_event, ctx) => {
