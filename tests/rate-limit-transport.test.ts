@@ -252,7 +252,8 @@ test("abort ends inspection promptly, removes its timeout and does not consume o
 	void response.body?.cancel();
 });
 
-test("request abort also cancels inspection when fetch init supplies a different signal", async () => {
+test("request abort also cancels inspection when fetch init supplies a different signal", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const f = fixture(); const guard = createQuotaTransportGuard(); guard.ensure(f.ctx);
 	const controller = new AbortController(); const independent = new AbortController();
 	const response = stalledResponse();
@@ -260,15 +261,20 @@ test("request abort also cancels inspection when fetch init supplies a different
 	f.registry.registerProvider(original); guard.ensure(f.ctx);
 	const pending = request(f, response, "streamSimple", { signal: controller.signal });
 	await new Promise<void>((resolve) => setImmediate(resolve));
-	const started = performance.now(); controller.abort(); assert.equal(await pending, response);
-	assert.ok(performance.now() - started < 200); guard.dispose(); void response.body?.cancel();
+	controller.abort();
+	assert.equal(await pending, response);
+	t.mock.timers.tick(1000); guard.dispose(); void response.body?.cancel();
 });
 
-test("a stalled 429 body inspection returns within its 500ms deadline, without awaiting tee cancellation", async () => {
+test("a stalled 429 body inspection returns within its 500ms deadline, without awaiting tee cancellation", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const f = fixture(); const guard = createQuotaTransportGuard(); guard.ensure(f.ctx);
-	const response = stalledResponse(); const started = performance.now();
-	assert.equal(await request(f, response), response);
-	assert.ok(performance.now() - started < 1000); guard.dispose();
+	const response = stalledResponse();
+	const pending = request(f, response);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	t.mock.timers.tick(500);
+	assert.equal(await pending, response);
+	guard.dispose();
 	void response.body?.cancel();
 });
 

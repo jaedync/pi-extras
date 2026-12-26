@@ -136,7 +136,7 @@ def estimate(ga, gb):
             H = np.array([[sc, 0, w2[0, 2] / k], [0, sc, w2[1, 2] / k], [0, 0, 1]], dtype=np.float64)
             return H, -1, 1.0
     except cv2.error:
-        pass
+        return None, 0, 1.0
     return None, 0, 1.0
 
 

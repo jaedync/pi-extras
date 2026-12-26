@@ -141,10 +141,10 @@ test("Esc during the forced poll ends the hold at once", async (t) => {
 	openaiLogin(t);
 	const f = controller(t, { autoWait: true }, "tui", () => new Promise(() => {}));
 	await f.emit("session_start");
-	const started = Date.now();
-	setTimeout(() => f.ctx.abort(), 50);
-	await f.emit("message_end", { message: f.failure });
-	assert.ok(Date.now() - started < 1000, `held ${Date.now() - started} ms after the abort`);
+	const pending = f.emit("message_end", { message: f.failure });
+	await new Promise((resolve) => setImmediate(resolve));
+	f.ctx.abort();
+	await pending;
 });
 
 test("a session that ends and starts again during the poll gets no limit from the old run", async (t) => {

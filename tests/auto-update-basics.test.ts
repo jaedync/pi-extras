@@ -173,17 +173,26 @@ test("a settings entry is shown by its source, without credentials", () => {
 	assert.equal(describeEntry(42), "(an entry without a source)");
 });
 
-test("killRunning stops every command that runCommand started", { skip: process.platform === "win32" }, async () => {
-	const started = Date.now();
-	const running = runCommand("sleep", ["30"], { timeoutMs: 60_000 });
-	await new Promise((resolve) => setTimeout(resolve, 100));
+test("killRunning stops every command that runCommand started", { skip: process.platform === "win32", timeout: 5_000 }, async (t) => {
+	const dir = scratch(t);
+	const marker = join(dir, "started");
+	const running = runCommand(
+		process.execPath,
+		["-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, '1'); setInterval(() => {}, 60000);`],
+		{ timeoutMs: 60_000 },
+	);
+	const deadline = Date.now() + 2_000;
+	while (!existsSync(marker) && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	assert.equal(existsSync(marker), true, "child process should start before killRunning");
 	killRunning();
 	const result = await running;
-	assert.ok(Date.now() - started < 5_000, "it did not run to its end");
 	assert.notEqual(result.code, 0);
 });
 
 test("the hard cycle limit records the reason, stops running commands and ends the process", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const dir = mkdtempSync(join(tmpdir(), "au-hard-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const paths = storePaths(dir);
@@ -193,6 +202,7 @@ test("the hard cycle limit records the reason, stops running commands and ends t
 	const exited = new Promise<number>((resolve) => {
 		armHardLimit({ ms: 20, paths, now: () => 5, log: (line) => lines.push(line), kill: () => calls.push("kill"), exit: resolve });
 	});
+	t.mock.timers.tick(20);
 	assert.equal(await exited, 1);
 	assert.deepEqual(calls, ["kill"]);
 	assert.match(lines.join("\n"), /hard limit/);
@@ -202,7 +212,7 @@ test("the hard cycle limit records the reason, stops running commands and ends t
 	const disarmed: string[] = [];
 	const stop = armHardLimit({ ms: 20, paths, now: () => 5, log: () => {}, kill: () => disarmed.push("kill"), exit: () => disarmed.push("exit") });
 	stop();
-	await new Promise((resolve) => setTimeout(resolve, 60));
+	t.mock.timers.tick(60);
 	assert.deepEqual(disarmed, [], "a finished cycle disarms the limit");
 });
 

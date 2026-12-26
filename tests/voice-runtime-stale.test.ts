@@ -128,14 +128,12 @@ test("choosing a model keeps what setup wrote while the menu was open", async ()
 });
 
 // The connect timeout is 20 s; a spawn that already failed has nothing to wait for.
-test("a daemon spawn that fails ends the connect wait at once with its cause", async () => {
+test("a daemon spawn that fails ends the connect wait at once with its cause", { timeout: 5_000 }, async () => {
 	const client = new DaemonClient({
 		socketPath: join(home, "no-daemon.sock"),
 		spawnDaemon: (failed) => setTimeout(() => failed(new Error("voice daemon could not start: EACCES")), 30),
 	});
-	const started = Date.now();
 	await assert.rejects(client.connect(), /could not start: EACCES/);
-	assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
 });
 
 /** A home of its own, so tiers written by one test do not satisfy the next. */

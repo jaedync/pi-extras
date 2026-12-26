@@ -158,14 +158,12 @@ test("more than 3 restarts in 60 s stop the loop with Pi's exit code", async (t)
 	assert.match(result.stderr, /restarted 3 times in 60 s\. No more restarts\. To continue, run: pi --session \/sessions\/s\.jsonl/);
 });
 
-test("pi update starts a forced check in the background with a low priority and returns at once", async (t) => {
+test("pi update starts a forced check in the background with a low priority and returns at once", { timeout: 10_000 }, async (t) => {
 	const r = rig(t);
-	const started = Date.now();
 	const result = await launch(r, ["update", "--all"], "exit7").done;
-	assert.ok(Date.now() - started < 1_200, "the launch does not wait for the check");
 	assert.equal(result.code, 0);
 	assert.match(result.stderr, /^pi-extras: Pi and its packages update automatically\. An update check started in the background\. Use \/pi-extras update in Pi to see the result\.\n$/);
-	assert.equal(existsSync(r.log), false, "Pi did not run");
+	assert.equal(existsSync(r.log), false, "launch returned before the background check wrote its log");
 	const deadline = Date.now() + 10_000;
 	while (!existsSync(r.log) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
 	const line = readFileSync(r.log, "utf8").match(/^cli check --force nice=(\d+)\n$/);

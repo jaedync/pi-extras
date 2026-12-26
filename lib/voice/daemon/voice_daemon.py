@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import errno
 import fcntl
 import glob
@@ -556,10 +557,8 @@ class Daemon:
         for utt in conn.utterances.values():
             utt.cancelled = True
         self.connections.pop(conn.sock.fileno(), None)
-        try:
+        with contextlib.suppress(KeyError, ValueError):
             self.selector.unregister(conn.sock)
-        except (KeyError, ValueError):
-            pass
         conn.sock.close()
 
     def read(self, conn: Connection) -> None:
@@ -595,7 +594,7 @@ class Daemon:
                 sent = conn.sock.send(conn.outbuf)
                 conn.outbuf = conn.outbuf[sent:]
             except BlockingIOError:
-                pass
+                continue
             except OSError:
                 self.close(conn)
 
@@ -611,10 +610,8 @@ class Daemon:
                 os.kill(int(name), 0)
                 alive = True
             except ProcessLookupError:
-                try:
+                with contextlib.suppress(OSError):
                     os.unlink(path)
-                except OSError:
-                    pass
             except PermissionError:
                 alive = True
         return alive
@@ -639,10 +636,8 @@ class Daemon:
             self.running = False
 
     def serve(self, socket_path: str) -> None:
-        try:
+        with contextlib.suppress(FileNotFoundError):
             os.unlink(socket_path)
-        except FileNotFoundError:
-            pass
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         old_umask = os.umask(0o177)
         try:
@@ -666,10 +661,8 @@ class Daemon:
             self.flush_writes()
         finally:
             server.close()
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(socket_path)
-            except OSError:
-                pass
 
 
 def main() -> int:

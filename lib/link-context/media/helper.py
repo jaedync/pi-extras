@@ -135,7 +135,7 @@ def pick_transcript(listing):
         try:
             return getattr(listing, finder)(PREFERRED_LANGS)
         except Exception:
-            pass
+            continue
     items = list(listing)
     manual = [t for t in items if not t.is_generated]
     return (manual or items or [None])[0]
