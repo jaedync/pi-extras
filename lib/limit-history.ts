@@ -33,6 +33,7 @@ import { dirname, join, resolve } from "node:path";
 import { aheadOfClock } from "./clock-skew.ts";
 import { withFileLock } from "./file-lock.ts";
 import { writeTextAtomic } from "./json-file.ts";
+import { timedSync } from "./sync-ops.ts";
 
 /** The longest time without a stored row while a window keeps reading the same. */
 export const HEARTBEAT_S = 600;
@@ -183,7 +184,7 @@ function readText(file: string): string {
 	}
 }
 
-/** The text of a history that no compaction changed during the read; a compaction takes a few milliseconds, one time a day. */
+/** The text of a history that no compaction changed during the read, or the text of the last try; a compaction takes a few milliseconds, one time a day. */
 function readSettled(file: string): string {
 	const version = () => {
 		const seen = statSync(file, { throwIfNoEntry: false });
@@ -270,7 +271,8 @@ function rebuild(text: string, bytes: number, old: State | undefined, now: numbe
 /**
  * Sorted rows without exact copies: a tail can also be in the history, and a
  * crash in a compaction leaves rows twice. Copies share their second, but
- * another row of that second can be between them.
+ * another row of that second can be between them. A percent that comes back
+ * in one second looks the same, and shows again at the next reading.
  */
 function distinct(rows: readonly Row[]): Row[] {
 	const second = new Map<string, { t: number; seen: Set<string> }>();
@@ -425,7 +427,7 @@ export function recordLimitReadings(file: string, readings: readonly LimitReadin
 		}
 		if (!changed) return 0;
 		const due = compactionDue(opened.state, now);
-		const base = due ? compactInto(file, opened.state, now) : opened.state;
+		const base = due ? timedSync("limit history compaction", () => compactInto(file, opened.state, now)) : opened.state;
 		commit(file, { ...base, runs }, rows, opened.torn && !due);
 		return rows.length;
 	}, LOCK_WAIT_MS);
@@ -436,7 +438,7 @@ export function compactLimitHistory(file: string, now = Date.now()): void {
 	if (!statSync(file, { throwIfNoEntry: false })) return;
 	withFileLock(file, () => {
 		const opened = open(file, now);
-		commit(file, compactInto(file, opened.state, now), opened.rows, false);
+		commit(file, timedSync("limit history compaction", () => compactInto(file, opened.state, now)), opened.rows, false);
 	}, LOCK_WAIT_MS);
 }
 
