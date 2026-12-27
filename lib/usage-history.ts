@@ -42,6 +42,7 @@ const iso = (epochS: number): string => new Date(epochS * 1000).toISOString();
 /** Reads the history of the report's own windows. `all` adds the summaries and looks HISTORY_DAYS back. */
 export function usageHistory(file: string, limits: readonly UsageReportLimit[], now: number, all = false): UsageHistory {
 	const windows = new Map(limits.filter((limit) => limit.kind === "window").map((limit) => [`${limit.provider}|${limit.key ?? limit.window}`, limit.window]));
+	if (windows.size === 0) return all ? { history: [] } : {};
 	const readings = readLimitHistory(file, { since: now / 1000 - (all ? HISTORY_DAYS : RECENT_DAYS) * DAY_S, now });
 	const summaries = summarizeLimitHistory(readings, now).flatMap((summary) => {
 		const window = windows.get(`${summary.provider}|${summary.key}`);

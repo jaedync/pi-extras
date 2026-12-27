@@ -1155,8 +1155,9 @@ a window, because requests stop at the cap.
   Estimates use the average rate since the window began, not the last request.
 - `earlyResets` lists each window of the report that reset before it was due in
   the last 7 days, with the percent before and after. The report has it only
-  after such a reset. `history: true`, or `/usage history`, adds the last 30 days
-  of each window: its peak percent and the points used in the last 24 hours.
+  after such a reset. `history: true`, or `/usage history`, lists the early
+  resets of the last 30 days, and adds the peak percent of each window in those
+  days and the points used in the last 24 hours.
 - Warnings are off by default: only a session budget warns, one time, when its
   window is reached. `/usage warnings on` adds band warnings (90 and 95 by
   default) and provider blocks. Each fires one time per window, threshold and
@@ -1263,10 +1264,19 @@ next change, so each step keeps the exact times of the readings on both sides.
 Once a day, each flat run becomes its first and last line. Reads go back 400
 days. With 11 windows of 4 plans in daily use, a test measures 6.7 MB for a year.
 
-A reset is a fall of 10 points or more, a fall to 0, or a reset time that moves
-on by more than 20 minutes, while the window was still open. When the next
-reading is back at 80% of the earlier percent, the low one was an old reading
-and does not count. A reset more than 20 minutes before it was due is early.
+A reset is one of these changes while the window was still open:
+
+- The percent falls to 0.
+- The percent falls by 10 points or more.
+- The percent falls and the reset time moves on by more than 20 minutes.
+- The reset time moves on by more than 20 minutes when the window is due.
+
+When the next reading is back at 80% of the earlier percent or more, the low one
+was an old reading or a correction, not a reset. When the window is due, a fall
+with a new reset time, or a fall of 10 points or more with none, is always a
+reset. Changes within 20 minutes of a reset belong to that reset, and a reading
+of the cycle before it counts for nothing. A reset more than 20 minutes before
+it was due is early.
 
 A script reads the same data with `readLimitHistory` (`lib/limit-history.ts`),
 `detectLimitResets` and `summarizeLimitHistory` (`lib/limit-history-resets.ts`).

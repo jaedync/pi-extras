@@ -613,7 +613,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			"or exhausted (a window refuses requests), with `says`, one sentence on what to do; `walls` lists each window at or near its limit. " +
 			"Then the rolling windows (5h, 7d, model-specific weekly): percent used, thresholds, reset time, seconds until reset and a resume delay. " +
 			"pace: true adds the rate since each window began, for a user who plans the week. " +
-			"`earlyResets` lists windows that reset before they were due in the last 7 days. " +
+			"`earlyResets` lists windows that reset before they were due in the last 7 days, or 30 days with history: true. " +
 			"Balances (budget, credits) are reported but never warned on, except a proxy's monthly extra-usage cap, " +
 			"which warns at the same bands as a window. " +
 			"Dollar figures: each limit's `dollars` gives spend, size and remaining USD (implied for subscription windows, " +

@@ -10,9 +10,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   `~/.local/state/pi-extras/limit-history.jsonl` on this machine. Before, only
   the newest reading stayed, so an early reset was gone at the next poll. The
   `usage` report now lists `earlyResets`, the windows that reset before they
-  were due in the last 7 days. `history: true`, or `/usage history`, adds the
-  peak percent of the last 30 days and the points used in the last 24 hours. See
-  Limit history in the README.
+  were due in the last 7 days. `history: true`, or `/usage history`, lists
+  those of the last 30 days, and adds the peak percent of these days and the
+  points used in the last 24 hours. See Limit history in the README.
 
 ## 0.55.1 - 2026-12-24
 

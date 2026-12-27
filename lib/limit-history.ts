@@ -311,14 +311,15 @@ const byTime = (a: Row, b: Row): number => a.t - b.t;
  * The whole history, folded and pruned. The age counts from the newest reading
  * when that is older than the clock, so a clock that is far ahead for one
  * write prunes nothing. Rows ahead of the clock stay, because the clock may be
- * what is wrong.
+ * what is wrong. Returns the time before which nothing stays.
  */
-function compactAll(file: string, now: number): void {
+function compactAll(file: string, now: number): number {
 	const stored = readText(file);
 	const rows = rowsIn(stored).sort(byTime);
 	const cutoff = Math.min(now / 1000, rows.at(-1)?.t ?? 0) - RETENTION_DAYS * DAY_S;
 	const text = fold(rows.filter((row) => row.t >= cutoff)).map(lineOf).join("");
 	if (text !== stored) writeTextAtomic(file, text);
+	return cutoff;
 }
 
 /**
@@ -343,7 +344,7 @@ function firstTime(fd: number): number {
 }
 
 /** A rewrite of a history of a year can hold Pi's main thread for 0.3 s, so most days change only the end of the file. */
-function compactInto(file: string, state: State, now: number): State {
+function compactInto(file: string, state: State, now: number): { state: State; cutoff: number } {
 	const fd = openSync(file, "r+");
 	let all = state.compactedBytes === 0;
 	try {
@@ -352,9 +353,9 @@ function compactInto(file: string, state: State, now: number): State {
 	} finally {
 		closeSync(fd);
 	}
-	if (all) compactAll(file, now);
+	const cutoff = all ? compactAll(file, now) : 0;
 	const bytes = statSync(file).size;
-	return { ...state, bytes, compactedAt: Math.floor(now / 1000), compactedBytes: bytes };
+	return { state: { ...state, bytes, compactedAt: Math.floor(now / 1000), compactedBytes: bytes }, cutoff };
 }
 
 function compactionDue(state: State, now: number): boolean {
@@ -391,10 +392,14 @@ function open(file: string, now: number): { state: State; rows: readonly Row[]; 
 	return { ...rebuild(text, bytes, state, now), torn: text !== "" && !text.endsWith("\n"), rebuilt: true };
 }
 
-/** Adds rows, then saves the state that counts them: in this order, so a crash between the two shows as a wrong size. */
-function commit(file: string, state: State, rows: readonly Row[], torn: boolean): void {
-	const fitted = trimmed(state);
-	const all = [...rows, ...fitted.rows];
+/**
+ * Adds rows, then saves the state that counts them: in this order, so a crash
+ * between the two shows as a wrong size. What is older than the cutoff of a
+ * compaction goes, so the tail of a retired window does not come back.
+ */
+function commit(file: string, state: State, rows: readonly Row[], torn: boolean, cutoff: number): void {
+	const fitted = trimmed({ ...state, runs: new Map([...state.runs].filter(([, run]) => run.last >= cutoff)) });
+	const all = [...rows, ...fitted.rows].filter((row) => row.t >= cutoff);
 	const text = (torn ? "\n" : "") + all.map(lineOf).join("");
 	if (text) appendFileSync(file, text, { mode: 0o600 });
 	replaceFile(historyStateFile(file), fitted.rows.length || text ? stateText({ ...fitted.state, bytes: state.bytes + Buffer.byteLength(text) }) : fitted.text);
@@ -427,8 +432,8 @@ export function recordLimitReadings(file: string, readings: readonly LimitReadin
 		}
 		if (!changed) return 0;
 		const due = compactionDue(opened.state, now);
-		const base = due ? timedSync("limit history compaction", () => compactInto(file, opened.state, now)) : opened.state;
-		commit(file, { ...base, runs }, rows, opened.torn && !due);
+		const base = due ? timedSync("limit history compaction", () => compactInto(file, opened.state, now)) : { state: opened.state, cutoff: 0 };
+		commit(file, { ...base.state, runs }, rows, opened.torn && !due, base.cutoff);
 		return rows.length;
 	}, LOCK_WAIT_MS);
 }
@@ -437,8 +442,11 @@ export function recordLimitReadings(file: string, readings: readonly LimitReadin
 export function compactLimitHistory(file: string, now = Date.now()): void {
 	if (!statSync(file, { throwIfNoEntry: false })) return;
 	withFileLock(file, () => {
+		// The history can go away while this waits for the lock.
+		if (!statSync(file, { throwIfNoEntry: false })) return;
 		const opened = open(file, now);
-		commit(file, timedSync("limit history compaction", () => compactInto(file, opened.state, now)), opened.rows, false);
+		const { state, cutoff } = timedSync("limit history compaction", () => compactInto(file, opened.state, now));
+		commit(file, state, opened.rows, false, cutoff);
 	}, LOCK_WAIT_MS);
 }
 

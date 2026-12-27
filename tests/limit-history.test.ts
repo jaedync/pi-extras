@@ -1,7 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -201,6 +202,35 @@ test("a compaction drops readings older than 400 days and folds each flat run to
 	assert.equal(lines(file).length, 4);
 	assert.deepEqual(readdirSync(dirname(file)).sort(), ["limit-history.jsonl", "limit-history.state.json"]);
 	assert.equal(statSync(file).mode & 0o777, 0o600);
+});
+
+test("a history that is deleted while a compaction waits for its lock is no error", (t) => {
+	const file = history();
+	record(file, reading(T0, 40), reading(T0 + 60, 41), reading(T0 + 120, 41));
+	const { linkSync } = fs;
+	const taken = t.mock.method(fs, "linkSync", (from: string, to: string) => { rmSync(file, { force: true }); linkSync(from, to); });
+	syncBuiltinESMExports();
+	try {
+		compactLimitHistory(file, (T0 + 180) * 1000);
+	} finally {
+		taken.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.equal(taken.mock.callCount(), 1);
+	record(file, reading(T0 + 240, 42));
+	assert.deepEqual(points(file), [[120, 41], [240, 42]]);
+});
+
+test("a window with no reading for longer than 400 days leaves the state and does not come back", () => {
+	const file = history();
+	const retired = (t: number) => reading(t, 7, t + WEEK, { key: "retired" });
+	record(file, retired(T0), retired(T0 + 60));
+	for (let day = 0; day <= 432; day += 8) record(file, reading(T0 + day * DAY + 120, day % 90, T0 + day * DAY + WEEK));
+	assert.doesNotMatch(readFileSync(historyStateFile(file), "utf8"), /retired/);
+	// A history that changed by hand makes the state be built again, with the tails that it had.
+	appendFileSync(file, "\n");
+	record(file, reading(T0 + 433 * DAY, 1, T0 + 440 * DAY));
+	assert.doesNotMatch(readFileSync(file, "utf8"), /retired/);
 });
 
 test("each later day changes only the end of the file, and old rows leave it once a month", () => {

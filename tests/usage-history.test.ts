@@ -12,6 +12,7 @@ import { toolRenderers } from "../lib/tool-display/tool.ts";
 import { usageSpec } from "../lib/tool-display/usage.ts";
 import { createDollarsCollector } from "../lib/usage-dollars/collect.ts";
 import type { UsageReport } from "../lib/usage-guard-core.ts";
+import { usageHistory } from "../lib/usage-history.ts";
 import { harness, row, text, theme } from "./support/tool-rows.ts";
 
 const made: string[] = [];
@@ -117,6 +118,13 @@ test("a history that cannot be read costs the report nothing else", async () => 
 	assert.equal(report.limits.length, 2);
 	assert.equal(report.history, undefined);
 	assert.match(readFileSync(logFile, "utf8"), /limit history not read/);
+});
+
+test("a report with no windows does not read the history", () => {
+	const { file } = setup();
+	mkdirSync(file, { recursive: true });
+	assert.deepEqual(usageHistory(file, [], NOW), {});
+	assert.deepEqual(usageHistory(file, [{ provider: "openrouter", window: "credits", kind: "credits", applies: true, status: "ok" }], NOW, true), { history: [] });
 });
 
 test("the popup lists early resets and the history under the limits", async () => {
