@@ -52,8 +52,8 @@ it, so they poll each provider family one time between them. For the Anthropic
 and Codex families the file holds the newest reply-header reading of any of
 those processes instead. It holds no credentials.
 
-The limit history keeps the window percentages and reset times of up to 400
-days in `~/.local/state/pi-extras/limit-history.jsonl`, with
+The limit history keeps the window percentages and reset times of the last 400
+to 430 days in `~/.local/state/pi-extras/limit-history.jsonl`, with
 `limit-history.state.json` beside it, both with mode `0600`. It holds provider
 and window names, percentages and times, and nothing sends it anywhere. With
 another `PI_CODING_AGENT_DIR`, both files are in that folder.

@@ -26,13 +26,13 @@
  */
 import { randomBytes } from "node:crypto";
 import {
-	appendFileSync, closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
+	appendFileSync, closeSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { aheadOfClock } from "./clock-skew.ts";
 import { withFileLock } from "./file-lock.ts";
-import { resolveTarget } from "./json-file.ts";
+import { writeTextAtomic } from "./json-file.ts";
 
 /** The longest time without a stored row while a window keeps reading the same. */
 export const HEARTBEAT_S = 600;
@@ -45,6 +45,8 @@ const DAY_S = 86_400;
 const COMPACT_EACH_S = DAY_S;
 /** Between two daily compactions, one more runs when the file doubles, but not for a small file. */
 const COMPACT_MIN_BYTES = 1_000_000;
+/** How often a read starts again when a writer changed the file under it. */
+const SETTLE_READS = 3;
 /** Longer than any row: two names of 64 characters and four numbers. */
 const FIRST_LINE_BYTES = 256;
 /** The state file is written at each reading, so it stays within two disk blocks. */
@@ -108,6 +110,7 @@ export function limitHistoryFile(shareDir: string, env: NodeJS.ProcessEnv = proc
 export const historyStateFile = (file: string): string => `${file.replace(/\.jsonl$/, "")}.state.json`;
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isSize = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 const isName = (value: unknown): value is string => typeof value === "string" && NAME.test(value);
 const missing = (error: unknown): boolean => error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -145,7 +148,8 @@ const sameReading = (a: Row, b: Row): boolean => a.u === b.u && sameReset(a, b);
 
 /** The run after one more reading, and the rows that the history gets for it. */
 function advance(run: Run | undefined, row: Row, at: number, now: number): { run: Run; rows: readonly Row[] } | undefined {
-	// A run stamped well ahead came from a clock that was wrong; it must not hold newer readings off.
+	// A run stamped well ahead came from a clock that was wrong; it must not hold newer readings off. When the
+	// clock is wrong now, and behind, its readings mix with those of the true time until it is set right.
 	if (!run || aheadOfClock(run.last * 1000, now)) return { run: { row, last: at }, rows: [row] };
 	if (at <= run.last) return undefined;
 	if (!sameReading(run.row, row)) return { run: { row, last: at }, rows: run.tail ? [run.tail, row] : [row] };
@@ -179,6 +183,21 @@ function readText(file: string): string {
 	}
 }
 
+/** The text of a history that no compaction changed during the read; a compaction takes a few milliseconds, one time a day. */
+function readSettled(file: string): string {
+	const version = () => {
+		const seen = statSync(file, { throwIfNoEntry: false });
+		return seen ? `${seen.ino} ${seen.size} ${seen.mtimeMs}` : "";
+	};
+	let before = version();
+	for (let left = SETTLE_READS; ; left--) {
+		const text = readText(file);
+		const after = version();
+		if (after === before || left <= 1) return text;
+		before = after;
+	}
+}
+
 function rowsIn(text: string, since = 0): Row[] {
 	return text.split("\n").flatMap((line) => {
 		if (!line || lineTime(line) < since) return [];
@@ -204,7 +223,8 @@ function readState(file: string): State | undefined {
 		if (error instanceof SyntaxError) return undefined;
 		throw error;
 	}
-	if (!isObject(value) || value.v !== STATE_VERSION || !finite(value.bytes) || !finite(value.compactedAt) || !finite(value.compactedBytes) || !Array.isArray(value.runs)) return undefined;
+	if (!isObject(value) || value.v !== STATE_VERSION || !isSize(value.bytes) || !finite(value.compactedAt) || !isSize(value.compactedBytes)
+		|| value.compactedBytes > value.bytes || !Array.isArray(value.runs)) return undefined;
 	const runs = value.runs.flatMap((each: unknown) => {
 		const run = toRun(each);
 		return run ? [[runId(run.row), run] as const] : [];
@@ -247,11 +267,29 @@ function rebuild(text: string, bytes: number, old: State | undefined, now: numbe
 	return { state: { bytes, compactedAt: old?.compactedAt ?? (bytes > 0 ? 0 : Math.floor(now / 1000)), compactedBytes: 0, runs: newest }, rows };
 }
 
-/** The first and last row of each flat run, without the rows that say the same twice. */
+/**
+ * Sorted rows without exact copies: a tail can also be in the history, and a
+ * crash in a compaction leaves rows twice. Copies share their second, but
+ * another row of that second can be between them.
+ */
+function distinct(rows: readonly Row[]): Row[] {
+	const second = new Map<string, { t: number; seen: Set<string> }>();
+	return rows.filter((row) => {
+		const id = runId(row);
+		const last = second.get(id);
+		const point = `${row.u}|${row.r}`;
+		if (last?.t !== row.t) second.set(id, { t: row.t, seen: new Set([point]) });
+		else if (last.seen.has(point)) return false;
+		else last.seen.add(point);
+		return true;
+	});
+}
+
+/** The first and last row of each flat run. */
 function fold(rows: readonly Row[]): Row[] {
 	const kept: Row[] = [];
 	const open = new Map<string, { first: Row; last?: Row }>();
-	for (const row of rows) {
+	for (const row of distinct(rows)) {
 		const id = runId(row);
 		const run = open.get(id);
 		if (run && sameReading(run.first, row)) {
@@ -278,19 +316,22 @@ function compactAll(file: string, now: number): void {
 	const rows = rowsIn(stored).sort(byTime);
 	const cutoff = Math.min(now / 1000, rows.at(-1)?.t ?? 0) - RETENTION_DAYS * DAY_S;
 	const text = fold(rows.filter((row) => row.t >= cutoff)).map(lineOf).join("");
-	if (text !== stored) replaceFile(resolveTarget(file), text);
+	if (text !== stored) writeTextAtomic(file, text);
 }
 
 /**
  * Folds only the rows after the last compaction, in place. The folded rows go
  * over the start of the old ones, and then the rest is cut off: a crash
- * between the two leaves rows that say the same twice, which a read drops.
+ * between the two leaves rows twice, which a read drops. The flush keeps that
+ * order on the disk, so a power cut cannot leave a short file of old rows.
  */
 function compactNew(fd: number, from: number): void {
 	const added = Buffer.alloc(fstatSync(fd).size - from);
 	readSync(fd, added, 0, added.length, from);
 	const folded = Buffer.from(fold(rowsIn(added.toString("utf8")).sort(byTime)).map(lineOf).join(""));
-	if (folded.length < added.length && writeSync(fd, folded, 0, folded.length, from) === folded.length) ftruncateSync(fd, from + folded.length);
+	if (folded.length >= added.length || writeSync(fd, folded, 0, folded.length, from) !== folded.length) return;
+	fsyncSync(fd);
+	ftruncateSync(fd, from + folded.length);
 }
 
 /** The sample time of the first row: the oldest one after a compaction of the whole history. */
@@ -299,7 +340,7 @@ function firstTime(fd: number): number {
 	return lineTime(start.toString("utf8", 0, readSync(fd, start, 0, start.length, 0)));
 }
 
-/** A rewrite of a history of a year can hold Pi's main thread for 0.1 s on a busy disk, so most days change only the end of the file. */
+/** A rewrite of a history of a year can hold Pi's main thread for 0.3 s, so most days change only the end of the file. */
 function compactInto(file: string, state: State, now: number): State {
 	const fd = openSync(file, "r+");
 	let all = state.compactedBytes === 0;
@@ -319,7 +360,11 @@ function compactionDue(state: State, now: number): boolean {
 	return Math.abs(now / 1000 - state.compactedAt) >= COMPACT_EACH_S || state.bytes > Math.max(COMPACT_MIN_BYTES, 2 * state.compactedBytes);
 }
 
-/** Lets the oldest runs go until the state fits its file; the rows are their tails, for the history. */
+/**
+ * Lets the oldest runs go until the state fits its file; the rows are their
+ * tails, for the history. There is room for about 40 windows. With more, a
+ * flat reading of a window that was let go adds a row again.
+ */
 function trimmed(state: State): { state: State; text: string; rows: readonly Row[] } {
 	const runs = new Map(state.runs);
 	const rows: Row[] = [];
@@ -348,7 +393,7 @@ function open(file: string, now: number): { state: State; rows: readonly Row[]; 
 function commit(file: string, state: State, rows: readonly Row[], torn: boolean): void {
 	const fitted = trimmed(state);
 	const all = [...rows, ...fitted.rows];
-	const text = (torn && all.length ? "\n" : "") + all.map(lineOf).join("");
+	const text = (torn ? "\n" : "") + all.map(lineOf).join("");
 	if (text) appendFileSync(file, text, { mode: 0o600 });
 	replaceFile(historyStateFile(file), fitted.rows.length || text ? stateText({ ...fitted.state, bytes: state.bytes + Buffer.byteLength(text) }) : fitted.text);
 }
@@ -412,12 +457,7 @@ export function readLimitHistory(file: string, filter: HistoryFilter = {}): Limi
 	const now = filter.now ?? Date.now();
 	const since = Math.max(filter.since ?? 0, now / 1000 - RETENTION_DAYS * DAY_S);
 	const tails = [...readState(file)?.runs.values() ?? []].flatMap((run) => run.tail ? [run.tail] : []);
-	const rows = [...tails, ...rowsIn(readText(file), since)].filter((row) => row.t >= since && !aheadOfClock(row.t * 1000, now)
+	const rows = [...tails, ...rowsIn(readSettled(file), since)].filter((row) => row.t >= since && !aheadOfClock(row.t * 1000, now)
 		&& (filter.provider === undefined || row.p === filter.provider) && (filter.key === undefined || row.k === filter.key)).sort(byTime);
-	const last = new Map<string, Row>();
-	return rows.flatMap((row) => {
-		const before = last.get(runId(row));
-		last.set(runId(row), row);
-		return before && before.t === row.t && before.u === row.u && before.r === row.r ? [] : [readingOf(row)];
-	});
+	return distinct(rows).map(readingOf);
 }

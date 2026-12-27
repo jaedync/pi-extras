@@ -298,8 +298,6 @@ export function recordPlanLimitExhaustion(options: PlanExhaustionOptions): Limit
 	store.set(provider, snapshot);
 	if (sharedOnly) {
 		shareHeaderReading(shareDir, provider, { entries: [blocked], atMs, source: "headers" }, false, Math.max(atMs, newestAtMs), onShareError);
-	} else {
-		recordObservation(shareDir, provider, { entries: [blocked], atMs, source: "headers" }, undefined, atMs);
 	}
 	return snapshot;
 }

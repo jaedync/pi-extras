@@ -21,9 +21,14 @@ export interface Observation {
 /** The name of a window's readings in the history. */
 export const historyKey = (entry: LimitEntry): string => entry.key ?? entry.label;
 
-/** A percent that the provider measured now for a window: not a balance, a rate, an inferred 100% or an old reading that is still shown. */
+/**
+ * A percent that the provider measured now for a window: not a balance, a rate
+ * or an old reading that is still shown. A refusal (`allowed: false`, from
+ * recordPlanLimitExhaustion) names no percent. Its 100% is inferred, and the
+ * next measured percent would look like an early reset.
+ */
 const measured = (entry: LimitEntry): boolean =>
-	(entry.kind ?? "window") === "window" && !entry.approximate && !entry.stale && historyKey(entry) !== NAMELESS_PLAN;
+	(entry.kind ?? "window") === "window" && !entry.approximate && !entry.stale && entry.allowed !== false && historyKey(entry) !== NAMELESS_PLAN;
 
 function readingsOf(provider: string, { entries = [], atMs, source }: Observation): LimitReading[] {
 	return entries.flatMap((entry) => {

@@ -134,6 +134,43 @@ test("a torn last line and lines that are no reading cost only themselves", () =
 	assert.deepEqual(points(file), [[0, 40], [60, 41], [120, 42]]);
 });
 
+test("a reading that adds no row still closes a torn line, so the next row keeps its own line", () => {
+	const file = history();
+	record(file, reading(T0, 40), reading(T0 + 60, 41));
+	appendFileSync(file, '{"p":"anthr');
+	assert.equal(record(file, reading(T0 + 120, 41)), 0);
+	record(file, reading(T0 + 180, 42));
+	assert.deepEqual(points(file), [[0, 40], [60, 41], [120, 41], [180, 42]]);
+	// The last newline alone is gone: the row before it is whole.
+	const whole = readFileSync(file, "utf8");
+	writeFileSync(file, whole.slice(0, -1));
+	record(file, reading(T0 + 240, 42), reading(T0 + 300, 43));
+	assert.deepEqual(points(file), [[0, 40], [60, 41], [120, 41], [180, 42], [240, 42], [300, 43]]);
+});
+
+test("a state file with sizes that cannot be is built again", () => {
+	for (const compactedBytes of [1e9, -5, 1.5]) {
+		const file = history();
+		record(file, reading(T0, 40), reading(T0 + 60, 41));
+		const state = historyStateFile(file);
+		writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, "utf8")), compactedBytes }));
+		for (let day = 1; day <= 3; day++) record(file, reading(T0 + day * DAY, 41 + day));
+		assert.equal(points(file).length, 5);
+	}
+});
+
+test("rows that a crash left twice count once, also two steps in one second", () => {
+	const file = history();
+	record(file, reading(T0, 60), reading(T0 + 60.1, 62), reading(T0 + 60.5, 0), reading(T0 + 120, 3));
+	const once = points(file);
+	// A crash between the two writes of a daily compaction leaves the end of the old rows behind the folded ones.
+	appendFileSync(file, lines(file).slice(1).map((line) => `${line}\n`).join(""));
+	assert.deepEqual(points(file), once);
+	compactLimitHistory(file, (T0 + 180) * 1000);
+	assert.deepEqual(points(file), once);
+	assert.equal(lines(file).length, once.length);
+});
+
 test("the end of a flat run survives a deleted history file", () => {
 	const file = history();
 	record(file, reading(T0, 40), reading(T0 + 60, 40));

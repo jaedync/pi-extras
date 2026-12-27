@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyLimitHeaders, recordPlanLimitExhaustion } from "../lib/limit-headers.ts";
 import { limitHistoryFile, readLimitHistory } from "../lib/limit-history.ts";
+import { detectLimitResets } from "../lib/limit-history-resets.ts";
 import { claimSharedPoll, readShared, updateShared, type SharedPoll } from "../lib/limit-share.ts";
 import { createLimitStore } from "../lib/limit-store.ts";
 import type { LimitEntry } from "../lib/status-plus-logic.ts";
@@ -56,8 +57,20 @@ test("a reply's headers go into the history one time, however many processes ado
 	const stores = [createLimitStore(), createLimitStore()];
 	for (const store of stores) applyLimitHeaders({ member: "openai-codex", headers: codex(30), store, shareDir, sharedOnly: true, complete: true, now: NOW });
 	assert.deepEqual(rows(), [["openai-codex", "seven_day", 0, 30, "headers"]]);
-	recordPlanLimitExhaustion({ member: "openai-codex", window: "7d", resetAtMs: RESET, store: stores[0] ?? createLimitStore(), shareDir, sharedOnly: true, now: NOW + 60_000 });
-	assert.deepEqual(rows().at(-1), ["openai-codex", "seven_day", 60, 100, "headers"]);
+});
+
+test("a refusal is no measured 100%, so it can show no false reset", () => {
+	for (const sharedOnly of [true, false]) {
+		const { shareDir, file, rows } = place();
+		const store = createLimitStore();
+		const headers = (after: number) => applyLimitHeaders({ member: "openai-codex", headers: codex(60), store, shareDir, sharedOnly, now: NOW + after });
+		headers(0);
+		const refused = recordPlanLimitExhaustion({ member: "openai-codex", window: "7d", resetAtMs: RESET, store, shareDir, sharedOnly, now: NOW + 60_000 });
+		assert.equal(refused?.entries[0]?.usedPct, 100);
+		headers(120_000);
+		assert.deepEqual(rows().map((row) => row[3]), [60, 60]);
+		assert.deepEqual(detectLimitResets(readLimitHistory(file, { now: NOW + 180_000 })), []);
+	}
 });
 
 test("a header reading that stays in this process goes into the history too", () => {
