@@ -298,6 +298,10 @@ that no set and no session uses is removed after 1 hour.
   the Anthropic and Codex families, in
   `PI_CODING_AGENT_DIR/status-plus-limits/`, so a new session shows the last
   reading immediately.
+- `PI_EXTRAS_LIMIT_HISTORY_FILE`: the file for the limit history. The default is
+  `~/.local/state/pi-extras/limit-history.jsonl` (or under `XDG_STATE_HOME`). With
+  another `PI_CODING_AGENT_DIR`, it is `limit-history.jsonl` in that folder.
+  See [Limit history](#limit-history).
 - `PI_EXTRAS_USAGE_GUARD=1` or `0`: turn band warnings on or off for one run.
   See below for the persistent setting.
 - `PI_CODING_AGENT_DIR/pi-extras.json` (default `~/.pi/agent/pi-extras.json`):
@@ -1149,6 +1153,10 @@ a window, because requests stop at the cap.
   These early limits omit the projection and the time estimate.
   The tool rows and popup show pace; warnings do not. Pace does not change warning thresholds.
   Estimates use the average rate since the window began, not the last request.
+- `earlyResets` lists each window of the report that reset before it was due in
+  the last 7 days, with the percent before and after. The report has it only
+  after such a reset. `history: true`, or `/usage history`, adds the last 30 days
+  of each window: its peak percent and the points used in the last 24 hours.
 - Warnings are off by default: only a session budget warns, one time, when its
   window is reached. `/usage warnings on` adds band warnings (90 and 95 by
   default) and provider blocks. Each fires one time per window, threshold and
@@ -1236,6 +1244,33 @@ a window, because requests stop at the cap.
   at their faster cadence; failed polls back off exponentially up to ten minutes.
   The Pi processes of one agent directory share one poll and one backoff, and a
   provider's `Retry-After` is obeyed for up to an hour.
+
+### Limit history
+
+Pi keeps the percent of each limit window over time, on this machine only.
+Each poll and each reply header that measures a window goes into
+`~/.local/state/pi-extras/limit-history.jsonl`, one short line for each point:
+
+```json
+{"p":"anthropic","k":"seven_day","t":1800000000,"u":42,"r":1800604800,"s":"h"}
+```
+
+`p` is the provider, `k` the window, `t` the sample time and `r` the reset time in
+epoch seconds, `u` the percent used, and `s` is `h` for a reply header. While a
+window reads the same, the file gets one line each 10 minutes. The newest equal
+reading waits in `limit-history.state.json` and goes into the history before the
+next change, so each step keeps the exact times of the readings on both sides.
+Once a day, each flat run becomes its first and last line. Reads go back 400
+days. With 11 windows of 4 plans in daily use, a test measures 6.7 MB for a year.
+
+A reset is a fall of 10 points or more, a fall to 0, or a reset time that moves
+on by more than 20 minutes, while the window was still open. When the next
+reading is back at 80% of the earlier percent, the low one was an old reading
+and does not count. A reset more than 20 minutes before it was due is early.
+
+A script reads the same data with `readLimitHistory` (`lib/limit-history.ts`),
+`detectLimitResets` and `summarizeLimitHistory` (`lib/limit-history-resets.ts`).
+You can delete both files at any time.
 
 ### Dollar figures
 

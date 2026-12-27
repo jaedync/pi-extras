@@ -8,6 +8,7 @@
  * losing concurrent windows across processes.
  */
 import { agedReading, markUnsampled, mergeReadings, NAMELESS_PLAN, onlyWindowsOf } from "./limit-merge.ts";
+import { recordObservation } from "./limit-observe.ts";
 import { readShared, updateShared, type SharedPoll } from "./limit-share.ts";
 import type { LimitSnapshot, LimitStore } from "./limit-store.ts";
 import { limitKey } from "./plan-billing.ts";
@@ -206,6 +207,8 @@ export function applyLimitHeaders(options: HeaderIngestOptions): LimitSnapshot |
 	store.set(provider, snapshot);
 	if (sharedOnly) {
 		shareHeaderReading(shareDir, provider, { entries: parsed, atMs: sampledAtMs, source: "headers" }, complete, wallNow, onShareError);
+	} else {
+		recordObservation(shareDir, provider, { entries: parsed, atMs: sampledAtMs, source: "headers" }, undefined, wallNow);
 	}
 	return snapshot;
 }
@@ -295,6 +298,8 @@ export function recordPlanLimitExhaustion(options: PlanExhaustionOptions): Limit
 	store.set(provider, snapshot);
 	if (sharedOnly) {
 		shareHeaderReading(shareDir, provider, { entries: [blocked], atMs, source: "headers" }, false, Math.max(atMs, newestAtMs), onShareError);
+	} else {
+		recordObservation(shareDir, provider, { entries: [blocked], atMs, source: "headers" }, undefined, atMs);
 	}
 	return snapshot;
 }

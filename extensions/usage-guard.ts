@@ -32,6 +32,8 @@ import {
 } from "../lib/google-ai-ultra.ts";
 import { headerOnly } from "../lib/status-plus-limits.ts";
 import { providerFamily } from "../lib/provider-family.ts";
+import { limitHistoryFile } from "../lib/limit-history.ts";
+import { usageHistory } from "../lib/usage-history.ts";
 import {
 	FRESH_EVIDENCE_MS,
 	antigravityWarnings,
@@ -47,6 +49,7 @@ import {
 	unmeteredModel,
 	modelView,
 	usageReport,
+	type UsageReport,
 	warningApplies,
 	warningMessage,
 	type ActiveModel,
@@ -62,7 +65,7 @@ const DEFAULT_LOG_FILE = join(AGENT_DIR, "usage-guard.log");
 const CONFIG_KEY = "usageGuard";
 /** Session entries (fired keys, budget) and injected messages share one type. */
 export const GUARD_CUSTOM_TYPE = "usage-guard";
-const USAGE_HELP = "Usage: /usage | /usage budget <window> <pct> | /usage budget clear | /usage warnings on|off";
+const USAGE_HELP = "Usage: /usage | /usage history | /usage budget <window> <pct> | /usage budget clear | /usage warnings on|off";
 
 interface GuardEntry {
 	fired?: string[];
@@ -268,6 +271,17 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		} catch (error) {
 			operationalError(logFile, "usage-guard", `google-ai-ultra usage scan failed: ${error instanceof Error ? error.message : String(error)}`);
 			return undefined;
+		}
+	}
+	const shareDir = join(agentDir, "status-plus-limits");
+
+	/** The report with what the limit history adds; without it when the history cannot be read. */
+	function withHistory(report: UsageReport, all: boolean): UsageReport {
+		try {
+			return { ...report, ...usageHistory(limitHistoryFile(shareDir), report.limits, now(), all) };
+		} catch (error) {
+			operationalError(logFile, "usage-guard", `limit history not read: ${error instanceof Error ? error.message : String(error)}`);
+			return report;
 		}
 	}
 	let fired = new Set<string>();
@@ -599,6 +613,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			"or exhausted (a window refuses requests), with `says`, one sentence on what to do; `walls` lists each window at or near its limit. " +
 			"Then the rolling windows (5h, 7d, model-specific weekly): percent used, thresholds, reset time, seconds until reset and a resume delay. " +
 			"pace: true adds the rate since each window began, for a user who plans the week. " +
+			"`earlyResets` lists windows that reset before they were due in the last 7 days. " +
 			"Balances (budget, credits) are reported but never warned on, except a proxy's monthly extra-usage cap, " +
 			"which warns at the same bands as a window. " +
 			"Dollar figures: each limit's `dollars` gives spend, size and remaining USD (implied for subscription windows, " +
@@ -617,6 +632,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 			refresh: Type.Optional(Type.Boolean({ description: "Poll the provider now instead of reading the cached snapshot. Anthropic and Codex plan limits are not polled (except through a proxy quota route): they come from the rate-limit headers of the last reply." })),
 			all: Type.Optional(Type.Boolean({ description: "Include other providers and windows that do not govern the active model." })),
 			pace: Type.Optional(Type.Boolean({ description: "Add each window's rate figures since it began (elapsed, expected and projected percent). Only when the user asks about pace or plans the week." })),
+			history: Type.Optional(Type.Boolean({ description: "Add the last 30 days of each window: peak percent, points used in the last 24 hours, early resets. Only when the user asks about past use." })),
 			setBudget: Type.Optional(Type.Object({
 				window: Type.String({ minLength: 1, maxLength: 32, description: "Window label or key, e.g. \"7d\", \"5h\", \"7d-fable\"." }),
 				pct: Type.Number({ minimum: 1, maximum: 100, description: "Warn once when the window reaches this percent." }),
@@ -658,7 +674,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 				unmeteredScoped(inScope, priced), unavailableLimits(inScope.map((entry) => ({ provider: entry.provider, ...(unmeteredModel(entry, priced) ? { unmetered: true } : {}) })), snapshots), ultraUsage);
 			const fromHeaders = params.refresh ? headerOnlyFamilies(forced.map(([key]) => key), ctx) : [];
 			const notes = [...full.notes, ...(fromHeaders.length ? [headerRefreshNote(fromHeaders)] : []), ...(slow.length ? [slowPollNote(slow, pollBudgetMs)] : [])];
-			const report = notes.length === full.notes.length ? full : { ...full, notes };
+			const report = withHistory(notes.length === full.notes.length ? full : { ...full, notes }, params.history === true);
 			// The usage row shows the full report (pace included) to the user; the agent reads modelView.
 			return { content: [{ type: "text", text: JSON.stringify(modelView(report, params.pace === true), null, 1) }], details: report };
 		},
@@ -666,7 +682,6 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 
 	/** Adopt fresh disk readings for header-only families in scope or already cached in the store. */
 	function adoptHeaderFiles(providers: ReadonlyArray<string | undefined>, ctx: ExtensionContext): void {
-		const shareDir = join(dirname(configFile), "status-plus-limits");
 		const adopted = new Set<string>();
 		const keys = [
 			...providers.filter((provider): provider is string => Boolean(provider)).map((provider) => limitKey(provider)),
@@ -685,9 +700,9 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 	}
 
 	pi.registerCommand("usage", {
-		description: "Inject usage limits into context; `budget <window> <pct>|clear`; `warnings on|off`",
+		description: "Inject usage limits into context; `history`; `budget <window> <pct>|clear`; `warnings on|off`",
 		getArgumentCompletions: (prefix: string) => {
-			const items = ["budget ", "budget clear", "warnings on", "warnings off"]
+			const items = ["history", "budget ", "budget clear", "warnings on", "warnings off"]
 				.filter((value) => value.startsWith(prefix))
 				.map((value) => ({ value, label: value.trim() }));
 			return items.length ? items : null;
@@ -711,7 +726,8 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 				setBudget(parsed ? { ...parsed, setBy: "user" } : undefined);
 				return ctx.ui.notify(parsed ? `Session budget: ${parsed.window} at ${parsed.pct}%` : "Session budget cleared", "info");
 			}
-			if (words.length) return ctx.ui.notify(USAGE_HELP, "warning");
+			const history = words[0] === "history" && words.length === 1;
+			if (words.length && !history) return ctx.ui.notify(USAGE_HELP, "warning");
 			const model = activeModel(ctx);
 			adoptHeaderFiles([model.provider], ctx);
 			const slow = await withinBudget(readUnknown([model.provider, ...agyFirstRead()]));
@@ -720,7 +736,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 				readUltraUsage(model, false),
 			]);
 			const full = usageReport(store.entries(), model, config, budget, now(), false, undefined, collected, [], {}, ultraUsage);
-			const report = slow.length ? { ...full, notes: [...full.notes, slowPollNote(slow, pollBudgetMs)] } : full;
+			const report = withHistory(slow.length ? { ...full, notes: [...full.notes, slowPollNote(slow, pollBudgetMs)] } : full, history);
 			// The user asked, so the pace figures go with it (without the verdict word).
 			deliver(`Current usage limits:\n${JSON.stringify(modelView(report, true), null, 1)}`, idle(ctx) ? "nextTurn" : "steer", report);
 			ctx.ui.notify(idle(ctx) ? "Usage snapshot queued for the next turn" : "Usage snapshot queued for the agent", "info");
@@ -766,7 +782,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 				...(planHint.windowMinutes !== undefined ? { window: windowName(planHint.windowMinutes) } : {}),
 				...(planHint.resetAtMs !== undefined ? { resetAtMs: planHint.resetAtMs } : {}),
 				store,
-				shareDir: join(dirname(configFile), "status-plus-limits"),
+				shareDir,
 				sharedOnly: true,
 				now: atMs,
 				onShareError: (error) => operationalError(logFile, "usage-guard", `plan limit share failed: ${error instanceof Error ? error.message : "error"}`),

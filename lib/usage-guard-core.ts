@@ -14,6 +14,7 @@ import { usageDecision, type UsageAction, type UsageWall } from "./usage-decisio
 import { dollarsSummary, entryDollars, type DollarInputs, type DollarsSummary, type EntryDollars } from "./usage-dollars/core.ts";
 import { ANTIGRAVITY_PROVIDER } from "./antigravity-quota.ts";
 import { GOOGLE_AI_ULTRA_PROVIDER, type GoogleAiUltraUsageSummary } from "./google-ai-ultra.ts";
+import type { EarlyReset, WindowSummary } from "./usage-history.ts";
 export { localTime } from "./usage-time.ts";
 
 export interface GuardConfig {
@@ -694,6 +695,10 @@ export interface UsageReport {
 	/** Local 30-day token and Gemini API list-price totals for the Google AI Ultra pilot (Google exposes no meter yet). */
 	googleAiUltra?: GoogleAiUltraUsageSummary & { note: string };
 	dollars?: DollarsSummary;
+	/** Windows that reset before they were due, in the last days (usage-history.ts). */
+	earlyResets?: EarlyReset[];
+	/** Listed only when the call asks for it. */
+	history?: WindowSummary[];
 }
 
 function reportLimit(

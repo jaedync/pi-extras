@@ -18,6 +18,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { CLOCK_SKEW_MS, aheadOfClock } from "./clock-skew.ts";
 import { SHORT_LOCK, tryLock, withFileLock } from "./file-lock.ts";
+import { recordObservation } from "./limit-observe.ts";
 import type { LimitEntry } from "./status-plus-logic.ts";
 
 export interface SharedPoll {
@@ -90,7 +91,8 @@ const SHARE_LOCK_WAIT_MS = 2_000;
 /**
  * Atomically reads, mutates, and replaces the shared file for `provider` under
  * a short advisory lock so concurrent Pi processes and subagents never drop
- * each other's windows.
+ * each other's windows. After the lock, the readings that this write added go
+ * into the limit history (limit-observe.ts).
  */
 export function updateShared(
 	dir: string,
@@ -100,12 +102,14 @@ export function updateShared(
 ): SharedPoll | undefined {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const file = fileFor(dir, provider);
-	return withFileLock(file, () => {
+	const { current, next } = withFileLock(file, () => {
 		const current = readShared(dir, provider, now);
 		const next = mutate(current, now);
 		if (next !== undefined) writeShared(dir, provider, next);
-		return next;
+		return { current, next };
 	}, SHARE_LOCK_WAIT_MS);
+	if (next !== undefined) recordObservation(dir, provider, next, current, now);
+	return next;
 }
 
 export interface PollClaim {

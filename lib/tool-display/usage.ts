@@ -12,6 +12,7 @@ import { paceText } from "../usage-pace.ts";
 import { limitKey } from "../plan-billing.ts";
 import { GOOGLE_AI_ULTRA_PROVIDER } from "../google-ai-ultra.ts";
 import { formatMoney } from "../status-plus-logic.ts";
+import { localTime } from "../usage-time.ts";
 import { formatTokens } from "../status-plus-render.ts";
 import { sanitize } from "./format.ts";
 import { limitDollarLines, summaryLines, wholeDollars } from "./usage-dollars.ts";
@@ -69,6 +70,14 @@ function ultraLines(report: UsageReport): string[] {
 	return [heading, totals, ...models];
 }
 
+function historyLines(report: UsageReport, named: boolean): string[] {
+	const label = ({ provider, window }: { provider: string; window: string }) => named ? `${provider} ${window}` : window;
+	return [
+		...(report.earlyResets ?? []).map((reset) => `${label(reset)} reset early on ${reset.atLocal}: ${pct(reset.fromPct)} to ${pct(reset.toPct)}`),
+		...(report.history ?? []).map((each) => `${label(each)} since ${localTime(Date.parse(each.since))}: peak ${pct(each.peakPct)}, ${pct(each.last24hPct)} in the last 24h`),
+	];
+}
+
 /** With several providers in one report, "5h" alone could be any of them. */
 function rowLabel(limit: UsageReportLimit, named: boolean): string {
 	return flat(named ? `${limit.provider} ${limit.window}` : limit.window).trim();
@@ -124,10 +133,11 @@ export const usageSpec: ToolSpec = {
 		const ultraBlock = ultra.length > 0
 			? ["", view.paint.fg("toolOutput", flat(ultra[0] ?? "")), ...ultra.slice(1).map((line) => view.paint.fg("muted", flat(line)))]
 			: [];
+		const past = historyLines(report, named).map((line) => view.paint.fg("muted", flat(line)));
 		const summary = report.dollars ? summaryLines(report.dollars) : undefined;
 		const summaryBlock = summary ? ["", view.paint.fg("toolOutput", flat(summary.heading)), ...summary.lines.map((line) => view.paint.fg("muted", flat(line)))] : [];
 		const notes = [...report.notes, ...(report.dollars?.notes ?? [])].map((note) => view.paint.fg("muted", flat(note)));
-		return wrapAll([...rows, ...ultraBlock, ...summaryBlock, ...(notes.length > 0 ? ["", ...notes] : [])], width);
+		return wrapAll([...rows, ...(past.length > 0 ? ["", ...past] : []), ...ultraBlock, ...summaryBlock, ...(notes.length > 0 ? ["", ...notes] : [])], width);
 	},
 	copies(view) {
 		return [
