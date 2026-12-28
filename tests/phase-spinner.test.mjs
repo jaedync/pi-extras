@@ -19,6 +19,7 @@ const phaseSpinner = await jiti.import("../extensions/phase-spinner.ts", { defau
 const { TopBorderLink } = await jiti.import("../lib/top-border.ts");
 const { MODE_SPINNERS, REDUCED_FRAME, slotGlyph } = await jiti.import("../lib/band/glyph.ts");
 const { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT } = await jiti.import("../lib/extras-config.ts");
+const { motionTime } = await jiti.import("../lib/band/clock.ts");
 const { liveRow, offerLiveRow } = await jiti.import("../lib/live-row.ts");
 const { CHAIN_STEP_EVENT } = await jiti.import("../lib/chain/run.ts");
 const { foregroundAnsi } = await jiti.import("@earendil-works/pi-tui");
@@ -1032,6 +1033,8 @@ test("a thought is written at every frame under a live group's line, and only it
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const theme = { fg: (_tone, text) => text, getFgAnsi: (key) => (key === "text" ? "\x1b[38;2;240;240;240m" : "\x1b[38;2;150;150;150m"), getBgAnsi: () => "\x1b[48;2;20;20;20m" };
 	const { h } = foldedRun(t, { theme });
+	// The timers run on until the first thought: a second without them is a stall, which slows the clock down.
+	for (let at = 60; at <= 960; at += 60) h.advance(at, 60);
 	h.update("thinking_delta", "The container keeps its children between frames, and draws them again only when one of them changed.", 1000);
 	const drawn = new Set();
 	for (let at = 1060; at <= 1600; at += 60) { h.advance(at, 60); drawn.add(h.row(at)[0]); }
@@ -1050,6 +1053,22 @@ test("the clock between two frames measures at the width the transcript drew, no
 	const said = new Set();
 	for (let at = 1060; at <= 1900; at += 60) { h.advance(at, 60); said.add(h.row(at, 45)[0].replace(/\x1b\[[0-9;]*m/g, "").trimEnd()); }
 	assert.ok(said.has("  ┊ Checking the layout"), `too narrow for both, so the heading has the row first: ${JSON.stringify([...said])}`);
+});
+
+test("motion goes on while groups open and settle faster than a slow clock ticks", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	process.env.PI_EXTRAS_MOTION_CADENCE = "480";
+	t.after(() => { delete process.env.PI_EXTRAS_MOTION_CADENCE; });
+	const events = eventBus(), h = harness(t, events);
+	h.emit("agent_start", {}, 1000);
+	const from = motionTime(1000);
+	for (let turn = 0, at = 1400; at <= 5000; turn++, at += 400) {
+		h.advance(at, 400);
+		if (turn % 4 === 3) events.emit(DISPLAY_SETTINGS_EVENT, { motion: "full" });
+		else events.emit(FOLD_LIVE_EVENT, { live: turn % 2 === 0 });
+	}
+	const moved = motionTime(5000) - from;
+	assert.ok(moved > 3000, `${moved} ms of motion in 4000`);
 });
 
 test("the tail is laid out once for a width, also between two frames", t => {

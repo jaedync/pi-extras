@@ -251,9 +251,17 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		// Yielding to a folded line, only the clock moves, and the thought under that line while it is written.
 		const desired = wave ? PI_WAVE.stepMs : foldLive && thinking.moving(now) ? FRAME_MS : !status && foldLive ? STEP_CLOCK_REFRESH_MS : Math.ceil(Math.min(cadence, shimmer, STEP_CLOCK_REFRESH_MS));
 		if (stopFrames && frameMs === desired) return;
-		stopFrames?.();
-		frameMs = desired;
-		stopFrames = everyFrame(() => tick(), desired);
+		restartFrames(() => {
+			frameMs = desired;
+			stopFrames = everyFrame(() => tick(), desired);
+		});
+	}
+
+	/** Stops the old frames only after `start`: a clock that nobody uses starts its wait for the next tick again. */
+	function restartFrames(start: () => void): void {
+		const stop = stopFrames;
+		stopFrames = undefined;
+		try { start(); } finally { stop?.(); }
 	}
 
 	function releaseTimer(): void {
@@ -738,9 +746,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (settings?.motion !== undefined) reduced = settings.motion === "reduced";
 		if (reduced) cancelWave();
 		liveSettings = { ...liveSettings, ...settings };
-		stopFrames?.();
-		stopFrames = undefined;
-		if (active || statusIndicator || wave) ensureTimer();
+		restartFrames(() => { if (active || statusIndicator || wave) ensureTimer(); });
 		tick();
 	});
 	pi.events?.on(FOLD_LIVE_EVENT, (value) => {
@@ -751,9 +757,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		foldRow = row;
 		// Its words belong to that line: something else is the last thing now, or a new line starts with its own.
 		if (!live && (reachedAgentEnd || phase !== "think")) thinking.clear();
-		stopFrames?.();
-		stopFrames = undefined;
-		if (active || statusIndicator || wave) ensureTimer();
+		restartFrames(() => { if (active || statusIndicator || wave) ensureTimer(); });
 		tick();
 	});
 	pi.events?.on(CHAIN_STEP_EVENT, (note) => calls.step(note, performance.now()));
