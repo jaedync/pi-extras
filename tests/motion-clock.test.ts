@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CADENCE_MS, CALM_START, FRAME_MS, everyFrame, motionTier, motionTime, nextPace, paceSetting, type FrameHealth, type Pace } from "../lib/band/clock.ts";
+import { CADENCE_MS, CALM_START, FRAME_MS, everyFrame, lightIsStill, motionTier, motionTime, nextPace, paceSetting, type FrameHealth, type Pace } from "../lib/band/clock.ts";
 import { VirtualLoop, seeded } from "./support/virtual-loop.ts";
 
 const SEEDS = Array.from({ length: 60 }, (_, at) => at + 1);
@@ -61,8 +61,85 @@ test("a freeze pauses motion instead of throwing it ahead: whatever the stalls, 
 		// The clock catches what a frame throws, so the frames only take notes.
 		assert.deepEqual(wrong, [], `seed ${seed}`);
 		assert.ok(frames > 40);
+		loop.run(600);
 		assert.equal(motionTime(12_345), 12_345, "with nothing moving there is nothing to hold back");
 	}
+});
+
+test("whoever joins, leaves or draws for long in a stall, motion goes on from where it was", (t) => {
+	const loop = new VirtualLoop(t);
+	/** What 180 ms becomes at a tier: whole frames of its cadence. */
+	const rate = (tier: number): number => Math.ceil(180 / CADENCE_MS[tier]!) * CADENCE_MS[tier]!;
+	for (const seed of SEEDS) {
+		const random = seeded(seed), start = loop.now, wrong: string[] = [];
+		let last = 0, tier = 0;
+		const draw = (): void => {
+			const step = motionTime(loop.now - start) - last;
+			if (step < -1e-3 || step > 1.5 * rate(Math.max(tier, motionTier())) + FRAME_MS) wrong.push(`${step.toFixed(1)} ms at tier ${tier}`);
+			last += step;
+			tier = motionTier();
+			if (random() < 0.05) loop.stall(random() * 800);
+		};
+		let line = everyFrame(draw), other: (() => void) | undefined;
+		for (let round = 0; round < 120; round++) {
+			loop.run(random() * 500);
+			if (random() < 0.5) loop.stall(random() * 1_500);
+			const act = random();
+			if (act < 0.3) { other?.(); other = other ? undefined : everyFrame(() => {}, random() < 0.5 ? 60 : 960); }
+			// The phase spinner stops its frames and starts them again when its line changes.
+			else if (act < 0.6) { line(); line = everyFrame(draw, random() < 0.5 ? 60 : 180); }
+			draw();
+		}
+		line();
+		other?.();
+		assert.deepEqual(wrong, [], `seed ${seed}`);
+		assert.equal(loop.pending, 0);
+		loop.run(600);
+	}
+});
+
+test("between two frames motion holds, so the redraws that Pi makes for its own reasons rewrite no animated row", (t) => {
+	const loop = new VirtualLoop(t), start = loop.now, seen = new Set<number>();
+	t.after(everyFrame(() => {}));
+	for (let at = 0; at < 600; at++) { loop.run(10); seen.add(motionTime(loop.now - start)); }
+	assert.ok(seen.size <= 102, `${seen.size} moments in 100 frames`);
+	assert.ok([...seen].every((ms) => ms % FRAME_MS === 0), "and each step is one frame, however late the timer is");
+});
+
+test("a stop and a new start in one go keep the pace; after a rest it is new", (t) => {
+	const loop = new VirtualLoop(t);
+	let stop = everyFrame(() => {});
+	for (let at = 0; at < 2; at++) { loop.stall(700); loop.run(200); }
+	assert.equal(motionTier(), 2);
+	assert.equal(lightIsStill(), true);
+	stop();
+	assert.equal(motionTier(), 0, "nothing moves");
+	stop = everyFrame(() => {});
+	assert.equal(motionTier(), 2);
+	stop();
+	loop.run(1_000);
+	t.after(everyFrame(() => {}));
+	assert.equal(motionTier(), 0);
+});
+
+test("animations that come and go fast never hold up the frames of one that stays", (t) => {
+	const loop = new VirtualLoop(t);
+	let frames = 0, other: (() => void) | undefined;
+	t.after(everyFrame(() => frames++, 120));
+	for (let at = 0; at < 80; at++) { loop.run(25); if (other) { other(); other = undefined; } else other = everyFrame(() => {}); }
+	other?.();
+	assert.ok(frames >= 15 && frames <= 17, `${frames} frames in 2 s`);
+});
+
+test("an animation stopped by another in the same frame is not drawn again, nor kept", (t) => {
+	const loop = new VirtualLoop(t);
+	let drawn = 0, stopOther = (): void => {};
+	const stop = everyFrame(() => stopOther());
+	stopOther = everyFrame(() => drawn++);
+	loop.run(600);
+	assert.equal(drawn, 0);
+	stop();
+	assert.equal(loop.pending, 0);
 });
 
 test("without stalls motion is real time, at every cadence", (t) => {
@@ -108,15 +185,25 @@ test("stalls slow the frames at once, a tier for each; calm brings them back a t
 	assert.deepEqual(seen, [3, 2, 1, 0]);
 });
 
-test("a loop kept busy slows the frames though no timer is late, and stays there while it would be busy again", (t) => {
+test("a loop kept busy slows the frames though no timer is late, and tries again ever more seldom while it would be busy again", (t) => {
 	const loop = new VirtualLoop(t);
 	// Each frame draws for 45 ms: 75% of the loop at 60 ms, 38% at 120 ms.
 	t.after(everyFrame(() => loop.stall(45)));
 	loop.run(6_000);
 	assert.equal(motionTier(), 1);
-	const changes: number[] = [];
-	for (let at = 0; at < 100; at++) { loop.run(1_000); if (motionTier() !== 1) changes.push(motionTier()); }
-	assert.deepEqual(changes, [], "38% is under the line to slow down, but twice that is over it: no swinging between the two");
+	const tiers: number[] = [];
+	for (let at = 0; at < 1_200; at++) { loop.run(500); tiers.push(motionTier()); }
+	// 38% is under the line to slow down, but twice that is over it.
+	assert.ok(tiers.every((tier) => tier <= 1));
+	assert.ok(tiers.filter((tier) => tier === 0).length <= 0.05 * tiers.length, "it hardly ever tries what is too much");
+	const rises = tiers.flatMap((tier, at) => (tier === 0 && tiers[at - 1] === 1 ? [at / 2] : []));
+	assert.ok(rises.at(-1)! - rises.at(-2)! >= 60, `a minute between tries: ${rises.join(" ")}`);
+});
+
+test("work beside the drawing, a third of the loop, does not keep the light off", () => {
+	const slowed = { ...CALM_START, tier: 2 as const };
+	const { pace } = walk(slowed, Array.from({ length: 200 }, () => ({ spanMs: 240, lateMs: 1, busy: 0.4 })));
+	assert.equal(pace.tier, 0);
 });
 
 const calm = (spanMs = 60): FrameHealth => ({ spanMs, lateMs: 2, busy: 0.05 });

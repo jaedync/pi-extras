@@ -154,7 +154,8 @@ export class FoldRow implements Component {
 
 	/** What time alone changes in the line, as a key: the spinner's drawing, and the light while it is on the words. */
 	private motionKey(now: number): string {
-		return `${this.glyph(now)}|${this.facts.live && !this.host.reduced() && shimmers(this.wordColumns, motionTime(now)) ? now : ""}`;
+		const at = motionTime(now);
+		return `${this.glyph(now)}|${this.facts.live && !this.host.reduced() && shimmers(this.wordColumns, at) ? at : ""}`;
 	}
 
 	/** Whether a frame now would differ from the last drawing by its motion. */
