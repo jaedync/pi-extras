@@ -23,7 +23,7 @@ Write the flow first ([capture.md](capture.md)).
    longer span means the action itself was slow. A capture writes into a staging folder and moves
    files into `--out` on success. A failed round never deletes the last good capture. The last
    lines of `wv capture` print the host load and two warnings. One warns when fewer than 5 % of
-   frames show a new image; the other warns when the flow idles for over 10 s. The first is fine
+   frames change. The other warns when the flow idles over 10 s. The first is fine
    for a calm UI and a problem for a canvas or WebGL view; the `smoothness` gate tells the two
    apart. The second means a `wait` or a `waitFor` took very long: shorten it, or give the idle
    screen a shot.
@@ -85,8 +85,8 @@ Write the flow first ([capture.md](capture.md)).
   Compose prints a warning when the mode changes nothing (such as `"caret"` on an event without a
   caret).
 - `speed` on a shot (for example 2) plays a slow but needed step faster.
-- `trim` on a shot keeps part of its picture. `"trim": {"start": 0.5, "end": 2.5}` removes the
-  first and last seconds of the shot as it plays. Use it for a blank launch frame or a slow tail.
+- `trim` on a shot keeps part of its picture. `"trim": {"start": 0.5, "end": 2.5}` keeps only
+  `0.5 s` to `2.5 s` into the shot as it plays. Use it for a blank launch frame or a slow tail.
   A trim that cuts an event away prints a warning.
 - `cut`: `true` on a shot starts it on a hard cut: the camera is in place on its first frame, with
   no 0.7 s move. Use it when the app jumps to a new screen and a camera move would show it half

@@ -53,8 +53,8 @@ step.
 - A value that changes on its own (a speed readout, a counter, a timer) has a sample only after
   each settled step. Add `--text-every 250` to sample the text every 250 ms of app time, and
   give the shot `follow: "<selector>"`: `wv film build` then tells you where the value stops.
-- A slow page (WebGL or software canvas) costs seconds per frame. For example, film2 flights took
-  1.5 to 4.5 s per frame (6 to 15 min per clip). Make a `--draft` capture first: wall clock,
+- A slow page (WebGL or software canvas) costs seconds per frame. For example, a WebGL flight
+  capture took 1.5 to 4.5 s per frame (6 to 15 min per clip). Make a `--draft` capture first: wall clock,
   scale 1, 10 fps, about a minute. Review `sheet.jpg` to catch crashes or missing tiles before
   running the frame-exact capture. During a capture, a progress line every 10 s gives the frame,
   app time and frame cost. A wait allows four times the measured frame cost in wall time (at

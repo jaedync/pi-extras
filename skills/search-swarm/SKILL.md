@@ -24,12 +24,12 @@ Use the copy-ready swarm script in
 
 Classify the task into one of three modes before you start any worker. State the chosen mode and the reason in two lines.
 
-1. **Single worker (do not swarm):** use one agent when the path is clear or for a single bug fix
-   with a repro. Also stay single-worker for config, docs, CLI plumbing, or tasks without an
-   objective external verifier.
+1. **Single worker (do not swarm):** use one agent for clear paths or single bug fixes with a
+   repro. Also stay single-worker for config, docs, CLI plumbing, or tasks without an objective
+   external verifier.
 2. **Disjoint fan-out (`swarm` read-only `pipeline`/`parallel` + heterogeneous `vote`):** use read-only swarms for broad audits, multi-family checks, surveys, or specs where slicing prevents blind spots.
-3. **Competitive search (`swarm` writers + outer verifier):** run 2 to 3 isolated worktree
-   candidates against one fixed verifier when a single trajectory risks a local minimum. Good
+3. **Competitive search (`swarm` writers + outer verifier):** use this when one trajectory risks
+   a local minimum. Run 2 to 3 isolated worktree candidates against one fixed verifier. Good
    targets include kernel speedups, speculative drafters, scheduling heuristics, and contested
    designs.
 

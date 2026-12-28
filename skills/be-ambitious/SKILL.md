@@ -62,8 +62,8 @@ Range:
 8. Restate the goal as verbs instead of artifacts. Turn "a deck" into "convince busy people of a
    cause so they decide in 30 minutes". For each verb, name the expert field and one concrete
    method from it.
-9. Add one adversarial field whose work tests the result to disprove weak claims: a short seller,
-   forensic accountant, penetration tester or peer reviewer.
+9. Add one adversarial field that tests and disproves weak claims. Examples: short seller,
+   forensic accountant, penetration tester, or peer reviewer.
 
 Do not play roles. Take each field's method, not its voice: do the research
 that a short seller does, do not write like one.

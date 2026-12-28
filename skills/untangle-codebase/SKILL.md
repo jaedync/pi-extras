@@ -133,8 +133,8 @@ not the top 20).
 A scout claim is a hypothesis. Triage before you check: scouts can give 30
 findings for each 1,000 lines, more than a run can check.
 
-1. Check the highest-leverage claims first: one fix behind several claims, or a case that one
-   handler covers and a similar handler misses. That shape found real bugs in the pilot.
+1. Check high-leverage claims first. Prioritize one fix behind several claims, or cases where one
+   similar handler omits a check. That shape found real bugs in the pilot.
 2. Open the code for each claim that you log as a problem.
 3. Log the claims that you did not check under "Not checked", with their
    scout and file:line.

@@ -126,13 +126,13 @@ These are the default budgets. Each item says what usually gets a job there.
 1. Pick the selector for the stack: `vitest --changed <base>`,
    `jest --changedSince <base>`, `nx affected`, `turbo run test --affected`,
    or `pytest --testmon`. Each one follows the import graph from the diff.
-2. Run `ci.mjs select` first. It prints `full` when the diff touches non-imported inputs:
-   lockfiles, manifests, tool config, `.github/`, snapshots, fixtures, mocks, patches,
-   migrations, containers, env files or `.ci/`. It also prints `full` for a deleted file (no
+2. Run `ci.mjs select` first. It prints `full` when the diff changes non-imported inputs.
+   Examples: lockfiles, manifests, tool config, `.github/`, snapshots, fixtures, mocks, patches,
+   migrations, containers, env files, or `.ci/`. It also prints `full` for a deleted file (no
    selector finds the tests that imported it) and when it cannot compute the diff. Add the
    repository's own inputs to `.ci/full-run.txt`, one glob per line, as in `.gitignore`.
-3. Look for inputs that reach tests without an import edge: dynamically loaded modules, generated
-   clients, environment helpers or files read from disk. Add each one to `.ci/full-run.txt`.
+3. Find inputs that reach tests without imports. Check dynamic modules, generated clients,
+   environment helpers, and disk files. Add each one to `.ci/full-run.txt`.
 4. Prove that selection cannot pass a bad change. On a scratch branch, break
    a test through a path that the selector cannot see (a fixture, a config
    value, a generated file). Push it, and confirm that the PR goes red. If
