@@ -1,9 +1,14 @@
 import { mixColors, truncateToWidth, visibleWidth, type Color } from "@earendil-works/pi-tui";
-import { formatElapsed } from "./phase-status.ts";
+import { formatElapsed, phaseAfterFirstTokenWait } from "./phase-status.ts";
 import { callPhrase, toolLabel } from "./tool-phrase.ts";
 import { minutesAndUp } from "./duration.ts";
-import { END_GLYPH, MODE_SPINNERS, SPINNER_SLOT_WIDTH, WAVE_TOKENS_PER_SECOND, piWave, slotGlyph, type GlyphAnimation } from "./band/glyph.ts";
+import { cellsOf, joinRuns, stepped } from "./band/cells.ts";
+import { lightIsStill, motionTime } from "./band/clock.ts";
+import { blend } from "./band/color.ts";
+import { lightAt } from "./fold/shimmer.ts";
+import { BEAT_MS, END_GLYPH, MODE_SPINNERS, SPINNER_SLOT_WIDTH, WAVE_TOKENS_PER_SECOND, piWave, slotGlyph, type GlyphAnimation } from "./band/glyph.ts";
 
+export { blend };
 export const SEP = ", ";
 export const CHARS_PER_TOKEN = 4;
 const RATE_SMOOTH_MS = 500;
@@ -51,7 +56,6 @@ export const seconds = (ms: number): string => `${Math.max(0,Math.floor(ms/1000)
 export function thinkingLabel(ms: number): string {
  return ms >= 45000 ? "deep in thought" : ms >= 30000 ? "thinking some more" : ms >= 20000 ? "thinking more" : ms >= 10000 ? "still thinking" : "thinking";
 }
-const graphemes = new Intl.Segmenter(undefined,{granularity:"grapheme"});
 /** `writing`, `running` or `waiting`: all there is to say of a call that another line describes. */
 const callState = (model: RunLine): string => model.phase==="tool" ? "writing" : model.waitingOnPeers ? "waiting" : "running";
 const callWords = (model: RunLine): string => model.told ? callState(model)
@@ -68,10 +72,18 @@ function phaseParts(model: RunLine): string[] {
  const thought = model.phase === "think" ? thinkingLabel(model.phaseMs) : undefined;
  return [detail, thought].filter((part): part is string => !!part);
 }
+/** Columns a second-long beat of light moves: out with a request a frame at a time, back with an answer at a calm half beat. */
+const SEND_STEP_MS = BEAT_MS/8, ANSWER_STEP_MS = BEAT_MS/2;
 export function sweepAt(length: number, ms: number, sending: boolean): number {
- const step = Math.floor(ms/(sending ? 50 : 200)) % (length+6);
+ const steps = length+6, step = ((Math.floor(ms/(sending ? SEND_STEP_MS : ANSWER_STEP_MS)) % steps)+steps) % steps;
  return sending ? step-3 : length+3-step;
 }
+/** The sweep's light on a letter: three letters wide and soft at both sides, as the folded line's band is. */
+const SWEEP_REACH = 2, SWEEP_STEPS = 4;
+const sweepLight = (letter: number, sweep: number): number => stepped(lightAt(letter,sweep+1,SWEEP_REACH+.5),SWEEP_STEPS);
+/** A running step's word breathes once in four beats, in steps too small to see. */
+const PULSE_STEPS = 12;
+const pulseAt = (ms: number): number => stepped((Math.sin(ms/(4*BEAT_MS)*2*Math.PI)+1)/2,PULSE_STEPS);
 /** The source estimate advances in bounded 50ms steps rather than jumping with each chunk. */
 export function smoothTokens(shown: number, target: number, elapsedMs: number): number {
  let next = shown;
@@ -87,11 +99,17 @@ export interface LineTheme {
  colors?: Readonly<Record<string,Color>>;
  style?(text: string, options: {fg?: Color; bold?: boolean}): string;
 }
-function runPainter(model: RunLine, theme: LineTheme): (text: string, highlight?: number) => string {
- const warning = model.phase === "think" ? Math.max(0,Math.min(1,(model.phaseMs-10000)/10000)) : 0;
- const waiting = !["run","prep","think"].includes(model.phase);
+/** How sure it is that the request has stalled, from 0 to 1: the line turns red with it. */
+function stallShare(model: RunLine): number {
+ if(["run","prep","think"].includes(model.phase)) return 0;
  const stallAfter = model.heldCall ? HELD_CALL_STALL_MS : STALL_MS;
- const stalled = waiting ? Math.max(0,Math.min(1,((model.idleTokenMs ?? 0)-stallAfter)/10000)) : 0;
+ return Math.max(0,Math.min(1,((model.idleTokenMs ?? 0)-stallAfter)/10000));
+}
+/** Color changes over seconds, so its steps are this fine. */
+const ALERT_STEPS = 32;
+function runPainter(model: RunLine, theme: LineTheme): (text: string, highlight?: number) => string {
+ const warning = model.phase === "think" ? stepped((model.phaseMs-10000)/10000,ALERT_STEPS) : 0;
+ const stalled = stepped(stallShare(model),ALERT_STEPS);
  const intensity = Math.max(warning,stalled);
  const key = stalled > 0 ? "error" : warning > 0 ? "warning" : "accent";
  const accent=theme.colors?.accent, target=theme.colors?.[key], text=theme.colors?.text;
@@ -105,54 +123,66 @@ function runPainter(model: RunLine, theme: LineTheme): (text: string, highlight?
   return theme.fg(model.reduced && intensity<1 ? "accent" : key,part);
  };
 }
-/** Steps of a cached mix: finer than the eye sees in one letter's color. */
-const BLEND_STEPS = 256;
-const blends = new WeakMap<Color, WeakMap<Color, Map<number, Color>>>();
-/**
- * mixColors through a cache. The status line mixes the same theme colors on
- * every frame, and its pulse comes round again, so each mix is worked out
- * once instead of for every letter of every frame.
- */
-export function blend(from: Color, to: Color, amount: number): Color {
- const step = Math.round(Math.min(1, Math.max(0, amount)) * BLEND_STEPS);
- let byTarget = blends.get(from);
- if(!byTarget) { byTarget = new WeakMap(); blends.set(from, byTarget); }
- let bySteps = byTarget.get(to);
- if(!bySteps) { bySteps = new Map(); byTarget.set(to, bySteps); }
- let mixed = bySteps.get(step);
- if(!mixed) { mixed = mixColors(from, to, step / BLEND_STEPS); bySteps.set(step, mixed); }
- return mixed;
-}
+/** The motion for what the line says. A wait for the first word changes its motion as it grows long, and so does any stall. */
 export function runAnimation(model: RunLine): GlyphAnimation {
- return MODE_SPINNERS[model.phase==="run" && model.waitingOnPeers ? "peer" : model.phase];
+ if(model.phase==="run") return MODE_SPINNERS[model.waitingOnPeers ? "peer" : "run"];
+ if(stallShare(model)>=1) return MODE_SPINNERS.stalled;
+ if(model.phase!=="first_token") return MODE_SPINNERS[model.phase];
+ const {tone}=phaseAfterFirstTokenWait(model.phaseMs);
+ return MODE_SPINNERS[tone==="error" ? "stalled" : tone==="warning" ? "slow_api" : "first_token"];
 }
 function runHead(model: RunLine, theme: LineTheme, compact=false): string {
  const label=phaseTitle(compact && ["tool","run"].includes(model.phase) ? {...model,told:true} : model);
- const paint=runPainter(model,theme), word=[...graphemes.segment(label)].map(part=>part.segment);
- const sweep=sweepAt(word.length,model.clockMs,model.phase==="api");
- const pulse=(Math.sin(model.clockMs/1000*Math.PI)+1)/2;
- const still=model.reduced || model.yields;
- const title=word.map((ch,i)=>paint(ch,still ? 0 : model.phase==="run" ? pulse : i>=sweep && i<sweep+3 ? 1 : 0)).join("");
+ const paint=runPainter(model,theme), word=cellsOf(label);
+ const at=motionTime(model.clockMs), still=model.reduced || model.yields || lightIsStill();
+ const sweep=still || model.phase==="run" ? 0 : sweepAt(word.length,at,model.phase==="api"), pulse=pulseAt(at);
+ const lightOn=still ? () => 0 : model.phase==="run" ? () => pulse : (letter: number) => sweepLight(letter,sweep);
+ // Letters in one light are one run, and the dots after the word are never lit.
+ let title="",run="",lit=0;
+ word.forEach(({text},letter)=>{
+  const light=lightOn(letter);
+  if(light!==lit && run){title+=paint(run,lit);run="";}
+  lit=light;run+=text;
+ });
+ title+=lit===0 ? paint(run+"…") : paint(run,lit)+paint("…");
  // Yielding, the spinner goes with the space it takes: no frozen frame, and no blank slot.
- if(model.yields) return `${title}${paint("…")}`;
- const glyph=slotGlyph(runAnimation(model),model.clockMs,{reduced:model.reduced,rateElapsedMs:model.waveMs ?? 0},SPINNER_SLOT_WIDTH);
- return `${paint(glyph)} ${title}${paint("…")}`;
+ if(model.yields) return title;
+ const glyph=slotGlyph(runAnimation(model),at,{reduced:model.reduced,rateElapsedMs:model.waveMs ?? 0},SPINNER_SLOT_WIDTH);
+ return `${paint(glyph)} ${title}`;
+}
+/** toLocaleString looks its format up on every call, which cost a sixth of the line. */
+const count = new Intl.NumberFormat("en-US");
+/** A frame asks for its line at three lengths; what they share is drawn once. */
+interface Drawn { readonly theme: LineTheme; readonly heads: Map<boolean,string>; clock?: string }
+const drawnLines = new WeakMap<RunLine,Drawn>();
+function drawnFor(model: RunLine, theme: LineTheme): Drawn {
+ const kept=drawnLines.get(model);
+ if(kept?.theme===theme) return kept;
+ const drawn: Drawn={theme,heads:new Map()};
+ drawnLines.set(model,drawn);
+ return drawn;
 }
 /** The step clock shares the word's alert tone; the divider keeps total time separately. */
 export function renderRunStatus(model:RunLine,theme:LineTheme,withTokens=true,compact=false):string {
+ const drawn=drawnFor(model,theme);
+ let head=drawn.heads.get(compact);
+ if(head===undefined){head=runHead(model,theme,compact);drawn.heads.set(compact,head);}
+ drawn.clock??=runPainter(model,theme)(formatElapsed(model.phaseMs));
  const tokens=Math.round(model.tokens);
- const direction=model.phase==="api"?"↑":withTokens && model.tokens>0 && ["think","text","tool"].includes(model.phase)?`↓ ${tokens.toLocaleString("en-US")} ${tokens===1?"token":"tokens"}`:undefined;
+ const direction=model.phase==="api"?"↑":withTokens && model.tokens>0 && ["think","text","tool"].includes(model.phase)?`↓ ${count.format(tokens)} ${tokens===1?"token":"tokens"}`:undefined;
  const detail=model.verb && !compact?phaseParts(model):[];
- const clock=runPainter(model,theme)(formatElapsed(model.phaseMs));
- return runHead(model,theme,compact)+(detail.length?theme.fg("dim"," "+detail.join(SEP)):"")+" "+clock+(direction?theme.fg("dim"," "+direction):"");
+ return joinRuns(head+(detail.length?theme.fg("dim"," "+detail.join(SEP)):"")+" "+drawn.clock+(direction?theme.fg("dim"," "+direction):""));
 }
 export interface StreamRate { readonly at: number; readonly chars: number; readonly rate: number; readonly waveMs: number }
+/** The wave's speed for a token rate: most of the way at a usual rate, and never past the loop's own tempo, where it would seem to turn back. */
+const flow = (tokensPerSecond: number): number => 1-Math.exp(-2*Math.max(0,tokensPerSecond)/WAVE_TOKENS_PER_SECOND);
+/** After a freeze the wave goes on by a beat at most, so it never lands on the far side of its loop. */
 export function streamRate(previous: StreamRate, at: number, chars: number): StreamRate {
  const elapsed=Math.max(0,at-previous.at);
  if(!elapsed)return previous;
  const target=Math.max(0,chars-previous.chars)/CHARS_PER_TOKEN*1000/elapsed;
  const rate=previous.rate+(target-previous.rate)*(1-Math.exp(-elapsed/RATE_SMOOTH_MS));
- return {at,chars,rate,waveMs:previous.waveMs+elapsed*(previous.rate+rate)/2/WAVE_TOKENS_PER_SECOND};
+ return {at,chars,rate,waveMs:previous.waveMs+Math.min(elapsed,BEAT_MS)*flow((previous.rate+rate)/2)};
 }
 export function renderPiWave(elapsedMs: number, theme: LineTheme, width = SPINNER_SLOT_WIDTH): string {
  const frame=piWave(elapsedMs);

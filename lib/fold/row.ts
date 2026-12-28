@@ -5,8 +5,9 @@
  */
 import { stripTerminalSequences, truncateToWidth, visibleWidth, type Color, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { ROW_MARGIN } from "../band/band.ts";
+import { FRAME_MS, motionTime } from "../band/clock.ts";
 import { BULLET_GLYPH, MODE_SPINNERS, slotGlyph, THOUGHT_GLYPH, type GlyphAnimation } from "../band/glyph.ts";
-import { shimmerWords } from "./shimmer.ts";
+import { shimmers, shimmerWords } from "./shimmer.ts";
 import { type FoldFacts, type FoldPhase, foldPhrase, foldStats, imageBadge, livePhrase, nowWord, thoughtOnly } from "./summary.ts";
 
 export interface FoldTheme {
@@ -92,7 +93,10 @@ export class FoldRow implements Component {
 	private era = 0;
 	private facts: FoldFacts = { tools: [], live: false, tokens: 0 };
 	private look: FoldLook = { hung: false, open: false };
-	private drawing?: { key: string; facts: FoldFacts; theme: FoldTheme | undefined; lines: string[] };
+	/** The last drawing, and what moves in it (see motionKey). */
+	private drawing?: { key: string; motion: string; facts: FoldFacts; theme: FoldTheme | undefined; lines: string[] };
+	/** The columns of words the light crosses. */
+	private wordColumns = 0;
 	private readonly host: FoldRowHost;
 	/** The rule's end under an open group; a click on it closes the group. */
 	readonly end: Component;
@@ -144,17 +148,35 @@ export class FoldRow implements Component {
 		return truncateToWidth(`${this.indent()}${paint("borderMuted", RULE_END)}${paint("dim", CLOSE)}`, width, "");
 	}
 
-	/** Kept while the facts (the same object while a group is settled), width, glyph, look and theme are unchanged. */
+	/** The frame of motion that a drawing made now shows. It is read once for each drawing, so all its parts agree. */
+	private frame(): number {
+		return Math.floor(motionTime(this.host.now()) / FRAME_MS);
+	}
+
+	private glyph(frame: number): string {
+		return this.facts.live ? slotGlyph(SPINNERS[this.facts.phase ?? "wait"], frame * FRAME_MS, { reduced: this.host.reduced() }) : BULLET_GLYPH;
+	}
+
+	/** What time alone changes in the line, as a key: the spinner's drawing, and the light's frame while it is on the words. */
+	private motionKey(frame: number): string {
+		return `${this.glyph(frame)}|${this.facts.live && !this.host.reduced() && shimmers(this.wordColumns, frame * FRAME_MS) ? frame : ""}`;
+	}
+
+	/** Whether a frame now would differ from the last drawing by its motion. */
+	moved(): boolean {
+		return this.motionKey(this.frame()) !== this.drawing?.motion;
+	}
+
+	/** Kept while the facts (the same object while a group is settled), width, motion, look and theme are unchanged. */
 	render(width: number): string[] {
 		const theme = this.host.theme();
-		const { live } = this.facts;
-		const now = this.host.now();
-		const glyph = live ? slotGlyph(SPINNERS[this.facts.phase ?? "wait"], now, { reduced: this.host.reduced() }) : BULLET_GLYPH;
-		const key = `${width}|${glyph}|${this.look.hung}|${this.look.open}|${this.look.slim === true}|${live && !this.host.reduced() ? now : ""}`;
+		const frame = this.frame();
+		const key = `${width}|${this.look.hung}|${this.look.open}|${this.look.slim === true}`;
 		const kept = this.drawing;
-		if (kept?.key === key && kept.facts === this.facts && kept.theme === theme) return kept.lines;
-		const lines = this.draw(width, glyph, theme);
-		this.drawing = { key, facts: this.facts, theme, lines };
+		if (kept?.key === key && kept.motion === this.motionKey(frame) && kept.facts === this.facts && kept.theme === theme) return kept.lines;
+		const lines = this.draw(width, frame, theme);
+		// Keyed after the drawing, which measures the words that the light crosses.
+		this.drawing = { key, motion: this.motionKey(frame), facts: this.facts, theme, lines };
 		return lines;
 	}
 
@@ -167,12 +189,14 @@ export class FoldRow implements Component {
 	 * takes the bullet's place and the margin before it, and the word for it
 	 * comes first.
 	 */
-	private draw(width: number, glyph: string, theme: FoldTheme | undefined): string[] {
+	private draw(width: number, frame: number, theme: FoldTheme | undefined): string[] {
+		const glyph = this.glyph(frame);
 		const paint = paintWith(theme);
 		const { live } = this.facts;
 		const { open } = this.look;
 		const indent = this.indent();
-		const placed = (line: string) => ["", truncateToWidth(line, width, "")];
+		// Measuring a colored line costs more than painting it, so one whose parts are known to fit is not cut.
+		const placed = (line: string, fits = false) => ["", fits ? line : truncateToWidth(line, width, "")];
 		if (thoughtOnly(this.facts)) {
 			// Drawn as Tool Display draws a finished thinking block, so the two views agree.
 			const label = paint(open ? "muted" : "dim", truncateToWidth(`${THOUGHT_GLYPH} ${foldPhrase(this.facts).said}`, Math.max(1, width - indent.length), "…"));
@@ -214,13 +238,14 @@ export class FoldRow implements Component {
 		const full = segments(false);
 		const words = visibleWidth(full.map((segment) => segment.text).join("")) <= space ? full : segments(true);
 		const shown = cut(words, space);
-		const left = (live && theme ? this.shimmer(shown, tone, theme) : undefined) ?? shown.map((segment) => paint(segment.key, segment.text)).join("");
-		return placed(`${lead}${paint(live ? "accent" : open ? "muted" : "dim", glyph)} ${left}${fits ? paint("dim", tail) : ""}`);
+		this.wordColumns = visibleWidth(shown.map((segment) => segment.text).join(""));
+		const left = (live && theme ? this.shimmer(shown, tone, frame, theme) : undefined) ?? shown.map((segment) => paint(segment.key, segment.text)).join("");
+		return placed(`${lead}${paint(live ? "accent" : open ? "muted" : "dim", glyph)} ${left}${fits ? paint("dim", tail) : ""}`, fits && this.wordColumns <= space);
 	}
 
-	private shimmer(segments: readonly Segment[], tone: string, theme: FoldTheme): string | undefined {
+	private shimmer(segments: readonly Segment[], tone: string, frame: number, theme: FoldTheme): string | undefined {
 		if (this.host.reduced()) return undefined;
-		try { return shimmerWords(segments, tone, this.host.now(), theme); } catch { return undefined; }
+		try { return shimmerWords(segments, tone, frame * FRAME_MS, theme); } catch { return undefined; }
 	}
 
 	invalidate(): void {

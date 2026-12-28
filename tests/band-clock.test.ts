@@ -28,7 +28,7 @@ test("whatever rates are asked, the shared timer fires at most 1000 / FRAME_MS t
 
 test("the timer runs at one frame while any animation is active, and stops when none is",t=>{
  t.mock.timers.enable({apis:["setInterval"]});
- const state=()=> (globalThis as Record<symbol,{period?:number}>)[Symbol.for("pi-extras.frame-ticker.v5")]!;
+ const state=()=> (globalThis as Record<symbol,{period?:number}>)[Symbol.for("pi-extras.frame-ticker.v7")]!;
  const band=everyFrame(()=>{},FRAME_MS-5);assert.equal(state().period,FRAME_MS);
  const wave=everyFrame(()=>{},40);assert.equal(state().period,FRAME_MS);
  wave();assert.equal(state().period,FRAME_MS);band();assert.equal(state().period,undefined);

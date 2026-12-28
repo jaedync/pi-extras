@@ -3,7 +3,7 @@ import test from "node:test";
 import { colorToHex, mixColors, rgbColor, stripTerminalSequences, visibleWidth, type Color } from "@earendil-works/pi-tui";
 import { DEFAULT_VERBS, parseVerbs, pickVerb, renderRunStatus, runAnimation, streamRate, renderEndLine, parseEndLine, smoothTokens, sweepAt, thinkingLabel, type RunLine, blend } from "../lib/cc-phase.ts";
 import { renderStatusDivider } from "../lib/status-divider.ts";
-import { END_GLYPH, MODE_SPINNERS, SPINNER_FRAMES, SPINNER_CYCLE_MS, spinnerGlyph } from "../lib/band/glyph.ts";
+import { END_GLYPH, HERO_ANIMATION, MODE_SPINNERS, SPINNER_FRAMES, SPINNER_CYCLE_MS, spinnerGlyph } from "../lib/band/glyph.ts";
 const theme = { fg: (_key: string, text: string) => text };
 const base = { verb: DEFAULT_VERBS[0]!, phase: "text" as const, elapsedMs: 0, phaseMs: 0, tokens: 0, clockMs: 0, reduced: false };
 const divider=(model:RunLine,width:number)=>renderStatusDivider({status:renderRunStatus(model,theme),withoutTokens:renderRunStatus(model,theme,false),elapsedMs:model.elapsedMs},width,{border:text=>text,total:text=>text});
@@ -33,17 +33,19 @@ test("thinking progression preserves the four duration stages", () => {
 test("glyph timing, sweep direction, token easing and reduced motion", () => {
  assert.equal(spinnerGlyph(0), SPINNER_FRAMES[0]);
  assert.equal(spinnerGlyph(SPINNER_CYCLE_MS), SPINNER_FRAMES[0]);
- assert.equal(spinnerGlyph(500,true), SPINNER_FRAMES[MODE_SPINNERS.prep.still??0]);
+ assert.equal(spinnerGlyph(500,true), SPINNER_FRAMES[HERO_ANIMATION.still??0]);
  assert.equal(sweepAt(10,0,true), -3);
- assert.equal(sweepAt(10,50,true), -2);
- assert.equal(sweepAt(10,200,false), 12);
+ assert.equal(sweepAt(10,60,true), -2);
+ assert.equal(sweepAt(10,240,false), 12);
  assert.equal(smoothTokens(0,100,50),13);
  assert.equal(smoothTokens(99,100,50),100);
 });
 test("custom verbs preserve graphemes and model tool names cannot inject terminal controls",()=>{
  const segments:string[]=[];
  renderRunStatus({...base,verb:{present:"👩‍💻🇺🇸",past:"Done"}},{...theme,colors:{accent:rgbColor(1,2,3)},style:(text)=>{segments.push(text);return text;}});
- assert.ok(segments.includes("👩‍💻"));assert.ok(segments.includes("🇺🇸"));
+ for(let clockMs=0;clockMs<3000;clockMs+=60)renderRunStatus({...base,clockMs,verb:{present:"👩‍💻🇺🇸",past:"Done"}},{...theme,colors:{accent:rgbColor(1,2,3),text:rgbColor(9,9,9)},style:(text)=>{segments.push(text);return text;}});
+ const words=segments.filter(text=>/[^ …⠀-⣿0-9:.]/u.test(text));
+ assert.ok(words.length>50&&words.every(text=>["👩‍💻","🇺🇸","👩‍💻🇺🇸"].includes(text.replace("…",""))),"light changes between letters, never inside one");
  for(const phase of ["tool","run"] as const){
   const line=stripTerminalSequences(divider({...base,phase,pendingTool:"\x1b[2Jbad\nname",tools:["\x1b]0;bad\x07shell\nname"]},40));
   assert.ok(!/[\x00-\x1f\x7f]/.test(line));assert.ok(visibleWidth(line)<=40);
@@ -60,7 +62,7 @@ test("theme colors blend during thinking and stalls, tool words pulse, reduced m
  assert.notEqual(colorToHex(draw({phase:"think",phaseMs:15000})[0]!.fg!),colorToHex(colors.warning));
  assert.equal(colorToHex(draw({phase:"text",idleTokenMs:20000})[0]!.fg!),colorToHex(colors.error));
  assert.equal(colorToHex(draw({phase:"think",phaseMs:15000,reduced:true})[0]!.fg!),colorToHex(colors.accent));
- const pulses=[0,250,500].map(clockMs=>colorToHex(draw({phase:"run",clockMs})[1]!.fg!));
+ const pulses=[0,250,500].map(clockMs=>colorToHex(draw({phase:"run",clockMs})[0]!.fg!));
  assert.equal(new Set(pulses).size,3,"the pulse blends, rather than flashing between two colors");
 });
 test("a status line that yields its motion drops its spinner and the space it took, and its word does not shimmer", () => {

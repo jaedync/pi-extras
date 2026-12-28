@@ -3,7 +3,7 @@ import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { ansi256ToRgb, bgSgr, mix, parseAnsiColor, rgbTo256 } from "../lib/band/color.ts";
 import { AnimationClock, FRAME_MS, REDUCED_FRAME_MS } from "../lib/band/clock.ts";
-import { bandBackground, easedFill, formatTime, formatWhole, isAnimated, renderBand, type BandPhase, type Motion, type Seg } from "../lib/band/band.ts";
+import { bandBackground, easedFill, formatTime, formatWhole, isAnimated, renderBand, SWEEP_MS, type BandPhase, type Motion, type Seg } from "../lib/band/band.ts";
 import { BULLET_GLYPH, PEN_FRAME_MS, PEN_FRAMES, PEN_HELD_SLOWER, SPINNER_CYCLE_MS, SPINNER_FRAME_MS, SPINNER_FRAMES, spinnerGlyph } from "../lib/band/glyph.ts";
 import { paletteFrom, type BandTheme } from "../lib/band/palette.ts";
 import { quiet } from "./support/quiet-theme.ts";
@@ -138,8 +138,8 @@ test("a running band stands clear of its unlit part while preserving APCA contra
 	const lift = (lit: readonly number[], unlit: readonly number[]) => Math.max(...lit.map((value, i) => value - unlit[i]!));
 	const progress = bandBackground(palette, { kind: "running", elapsedMs: 5_000, timeoutMs: 10_000 }, 80, 0, "full");
 	assert.ok(lift(progress(10), progress(79)) >= 18, "the fill against the unfilled rest");
-	// At 1.1s the sweep's centre is on column 40.
-	const sweep = bandBackground(palette, { kind: "running", elapsedMs: 1_000 }, 80, 1_100, "full");
+	// Halfway through, the sweep's centre is on column 40.
+	const sweep = bandBackground(palette, { kind: "running", elapsedMs: 1_000 }, 80, SWEEP_MS / 2, "full");
 	assert.ok(lift(sweep(40), sweep(0)) >= 20, "the sweep's peak against its trough");
 });
 
@@ -240,4 +240,26 @@ test("a sweep changes only the background from column to column: the text color 
 	assert.ok(foregrounds <= 6, `${foregrounds} text colors for ${backgrounds} backgrounds`);
 	assert.ok(weights <= 4, `${weights} weights for ${backgrounds} backgrounds`);
 	assert.equal(stripTerminalSequences(line).length, 80);
+});
+
+test("a time or share that is no number draws a calm band, and never spoils the escape kept for black", () => {
+	const black = { ...paletteFrom(quiet())!, base: [0, 0, 0] as const, accent: [0, 0, 0] as const, warning: [0, 0, 0] as const };
+	const draw = (phase: BandPhase, clockMs: number) => renderBand(quiet(), black, { width: 30, phase, segs: [], rail: [], clockMs });
+	const phases: BandPhase[] = [
+		{ kind: "running", elapsedMs: 0, timeoutMs: 1_000 }, { kind: "running", elapsedMs: 0 }, { kind: "running", elapsedMs: Number.NaN, timeoutMs: 1_000 },
+		{ kind: "progress", share: Number.NaN }, { kind: "progress", share: 0.5 }, { kind: "done", outcome: "ok", sinceMs: Number.NaN },
+	];
+	for (const clockMs of [Number.NaN, Number.POSITIVE_INFINITY]) for (const phase of phases) assert.doesNotMatch(draw(phase, clockMs), /NaN|Infinity|undefined/, `${JSON.stringify(phase)} at ${clockMs}`);
+	assert.ok(draw({ kind: "writing" }, 0).startsWith("\x1b[48;2;0;0;0m"), "black is black");
+	const colored = (phase: BandPhase, clockMs: number) => renderBand(quiet(), paletteFrom(quiet())!, { width: 30, phase, segs: [], rail: [], clockMs });
+	const limited: BandPhase = { kind: "running", elapsedMs: 500, timeoutMs: 1_000 };
+	assert.equal(colored(limited, Number.NaN), colored(limited, 0), "the pulse is where it begins");
+	assert.equal(colored({ kind: "progress", share: Number.NaN }, 0), colored({ kind: "progress", share: 0 }, 0), "and nothing is done yet");
+	assert.equal(colored({ kind: "done", outcome: "ok", sinceMs: Number.NaN }, 0), colored({ kind: "done", outcome: "ok", sinceMs: Infinity }, 0), "and what ended has settled");
+});
+
+test("a color key that the theme does not know has the terminal's own color, not the one before it", () => {
+	const strict: BandTheme = { ...quiet(), getFgAnsi: (key: string) => { if (key === "nope") throw new Error("unknown theme color"); return quiet().getFgAnsi(key); } };
+	const line = renderBand(strict, paletteFrom(quiet())!, { width: 30, phase: { kind: "queued" }, segs: [{ text: "red", color: "error" }, { text: "plain", color: "nope" }], rail: [], clockMs: 0 });
+	assert.match(line, /red\x1b\[39mplain/);
 });

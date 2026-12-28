@@ -40,6 +40,7 @@ import {
 	type IndicatorState,
 	type Palette,
 } from "../lib/voice/indicator.ts";
+import { everyFrame, FRAME_MS } from "../lib/band/clock.ts";
 import { TopBorderLink, voiceRow } from "../lib/top-border.ts";
 import { EditorSlot } from "../lib/editor-wrapper.ts";
 import { isOffline } from "../lib/offline.ts";
@@ -64,7 +65,8 @@ const LOG_NAME = "voice.log";
 
 const DISABLED = new Set(["0", "off", "false", "none"]);
 const STATUS_KEY = "voice";
-const FRAME_MS = 100;
+/** The meter and the recording dot, on the frames every other animation draws in. */
+const METER_FRAME_MS = 2 * FRAME_MS;
 const BUSY_POLL_MS = 1000;
 /** After an upgrade failed or was skipped, a dictation waits this long before it downloads again; /voice setup does not wait. */
 const UPGRADE_RETRY_MS = 24 * 60 * 60 * 1000;
@@ -340,7 +342,7 @@ class VoiceRuntime {
 	/** Saved mic already reported as unplugged, so the warning shows once. */
 	private warnedMissingMic?: string;
 	private shown = false;
-	private timer?: ReturnType<typeof setInterval>;
+	private stopFrames?: () => void;
 	/** Set by dispose: the session's ctx may be stale from then on. */
 	private disposed = false;
 
@@ -470,11 +472,10 @@ class VoiceRuntime {
 			// Announced before the repaint so the phase spinner steps aside in the same frame.
 			this.onShown(visible);
 			if (visible) {
-				this.timer = setInterval(() => this.repaint(), FRAME_MS);
-				this.timer.unref?.();
+				this.stopFrames = everyFrame(() => this.repaint(), METER_FRAME_MS);
 			} else {
-				clearInterval(this.timer);
-				this.timer = undefined;
+				this.stopFrames?.();
+				this.stopFrames = undefined;
 			}
 		}
 		this.repaint();
@@ -640,8 +641,8 @@ class VoiceRuntime {
 		this.controller.dispose();
 		this.unsubscribe();
 		this.client.close();
-		clearInterval(this.timer);
-		this.timer = undefined;
+		this.stopFrames?.();
+		this.stopFrames = undefined;
 		rmSync(this.lease, { force: true });
 		this.withUi("clear the status", () => this.ctx.ui.setStatus(STATUS_KEY, undefined));
 		this.disposed = true;

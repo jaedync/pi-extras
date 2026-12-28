@@ -41,7 +41,7 @@ interface CustomOptions {
 
 /** The count of callbacks on pi-extras's shared frame ticker. */
 export function frameSubscribers(): number {
-	const ticker = (globalThis as Record<symbol, { subscribers: Set<unknown> } | undefined>)[Symbol.for("pi-extras.frame-ticker.v5")];
+	const ticker = (globalThis as Record<symbol, { subscribers: Set<unknown> } | undefined>)[Symbol.for("pi-extras.frame-ticker.v7")];
 	return ticker?.subscribers.size ?? 0;
 }
 

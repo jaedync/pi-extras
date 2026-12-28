@@ -9,7 +9,8 @@
  * once the log goes quiet.
  */
 import { formatTime, timeSeg, type BandPhase, type Motion, type Outcome, type Seg } from "./band/band.ts";
-import { BULLET_GLYPH, FAILURE_GLYPH, JOB_ANIMATION, JOB_STOPPING_ANIMATION, STOPPED_GLYPH, SUCCESS_GLYPH, animationFrameMs, glyphAt } from "./band/glyph.ts";
+import { BEAT_MS, BULLET_GLYPH, FAILURE_GLYPH, JOB_ANIMATION, JOB_STOPPING_ANIMATION, STOPPED_GLYPH, SUCCESS_GLYPH, animationFrameMs, glyphAt } from "./band/glyph.ts";
+import { motionTime } from "./band/clock.ts";
 import { jobBand } from "./band/job-look.ts";
 import type { BandTheme } from "./band/palette.ts";
 import { commandPreview, titlePreview } from "./shell-jobs-core.ts";
@@ -33,8 +34,8 @@ export interface JobFacts {
 }
 
 export const JOB_COMMAND_BYTES = 200;
-/** Frame period of a quiet job's crawl: still moving, but plainly idle next to a busy one. */
-export const QUIET_FRAME_MS = 1000;
+/** Two beats for each step of a quiet job's crawl: still moving, but plainly idle next to a busy one. */
+export const QUIET_FRAME_MS = 2 * BEAT_MS;
 /**
  * A kill through shell_job was asked for, so it reads as stopped, not failed.
  * Any other signal came from elsewhere (the OOM killer, say): a failure.
@@ -156,11 +157,11 @@ function livePhase(job: Job, options: LiveRowOptions): BandPhase {
 }
 
 function spinner(job: Job, options: LiveRowOptions): Seg {
-	const reduced = options.motion === "reduced";
-	if (job.state === "stopping") return { text: glyphAt(JOB_STOPPING_ANIMATION, options.now, { reduced }), color: "warning" };
-	if (!options.quiet || shareOf(options) !== undefined) return { text: glyphAt(JOB_ANIMATION, options.now, { reduced }), color: "accent" };
+	const reduced = options.motion === "reduced", now = motionTime(options.now);
+	if (job.state === "stopping") return { text: glyphAt(JOB_STOPPING_ANIMATION, now, { reduced }), color: "warning" };
+	if (!options.quiet || shareOf(options) !== undefined) return { text: glyphAt(JOB_ANIMATION, now, { reduced }), color: "accent" };
 	// The same frames, slowed to one a second: alive, but silent.
-	return { text: glyphAt(JOB_ANIMATION, options.now * (animationFrameMs(JOB_ANIMATION) / QUIET_FRAME_MS), { reduced }), color: "dim" };
+	return { text: glyphAt(JOB_ANIMATION, now * (animationFrameMs(JOB_ANIMATION) / QUIET_FRAME_MS), { reduced }), color: "dim" };
 }
 
 /**

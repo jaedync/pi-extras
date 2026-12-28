@@ -11,8 +11,10 @@
 import { foregroundAnsi, rgbColor, visibleWidth } from "@earendil-works/pi-tui";
 import { minutesAndUp } from "../duration.ts";
 import { bgSgr, fgSgr, mix, parseAnsiColor, type ColorMode, type Rgb } from "./color.ts";
+import { cellsOf, stepped } from "./cells.ts";
+import { lightIsStill, motionTime } from "./clock.ts";
 import type { BandTheme, Palette } from "./palette.ts";
-import { BULLET_GLYPH, penGlyph, toolIndicator, toolKind } from "./glyph.ts";
+import { BEAT_MS, BULLET_GLYPH, penGlyph, toolIndicator, toolKind } from "./glyph.ts";
 
 export type Outcome = "ok" | "fail" | "timeout" | "aborted";
 export type Motion = "full" | "reduced";
@@ -39,7 +41,7 @@ export interface Seg {
 /** How strongly the fill eases: 30 puts 5s of a 300s timeout at 12% and 30s at 40%. */
 export const EASE = 30;
 export const FLASH_MS = 800;
-export const SWEEP_MS = 2_200;
+export const SWEEP_MS = 5 * BEAT_MS;
 /** Times at or above this read in the warm heading color. */
 export const SLOW_MS = 10_000;
 /**
@@ -49,7 +51,23 @@ export const SLOW_MS = 10_000;
 const RUN_TINT = { rest: 0.03, fill: 0.13, lead: 0.16, pulse: 0.03, sweepLow: 0.03, sweepPeak: 0.16, steady: 0.09 } as const;
 
 const clamp = (value: number, low = 0, high = 1) => Math.min(high, Math.max(low, value));
-const wave = (ms: number, period: number) => 0.5 + 0.5 * Math.sin((2 * Math.PI * ms) / period - Math.PI / 2);
+/** The lead cell's pulse, once in two beats, in steps the eye can't tell apart; still while the clock runs slow. */
+const pulse = (ms: number, motion: Motion): number =>
+	motion === "full" && !lightIsStill() ? RUN_TINT.pulse * stepped(0.5 + 0.5 * Math.sin((Math.PI * ms) / BEAT_MS - Math.PI / 2), 4) : 0;
+
+/** A sweep's shades from its trough to its peak: each differs from the next by a few of 255 levels at most. */
+const SWEEP_STEPS = 7;
+/** Columns the sweep's light reaches on each side of its middle. */
+const SWEEP_REACH = 12;
+const sweeps = new WeakMap<Palette, readonly Rgb[]>();
+function sweepShades(palette: Palette): readonly Rgb[] {
+	const kept = sweeps.get(palette);
+	if (kept) return kept;
+	const swing = RUN_TINT.sweepPeak - RUN_TINT.sweepLow;
+	const shades = Array.from({ length: SWEEP_STEPS + 1 }, (_, step) => mix(palette.base, palette.accent, RUN_TINT.sweepLow + (swing * step) / SWEEP_STEPS));
+	sweeps.set(palette, shades);
+	return shades;
+}
 
 export function easedFill(share: number, strength = EASE): number {
 	return Math.log1p(strength * clamp(share)) / Math.log1p(strength);
@@ -81,14 +99,14 @@ const HUE: Record<Outcome, keyof Palette> = { ok: "success", fail: "error", time
 
 /** The band's background at each column. */
 export function bandBackground(palette: Palette, phase: BandPhase, width: number, clockMs: number, motion: Motion): (x: number) => Rgb {
-	const { base, accent } = palette;
+	const { base, accent } = palette, at = Number.isFinite(clockMs) ? clockMs : 0;
 	switch (phase.kind) {
 		case "writing": return () => base;
-		case "queued": return () => mix(base, palette.muted, 0.05);
-		case "calm": return () => mix(base, accent, 0.06);
+		case "queued": { const shade = mix(base, palette.muted, 0.05); return () => shade; }
+		case "calm": { const shade = mix(base, accent, 0.06); return () => shade; }
 		case "done": {
 			const settled = palette[phase.outcome];
-			if (motion === "reduced" || phase.sinceMs >= FLASH_MS) return () => settled;
+			if (motion === "reduced" || !(phase.sinceMs < FLASH_MS)) return () => settled;
 			const flashed = mix(settled, palette[HUE[phase.outcome]] as Rgb, 0.3 * (1 - phase.sinceMs / FLASH_MS));
 			return () => flashed;
 		}
@@ -99,23 +117,23 @@ export function bandBackground(palette: Palette, phase: BandPhase, width: number
 			const whole = Math.floor(exact);
 			const filled = mix(base, accent, RUN_TINT.fill);
 			const rest = mix(base, accent, RUN_TINT.rest);
-			const lead = mix(base, accent, RUN_TINT.lead + (motion === "full" ? RUN_TINT.pulse * wave(clockMs, 1_000) : 0));
-			const crossing = mix(rest, lead, exact - whole);
+			const lead = mix(base, accent, RUN_TINT.lead + pulse(at, motion));
+			const crossing = mix(rest, lead, stepped(exact - whole, 16));
 			return (x) => (x < whole ? filled : x === whole ? crossing : rest);
 		}
 		case "running": {
 			if (!phase.timeoutMs) {
-				if (motion === "reduced") return () => mix(base, accent, RUN_TINT.steady);
-				const center = ((clockMs % SWEEP_MS) / SWEEP_MS) * (width + 30) - 15;
-				const swing = RUN_TINT.sweepPeak - RUN_TINT.sweepLow;
-				return (x) => mix(base, accent, RUN_TINT.sweepLow + swing * Math.pow(clamp(1 - Math.abs(x - center) / 12), 1.4));
+				if (motion === "reduced" || lightIsStill()) { const steady = mix(base, accent, RUN_TINT.steady); return () => steady; }
+				const center = ((((at % SWEEP_MS) + SWEEP_MS) % SWEEP_MS) / SWEEP_MS) * (width + 30) - 15;
+				const shades = sweepShades(palette);
+				return (x) => shades[Math.round(SWEEP_STEPS * Math.pow(clamp(1 - Math.abs(x - center) / SWEEP_REACH), 1.4))] ?? base;
 			}
 			const share = clamp(phase.elapsedMs / phase.timeoutMs);
 			const edge = Math.max(1, Math.ceil(easedFill(share) * width));
 			// The heat follows the real share of the timeout, so amber means a kill is actually close.
 			const hue = mix(accent, palette.warning, clamp((share - 0.5) / 0.4));
 			const filled = mix(base, hue, RUN_TINT.fill);
-			const lead = mix(base, hue, RUN_TINT.lead + (motion === "full" ? RUN_TINT.pulse * wave(clockMs, 1_000) : 0));
+			const lead = mix(base, hue, RUN_TINT.lead + pulse(at, motion));
 			const rest = mix(base, accent, RUN_TINT.rest);
 			return (x) => (x === edge - 1 ? lead : x < edge ? filled : rest);
 		}
@@ -130,15 +148,12 @@ export function fallbackKey(phase: BandPhase): string {
 
 interface Glyph { readonly text: string; readonly width: number; readonly color: string; readonly bold: boolean; readonly link?: string }
 
-const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
 function glyphs(segs: readonly Seg[]): Glyph[] {
 	const out: Glyph[] = [];
 	for (const seg of segs) {
-		for (const { segment } of segmenter.segment(seg.text)) {
-			const width = visibleWidth(segment);
+		for (const { text, width } of cellsOf(seg.text)) {
 			if (width === 0) continue;
-			out.push({ text: segment, width, color: seg.color, bold: seg.bold === true, ...(seg.link ? { link: seg.link } : {}) });
+			out.push({ text, width, color: seg.color, bold: seg.bold === true, ...(seg.link ? { link: seg.link } : {}) });
 		}
 	}
 	return out;
@@ -197,7 +212,7 @@ const OSC8 = (url: string) => `\x1b]8;;${url}\x1b\\`;
 /** Columns of a writing band's title its rail leaves: the call's name matters more than its size so far. */
 export const WRITING_TITLE_KEEP = 16;
 
-const segsWidth = (segs: readonly Seg[]) => segs.reduce((sum, seg) => sum + visibleWidth(seg.text), 0);
+const segsWidth = (segs: readonly Seg[]) => segs.reduce((sum, seg) => sum + (seg.text ? visibleWidth(seg.text) : 0), 0);
 
 /**
  * The rail's last parts that fit `room`. Rails end with what matters most
@@ -218,6 +233,8 @@ const BLANK: Glyph = { text: " ", width: 1, color: "", bold: false };
 /** Background escapes by color and mode: a sweep repeats the same few shades on every frame. */
 const bgCodes = new Map<number, string>();
 function bgSgrCached(rgb: Rgb, mode: ColorMode): string {
+	// What is no color has the key of black, and would take its place for good.
+	if (!Number.isFinite(rgb[0] + rgb[1] + rgb[2])) return "\x1b[49m";
 	const key = (rgb[0] << 17) | (rgb[1] << 9) | (rgb[2] << 1) | (mode === "truecolor" ? 1 : 0);
 	let code = bgCodes.get(key);
 	if (code === undefined) {
@@ -252,6 +269,16 @@ export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: 
 	put(rail, width - 1 - railWidth);
 
 	const withPalette = palette !== undefined;
+	// A line has a few colors and a few hundred cells: each color's escape is read from the theme once.
+	const codes = new Map<string, string>();
+	const codeOf = (color: string): string => {
+		let code = codes.get(color);
+		// A key that the theme does not know ends the color before it, or its text would take that one on.
+		if (code === undefined) { code = fgCode(theme, color) || "\x1b[39m"; codes.set(color, code); }
+		return code;
+	};
+	let lastBg: Rgb | undefined;
+	let lastBgCode = "\x1b[49m";
 	let out = "";
 	let runBg: string | undefined;
 	let runFg = "";
@@ -271,8 +298,9 @@ export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: 
 		if (cell === null) continue;
 		const glyph = cell ?? BLANK;
 		const bg = palette && spec.bgAt ? spec.bgAt(x) : undefined;
-		const bgCode = bg && palette ? bgSgrCached(bg, palette.mode) : "\x1b[49m";
-		const fg = glyph.color ? (withPalette ? fgCode(theme, glyph.color) : glyph.color) : withPalette ? "\x1b[39m" : "";
+		if (bg !== lastBg) { lastBgCode = bg && palette ? bgSgrCached(bg, palette.mode) : "\x1b[49m"; lastBg = bg; }
+		const bgCode = lastBgCode;
+		const fg = glyph.color ? (withPalette ? codeOf(glyph.color) : glyph.color) : withPalette ? "\x1b[39m" : "";
 		if (bgCode !== runBg || fg !== runFg || glyph.bold !== runBold || glyph.link !== runLink) {
 			flush();
 			// Only what changed is written: in a sweep the background changes on every column and the text color does not.
@@ -349,11 +377,11 @@ export function stateGlyph(theme: BandTheme, phase: BandPhase, motion: Motion, t
 	switch (phase.kind) {
 		case "writing":
 			if (phase.elapsedMs === undefined || motion === "reduced") return { text: BULLET_GLYPH, color: "dim" };
-			return { text: penGlyph(phase.elapsedMs, phase.flowing === true), color: phase.flowing ? "accent" : "dim" };
+			return { text: penGlyph(motionTime(phase.elapsedMs), phase.flowing === true), color: phase.flowing ? "accent" : "dim" };
 		case "running": {
 			if (motion === "reduced") return { text: BULLET_GLYPH, color: "accent" };
 			const fraction = phase.timeoutMs ? phase.elapsedMs / phase.timeoutMs : undefined;
-			const indicator = toolIndicator(phase.elapsedMs, fraction, toolKind(toolName, fraction));
+			const indicator = toolIndicator(motionTime(phase.elapsedMs), fraction, toolKind(toolName, fraction));
 			return { text: indicator.glyph, color: indicatorColor(theme, indicator.blend) };
 		}
 		case "queued": return { text: BULLET_GLYPH, color: "dim" };
@@ -369,7 +397,7 @@ function marginSeg(theme: BandTheme, phase: BandPhase, motion: Motion, toolName:
 
 export function renderBand(theme: BandTheme, palette: Palette | undefined, spec: BandSpec): string {
 	const motion = spec.motion ?? "full";
-	const bgAt = palette ? bandBackground(palette, spec.phase, spec.width, spec.clockMs, motion) : undefined;
+	const bgAt = palette ? bandBackground(palette, spec.phase, spec.width, motionTime(spec.clockMs), motion) : undefined;
 	return paintLine(theme, palette, {
 		width: spec.width,
 		left: spec.margin ? [spec.margin === "blank" ? BLANK_MARGIN : marginSeg(theme, spec.marginPhase ?? spec.phase, motion, spec.toolName ?? ""), ...spec.segs] : spec.segs,

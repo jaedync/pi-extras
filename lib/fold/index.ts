@@ -34,6 +34,8 @@ export interface FoldDeps {
 }
 
 const PROBE = "pi-extras.fold-probe";
+/** A live line's figures count in seconds, so while its motion rests it is drawn again this often. */
+const FIGURES_MS = 480;
 
 type Entry = { type?: string; message?: { role?: string; toolCallId?: unknown; timestamp?: unknown } };
 
@@ -85,7 +87,14 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 	const animate = (live: boolean, row: boolean) => {
 		if (live && !stopFrames && tui) {
 			const screen = tui;
-			stopFrames = deps.frames(() => screen.requestRender());
+			let askedAt = deps.now();
+			stopFrames = deps.frames(() => {
+				const now = deps.now();
+				// A redraw lays out the whole screen again, so a frame that would look the same asks for none.
+				if (view?.moved() === false && Math.abs(now - askedAt) < FIGURES_MS) return;
+				askedAt = now;
+				screen.requestRender();
+			});
 		} else if (!live && stopFrames) {
 			stopFrames();
 			stopFrames = undefined;

@@ -18,7 +18,7 @@ import { emptyLiveRate, liveTokensPerSecond, noteArrival, type LiveRate } from "
 import { TopBorderLink } from "../lib/top-border.ts";
 import { EditorSlot, type StatusIndicator, type WrappedEditor } from "../lib/editor-wrapper.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
-import { everyFrame, FRAME_MS } from "../lib/band/clock.ts";
+import { everyFrame, FRAME_MS, frameIsDue, motionTime } from "../lib/band/clock.ts";
 import { offerLiveRow } from "../lib/live-row.ts";
 import { TailRow } from "../lib/tail-row.ts";
 import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
@@ -48,17 +48,17 @@ interface StatusStyle {
 // Pi's non-working statuses (compaction, retry, branch summary) take the phase
 // slot. Pi supplies the words; each status gets a spinner that acts out the event.
 const STATUS_STYLES: Record<StatusKind, StatusStyle> = {
-	// A press squeezing down, then releasing.
+	// Two walls that press what is between them down to a core.
 	compaction: {
 		animation: MODE_SPINNERS.compaction,
 		tone: "accent",
 	},
-	// A counter-clockwise lap: rewinding for another attempt.
+	// Grains that run out as the wait does.
 	retry: {
 		animation: MODE_SPINNERS.retry,
 		tone: "warning",
 	},
-	// A stem that grows, then sprouts branches down its side.
+	// Two paths that run in and join as one.
 	branchSummary: {
 		animation: MODE_SPINNERS.branchSummary,
 		tone: "mdLink",
@@ -73,10 +73,10 @@ const FALLBACK_STATUS_STYLE: StatusStyle = {
 
 // Wide enough that Pi's status text never wraps or truncates while it is read.
 const INDICATOR_TEXT_WIDTH = 1_000;
-const SEND_REFRESH_MS = 40;
-const DISPLAY_REFRESH_MS = 200;
-// An 80ms shared-grid poll sees every tenth without redrawing unchanged clocks.
-const STEP_CLOCK_REFRESH_MS = 80;
+// Whole frames of the shared clock: light that leaves with a request, light that waits, and the tenths of a step's clock.
+const SEND_REFRESH_MS = FRAME_MS;
+const DISPLAY_REFRESH_MS = 4 * FRAME_MS;
+const STEP_CLOCK_REFRESH_MS = 2 * FRAME_MS;
 /** A call that the row has no words for is named in the status line after this long; a quick one would only flicker there. */
 const UNNAMED_CALL_MS = 1_000;
 /** What Pi's working loader shows while held still; this row draws over it. */
@@ -251,9 +251,17 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		// Yielding to a folded line, only the clock moves, and the thought under that line while it is written.
 		const desired = wave ? PI_WAVE.stepMs : foldLive && thinking.moving(now) ? FRAME_MS : !status && foldLive ? STEP_CLOCK_REFRESH_MS : Math.ceil(Math.min(cadence, shimmer, STEP_CLOCK_REFRESH_MS));
 		if (stopFrames && frameMs === desired) return;
-		stopFrames?.();
-		frameMs = desired;
-		stopFrames = everyFrame(() => tick(), desired);
+		restartFrames(() => {
+			frameMs = desired;
+			stopFrames = everyFrame(() => tick(), desired);
+		});
+	}
+
+	/** Stops the old frames only after `start`: a clock that nobody uses starts its wait for the next tick again. */
+	function restartFrames(start: () => void): void {
+		const stop = stopFrames;
+		stopFrames = undefined;
+		try { start(); } finally { stop?.(); }
 	}
 
 	function releaseTimer(): void {
@@ -332,13 +340,13 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 			const elapsedMs = Math.max(0, now - (statusEpisodes.get(indicator.kind) ?? statusShownAt));
 			const { label, detail } = parseStatusMessage(indicatorText(indicator));
 			const fraction = indicator.kind === "retry" && retryDelayMs !== undefined ? Math.max(0, now - statusShownAt) / retryDelayMs : undefined;
-			const spinner = slotGlyph(style.animation, elapsedMs, { reduced, fraction });
+			const spinner = slotGlyph(style.animation, motionTime(elapsedMs), { reduced, fraction });
 			return { kind: indicator.kind, spinner, elapsedMs, label, detail, style };
 		}
 		if (active && workingStatus) {
 			const style: StatusStyle = { animation: MODE_SPINNERS.peer, tone: "accent" };
 			const elapsedMs = Math.max(0, now - workingStatus.startedAt);
-			const spinner = slotGlyph(style.animation, elapsedMs, { reduced });
+			const spinner = slotGlyph(style.animation, motionTime(elapsedMs), { reduced });
 			return { kind: "working", spinner, elapsedMs, label: workingStatus.label, style };
 		}
 		return undefined;
@@ -406,7 +414,9 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		const width = activeTui.terminal?.columns ?? 120;
 		const inner = transcriptWidth ?? width;
 		// The transcript draws the row under a live folded line, and in an open group the live thinking, by the same clock.
-		const drawing = [...drawTail(inner), ...(rowShows() ? drawLiveRow(inner) : [])].join("\n") + thinking.shownLength(now) + borderFingerprint(now, width);
+		const tail = [...drawTail(inner), ...(rowShows() ? drawLiveRow(inner) : [])].join("\n");
+		// The divider last, as on the screen, for it says what the row does not; by then `now` is a while ago.
+		const drawing = tail + thinking.shownLength(now) + borderFingerprint(performance.now(), width);
 		ensureTimer();
 		if (drawing === lastDrawing) return;
 		lastDrawing = drawing;
@@ -583,11 +593,17 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		rowTells = thinking.call(calls.parts(now), true, names) || (names.length === 0 && thinking.saysCall);
 	}
 
-	function runLine(now: number): RunLine {
+	/** Moves the wave and the count of tokens on to `now`. */
+	function countTokens(now: number): void {
 		rate = streamRate(rate, now, streamedChars);
 		const target = Math.round(streamedChars / CHARS_PER_TOKEN);
 		shownTokens = reduced ? target : smoothTokens(shownTokens, target, now - tokensAt);
 		tokensAt += Math.floor(Math.max(0, now - tokensAt) / 50) * 50;
+	}
+
+	function runLine(now: number): RunLine {
+		// They hold between two frames, as all motion does: each word that streams in redraws the line.
+		if (frameIsDue()) countTokens(now);
 		return { verb, phase, elapsedMs: now - lineStartedAt, phaseMs: now - phaseStartedAt,
 			tokens: shownTokens, clockMs: now - lineStartedAt, reduced, waitingOnPeers: calls.waits(),
 			...(phase === "run" ? { doing: calls.phrase(now) } : {}), told: rowShows() && (rowTells || now - phaseStartedAt < UNNAMED_CALL_MS),
@@ -738,9 +754,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (settings?.motion !== undefined) reduced = settings.motion === "reduced";
 		if (reduced) cancelWave();
 		liveSettings = { ...liveSettings, ...settings };
-		stopFrames?.();
-		stopFrames = undefined;
-		if (active || statusIndicator || wave) ensureTimer();
+		restartFrames(ensureTimer);
 		tick();
 	});
 	pi.events?.on(FOLD_LIVE_EVENT, (value) => {
@@ -751,9 +765,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		foldRow = row;
 		// Its words belong to that line: something else is the last thing now, or a new line starts with its own.
 		if (!live && (reachedAgentEnd || phase !== "think")) thinking.clear();
-		stopFrames?.();
-		stopFrames = undefined;
-		if (active || statusIndicator || wave) ensureTimer();
+		restartFrames(ensureTimer);
 		tick();
 	});
 	pi.events?.on(CHAIN_STEP_EVENT, (note) => calls.step(note, performance.now()));

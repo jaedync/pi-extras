@@ -44,6 +44,7 @@ function stage(options: { mode?: string; layout?: boolean } = {}) {
 	const document = new Container();
 	document.children = [new Container(), new Container(), chat];
 	let renders = 0;
+	let now = 9_000;
 	const tui = { children: options.layout === false ? [] : [document, ...Array.from({ length: 6 }, () => new Container())], requestRender: () => { renders++; } };
 	const widgets: Array<[string, unknown]> = [];
 	const notes: string[] = [];
@@ -78,7 +79,7 @@ function stage(options: { mode?: string; layout?: boolean } = {}) {
 		enabled: () => enabled,
 		reduced: () => true,
 		busy: () => busy,
-		now: () => 9_000,
+		now: () => now,
 		thoughtMs: () => undefined,
 		nestedOf: () => undefined,
 		live: (value, row) => { if (value !== lives.at(-1)) lives.push(value); liveRows.push(row); },
@@ -94,6 +95,7 @@ function stage(options: { mode?: string; layout?: boolean } = {}) {
 		fold, fire, chat, widgets, rows, ticks, notes, lives, liveRows,
 		setLiveRow: (lines: readonly string[]) => { liveRow = lines; },
 		breakTheme: () => { broken = true; },
+		advance: (ms: number) => { now += ms; },
 		renders: () => renders, stopped: () => stopped,
 		set: (next: { enabled?: boolean; busy?: boolean; expanded?: boolean }) => { enabled = next.enabled ?? enabled; busy = next.busy ?? busy; expanded = next.expanded ?? expanded; },
 	};
@@ -125,7 +127,10 @@ test("frames run while a line is live, and switching off stops them and builds t
 	assert.equal(s.ticks.length, 1);
 	const before = s.renders();
 	s.ticks[0]!();
-	assert.equal(s.renders(), before + 1);
+	assert.equal(s.renders(), before, "a frame that would look the same asks for no redraw");
+	s.advance(480);
+	s.ticks[0]!();
+	assert.equal(s.renders(), before + 1, "but the line's figures stay current");
 	s.set({ enabled: false });
 	const built = s.rows.reply.invalidated;
 	assert.equal(s.fold.refresh(), false);

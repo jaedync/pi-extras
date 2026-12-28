@@ -5,7 +5,6 @@ import { JOB_ANIMATION, JOB_STOPPING_ANIMATION, MODE_SPINNERS, PEN_FRAME_MS, TOO
 
 test("per-mode picks keep a fixed slot, distinct reduced frames, rate freezes, and informative drains",()=>{
  assert.equal(SPINNER_SLOT_WIDTH,3);
- assert.equal(MODE_SPINNERS.slow_api,MODE_SPINNERS.first_token);assert.equal(MODE_SPINNERS.stalled,MODE_SPINNERS.first_token);
  assert.equal(slotGlyph({frames:["x"],durationsMs:[100]},0)," x ");
  for(const animation of Object.values(MODE_SPINNERS))assert.equal(glyphAt(animation,100,{reduced:true}),animation.frames[animation.still??0]);
  const wave=MODE_SPINNERS.text,drain=MODE_SPINNERS.retry;
