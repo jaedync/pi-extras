@@ -212,7 +212,8 @@ export function slotGlyph(value: GlyphAnimation, ms: number, context: GlyphConte
 		const pad=Math.max(0,slot-width),left=Math.floor(pad/2);
 		placed=new Map(value.frames.map(frame=>[frame," ".repeat(left)+frame+" ".repeat(pad-left)]));slots.set(slot,placed);
 	}
-	return placed.get(glyphAt(value,ms,context))!;
+	const frame=glyphAt(value,ms,context);
+	return placed.get(frame)??frame;
 }
 export function spinnerGlyph(ms: number, reduced = false): string {return slotGlyph(HERO_ANIMATION,ms,{reduced});}
 export function spinnerCadence(value: GlyphAnimation, reduced: boolean, _tokensPerSecond = 0, fraction = false): number {

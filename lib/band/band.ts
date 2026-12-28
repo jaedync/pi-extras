@@ -126,7 +126,7 @@ export function bandBackground(palette: Palette, phase: BandPhase, width: number
 				if (motion === "reduced" || lightIsStill()) { const steady = mix(base, accent, RUN_TINT.steady); return () => steady; }
 				const center = ((((clockMs % SWEEP_MS) + SWEEP_MS) % SWEEP_MS) / SWEEP_MS) * (width + 30) - 15;
 				const shades = sweepShades(palette);
-				return (x) => shades[Math.round(SWEEP_STEPS * Math.pow(clamp(1 - Math.abs(x - center) / SWEEP_REACH), 1.4))]!;
+				return (x) => shades[Math.round(SWEEP_STEPS * Math.pow(clamp(1 - Math.abs(x - center) / SWEEP_REACH), 1.4))] ?? base;
 			}
 			const share = clamp(phase.elapsedMs / phase.timeoutMs);
 			const edge = Math.max(1, Math.ceil(easedFill(share) * width));

@@ -174,9 +174,9 @@ export function renderRunStatus(model:RunLine,theme:LineTheme,withTokens=true,co
  return joinRuns(head+(detail.length?theme.fg("dim"," "+detail.join(SEP)):"")+" "+drawn.clock+(direction?theme.fg("dim"," "+direction):""));
 }
 export interface StreamRate { readonly at: number; readonly chars: number; readonly rate: number; readonly waveMs: number }
-/** After a freeze the wave goes on by a beat at most, so it never lands on the far side of its loop.
- * The wave's speed for a token rate: most of the way at a usual rate, and never past the loop's own tempo, where it would seem to turn back. */
+/** The wave's speed for a token rate: most of the way at a usual rate, and never past the loop's own tempo, where it would seem to turn back. */
 const flow = (tokensPerSecond: number): number => 1-Math.exp(-2*Math.max(0,tokensPerSecond)/WAVE_TOKENS_PER_SECOND);
+/** After a freeze the wave goes on by a beat at most, so it never lands on the far side of its loop. */
 export function streamRate(previous: StreamRate, at: number, chars: number): StreamRate {
  const elapsed=Math.max(0,at-previous.at);
  if(!elapsed)return previous;
