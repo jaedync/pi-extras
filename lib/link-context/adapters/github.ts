@@ -2,8 +2,10 @@
  * GitHub through its REST API: repositories with their README, issues and pull
  * requests with comments, files, directories, commits, releases and gists.
  * `GITHUB_TOKEN` or `GH_TOKEN` raises the anonymous limit of 60 requests an
- * hour; nothing else is read for credentials. Other pages go to the web adapter.
+ * hour; nothing else is read for credentials, and a call of a subagent without
+ * the user's logins goes without them. Other pages go to the web adapter.
  */
+import { goesWithoutLogins } from "../../subagents/without-logins.ts";
 import { get, getJson, HttpError, PLAIN_UA } from "../http.ts";
 import { renderThread, type Reply } from "../post.ts";
 import { plainLine, proseLines, threadSummary } from "../summary.ts";
@@ -23,7 +25,7 @@ const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const encodePath = (path: string) => path.split("/").filter((part) => part && part !== "." && part !== "..").map(encodeURIComponent).join("/");
 
 function headers(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-	const token = env.GITHUB_TOKEN || env.GH_TOKEN;
+	const token = goesWithoutLogins() ? undefined : env.GITHUB_TOKEN || env.GH_TOKEN;
 	return { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 }
 
