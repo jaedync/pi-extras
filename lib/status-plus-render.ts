@@ -3,7 +3,7 @@
  * painter (Pi's theme in production, a tagging stub in tests) and, where time
  * matters, an explicit clock value, so output is deterministic.
  */
-import { STATUS_TIME_ZONE, formatDuration, type LimitEntry } from "./status-plus-logic.ts";
+import { STATUS_TIME_ZONE, formatDuration, roundedUsagePct, type LimitEntry } from "./status-plus-logic.ts";
 import { dateFormat, dateMs } from "./date-format.ts";
 import { providerFamily } from "./provider-family.ts";
 
@@ -69,6 +69,7 @@ export const PROVIDERS: Record<string, { label: string; color: Rgb }> = {
 	openrouter: { label: "Ort", color: mutedRgb(305) }, // purple
 	"opencode-go": { label: "Go", color: mutedRgb(195) }, // teal
 	opencode: { label: "Zen", color: mutedRgb(150) }, // green
+	fireworks: { label: "Fw", color: mutedRgb(230) }, // sky blue
 	"google-ai-ultra": { label: "Ultra", color: mutedRgb(355) }, // rose: Google AI Ultra plan
 	antigravity: { label: "Agy", color: mutedRgb(95) }, // olive: agy jobs, not a Pi provider
 };
@@ -344,7 +345,7 @@ export function limitText(paint: Painter, entry: LimitEntry, now: number, inline
 	if (entry.usedPct !== undefined) {
 		const reset = dateMs(entry.resetMs);
 		// "~": Claude Code's last reading through a proxy, or a reading more than 30 minutes old.
-		text += `${entry.approximate ? "~" : ""}${Math.round(entry.usedPct)}%`;
+		text += `${entry.approximate ? "~" : ""}${roundedUsagePct(entry.usedPct)}%`;
 		if (entry.remainingText) text += ` (${entry.remainingText})`;
 		else if (inlineCountdown && entry.usedPct >= WARN_PCT && reset !== undefined && reset > now) {
 			text += ` ${formatDuration(reset - now, false)}`;

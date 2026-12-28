@@ -8,7 +8,7 @@
  * dollars". Agents that read pace figures moved work to weaker models and cut
  * reviews at 20-47% of a week, and capped or stopped workers at 14-75%.
  */
-import { formatDuration } from "./status-plus-logic.ts";
+import { formatDuration, roundedUsagePct } from "./status-plus-logic.ts";
 import type { UsageReportLimit } from "./usage-guard-core.ts";
 
 /**
@@ -93,7 +93,7 @@ function sentence(wall: UsageWall, status: UsageReportLimit["status"] | undefine
 		const then = wall.waitable
 			? `if it refuses requests before then, finish the current step and ${sleepRecipe(resume)}`
 			: "if it refuses requests before then, finish the current step and tell the user once";
-		return `${name} is at ${Math.round(wall.usedPct ?? 100)}% and resets ${resetClause(wall)}. Keep the model and the scope as planned and commit at each clean step; ` +
+		return `${name} is at ${roundedUsagePct(wall.usedPct ?? 100)}% and resets ${resetClause(wall)}. Keep the model and the scope as planned and commit at each clean step; ` +
 			`${then}. Name this window once in your next report.`;
 	}
 	const state = status === "exhausted" ? "refuses requests" : "is at 100%";

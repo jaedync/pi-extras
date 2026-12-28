@@ -7,7 +7,7 @@ import {
 	anthropicPollInterval,
 	headerOnly,
 	limitFamily,
-	openCodeGoEntries,
+	usageEntries,
 	parseAnthropicLimits,
 	codexRateLimitEventHeaders,
 	parseCodexLimits,
@@ -100,7 +100,7 @@ test("topEntries keeps the three highest-pressure windows", () => {
 });
 
 test("OpenCode Go poll windows become footer entries with short labels", () => {
-	assert.deepEqual(openCodeGoEntries({
+	assert.deepEqual(usageEntries({
 		provider: "opencode-go",
 		windows: [
 			{ key: "rolling", pct: 100, windowSeconds: 18000, resetsAtMs: 3, exhausted: true },

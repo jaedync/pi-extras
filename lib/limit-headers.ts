@@ -180,7 +180,7 @@ export function applyLimitHeaders(options: HeaderIngestOptions): LimitSnapshot |
 	const existing = store.get(provider);
 	// Headers must not clobber a fresh, richer poll snapshot between polls; a header-only family has no poll.
 	if (!sharedOnly && existing) {
-		if (existing.source === "poll" && sampledAtMs - existing.atMs < POLL_FRESH_MS) return undefined;
+		if (existing.source === "poll" && existing.entries.length > 0 && sampledAtMs - existing.atMs < POLL_FRESH_MS) return undefined;
 		if (sampledAtMs < existing.atMs) return undefined;
 	}
 	const fromFile = sharedOnly ? sharedHeaderReading(shareDir, provider, wallNow) : undefined;

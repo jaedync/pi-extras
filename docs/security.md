@@ -36,6 +36,11 @@ Provider-limit polling can send authenticated requests to:
 - `opencode.ai` for OpenCode Go usage, and (without credentials, at most once
   a day) its public model list for the plan's caps.
 - `openrouter.ai` for remaining credits.
+- `api.fireworks.ai` for Fireworks Nexus usage, with your `fireworks` key from
+  Pi's model registry. Status Plus calls `/verifyApiKey`. If the response has no
+  user ID header, it matches the developer email to the user list in memory.
+  It then reads the seat's `nexusPlanUsage`. Identities stay in memory only.
+  Status Plus shares only the limit readings and poll schedule.
 
 Antigravity limits come from a local file, `~/.local/state/agy-quota/latest.json`,
 that a separate poller writes. Status Plus only reads it: no request and no credential.

@@ -11,6 +11,7 @@
  * nothing here reads another app's login.
  */
 import {
+	prepareFireworksUsage,
 	pollOpenCodeGoUsage,
 	refused,
 	type FetchLike,
@@ -275,8 +276,8 @@ export function parseLimitHeaders(provider: string, headers: Record<string, stri
 	return parsed.length > 0 ? parsed : parseGenericLimits(headers, now);
 }
 
-/** Go windows are fixed by name; "mo" reads better than "30d" for a calendar quota. */
-export function openCodeGoEntries(usage: ProviderUsage): LimitEntry[] {
+/** Named subscription windows keep their labels even when a billing month is not 30 days. */
+export function usageEntries(usage: ProviderUsage): LimitEntry[] {
 	return usage.windows.map((window) => ({
 		label: KEY_LABELS[window.key] ?? window.key,
 		key: window.key,
@@ -284,6 +285,7 @@ export function openCodeGoEntries(usage: ProviderUsage): LimitEntry[] {
 		usedPct: window.pct,
 		resetMs: window.resetsAtMs,
 		exhausted: window.exhausted === true,
+		...(window.allowed ? { allowed: true } : {}),
 	}));
 }
 
@@ -349,12 +351,37 @@ export async function pollOpenRouterCredits(ctx: PollerContext): Promise<LimitEn
 
 async function pollOpenCodeGoEntries(ctx: PollerContext): Promise<LimitEntry[] | undefined> {
 	const usage = await pollOpenCodeGoUsage(ctx.modelRegistry);
-	return usage ? openCodeGoEntries(usage) : undefined;
+	return usage ? usageEntries(usage) : undefined;
+}
+
+interface PreparedPoll {
+	fingerprint: string;
+	poll: () => Promise<LimitEntry[] | undefined>;
+}
+
+async function prepareFireworks(ctx: PollerContext): Promise<PreparedPoll | undefined> {
+	// A custom endpoint can reuse the built-in id with a key that is not for Fireworks.
+	const selected = ctx.model?.provider === "fireworks" ? ctx.model.baseUrl : undefined;
+	const configured = ctx.modelRegistry.getProvider?.("fireworks")?.baseUrl;
+	if ([selected, configured].some(url => url && !/^https:\/\/api\.fireworks\.ai(?:\/|$)/i.test(url))) return undefined;
+	const access = await prepareFireworksUsage(ctx.modelRegistry);
+	if (!access) return undefined;
+	return {
+		fingerprint: access.fingerprint,
+		poll: async () => {
+			const usage = await access.read();
+			return usage ? usageEntries(usage) : undefined;
+		},
+	};
 }
 
 export interface LimitPollerEntry {
 	interval: (ctx: PollerContext) => PollInterval;
 	poll: LimitPoller;
+	/** Compare credentials before using an old reading, even when a poll is not due. */
+	prepare?: (ctx: PollerContext) => Promise<PreparedPoll | undefined>;
+	/** An empty array confirms there is no plan. Check for enrollment less often. */
+	noPlanMs?: number;
 	/** Absent: the family always polls. False: this session's family reads reply headers instead. */
 	applies?: (ctx: PollerContext) => boolean;
 }
@@ -363,6 +390,10 @@ export interface LimitPollerEntry {
 export const LIMIT_POLLERS: Record<string, LimitPollerEntry> = {
 	anthropic: { interval: anthropicPollInterval, poll: pollAnthropicUsage, applies: anthropicProxyQuota },
 	"opencode-go": { interval: () => ({ normalMs: 60_000, hotMs: REFRESH_INTERVAL_MS }), poll: pollOpenCodeGoEntries },
+	fireworks: {
+		interval: () => ({ normalMs: 60_000, hotMs: REFRESH_INTERVAL_MS }), noPlanMs: 60 * 60_000,
+		prepare: prepareFireworks, poll: async ctx => (await prepareFireworks(ctx))?.poll(),
+	},
 	openrouter: { interval: () => ({ normalMs: 10 * 60_000, hotMs: 5 * 60_000 }), poll: pollOpenRouterCredits },
 	// A local file that a 5-minute timer writes (lib/antigravity-quota.ts): reading it each minute costs nothing.
 	[ANTIGRAVITY_PROVIDER]: { interval: () => ({ normalMs: 60_000, hotMs: 60_000 }), poll: () => pollAntigravityEntries() },

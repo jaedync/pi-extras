@@ -45,6 +45,14 @@ export interface LimitStore {
 }
 
 const STORE_KEY = Symbol.for("pi-extras.limit-store");
+const POLL_IDS = Symbol.for("pi-extras.poll-identities");
+type PollIdentities = Map<string, { fingerprint: string | undefined }>;
+
+/** Keep the identity check for exactly as long as its in-memory readings, including across /reload. */
+export function storePollIdentities(store: LimitStore): PollIdentities {
+	const host = store as LimitStore & { [POLL_IDS]?: PollIdentities };
+	return host[POLL_IDS] ??= new Map();
+}
 
 export function createLimitStore(): LimitStore {
 	const snapshots = new Map<string, LimitSnapshot>();

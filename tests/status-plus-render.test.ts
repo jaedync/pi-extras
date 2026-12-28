@@ -106,6 +106,18 @@ test("a provider id that reaches the same plan wears that plan's tag and colour"
 	assert.ok(compareProviderIds("claude-code", "anthropic") > 0);
 });
 
+test("Fireworks has its own sky-blue tag and sorts with the named providers", () => {
+	const color = providerColor("fireworks");
+	assert.ok(color);
+	assert.equal(providerTag(paint, "fireworks"), `\x1b[38;2;${color.join(";")}mFw\x1b[39m`);
+	assert.ok(color[2] > color[1] && color[1] > color[0]);
+	for (const [id, other] of Object.entries(PROVIDERS)) {
+		if (id !== "fireworks") assert.ok(Math.hypot(...color.map((value, i) => value - other.color[i])) > 30, id);
+	}
+	assert.deepEqual(["custom", "fireworks", "opencode", "google-ai-ultra"].sort(compareProviderIds),
+		["opencode", "fireworks", "google-ai-ultra", "custom"]);
+});
+
 test("the color for other providers stands apart from every known provider", () => {
 	const distance = (a: readonly number[], b: readonly number[]) => Math.hypot(...a.map((value, i) => value - b[i]!));
 	for (const { color } of Object.values(PROVIDERS)) assert.ok(distance(OTHER_PROVIDER, color) > 40, String(color));

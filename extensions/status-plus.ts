@@ -29,7 +29,8 @@ import { readToolCount, splitCount, TOOL_COUNT_EVENT, writeToolCount, type ToolC
 import { disagreementText, disagreements, markUnsampled, mergePolled, windowName } from "../lib/limit-merge.ts";
 import { adoptSharedHeaderReading, applyLimitHeaders } from "../lib/limit-headers.ts";
 import { isVirtualModel, routedModel } from "../lib/routed-model.ts";
-import { sharedLimitStore, type LimitSnapshot } from "../lib/limit-store.ts";
+import { PollIdentityUnavailable } from "../lib/provider-limits.ts";
+import { sharedLimitStore, storePollIdentities, type LimitSnapshot } from "../lib/limit-store.ts";
 import { claimSharedPoll, nextPollMs, readShared, updateShared, type SharedPoll } from "../lib/limit-share.ts";
 import { FORCED_POLL_FLOOR_MS, LIMIT_POLLERS, POLL_FRESH_MS, PollRefused, REFRESH_INTERVAL_MS, codexRateLimitEventHeaders, headerOnly, limitFamily, noteAnthropicCredential, pollGapMs, type PollerContext } from "../lib/status-plus-limits.ts";
 import { limitKey, planMember } from "../lib/plan-billing.ts";
@@ -153,6 +154,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	/** Providers with activity on this branch; gates which pollers may run. */
 	const seenProviders = new Set<string>();
 	const lastPollMs = new Map<string, number>();
+	const pollIdentities = storePollIdentities(providerLimits);
+	const lookups = new Map<string, symbol>();
 	/** Consecutive failed polls per provider, for backoff when the shared poll file is out of reach. */
 	const pollFailures = new Map<string, number>();
 	/** A provider's Retry-After, kept here too: the shared poll file can be out of reach. */
@@ -654,9 +657,15 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		shareFailed = true;
 	}
 
-	function sharePollResult(provider: string, poll: SharedPoll, isFailure: boolean): void {
+	function sharePollResult(provider: string, poll: SharedPoll, isFailure: boolean): SharedPoll | undefined {
+		let superseded: SharedPoll | undefined;
 		try {
 			updateShared(SHARE_DIR, provider, (previous) => {
+				// A multi-request poll can outlast the forced gap. Only the active claim may publish its result.
+				if (LIMIT_POLLERS[provider]?.prepare && previous && previous.triedAtMs !== poll.triedAtMs) {
+					superseded = previous;
+					return undefined;
+				}
 				if (isFailure && previous?.atMs !== undefined && previous.atMs >= poll.triedAtMs) return undefined;
 				if (isFailure && previous && previous.triedAtMs > poll.triedAtMs) return undefined;
 				if (!isFailure && previous?.atMs !== undefined && poll.atMs !== undefined && previous.atMs > poll.atMs) {
@@ -667,6 +676,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		} catch (error) {
 			noteShareFailure(provider, error);
 		}
+		return superseded;
 	}
 
 	/**
@@ -675,11 +685,11 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	 * while a monthly budget moves slowly and only a poll reports it.
 	 */
 	function adoptShared(provider: string, shared: SharedPoll | undefined): void {
-		if (!shared?.atMs || !shared.entries?.length || shared.atMs <= (polledAtMs.get(provider) ?? 0)) return;
+		if (!shared?.atMs || !shared.entries || shared.atMs <= (polledAtMs.get(provider) ?? 0)) return;
 		polledAtMs.set(provider, shared.atMs);
 		const now = Date.now();
 		const existing = providerLimits.get(provider);
-		const fresh = now - shared.atMs < POLL_FRESH_MS;
+		const fresh = shared.entries.length === 0 || now - shared.atMs < POLL_FRESH_MS;
 		providerLimits.set(provider, fresh && (!existing || shared.atMs > existing.atMs)
 			? { entries: markUnsampled(shared.entries), atMs: shared.atMs, source: "poll" }
 			: { atMs: shared.atMs, source: "poll", ...existing, entries: withPolledBalances(existing?.entries ?? [], shared.entries, now) });
@@ -716,6 +726,28 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		return fromFile.atMs > fromStore.atMs ? fromFile : fromStore;
 	}
 
+	/** A different credential must not inherit a block, a no-plan result or a Retry-After. */
+	function pollIdentity(provider: string, fingerprint: string | undefined) {
+		const prior = pollIdentities.get(provider);
+		if (prior && prior.fingerprint === fingerprint) return prior;
+		const identity = { fingerprint };
+		pollIdentities.set(provider, identity);
+		if (!prior) return identity;
+		lastPollMs.delete(provider);
+		polledAtMs.delete(provider);
+		pollFailures.delete(provider);
+		retryAtMs.delete(provider);
+		const atMs = Date.now();
+		providerLimits.set(provider, { entries: [], atMs, source: "poll" });
+		try {
+			// An invalidation is not a poll. The replacement key can be checked immediately.
+			updateShared(SHARE_DIR, provider, () => ({ triedAtMs: 0, failures: 0 }));
+		} catch (error) {
+			noteShareFailure(provider, error);
+		}
+		return identity;
+	}
+
 	/**
 	 * Poll a provider family's limits at most once a gap across every Pi process
 	 * of this agent directory: a provider can rate-limit its usage endpoint per
@@ -731,10 +763,27 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		if (headerOnly(provider, ctx)) return adoptHeaderReading(provider);
 		if (isOffline() || process.env.STATUS_PLUS_POLL_LIMITS === "0") return;
 		const poller = LIMIT_POLLERS[provider]!;
+		let prepared;
+		if (poller.prepare) {
+			// Pi can resolve a key asynchronously. A later request may finish first.
+			const lookup = Symbol(provider);
+			lookups.set(provider, lookup);
+			try {
+				prepared = await poller.prepare(ctx);
+			} catch {
+				operationalError(LOG_FILE, "status-plus", `${provider} credential lookup failed`);
+			}
+			if (lookups.get(provider) !== lookup) return;
+		}
+		const identity = poller.prepare ? pollIdentity(provider, prepared?.fingerprint) : undefined;
+		if (poller.prepare && !prepared) return;
 		const shared = readShared(SHARE_DIR, provider);
 		adoptShared(provider, shared);
 		const failures = shared?.failures ?? pollFailures.get(provider) ?? 0;
-		const gap = force ? FORCED_POLL_FLOOR_MS : pollGapMs(poller.interval(ctx), failures, providerLimits.isHot(provider));
+		// Per-minute headers can replace the local snapshot while the shared poll still confirms no plan.
+		const noPlan = failures === 0 && (shared ? shared.entries : providerLimits.get(provider)?.entries)?.length === 0;
+		const gap = force ? FORCED_POLL_FLOOR_MS : noPlan && poller.noPlanMs ? poller.noPlanMs
+			: pollGapMs(poller.interval(ctx), failures, providerLimits.isHot(provider));
 		const triedAtMs = Date.now();
 		if (triedAtMs < (retryAtMs.get(provider) ?? 0)) return;
 		const localTried = lastPollMs.get(provider) ?? 0;
@@ -750,24 +799,31 @@ export default function statusPlus(pi: ExtensionAPI): void {
 			claimed = { ...shared, triedAtMs, failures };
 		}
 		lastPollMs.set(provider, triedAtMs);
+		const superseded = () => identity && (identity !== pollIdentities.get(provider) || lastPollMs.get(provider) !== triedAtMs);
 		try {
-			const polled = await poller.poll(ctx);
+			const polled = prepared ? await prepared.poll() : await poller.poll(ctx);
+			if (superseded()) return;
+			if (prepared && !polled) operationalError(LOG_FILE, "status-plus", `${provider} returned no valid usage window`);
 			// No credentials or no data: back off rather than retry every interval.
-			if (!polled || polled.length === 0) return pollFailed(provider, claimed);
+			if (!polled || (polled.length === 0 && !poller.noPlanMs)) return pollFailed(provider, claimed);
 			const atMs = Date.now();
 			// Each entry carries its sample time, so a later partial poll can tell a recent reading from one an older copy wrote.
 			const stored = latestPoll(provider);
 			logDisagreements(provider, stored, polled, atMs);
 			const entries = mergePolled(stored, polled, atMs).map((entry) => entry.sampledMs !== undefined ? entry : { ...entry, sampledMs: atMs });
+			const newer = sharePollResult(provider, { atMs, entries, triedAtMs, failures: 0 }, false);
+			if (newer) return adoptShared(provider, newer);
 			pollFailures.set(provider, 0);
 			polledAtMs.set(provider, atMs);
 			providerLimits.set(provider, { entries, atMs, source: "poll" });
-			sharePollResult(provider, { atMs, entries, triedAtMs, failures: 0 }, false);
 			requestFooterRender?.();
 		} catch (error) {
+			if (superseded()) return;
 			const refusal = error instanceof PollRefused ? error : undefined;
 			if (refusal?.retryAfterMs) retryAtMs.set(provider, triedAtMs + refusal.retryAfterMs);
-			pollFailed(provider, refusal?.retryAfterMs ? { ...claimed, retryAtMs: triedAtMs + refusal.retryAfterMs } : claimed);
+			// After a process restart the shared file cannot identify its owner. Never keep another seat's stop on an auth failure.
+			const unverified = prepared !== undefined && (error instanceof PollIdentityUnavailable || refusal?.status === 401 || refusal?.status === 403);
+			pollFailed(provider, refusal?.retryAfterMs ? { ...claimed, retryAtMs: triedAtMs + refusal.retryAfterMs } : claimed, unverified);
 			// Best-effort: a failed poll must never fail Pi, but it should be findable.
 			operationalError(LOG_FILE, "status-plus", `${provider} limit poll failed: ${refusal?.message ?? (error as Error)?.name ?? "error"}`);
 		}
@@ -782,9 +838,11 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		adoptSharedHeaderReading(SHARE_DIR, provider, providerLimits);
 	}
 
-	function pollFailed(provider: string, claimed: SharedPoll): void {
-		pollFailures.set(provider, claimed.failures + 1);
-		sharePollResult(provider, { ...claimed, failures: claimed.failures + 1 }, true);
+	function pollFailed(provider: string, claimed: SharedPoll, retire = false): void {
+		const failed = { ...claimed, failures: claimed.failures + 1, ...(retire ? { entries: [], atMs: Date.now() } : {}) };
+		pollFailures.set(provider, failed.failures);
+		const newer = sharePollResult(provider, failed, true);
+		if (retire) adoptShared(provider, newer ?? failed);
 	}
 
 	/** One poll for each family this branch used or the selection routes to. */
@@ -811,15 +869,41 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	 * Under a virtual selection, response headers wait for the reply: only it
 	 * names the provider the request went to, and the router can switch providers.
 	 */
-	let virtualHeaders: { headers: Record<string, string>; atMs: number } | undefined;
+	let virtualHeaders: { headers: Record<string, string>; status: number; atMs: number } | undefined;
+
+	let nexusRefresh: ReturnType<typeof setTimeout> | undefined;
+
+	/** Several refusals inside the forced-poll floor need only one read when the gap ends. */
+	function refreshNexus(ctx: ExtensionContext): void {
+		if (nexusRefresh || isOffline() || process.env.STATUS_PLUS_POLL_LIMITS === "0") return;
+		const shared = readShared(SHARE_DIR, "fireworks");
+		const next = nextPollMs(lastPollMs.get("fireworks") ?? 0, shared, FORCED_POLL_FLOOR_MS);
+		const wait = Math.max(next, retryAtMs.get("fireworks") ?? 0) - Date.now();
+		if (wait <= 0) return void refreshProviderLimits("fireworks", ctx, true);
+		nexusRefresh = setTimeout(() => {
+			nexusRefresh = undefined;
+			if (latestCtx) void refreshProviderLimits("fireworks", latestCtx, true);
+		}, wait);
+	}
+
+	function applyResponse(
+		member: string | undefined,
+		response: { headers: Record<string, string>; status: number },
+		ctx: ExtensionContext,
+		atMs?: number,
+	): void {
+		applyHeaders(member, response.headers, ctx, false, atMs);
+		// A payment refusal alone does not identify a full window. Only the Nexus meter can do that.
+		if (member === "fireworks" && response.status === 402) refreshNexus(ctx);
+	}
 
 	pi.on("after_provider_response", async (event, ctx) => {
 		latestCtx = ctx;
 		if (isVirtualModel(ctx.model)) {
-			virtualHeaders = { headers: event.headers, atMs: Date.now() };
+			virtualHeaders = { headers: event.headers, status: event.status, atMs: Date.now() };
 			return;
 		}
-		applyHeaders(ctx.model?.provider, event.headers, ctx);
+		applyResponse(ctx.model?.provider, event, ctx);
 	});
 
 	// Codex over WebSocket (Pi's default "auto" transport) has no reply headers; its windows arrive as a stream event.
@@ -875,7 +959,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	pi.on("message_end", async (event, ctx) => {
 		if (event.message.role !== "assistant") return;
 		awaitingReply = false;
-		if (virtualHeaders) applyHeaders(event.message.provider, virtualHeaders.headers, ctx, false, virtualHeaders.atMs);
+		if (virtualHeaders) applyResponse(event.message.provider, virtualHeaders, ctx, virtualHeaders.atMs);
 		virtualHeaders = undefined;
 		if (event.message.provider === "opencode-go" && inflight?.provider === "opencode") {
 			pi.appendEntry(BILLING_SOURCE_ENTRY, {
@@ -984,6 +1068,10 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		unsubLimits?.();
 		unsubLimits = undefined;
 		providerLimits.setRefresher(undefined);
+		lookups.clear();
+		lastPollMs.clear();
+		if (nexusRefresh) clearTimeout(nexusRefresh);
+		nexusRefresh = undefined;
 		virtualHeaders = undefined;
 		latestCtx = undefined;
 		if (timer) clearInterval(timer);

@@ -122,6 +122,12 @@ export const STATUS_TIME_ZONE = statusZone.timeZone;
 /** Why STATUSLINE_TZ or the system zone was not used, for status-plus to log. */
 export const STATUS_TIME_ZONE_PROBLEM = statusZone.problem;
 
+/** A rounded 100% would cause a false stop in the usage report. Keep the last tenth visible. */
+export function roundedUsagePct(pct: number, scale: 1 | 10 = 1): number {
+	if (pct >= 99.5 && pct < 100) return Math.min(99.9, Math.round(pct * 10) / 10);
+	return Math.round(pct * scale) / scale;
+}
+
 /** At least two decimals; small amounts keep two significant digits ($0.0012). */
 /** Decimal places that give `value` two significant figures below a dime, cents otherwise. */
 export function moneyDecimals(value: number): number {

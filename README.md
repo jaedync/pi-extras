@@ -513,6 +513,13 @@ Google does not expose as a meter or rate-limit headers yet: Status Plus gives
 it an `Ultra` row, estimates its spend at Gemini API list rates, and shows a
 local 30-day token and list-price total from an incremental session index.
 
+For Pi's `fireworks` provider, Status Plus polls the Fireworks Nexus meter with
+your key and uses the `Fw` footer tag. The meter gives a monthly limit (`mo`)
+and, when open, a 5-hour rolling limit (`5h`), each with a reset time. After a
+rolling window ends, the first use starts a new rolling window. `/usage` and
+the `usage` tool use these percentages for warnings. A pay-as-you-go
+account without a Nexus plan keeps normal token and cost totals.
+
 **Provider families.** pi-extras counts provider ids that use one plan as one
 provider: `anthropic`, `claude-code` and `meridian` are the Anthropic family,
 and `openai-codex` and `openai` are the Codex family. Each family has one row,

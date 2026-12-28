@@ -4,7 +4,7 @@
  * `usage` tool returns. No I/O; the extension wires this to Pi.
  */
 import type { LimitSnapshot } from "./limit-store.ts";
-import { formatDuration, formatMoney, formatMoneyLike, quotaKeyParts, quotaLabel, type LimitEntry, type LimitKind } from "./status-plus-logic.ts";
+import { formatDuration, formatMoney, formatMoneyLike, quotaKeyParts, quotaLabel, roundedUsagePct, type LimitEntry, type LimitKind } from "./status-plus-logic.ts";
 import { localTime } from "./usage-time.ts";
 import { HEADER_FAMILIES, LIMIT_POLLERS } from "./status-plus-limits.ts";
 import { familyMembers, isZeroPricedPlan, providerFamily } from "./provider-family.ts";
@@ -199,6 +199,8 @@ export function warningApplies(details: unknown, model: ActiveModel, now?: numbe
 	// Notices name the family whose reading fired them; an older one may name a member.
 	if (!model.provider || storeKey(parts.provider) !== limitKey(model.provider)) return false;
 	const current = snapshot?.entries.find((entry) => (entry.key ?? entry.label) === parts.window);
+	// Nexus snapshots are complete. A missing window no longer supports a warning from the prior seat or cycle.
+	if (parts.provider === "fireworks" && (!current || (resetMs !== undefined && current.resetMs !== resetMs))) return false;
 	// Keep raw history, but do not carry a disproved block or a void threshold into another model request.
 	if (record.reason === "exhausted" && current?.exhausted === false) return false;
 	if (record.reason !== "exhausted" && thresholdLapsed(record, parts, current, now, budget)) return false;
@@ -520,7 +522,7 @@ function windowName(provider: string, entry: LimitEntry): string {
  */
 export function warningMessage(warning: Warning, config: GuardConfig, now: number, timeZone?: string): string {
 	const { entry, threshold, reason, final } = warning;
-	const pct = Math.round(entry.usedPct ?? 0);
+	const pct = roundedUsagePct(entry.usedPct ?? 0);
 	const name = windowName(warning.provider, entry);
 	const timing = resetTiming(entry, config, now, timeZone);
 	const reset = timing
@@ -533,14 +535,14 @@ export function warningMessage(warning: Warning, config: GuardConfig, now: numbe
 		: reason === "budget"
 			? `${name} reached the session budget that ${budgetSetter({ setBy: warning.budgetSetBy })} set: ${pct}% used, budget ${threshold}%.`
 			: `${name} is at ${pct}% (threshold ${threshold}%).`;
-	const codexNote = entry.allowed === true && pct >= 100 && reason !== "exhausted"
-		? " The provider still accepts requests; the percentage is capped at 100."
+	const allowanceNote = entry.allowed === true && pct >= 100 && reason !== "exhausted"
+		? warning.provider === "fireworks" ? ` ${NEXUS_OVERAGE}` : " The provider still accepts requests; the percentage is capped at 100."
 		: "";
 	const age = entry.stale && entry.sampledMs !== undefined ? ` The reading is ${Math.max(0, Math.round((now - entry.sampledMs) / 60_000))} minutes old; use may be higher now.` : "";
 	if (!final) {
-		return `Usage notice: ${cause}${age}${reset}${codexNote} Advance notice only: keep working normally. Use the usage tool for details.`;
+		return `Usage notice: ${cause}${age}${reset}${allowanceNote} Advance notice only: keep working normally. Use the usage tool for details.`;
 	}
-	return `Usage warning: ${cause}${age}${reset}${codexNote} ${guidance(warning, timing, config)}${scopeNote(warning)}`;
+	return `Usage warning: ${cause}${age}${reset}${allowanceNote} ${guidance(warning, timing, config)}${scopeNote(warning)}`;
 }
 
 /**
@@ -745,7 +747,7 @@ function reportLimitFigures(
 		...(entry.key ? { key: entry.key } : {}),
 		kind,
 		applies,
-		...(pct !== undefined ? { usedPct: Math.round(pct * 10) / 10 } : {}),
+		...(pct !== undefined ? { usedPct: roundedUsagePct(pct, 10) } : {}),
 		...(entry.remainingText ? { remaining: entry.remainingText } : {}),
 		status,
 		...(entry.approximate ? { approximate: entry.noPercent ? NO_PERCENT_SOURCE : entry.stale ? STALE_SOURCE : APPROXIMATE_SOURCE } : {}),
@@ -816,6 +818,8 @@ export function unavailableLimits(
 	return result;
 }
 
+const NEXUS_OVERAGE = "Fireworks can charge paid overage for eligible requests above the Nexus limit.";
+
 /** What the report cannot show in its figures: missing data, approximate or outdated readings, a budget that matches nothing. */
 function reportNotes(
 	limits: readonly UsageReportLimit[],
@@ -842,6 +846,7 @@ function reportNotes(
 	} else if (!ownWindows) {
 		notes.push(`${provider} reports no subscription windows for this model; only per-minute rate limits, balances or budgets apply, and no usage warnings will fire.`);
 	}
+	if (limits.some(limit => limit.provider === "fireworks" && limit.status === "full-but-allowed")) notes.push(NEXUS_OVERAGE);
 	if (limits.some((limit) => !limit.applies)) {
 		notes.push("Limits with applies: false do not govern the active model. They matter only for subagents that you start on that provider.");
 	}
