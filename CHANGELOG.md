@@ -2,7 +2,7 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
-## Unreleased
+## 0.55.2 - 2026-12-28
 
 ### Added
 
@@ -13,6 +13,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   were due in the last 7 days. `history: true`, or `/usage history`, lists
   those of the last 30 days, and adds the peak percent of these days and the
   points used in the last 24 hours. See Limit history in the README.
+- Fireworks Nexus limits: `status-plus` and `usage-guard` now read Fireworks
+  Nexus `5h` and weekly usage windows natively. The footer shows live Nexus
+  usage for direct and virtual Fireworks models, updates after HTTP 402 limit
+  responses, and shares one cached store across Pi sessions.
 
 ### Fixed
 
