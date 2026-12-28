@@ -97,6 +97,13 @@ function imageType(head: Buffer): string | undefined {
 	return head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP" ? "image/webp" : undefined;
 }
 
+/**
+ * A path that GNU find can only take for a place to look in. It has no `--`
+ * before one: there too it runs `-delete` or `-exec`, and reads `(` and `!`
+ * as part of its expression. A path that begins with `/` or `./` is none of these.
+ */
+const findPlace = (path: string): string => (path.startsWith("/") ? path : `./${path}`);
+
 export function lsOperations(worker: MachineWorker): LsOperations {
 	return {
 		exists: (path) => exists(worker, path),
@@ -104,12 +111,16 @@ export function lsOperations(worker: MachineWorker): LsOperations {
 			const kind = (await output(worker, path, ["stat", "-L", "-c", "%F", "--", path])).toString().trim();
 			return { isDirectory: () => kind === "directory" };
 		},
-		readdir: async (path) => (await output(worker, path, ["find", "-H", path, "-mindepth", "1", "-maxdepth", "1", "-printf", "%f\\0"])).toString().split("\0").filter(Boolean),
+		readdir: async (path) => (await output(worker, path, ["find", "-H", findPlace(path), "-mindepth", "1", "-maxdepth", "1", "-printf", "%f\\0"])).toString().split("\0").filter(Boolean),
 	};
 }
 
-/** fd, which ignores what git ignores, also in a folder outside a repository. */
-const FIND = 'git -C "$2" rev-parse --git-dir >/dev/null 2>&1 || set -- "$@" --no-require-git; exec fd "$1" "$2" "${@:3}"';
+/**
+ * fd, which ignores what git ignores, also in a folder outside a repository.
+ * The pattern and the folder come after `--`: before it, a pattern `-x` runs
+ * the folder's path as a program.
+ */
+const FIND = 'git -C "$2" rev-parse --git-dir >/dev/null 2>&1 || set -- "$@" --no-require-git; exec fd "${@:3}" -- "$1" "$2"';
 
 /** The pattern, the folder and the options, with which fd finds what Pi's own find does. */
 function fdArgs(raw: string, folder: string, limit: number): string[] {
@@ -126,7 +137,7 @@ export function findOperations(worker: MachineWorker): FindOperations {
 	return {
 		exists: (path) => exists(worker, path),
 		async glob(pattern, cwd, { ignore, limit }) {
-			const found = await output(worker, cwd, ["bash", "-c", FIND, "bash", ...fdArgs(pattern, cwd, limit), ...ignore.flatMap((glob) => ["--exclude", glob])]);
+			const found = await output(worker, cwd, ["bash", "-c", FIND, "bash", ...fdArgs(pattern, cwd, limit), ...ignore.map((glob) => `--exclude=${glob}`)]);
 			return found.toString().split("\0").filter(Boolean);
 		},
 	};
