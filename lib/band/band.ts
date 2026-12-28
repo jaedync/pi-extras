@@ -297,22 +297,19 @@ export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: 
 		const bg = palette && spec.bgAt ? spec.bgAt(x) : undefined;
 		if (bg !== lastBg) { lastBgCode = bg && palette ? bgSgrCached(bg, palette.mode) : "\x1b[49m"; lastBg = bg; }
 		const bgCode = lastBgCode;
-		// An empty column shows no ink, so it keeps the color and weight before it.
-		const blank = withPalette && glyph.text === " " && !glyph.color && !glyph.link && runBg !== undefined;
-		const bold: boolean = blank ? runBold : glyph.bold;
-		const fg: string = blank ? runFg : glyph.color ? (withPalette ? codeOf(glyph.color) : glyph.color) : withPalette ? "\x1b[39m" : "";
-		if (bgCode !== runBg || fg !== runFg || bold !== runBold || glyph.link !== runLink) {
+		const fg = glyph.color ? (withPalette ? codeOf(glyph.color) : glyph.color) : withPalette ? "\x1b[39m" : "";
+		if (bgCode !== runBg || fg !== runFg || glyph.bold !== runBold || glyph.link !== runLink) {
 			flush();
 			// Only what changed is written: in a sweep the background changes on every column and the text color does not.
 			if (withPalette) {
 				const first = runBg === undefined;
 				if (first || bgCode !== runBg) out += bgCode;
 				if (first || fg !== runFg) out += fg;
-				if (first || bold !== runBold) out += bold ? "\x1b[1m" : "\x1b[22m";
+				if (first || glyph.bold !== runBold) out += glyph.bold ? "\x1b[1m" : "\x1b[22m";
 			}
 			runBg = bgCode;
 			runFg = fg;
-			runBold = bold;
+			runBold = glyph.bold;
 			runLink = glyph.link;
 			runColor = glyph.color;
 		}
