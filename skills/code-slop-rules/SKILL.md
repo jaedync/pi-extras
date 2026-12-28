@@ -1,15 +1,15 @@
 ---
 name: code-slop-rules
-description: Turn the sloppy code patterns that a repository has (swallowed errors, empty catch blocks, `.catch(() => {})`, `as any`, non-null `!`, ts-ignore, eslint-disable, type-ignore, noqa, bare Python except blocks, fixed sleeps, wall-clock bounds in tests, test retries, "for now" comments) in TypeScript, Python, Rust or shell into tested ast-grep rules and a ratchet. Use when the user asks for slop rules, ast-grep rules, a lint ratchet, deterministic checks in place of review rounds, or to stop agents adding sloppy code, or runs /skill:code-slop-rules.
+description: Turn the code-slop patterns that a repository has (ignored errors, empty catch blocks, `.catch(() => {})`, `as any`, non-null `!`, ts-ignore, eslint-disable, type-ignore, noqa, bare Python except blocks, fixed sleeps, wall-clock bounds in tests, test retries, "for now" comments) in TypeScript, Python, Rust or shell into tested ast-grep rules and a ratchet. Use when the user asks for slop rules, ast-grep rules, a lint ratchet, deterministic checks in place of review rounds, or to stop agents adding code slop, or runs /skill:code-slop-rules.
 ---
 
 # Code slop rules
 
-A review round finds sloppy code again and again, and each round costs tokens and time.
-A rule finds the same code in a second and gives the same answer every time. This skill
-makes rules for the patterns that a repository really has, and adds a **ratchet**: each rule
-has a recorded site count, and the check fails when a count goes up. Old sites do not block
-work. New sites do.
+A review round finds the same error-hiding and shortcut patterns again and again, costing tokens
+and time. A rule finds the same code in a second and gives the same answer every time. This skill
+creates rules for patterns that a repository already has and adds a **ratchet**. Each rule keeps
+a recorded site count, and the check fails when any count rises. Old sites do not block work. New
+sites do.
 
 Measure first. Write a rule only for a pattern with real sites. Do not write a rule that a
 linter of the repository already enforces.
@@ -40,9 +40,9 @@ takes `--help`. Run the commands from the repository root.
 The catalog has TypeScript rules (they also parse `.js` and `.mjs`), Python rules, Rust rules
 and bash rules (`.sh` and `.bash` files). Each rule has a test file with valid and invalid
 cases. Each rule's `metadata` gives its family, its precision, and the linter rules that
-overlap it. A rule with a `source` field re-implements a rule of another linter.
-`references/landmines.md` compares the catalog with the Landmines rules for test honesty,
-with the hits and true-positive rates measured on real repositories.
+overlap it. A rule with a `source` field re-implements a rule of another linter. See
+[references/landmines.md](references/landmines.md) to compare the catalog with Landmines rules
+for test honesty, including real-repository true-positive rates.
 
 ## Procedure
 
@@ -74,10 +74,11 @@ Then look for patterns that the catalog does not have:
 
 - Read the fix commits with `git log -E -i --grep='^fix' --stat` and the review findings in
   the project notes. Look for a code shape that more than one fix removed.
-- In the owner's repositories, commits carry a `Found-by:` trailer. Read the `review` and
-  `use` fixes first: those are bugs that tests did not catch.
+- In repositories that use a `Found-by:` commit trailer, read the `review` and `use` fixes
+  first: those are bugs that tests did not catch.
 - For each repeated shape, write a rule in `lint/slop/rules` with a test file (see
-  `references/rule-writing.md`), and count its sites with `ast-grep scan --filter <id>`.
+  [references/rule-writing.md](references/rule-writing.md)), and count its sites with
+  `ast-grep scan --filter <id>`.
 
 ### 3. Decide each rule
 
@@ -99,7 +100,7 @@ Do not trust the verdict alone. For each rule with sites, read at least 10 sites
 - **Scope**: decide for each rule if test files count. Type escapes in test fakes (`as any`,
   `as never`) are often a habit of the whole suite, and a rule there blocks most new tests.
   Exclude tests for those rules with `--exclude-tests`, and report the test count as a
-  follow-up. Swallowed errors and fixed sleeps are defects in tests too: keep tests in.
+  follow-up. Ignored errors and fixed sleeps are defects in tests too: keep tests in.
 
 Keep the list of dropped rules with the reason for each. The report needs it.
 

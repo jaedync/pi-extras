@@ -2,44 +2,42 @@
 
 `wv capture flow.mjs --out cap` records the real app frame by frame and logs every action on the
 same clock. Use it for the shots of a film where "this is the real app" matters, and for the
-quick mode (`references/compose.md`).
+quick mode ([compose.md](compose.md)).
 
 ```
 APP_URL=http://localhost:3000 wv capture flow.mjs --out cap [--width 1280 --height 720] [--scale 2] [--fps 60] [--clock virtual|real]
 ```
 
-The capture writes `capture.mp4`, `events.json` and `poster.png`. It writes into a staging
-folder and moves the files into `--out` only when it succeeds, so a failed round never deletes
-the last good one. The flow reads `process.env`; set what it needs on the command line.
+The capture writes `capture.mp4`, `events.json` and `poster.png`. It writes into a staging folder
+and moves files into `--out` on success. A failed round never deletes the last good capture. The
+flow reads `process.env`; set what it needs on the command line.
 
 ## The clock
 
-The default clock is `virtual`. Before the page loads, the capture replaces `Date`,
-`performance.now`, `setTimeout`, `setInterval` and `requestAnimationFrame` with a clock that moves
-exactly one frame (1/fps s) for each captured frame. It also owns the CSS animations and the Web
-Animations of the page: each one is paused and set to the frame time. So the captured clip shows
-exactly one frame of app time per frame, on a fast or a loaded host, and a timer, a transition
-and a canvas animation stay in step.
+The default clock is `virtual`. Before page load, capture replaces `Date`, `performance.now`,
+`setTimeout`, `setInterval` and `requestAnimationFrame` with a stepped clock. That clock advances
+exactly one frame (`1/fps` s) per captured frame. It also owns the CSS animations and the Web
+Animations of the page: each one is paused and set to the frame time. Each captured frame holds
+one frame of app time on fast or loaded hosts. Timers, transitions and canvas animations stay in
+step.
 
 - `wv.wait(ms)` lets virtual time pass, frame by frame. A page timer of 2 s takes 2 s of clip.
 - A document that loads during the capture (a navigation or a reload) starts its clock at the
   capture time of the frame before it loaded. A timer that its script sets at load fires at its
   real offset, and `Date.now()` does not go back.
 - `type()` presses each key on its own frame, at `delayMs` of app time.
-- An app that needs wall time (a WebSocket server that answers with real latency, a video
-  element) still works: the frames wait for it, and the clip shows the answer when it comes.
+- Apps that need wall time (WebSocket servers or video elements) still work. Frames wait for the
+  response, and the clip records the result when it arrives.
 - `--clock real` turns the virtual clock off. Use it only to compare, or when an app breaks under
   the virtual clock; say so in the delivery.
-- The clock runs in the top document only. A child document (an embedded map, player, payment
-  form or same-origin app frame) keeps real time: its timers and animation frames fire on the
-  host's clock, so they can move at a different rate from the captured frames, or not at all when
-  the host is busy. If an embedded widget matters in a shot, capture with `--clock real`, or
-  show it as a still image.
+- The clock runs in the top document only. Child documents (embedded maps, players, payment forms
+  or same-origin iframes) keep real time. Their timers and animation frames run on the host clock,
+  so they can drift or stall under load. If an embedded widget matters in a shot, capture with
+  `--clock real`, or show it as a still image.
 - Three clocks stay on real time in the top document too: `event.timeStamp`,
-  `document.timeline.currentTime` and `requestIdleCallback`. An app that measures a drag, a double
-  click or an animation's start from `event.timeStamp` against `performance.now()` sees the real
-  gap between the frames, not 1/fps s. Such an app can read a double click as too slow, or a
-  flick as very fast; use `--clock real` for it, or check the result on the capture.
+  `document.timeline.currentTime` and `requestIdleCallback`. Apps that compare `event.timeStamp`
+  with `performance.now()` see the real gap between frames, not `1/fps` s. That can make a double
+  click read as too slow or a flick as too fast. Use `--clock real`, or check the capture.
 
 ## For a film
 
@@ -55,19 +53,18 @@ and a canvas animation stay in step.
 - A value that changes on its own (a speed readout, a counter, a timer) has a sample only after
   each settled step. Add `--text-every 250` to sample the text every 250 ms of app time, and
   give the shot `follow: "<selector>"`: `wv film build` then tells you where the value stops.
-- A slow page (WebGL or a canvas in software raster) costs seconds a frame: film2's flights took
-  1.5 to 4.5 s a frame, and 6 to 15 min a clip. Make a `--draft` capture first: wall clock,
-  scale 1, 10 fps, about a minute, and `sheet.jpg` shows the whole take (a crash into a wall, a
-  tile that never loads) before you spend the frame-exact capture on it. During a capture, a
-  progress line every 10 s gives the frame, the app time and the cost of a frame. A wait gets
-  four times the measured cost of its frames in wall time (at least 120 s), and capture warns
-  when a wait still ends short. Capture at 30 fps for a 30 fps film, keep clips short, and run
-  each capture in its own memory limit (`systemd-run --user --scope -p MemoryMax=6G`).
+- A slow page (WebGL or software canvas) costs seconds per frame. For example, film2 flights took
+  1.5 to 4.5 s per frame (6 to 15 min per clip). Make a `--draft` capture first: wall clock,
+  scale 1, 10 fps, about a minute. Review `sheet.jpg` to catch crashes or missing tiles before
+  running the frame-exact capture. During a capture, a progress line every 10 s gives the frame,
+  app time and frame cost. A wait allows four times the measured frame cost in wall time (at
+  least 120 s). Capture warns when a wait still ends short. Capture at 30 fps for a 30 fps film,
+  keep clips short, and run each capture in its own memory limit
+  (`systemd-run --user --scope -p MemoryMax=6G`).
 - Capture short: the one action that is the proof, with a second of calm before and after. The
   film trims the clip with `clip.from` and the shot length.
-- For a match cut from a recreation into the clip, measure the element in the first frame of the
-  clip (its box in `events.json`, or by colour in `poster.png`) and end the recreated shot with
-  the element at that size and place.
+- For a match cut into a clip, measure the element in the first clip frame (from `events.json` or
+  `poster.png`). End the recreated shot with the element at that exact size and place.
 - Check the first frames of the clip at the cut: `wv check` blocks a repeated picture at a cut.
 
 ## Flows
@@ -137,10 +134,10 @@ export default async function (wv) {
 - **A long paragraph that must read**: a `mark` frames the text's line boxes, and a wrapping
   paragraph fills its whole column. Wrap the sentence you need in a span in the flow
   (`await wv.page.evaluate(() => { ... })`, or a class from `addStyleTag`) and mark the span.
-- Mark the payoff (the result the video exists to show) with `mark` and the selector of the text
-  or element the viewer must read, and hold it with a `wait` after the mark. A mark on a short line
-  inside a wide block frames only the line. A mark on an input or a textarea frames the text of its
-  value, not the empty rest of the field.
+- Mark the payoff (the result the video exists to show) with `mark` and the target selector. Hold
+  it with a `wait` after the mark. A mark on a short line inside a wide block frames only the
+  line. A mark on an input or a textarea frames the text of its value, not the empty rest of the
+  field.
 - Hide what is not the story before the first action: cookie banners, dev overlays, toasts,
   pulsing badges. Use `wv.page.addStyleTag({ content: "... { display: none !important }" })`.
 - Passwords: `type` into a password field keeps only the length in `events.json`. Pass

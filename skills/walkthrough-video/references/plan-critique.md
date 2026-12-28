@@ -6,15 +6,15 @@ that will show in the film, now, while a change costs a line and not a render.
 
 Every file you need is in this folder, so you need no ffmpeg and no write access:
 
-- `plan.md`: the storyboard as planned: each shot's start, length, intent (`what`), clip and the
-  part of the clip that it shows; the family, the planned pace and the proof shot.
-- `clips/<shot>.jpg`: one contact sheet per footage shot: the part of the clip that the shot
-  shows, at even steps, each frame with its shot time and its clip time.
-- `clips/<shot>.txt`: the app's text in that part of the clip (a HUD readout, a label), each
-  sample with its time, and the inputs (key, click, type, scroll) with their times.
+- `plan.md`: the planned storyboard, with each shot's start, length, intent (`what`) and clip
+  range. It also states the family, planned pace and proof shot.
+- `clips/<shot>.jpg`: one contact sheet per footage shot at even steps. Each frame shows its shot
+  time and clip time.
+- `clips/<shot>.txt`: the app text in that clip range (readouts, labels) with timestamps, plus
+  each input (`key`, `click`, `type`, `scroll`) and its time.
 - `advice.txt`: what `wv film build` already found (advice, not defects).
 - `stills.jpg`: the recreated shots at phone size, when the author made stills.
-- `films.md`: the 12 reference films, their devices and their measured numbers.
+- [films.md](films.md): the 12 reference films, their devices and their measured numbers.
 - the taste text, at the end of this brief. The owner's notes in it win.
 
 ## Ask these questions, one pass each
@@ -50,8 +50,8 @@ P1 | shot "orbit", 2.4 to 4.6 s | The readout stops at 24,600 for 2.2 s, so the 
 - **P1**: the film will be clearly weaker than the reference films here.
 - **P2**: polish.
 
-Each note gives the shot and the time, what you see, why it matters (a taste rule or a reference
-film), and one fix: a new capture, a new trim, a shot to cut, a length to change. Then write:
+Each note gives the shot, time, what you see and why it matters (taste rule or reference film).
+Add one concrete fix: a new capture, new trim, cut shot or length change. Then write:
 
 - **The idea**: in one sentence, as you understood it.
 - **The one change** that would make the film better than any other change.

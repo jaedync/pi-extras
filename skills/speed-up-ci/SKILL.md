@@ -78,21 +78,20 @@ node <skill>/scripts/ci.mjs audit --runs 150 --save .ci-audit/before.json
 ## 2. Hit the budgets
 
 These are the default budgets. Each item says what usually gets a job there.
-`references/github-actions.md` has the workflow snippets, and
-`references/tools.md` has the tool defaults for each stack.
+[references/github-actions.md](references/github-actions.md) has the workflow snippets, and
+[references/tools.md](references/tools.md) has the tool defaults for each stack.
 
 - **Waiting, under 10 s.** Queue time counts as job time: a 5-second job that
   queues 10 minutes is a 10-minute job. Cancel a branch's run in progress when
   a new commit lands (`concurrency` with `cancel-in-progress` on PRs only).
   Faster or dedicated runners (Blacksmith, larger GitHub runners, a
   self-hosted runner) need an account or a bill: put them in the list.
-- **Setup, under 30 s.** Get PR cache hits above 95% by saving caches from
-  main, because a PR can read the caches of its base branch. Cache the
-  installed dependency folder (`node_modules`, `.venv`), not only the
-  package manager cache. Use a blobless clone (`filter: blob:none`), not a
-  shallow one: selection needs the merge base.
+- **Setup, under 30 s.** Save caches from main so PR cache hits exceed 95%. A PR reads caches
+  from its base branch. Cache the installed dependency folder (`node_modules`, `.venv`), not only
+  the package manager cache. Use a blobless clone (`filter: blob:none`), not a shallow one:
+  selection needs the merge base.
 - **Lint, under 5 s; typecheck, under 5 s; format check.** Measure the fast
-  tools from `references/tools.md` against the current ones (step 5).
+  tools from [references/tools.md](references/tools.md) against the current ones (step 5).
 - **Tests, under 60 s for each shard.**
   - Do not load the app again for each test file when the runner can share it
     (for example Vitest `isolate: false`). Reset state after every file, and
@@ -127,17 +126,13 @@ These are the default budgets. Each item says what usually gets a job there.
 1. Pick the selector for the stack: `vitest --changed <base>`,
    `jest --changedSince <base>`, `nx affected`, `turbo run test --affected`,
    or `pytest --testmon`. Each one follows the import graph from the diff.
-2. Run `ci.mjs select` first. It prints `full` when the diff touches an input
-   that no import reaches: lockfiles and manifests, tool config, `.github/`,
-   snapshots, fixtures, mocks, patches, migrations, containers, environment
-   files, and `.ci/` itself. It also prints `full` for a deleted file (no
-   selector finds the tests that imported it) and when it cannot compute the
-   diff. Add the repository's own inputs to `.ci/full-run.txt`, one glob per
-   line, as in `.gitignore`.
-3. Look for inputs that reach tests with no import edge: a module loaded from
-   a string at run time, a client that the build generates, a value that a
-   test reads from the environment through a helper, a file that a test
-   reads from disk. Add each one to `.ci/full-run.txt`.
+2. Run `ci.mjs select` first. It prints `full` when the diff touches non-imported inputs:
+   lockfiles, manifests, tool config, `.github/`, snapshots, fixtures, mocks, patches,
+   migrations, containers, env files or `.ci/`. It also prints `full` for a deleted file (no
+   selector finds the tests that imported it) and when it cannot compute the diff. Add the
+   repository's own inputs to `.ci/full-run.txt`, one glob per line, as in `.gitignore`.
+3. Look for inputs that reach tests without an import edge: dynamically loaded modules, generated
+   clients, environment helpers or files read from disk. Add each one to `.ci/full-run.txt`.
 4. Prove that selection cannot pass a bad change. On a scratch branch, break
    a test through a path that the selector cannot see (a fixture, a config
    value, a generated file). Push it, and confirm that the PR goes red. If
@@ -170,13 +165,12 @@ node .ci/ci.mjs shards --timings .ci/timings.json --files test-files.txt --count
 
 - Get the file list from the test runner, not from a `git ls-files`
   pattern. A pattern that differs from the runner's include list leaves
-  files out of every shard. A runner with no list mode (`node:test`) needs
-  one shared list module that the full run and the shards both use, and a
-  test that compares that list with the files on disk.
+  files out of every shard. A runner without list mode (`node:test`) needs one shared file-list
+  module for full runs and shards. Add a test that checks that list against disk.
 - Compute the plan once for each run, and give each shard its list (the
-  `plan` job in `references/github-actions.md`). Shards that restore the
-  timings by themselves can get different files, and then a test file runs
-  on no shard. The other safe method is a committed timings file.
+  `plan` job in [references/github-actions.md](references/github-actions.md)). Shards that restore
+  the timings by themselves can get different files, and then a test file runs on no shard. The
+  other safe method is a committed timings file.
 - Give each shard its files as exact paths. Vitest treats a file argument
   as a substring, so `a.test.ts` also runs `a.test.tsx`.
 - `timings` reads JUnit XML (Vitest; Jest with `jest-junit` and
@@ -191,7 +185,7 @@ node .ci/ci.mjs shards --timings .ci/timings.json --files test-files.txt --count
 
 ## 5. Change tools only with a side-by-side run
 
-The tools in `references/tools.md` are defaults. A team needs a measured
+The tools in [references/tools.md](references/tools.md) are defaults. A team needs a measured
 reason to keep an old tool. Take a newer tool when it is faster on this
 repository.
 
