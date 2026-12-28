@@ -29,7 +29,7 @@ import {
 import { paintFg } from "./band.ts";
 import { everyFrame } from "./clock.ts";
 import { bgSgr, mix, parseAnsiColor, type Rgb } from "./color.ts";
-import { OnScreen, type OverlayPresence, type ShownOverlay } from "./modal.ts";
+import { OnScreen, type OverlayPresence, type OverlayStack, type ShownOverlay } from "./modal.ts";
 import { paletteFrom, type BandTheme } from "./palette.ts";
 import { bodyBackground, onBackground, panelBackground } from "./surface.ts";
 
@@ -132,7 +132,7 @@ interface OverlayLayoutLike {
 	readonly height: number;
 }
 
-export interface SheetTui {
+export interface SheetTui extends OverlayStack {
 	requestRender(): void;
 	terminal: { rows: number; columns: number; write?(data: string): void };
 }
@@ -331,7 +331,7 @@ interface BuiltBody {
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
 const noClipboard = async () => { throw new Error("no clipboard here"); };
 
-export type SheetLifecycle = "opening" | "active" | "stepped_aside" | "closed";
+export type SheetLifecycle = "open" | "stepped_aside" | "closed";
 
 export class Sheet implements Component, Focusable {
 	private hasKeys = false;
@@ -355,8 +355,8 @@ export class Sheet implements Component, Focusable {
 	private placedGraphicSpans: PlacedGraphicSpan[] = [];
 	private releaseOverlayPassThrough: (() => void) | null = null;
 	private stopFrames: (() => void) | null = null;
-	private state: SheetLifecycle = "opening";
-	private readonly screen = new OnScreen();
+	private state: SheetLifecycle = "open";
+	private readonly screen: OnScreen;
 	private readonly copyText: (text: string) => Promise<unknown>;
 	private readonly tui: SheetTui;
 	private readonly theme: SheetTheme;
@@ -365,6 +365,7 @@ export class Sheet implements Component, Focusable {
 
 	constructor(tui: SheetTui, theme: SheetTheme, source: SheetSource, onClose: () => void, options: SheetOptions = {}) {
 		this.tui = tui;
+		this.screen = new OnScreen(tui);
 		this.theme = theme;
 		this.source = source;
 		this.onClose = onClose;
@@ -384,9 +385,13 @@ export class Sheet implements Component, Focusable {
 		return this.placedGraphicSpans;
 	}
 
-	/** True when Pi took an active rendered overlay off screen without closing or stepping aside. */
+	/**
+	 * True once Pi took this overlay off screen without closing it. Pi moves the
+	 * keyboard away as it does so, and can do so while a prompt has the keyboard,
+	 * so a view that stepped aside is evicted by the same rule as any other.
+	 */
 	isEvicted(): boolean {
-		return this.state === "active" && !this.screen.shown();
+		return this.state !== "closed" && !this.screen.shown();
 	}
 
 	/** Set by Pi when the keyboard comes to or leaves this view. */
@@ -399,10 +404,8 @@ export class Sheet implements Component, Focusable {
 		const wasSteppedAside = this.state === "stepped_aside";
 		this.hasKeys = value;
 		this.hadKeys ||= value;
-		// Returning from stepped_aside waits in "opening" until render() repopulates bounds.
-		if (this.hadKeys && !this.hasKeys) this.state = "stepped_aside";
-		else if (wasSteppedAside) this.state = "opening";
-		if (wasSteppedAside && this.state === "opening") this.tick();
+		this.state = this.hadKeys && !this.hasKeys ? "stepped_aside" : "open";
+		if (wasSteppedAside && this.state === "open") this.tick();
 		this.tui.requestRender();
 	}
 
@@ -688,13 +691,12 @@ export class Sheet implements Component, Focusable {
 
 	render(width: number): string[] {
 		if (this.state === "closed") return [];
+		this.screen.drew();
 		// Stepped aside for whatever took the keyboard; still open, so Pi can hand it back.
 		if (this.state === "stepped_aside") {
 			this.clearActiveKittyImages();
 			return [];
 		}
-		this.screen.drew();
-		if (this.state === "opening") this.state = "active";
 		this.source.frame?.();
 		const w = Math.max(1, width);
 		const h = Math.max(1, this.tui.terminal.rows);

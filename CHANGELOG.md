@@ -14,6 +14,13 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   those of the last 30 days, and adds the peak percent of these days and the
   points used in the last 24 hours. See Limit history in the README.
 
+### Fixed
+
+- Full-screen views (tool popups, the job and agent inspectors, `/swarm`): a
+  view that Pi takes off screen without closing it no longer counts as open.
+  Before, its redraw timer kept running, and the next click on a row opened
+  nothing.
+
 ## 0.55.1 - 2026-12-24
 
 ### Fixed

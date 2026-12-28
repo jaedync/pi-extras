@@ -773,7 +773,7 @@ test("PE-006 C1: evicting a static Sheet without close() releases compositeOverl
 	assert.equal(view.isOpen(), false);
 });
 
-test("PE-006 C2: stepped-aside live Sheet must not self-dispose when render() returns [] and bounds disappear", (t) => {
+test("PE-006 C2: stepped-aside live Sheet must not self-dispose when render() returns [] and bounds shrink to nothing", (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const beforeSubs = frameSubscribers();
 	const tui: SheetTui = {
@@ -791,23 +791,31 @@ test("PE-006 C2: stepped-aside live Sheet must not self-dispose when render() re
 	assert.ok(view.render(60).length > 0);
 	assert.equal(frameSubscribers(), beforeSubs + 1);
 
-	// Another prompt takes focus: Sheet steps aside, render returns [], Pi reports undefined bounds.
+	// Another prompt takes focus: Sheet steps aside and render returns []. Pi still holds the overlay and reports bounds
+	// of height 0; undefined bounds would mean it is gone (tests/band-sheet-eviction.test.ts shows both on Pi's own TUI).
 	view.focused = false;
 	assert.deepEqual(view.render(60), []);
-	bounds = undefined;
+	bounds = { row: 0, col: 0, width: 60, height: 0 };
 
 	// Frame ticks run while stepped aside: Sheet must NOT dispose itself.
 	t.mock.timers.tick(500);
 	assert.equal(view.isOpen(), true, "stepped-aside live Sheet must remain open across frame ticks");
 
-	// Focus returns BEFORE async render repopulates bounds: must not self-dispose on intermediate ticks/isOpen().
+	// Focus returns BEFORE async render restores the full height: must not self-dispose on intermediate ticks/isOpen().
 	view.focused = true;
 	t.mock.timers.tick(200);
-	assert.equal(view.isOpen(), true, "returning from stepped_aside must not self-dispose before render repopulates bounds");
+	assert.equal(view.isOpen(), true, "returning from stepped_aside must not self-dispose before render restores the full height");
 
-	// Bounds return and Sheet renders its full content again.
+	// Bounds grow back and Sheet renders its full content again.
 	bounds = { row: 0, col: 0, width: 60, height: 20 };
 	assert.ok(view.render(60).length > 0, "Sheet must resume rendering when focus returns");
+
+	// Stepped aside again, and this time Pi takes the overlay away: no bounds at all.
+	view.focused = false;
+	bounds = undefined;
+	t.mock.timers.tick(200);
+	assert.equal(frameSubscribers(), beforeSubs, "a stepped-aside Sheet that Pi took away must stop its timer");
+	assert.equal(view.isOpen(), false);
 });
 
 test("PE-006 C3: post-close async copy() resolution and rejection must not mutate state or request renders", async (t) => {
@@ -1436,6 +1444,7 @@ test("property (PE-006): randomized Sheet focus, eviction, frame ticks, and asyn
 
 		let attached = false;
 		let closed = false;
+		let drawn = false;
 		let hadKeys = false;
 		let hasKeys = false;
 
@@ -1455,6 +1464,8 @@ test("property (PE-006): randomized Sheet focus, eviction, frame ticks, and asyn
 			] as const);
 
 			const steppedAside = !closed && hadKeys && !hasKeys;
+			// Pi drops an overlay's bounds only when it takes the overlay away, whoever has the keyboard then.
+			const evicted: boolean = !closed && attached && drawn && bounds === undefined;
 
 			if (op === "attach" && !attached) {
 				view.attach({ getBounds: () => bounds });
@@ -1478,6 +1489,7 @@ test("property (PE-006): randomized Sheet focus, eviction, frame ticks, and asyn
 				}
 			} else if (op === "render") {
 				const lines = view.render(60);
+				if (!closed) drawn = true;
 				if (closed || steppedAside) {
 					assert.deepEqual(lines, [], `seed=${seed} step=${step}: closed or stepped-aside sheet must render []`);
 				} else {
@@ -1488,20 +1500,21 @@ test("property (PE-006): randomized Sheet focus, eviction, frame ticks, and asyn
 			} else if (op === "restore_bounds") {
 				bounds = { row: 0, col: 0, width: 60, height: 20 };
 			} else if (op === "composite") {
-				const willEvict = view.isEvicted();
+				assert.equal(view.isEvicted(), evicted, `seed=${seed} step=${step}: evicted exactly when Pi dropped its bounds`);
 				tui.compositeOverlays(["base"], 60, 20);
-				if (willEvict) {
+				if (evicted) {
 					closed = true;
 					assert.equal(tui.compositeOverlays, origComposite, `seed=${seed} step=${step}: composite eviction must restore compositeOverlays`);
 				}
 			} else if (op === "tick") {
-				const willEvict = isLive && view.isEvicted();
 				t.mock.timers.tick(200);
-				if (steppedAside) {
-					assert.equal(view.isOpen(), true, `seed=${seed} step=${step}: stepped-aside sheet must not self-dispose on tick`);
-				} else if (willEvict) {
+				if (evicted && isLive) assert.equal(frameSubscribers(), beforeSubs, `seed=${seed} step=${step}: a tick must stop an evicted live sheet`);
+				if (evicted) {
+					assert.equal(view.isOpen(), false, `seed=${seed} step=${step}: an evicted sheet, stepped aside or not, must not count as open`);
 					closed = true;
 					assert.equal(tui.compositeOverlays, origComposite);
+				} else if (steppedAside) {
+					assert.equal(view.isOpen(), true, `seed=${seed} step=${step}: stepped-aside sheet must not self-dispose on tick`);
 				}
 			} else if (op === "start_copy") {
 				view.handleInput("c");
