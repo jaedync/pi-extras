@@ -13,13 +13,50 @@ const verifier = clean(args && args.verifier);
 if (!goal) throw new Error("search-swarm needs args.goal.");
 if (!verifier) throw new Error("search-swarm needs args.verifier (the exact shell verifier command the main session runs).");
 
+const cleanSource = (source) => {
+	if (!source || typeof source !== "object" || Array.isArray(source)) return null;
+	const title = clean(source.title);
+	const locator = clean(source.locator);
+	const kind = clean(source.kind);
+	const excerpt = clean(source.excerpt);
+	return title || locator || excerpt ? { title, locator, kind, excerpt } : null;
+};
+
+const normalizeSeed = (raw) => {
+	if (typeof raw === "string") {
+		const text = clean(raw);
+		return text ? { summary: text.slice(0, 160), text } : null;
+	}
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const lens = clean(raw.lens);
+	const mechanismHint = clean(raw.mechanismHint);
+	const avoidMidTail = clean(raw.avoidMidTail);
+	const whyRare = clean(raw.whyRare);
+	const primarySources = Array.isArray(raw.primarySources) ? raw.primarySources.map(cleanSource).filter(Boolean) : [];
+	const lines = [
+		...(lens ? ["Lens: " + lens] : []),
+		...(mechanismHint ? ["Mechanism hint: " + mechanismHint] : []),
+		...(avoidMidTail ? ["Avoid mid-tail default: " + avoidMidTail] : []),
+		...(whyRare ? ["Why rare: " + whyRare] : []),
+		...(primarySources.length ? [
+			"Primary sources:",
+			...primarySources.map((src) => "- [" + (src.kind || "source") + "] " + (src.title || src.locator) + (src.locator && src.title ? " (" + src.locator + ")" : "") + (src.excerpt ? ": " + src.excerpt : "")),
+		] : []),
+	];
+	if (lines.length === 0) return null;
+	const summary = [lens, mechanismHint].filter(Boolean).join(" | ") || (primarySources[0] ? (primarySources[0].title || primarySources[0].locator || primarySources[0].excerpt) : lines[0]);
+	return { summary: summary.slice(0, 160), text: lines.join("\n") };
+};
+
 const wave = Number.isInteger(args && args.wave) && args.wave >= 1 ? args.wave : 1;
 const baseline = clean(args && args.baseline);
 const attempts = clean(args && args.attempts);
 const forbidden = Array.isArray(args && args.forbidden) ? args.forbidden.map(clean).filter(Boolean) : [];
 const models = Array.isArray(args && args.models) ? args.models.map(clean).filter(Boolean) : [];
+const seeds = Array.isArray(args && args.seeds) ? args.seeds.map(normalizeSeed).filter(Boolean).slice(0, MAX_CANDIDATES) : [];
 const screen = !(args && args.screen === false);
-const requestedCount = Number.isInteger(args && args.count) && args.count >= MIN_CANDIDATES && args.count <= MAX_CANDIDATES ? args.count : 2;
+const defaultCount = seeds.length >= MIN_CANDIDATES ? Math.min(seeds.length, MAX_CANDIDATES) : MIN_CANDIDATES;
+const requestedCount = Number.isInteger(args && args.count) && args.count >= MIN_CANDIDATES && args.count <= MAX_CANDIDATES ? args.count : defaultCount;
 const modelAt = (index) => (models.length > 0 ? models[index % models.length] : undefined);
 
 const nonEmpty = { type: "string", minLength: 1 };
@@ -58,16 +95,18 @@ let candidates = Array.isArray(args && args.candidates)
 	? args.candidates
 		.filter((item) => item && typeof item === "object" && clean(item.name) && clean(item.mechanism))
 		.slice(0, MAX_CANDIDATES)
-		.map((item) => ({
+		.map((item, index) => ({
 			name: clean(item.name),
 			mechanism: clean(item.mechanism),
 			model: clean(item.model),
 			avoid: Array.isArray(item.avoid) ? item.avoid.map(clean).filter(Boolean) : [],
+			seed: normalizeSeed(item.seed) || seeds[index] || null,
 		}))
 	: [];
 
 if (candidates.length === 0) {
 	phase("plan");
+	const planSeeds = seeds.slice(0, requestedCount);
 	const planned = await agent([
 		"Plan " + requestedCount + " mutually exclusive candidate mechanisms for Wave " + wave + " of a competitive search.",
 		"Goal: " + goal,
@@ -75,10 +114,20 @@ if (candidates.length === 0) {
 		"Locked external verifier (run later by the main session): " + verifier,
 		...(forbidden.length ? ["Forbidden mechanisms (do not propose or resemble these): " + forbidden.join("; ")] : []),
 		...(attempts ? ["Condensed attempt ledger (attempts.tsv):\n" + attempts] : []),
+		...(planSeeds.length ? [
+			"Primary-source seed packets from Stage 0 (map each candidate in order onto one distinct seed; do not blend seeds into one average design):",
+			...planSeeds.map((seed, index) => "Seed " + (index + 1) + ":\n" + seed.text),
+		] : []),
 		"Read the relevant source files first. Propose " + requestedCount + " genuinely orthogonal mechanisms that cannot collapse into one design.",
 	].join("\n"), { schema: PLAN_SCHEMA, label: "plan", ...(modelAt(0) ? { model: modelAt(0) } : {}) });
 	candidates = planned && Array.isArray(planned.candidates)
-		? planned.candidates.slice(0, MAX_CANDIDATES).map((item) => ({ name: item.name, mechanism: item.mechanism, model: "", avoid: [] }))
+		? planned.candidates.slice(0, MAX_CANDIDATES).map((item, index) => ({
+			name: clean(item.name),
+			mechanism: clean(item.mechanism),
+			model: "",
+			avoid: [],
+			seed: normalizeSeed(item.seed) || planSeeds[index] || null,
+		}))
 		: [];
 	if (candidates.length < MIN_CANDIDATES) throw new Error("search-swarm planner returned fewer than " + MIN_CANDIDATES + " candidates.");
 }
@@ -96,6 +145,7 @@ const built = await parallel(assignments.map((item) => () => agent([
 	"Goal: " + goal,
 	...(baseline ? ["Baseline: " + baseline] : []),
 	"Assigned mechanism (you must implement this approach): " + item.mechanism,
+	...(item.seed ? ["Assigned primary-source seed (ground your mechanism in this source packet and avoid mid-tail boilerplate):\n" + item.seed.text] : []),
 	...(item.exclusions.length ? ["Excluded mechanisms (you must not use any of these): " + item.exclusions.join("; ")] : []),
 	...(attempts ? ["Prior attempt ledger (avoid repeating discarded or failed paths):\n" + attempts] : []),
 	"Locked external verifier (the main session runs this on your worktree after the swarm ends; you have no shell): " + verifier,
@@ -111,14 +161,16 @@ const built = await parallel(assignments.map((item) => () => agent([
 let screened = assignments.map(() => null);
 if (screen) {
 	phase("screen");
-	const angles = [
-		"Check hard correctness, edge cases, invariants, and contract violations against the goal and verifier.",
-		"Check whether the candidate truly implements its assigned mechanism and obeys every excluded mechanism.",
-		"Check whether the change targets the stated bottleneck without hidden regressions or extra complexity.",
-	];
 	screened = await parallel(assignments.map((item, index) => () => {
 		const summary = built[index];
 		if (!summary) return null;
+		const angles = [
+			"Check hard correctness, edge cases, invariants, and contract violations against the goal and verifier.",
+			item.seed
+				? "Check whether the candidate implements its assigned mechanism, stays faithful to its assigned primary-source seed, and obeys every excluded mechanism."
+				: "Check whether the candidate truly implements its assigned mechanism and obeys every excluded mechanism.",
+			"Check whether the change targets the stated bottleneck without hidden regressions or extra complexity.",
+		];
 		const voters = angles.map((angle, vIndex) => {
 			const vModel = modelAt(index + vIndex);
 			return vModel ? { angle, model: vModel } : { angle };
@@ -128,9 +180,12 @@ if (screen) {
 			"Goal: " + goal,
 			"Verifier: " + verifier,
 			"Assigned mechanism: " + item.mechanism,
+			...(item.seed ? ["Assigned primary-source seed:\n" + item.seed.text] : []),
 			...(item.exclusions.length ? ["Excluded mechanisms: " + item.exclusions.join("; ")] : []),
 			"Candidate summary: " + JSON.stringify(summary),
-			"Reply verdict true only if the candidate follows its assigned mechanism, obeys exclusions, and shows no obvious correctness failure.",
+			item.seed
+				? "Reply verdict true only if the candidate follows its assigned mechanism and primary-source seed, obeys exclusions, and shows no obvious correctness failure."
+				: "Reply verdict true only if the candidate follows its assigned mechanism, obeys exclusions, and shows no obvious correctness failure.",
 		].join("\n"), { voters, label: ("screen-" + item.name).slice(0, 50) });
 	}));
 }
@@ -145,6 +200,7 @@ return {
 		model: item.model || "default",
 		mechanism: item.mechanism,
 		exclusions: item.exclusions,
+		seed: item.seed ? item.seed.summary : null,
 		result: built[index],
 		screen: screened[index],
 	})),
