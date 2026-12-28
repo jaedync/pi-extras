@@ -132,7 +132,7 @@ const agents = (ctx: AdapterContext) => agentsFor(ctx.config, "bluesky", [PLAIN_
 
 async function readThread(uri: string, depth: number, parents: number, ctx: AdapterContext, signal = ctx.signal): Promise<ThreadNode | undefined> {
 	const params = new URLSearchParams({ uri, depth: String(depth), parentHeight: String(parents) });
-	const data = await getJson<{ thread?: ThreadNode }>(`${XRPC}app.bsky.feed.getPostThread?${params}`, { signal, fetcher: ctx.fetcher, agents: agents(ctx), accept: (r) => r.status === 200 || r.status === 400 });
+	const data = await getJson<{ thread?: ThreadNode }>(`${XRPC}app.bsky.feed.getPostThread?${params}`, { signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: agents(ctx), accept: (r) => r.status === 200 || r.status === 400 });
 	return data?.thread?.post ? data.thread : undefined;
 }
 
@@ -147,7 +147,7 @@ async function readQuotes(uri: string, limit: number, ctx: AdapterContext, signa
 	try {
 		for (let page = 0; page < MAX_QUOTE_PAGES && posts.size < limit; page++) {
 			const params = new URLSearchParams({ uri, limit: String(QUOTE_PAGE), ...(cursor ? { cursor } : {}) });
-			const data = await getJson<{ posts?: unknown; cursor?: unknown }>(`${XRPC}app.bsky.feed.getQuotes?${params}`, { signal, fetcher: ctx.fetcher, agents: agents(ctx) });
+			const data = await getJson<{ posts?: unknown; cursor?: unknown }>(`${XRPC}app.bsky.feed.getQuotes?${params}`, { signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: agents(ctx) });
 			const fresh = (Array.isArray(data?.posts) ? data.posts : []).filter((post): post is BskyPost => !!post && typeof post === "object" && typeof (post as BskyPost).uri === "string" && !posts.has((post as BskyPost).uri!));
 			if (!fresh.length) break;
 			for (const post of fresh) posts.set(post.uri!, post);

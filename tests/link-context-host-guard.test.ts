@@ -78,15 +78,15 @@ test("a non-Anthropic model is refused a host nobody named, with the host defang
 	assert.equal(await handlers.get("tool_call")!({ toolName: "pull_link", input: { url: "https://kmcamera.com/products/x" } }, ctx), undefined);
 });
 
-test("an exempt provider, an off guard and other tools pass", async () => {
+test("an exempt provider, an off guard and other tools pass; default guards every provider", async () => {
 	const ctx = (provider: string) => context(provider, [message("user", "hello")]);
 	const call = { toolName: "fetch_content", input: { url: FABRICATED } };
-	assert.equal(await install().get("tool_call")!(call, ctx("anthropic")), undefined);
-	assert.equal(await install().get("tool_call")!(call, ctx("claude-code")), undefined, "the exempt family's other providers pass");
+	assert.equal((await install().get("tool_call")!(call, ctx("anthropic")) as { block?: boolean })?.block, true, "default guards anthropic");
+	assert.equal((await install().get("tool_call")!(call, ctx("claude-code")) as { block?: boolean })?.block, true, "default guards claude-code");
+	assert.equal(await install({ hostGuardExempt: ["anthropic"] }).get("tool_call")!(call, ctx("anthropic")), undefined);
+	assert.equal(await install({ hostGuardExempt: ["anthropic"] }).get("tool_call")!(call, ctx("claude-code")), undefined, "an explicitly exempt family's other providers pass");
 	assert.equal(await install({ hostGuard: false }).get("tool_call")!(call, ctx("lan-box")), undefined);
 	assert.equal(await install().get("tool_call")!({ toolName: "bash", input: { command: `curl ${FABRICATED}` } }, ctx("lan-box")), undefined);
-	const all = await install({ hostGuardExempt: [] }).get("tool_call")!(call, ctx("anthropic")) as { block?: boolean };
-	assert.equal(all?.block, true, "an empty exempt list guards every provider");
 });
 
 test("hosts from nested tool results (codemode) count for the same session only", async () => {
@@ -109,10 +109,10 @@ test("allowed hosts and their subdomains pass; others are still refused", async 
 
 test("config defaults and validation", () => {
 	assert.equal(parseConfig({}).hostGuard, true);
-	assert.deepEqual(parseConfig({}).hostGuardExempt, ["anthropic"]);
+	assert.deepEqual(parseConfig({}).hostGuardExempt, []);
 	assert.equal(parseConfig({ hostGuard: "no" }).hostGuard, true);
 	assert.deepEqual(parseConfig({ hostGuardExempt: ["openai", 3, ""] }).hostGuardExempt, ["openai"]);
-	assert.deepEqual(parseConfig({ hostGuardExempt: "openai" }).hostGuardExempt, ["anthropic"]);
+	assert.deepEqual(parseConfig({ hostGuardExempt: "openai" }).hostGuardExempt, []);
 	assert.deepEqual(parseConfig({}).hostGuardAllow, []);
 	assert.deepEqual(parseConfig({ hostGuardAllow: [" Web.Archive.org ", null] }).hostGuardAllow, ["web.archive.org"]);
 });

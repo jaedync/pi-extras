@@ -241,17 +241,17 @@ async function rawListener(): Promise<Local> {
 test("helper: formats on other schemes are refused before a download, and ffmpeg reads only HTTP", { skip: systemPython ? false : "python3 not available" }, () => {
 	const code = `import sys, json; sys.path.insert(0, sys.argv[1]); import helper
 info = {"requested_formats": [{"url": "https://cdn.test/v.mp4"}, {"url": "ftp://10.0.0.5/a.m4a"}]}
-plain = {"url": "http://cdn.test/v.mp4", "fragments": [{"url": "rtsp://10.0.0.5/f1"}]}
-safe = {"url": "https://cdn.test/v.m3u8", "manifest_url": "https://cdn.test/v.m3u8", "fragments": [{"path": "seg1.ts"}, {"url": "data:video/mp2t;base64,AA=="}]}
+plain = {"url": "http://cdn.test/v.mp4", "fragments": [{"url": "rtsp://10.0.0.5/f1"}, {"url": "data:video/mp2t;base64,AA=="}]}
+safe = {"url": "https://cdn.test/v.m3u8", "manifest_url": "https://cdn.test/v.m3u8", "fragments": [{"path": "seg1.ts"}]}
 print(json.dumps({"mixed": helper.other_scheme_urls(info), "fragment": helper.other_scheme_urls(plain), "safe": helper.other_scheme_urls(safe),
     "ffmpeg": helper.download_limits("video")["external_downloader_args"]}))`;
 	const result = spawnSync(systemPython as string, ["-I", "-B", "-c", code, dirname(HELPER)], { encoding: "utf8", env: NO_PROXY_ENV });
 	assert.equal(result.status, 0, result.stderr);
 	const out = JSON.parse(result.stdout) as { mixed: string[]; fragment: string[]; safe: string[]; ffmpeg: Record<string, string[]> };
 	assert.deepEqual(out.mixed, ["ftp://10.0.0.5/a.m4a"]);
-	assert.deepEqual(out.fragment, ["rtsp://10.0.0.5/f1"]);
+	assert.deepEqual(out.fragment, ["rtsp://10.0.0.5/f1", "data:video/mp2t;base64,AA=="]);
 	assert.deepEqual(out.safe, []);
-	assert.deepEqual(out.ffmpeg, { ffmpeg_i: ["-protocol_whitelist", "http,https,tls,tcp,crypto,data,httpproxy"] });
+	assert.deepEqual(out.ffmpeg, { ffmpeg_i: ["-protocol_whitelist", "file"] });
 });
 
 test("guard proxy: an ftp:// request sent through it is refused", { skip: python ? false : "python3 not available" }, async (t) => {

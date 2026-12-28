@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import sys
+from urllib.parse import urlsplit
 
 PREFERRED_LANGS = ["en", "en-US", "en-GB", "en-orig"]
 
@@ -273,22 +274,74 @@ def download_limits(kind):
             raise RuntimeError("this is a live stream, and pull_link does not download live streams")
         return None
 
-    # ffmpeg reads clips itself; only HTTP through the guard proxy (and HLS's encrypted and inline parts) may reach it.
+    # FFmpeg never reads from the network: native yt-dlp downloaders fetch through net_guard.py, and ffmpeg reads local files only.
     ffmpeg_input = ["-protocol_whitelist", FFMPEG_PROTOCOLS]
-    return {"max_filesize": limit, "progress_hooks": [size_guard], "match_filter": refuse_live, "external_downloader_args": {"ffmpeg_i": ffmpeg_input}}
+    return {
+        "max_filesize": limit,
+        "progress_hooks": [size_guard],
+        "match_filter": refuse_live,
+        "hls_prefer_native": True,
+        "external_downloader_args": {"ffmpeg_i": ffmpeg_input},
+    }
 
 
-FFMPEG_PROTOCOLS = "http,https,tls,tcp,crypto,data,httpproxy"
-URL_SCHEMES = ("http", "https", "data")
+FFMPEG_PROTOCOLS = "file"
+URL_SCHEMES = ("http", "https")
 URL_KEYS = ("url", "manifest_url", "fragment_base_url")
+HTTP_PREFIX = re.compile(r"^https?://", re.IGNORECASE)
+# Matches FFmpeg protocol option prefixes such as "subfile,,start,0,,:" or "crypto,key=a/b:".
+FFMPEG_OPTION_PREFIX = re.compile(r"^[a-zA-Z][a-zA-Z0-9+._-]*,")
+
+
+def is_disallowed_url(value, allow_relative=False):
+    """True when `value` uses any scheme other than plain http:// or https://, or unsafe relative syntax."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return True
+    if allow_relative:
+        if text.startswith("//") or "://" in text or FFMPEG_OPTION_PREFIX.match(text):
+            return True
+        path_part = text.split("?", 1)[0].split("#", 1)[0]
+        if ":" in path_part:
+            return True
+        return False
+    if not HTTP_PREFIX.match(text):
+        return True
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return True
+    return parsed.scheme.lower() not in URL_SCHEMES or not parsed.hostname
+
+
+def _scheme_label(url):
+    text = url.strip()
+    if ":" in text:
+        return text.split(":", 1)[0].split(",", 1)[0].lower()
+    return text[:24]
 
 
 def other_scheme_urls(info):
-    """URLs of the chosen formats that are not http, https or data: ffmpeg would open an ftp:// or rtsp:// URL directly, around the proxy."""
+    """URLs of the chosen formats that are not plain http or https: blocks ftp://, rtsp://, data:, file:, and nested FFmpeg prefixes."""
     found = []
     for fmt in info.get("requested_formats") or [info]:
-        urls = [fmt.get(key) for key in URL_KEYS] + [f.get("url") for f in fmt.get("fragments") or []]
-        found += [u for u in urls if isinstance(u, str) and "://" in u[:12] and u.split(":", 1)[0].lower() not in URL_SCHEMES]
+        for key in URL_KEYS:
+            value = fmt.get(key)
+            if is_disallowed_url(value, allow_relative=False):
+                found.append(value)
+        for fragment in fmt.get("fragments") or []:
+            if not isinstance(fragment, dict):
+                continue
+            frag_url = fragment.get("url")
+            if is_disallowed_url(frag_url, allow_relative=False):
+                found.append(frag_url)
+            frag_path = fragment.get("path")
+            if is_disallowed_url(frag_path, allow_relative=True):
+                found.append(frag_path)
     return found
 
 
@@ -296,7 +349,7 @@ def refuse_other_schemes(info):
     other = other_scheme_urls(info)
     if other:
         # Not PostProcessingError: yt-dlp logs that one and downloads anyway.
-        raise RuntimeError(f"pull_link downloads only http and https media, not {other[0].split(':', 1)[0]}://")
+        raise RuntimeError(f"pull_link downloads only http and https media, not {_scheme_label(other[0])}://")
 
 
 def http_only(ydl):
@@ -312,13 +365,11 @@ def http_only(ydl):
 
 
 def restrict_downloaders():
-    """Every file yt-dlp fetches (media and captions) gets a downloader it picks here first.
+    """Every file yt-dlp fetches (media and captions) gets a native Python downloader through net_guard.py.
 
-    Refuses a URL that is not http, https or data, and any external program but
-    ffmpeg (rtmpdump, aria2c, curl, mpv): the guard proxy cannot see their requests.
-    The HLS and DASH downloaders keep their own copy of get_suitable_downloader;
-    it picks an external program only when `external_downloader` is set, and
-    ydl_options never sets it. Wrap those copies too if that ever changes.
+    Refuses any URL that is not plain http or https and refuses every external downloader
+    (including FFmpegFD, rtmpdump, aria2c, curl, mpv) so ffmpeg never makes network requests.
+    Also blocks direct FFmpegFD instantiation inside HlsFD.real_download.
     """
     import yt_dlp  # noqa: F401 (loads the module below; the package's YoutubeDL name is the class)
     from yt_dlp.downloader.external import ExternalFD, FFmpegFD
@@ -329,21 +380,41 @@ def restrict_downloaders():
     def checked(info, *args, **kwargs):
         refuse_other_schemes(info)
         downloader = original(info, *args, **kwargs)
-        if downloader is not None and downloader is not FFmpegFD and (issubclass(downloader, ExternalFD) or downloader.__name__ == "RtmpFD"):
+        if downloader is not None and (issubclass(downloader, ExternalFD) or downloader.__name__ == "RtmpFD"):
             raise RuntimeError(f"pull_link does not run {downloader.__name__}, an external downloader")
         return downloader
 
+    def refuse_ffmpeg_network(self, filename, info_dict):
+        raise RuntimeError("pull_link does not run FFmpegFD for network downloads")
+
     module.get_suitable_downloader = checked
+    FFmpegFD.real_download = refuse_ffmpeg_network
+
+
+def cut_local_section(source, start, end, out_path, kind):
+    """Cuts one exact [start, end) clip from a local downloaded file using ffmpeg with -protocol_whitelist file."""
+    import subprocess
+
+    base = [ffmpeg_path(), "-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-ss", str(start)]
+    if end is not None and end != float("inf"):
+        base += ["-t", str(max(0.1, end - start))]
+    base += ["-i", source]
+    if kind == "audio":
+        subprocess.run([*base, "-vn", "-c:a", "aac", "-b:a", "128k", out_path], check=True, capture_output=True)
+        return
+    # Re-encode video cuts for frame-exact seeking; fall back to mpeg4 if libx264 is absent in a static build.
+    first = subprocess.run([*base, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path], capture_output=True)
+    if first.returncode != 0:
+        subprocess.run([*base, "-an", "-c:v", "mpeg4", "-q:v", "3", out_path], check=True, capture_output=True)
 
 
 def cmd_download(req):
     """The whole file, or clips for `sections` ([[start, end], ...], end may be null).
 
-    Clips are cut at exact times (re-encoded at the cuts), so a frame at a
-    clip's offset is the frame at that time in the video.
+    Media downloads always run through yt-dlp's native HTTP/HLS downloaders behind
+    net_guard.py. Requested sections are then cut locally with ffmpeg `-protocol_whitelist file`.
     """
     import yt_dlp
-    from yt_dlp.utils import download_range_func
 
     logger = QuietLogger()
     kind = req.get("kind", "video")
@@ -354,19 +425,32 @@ def cmd_download(req):
         # Video only: frames need no sound, and a single stream needs no merge.
         fmt = f"bv*[height<={height}][ext=mp4]/bv*[height<={height}]/b[height<={height}]/bv*/b"
     sections = [(float(a or 0), float(b) if b is not None else float("inf")) for a, b in req.get("sections") or []]
-    name = f"{kind}-%(section_start)s.%(ext)s" if sections else f"{kind}.%(ext)s"
+    name = f".source-{kind}.%(ext)s" if sections else f"{kind}.%(ext)s"
     extra = {"format": fmt, "outtmpl": os.path.join(req["dir"], name), "overwrites": True, **download_limits(kind)}
-    if sections:
-        extra["download_ranges"] = download_range_func(None, sections)
-        extra["force_keyframes_at_cuts"] = True
     with yt_dlp.YoutubeDL(ydl_options(req, logger, extra)) as ydl:
         ydl.add_post_processor(http_only(ydl), when="before_dl")
         info = ydl.extract_info(req["url"], download=True)
         downloads = info.get("requested_downloads") or [{"filepath": ydl.prepare_filename(info)}]
-    files = [{"path": d.get("filepath"), "start": float(d.get("section_start") or 0)} for d in downloads]
-    files = [f for f in files if f["path"] and os.path.exists(f["path"])]
-    if not files:
+    sources = [d.get("filepath") for d in downloads if d.get("filepath") and os.path.exists(d.get("filepath"))]
+    if not sources:
         raise RuntimeError("; ".join(logger.warnings[-2:]) or "download produced no file")
+    if not sections:
+        return {"files": [{"path": path, "start": 0.0} for path in sources]}
+    source = sources[0]
+    ext = "m4a" if kind == "audio" else "mp4"
+    files = []
+    try:
+        for index, (start, end) in enumerate(sections):
+            clip_path = os.path.join(req["dir"], f"{kind}-{index}-{start}.{ext}")
+            cut_local_section(source, start, end, clip_path, kind)
+            if os.path.exists(clip_path):
+                files.append({"path": clip_path, "start": start})
+    finally:
+        for path in sources:
+            if os.path.exists(path):
+                os.remove(path)
+    if not files:
+        raise RuntimeError("section cutting produced no file")
     return {"files": files}
 
 

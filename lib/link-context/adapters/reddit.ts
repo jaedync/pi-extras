@@ -84,7 +84,7 @@ export function commentReplies(listing: Listing<CommentData> | "" | undefined, l
 
 /** Share links (`/r/x/s/abc`) only redirect to the real permalink. */
 async function resolveShare(url: string, ctx: AdapterContext): Promise<string> {
-	const result = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, agents: [PLAIN_UA], accept: () => true, maxBytes: 4_000_000 });
+	const result = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: [PLAIN_UA], accept: () => true, maxBytes: 4_000_000 });
 	const path = new URL(result.url).pathname;
 	if (!path.includes("/comments/")) throw new Error("This Reddit share link did not lead to a post.");
 	return path;
@@ -94,7 +94,7 @@ export async function pullReddit(target: { path?: string; share?: string }, ctx:
 	const path = target.share ? await resolveShare(target.share, ctx) : (target.path as string);
 	const limit = Math.max(1, ctx.options.comments);
 	const url = `${ORIGIN}${path.replace(/\/$/, "")}/.json?raw_json=1&limit=${Math.min(500, limit * 2)}&depth=6`;
-	const data = await getJson<[Listing<LinkData>, Listing<CommentData>]>(url, { signal: ctx.signal, fetcher: ctx.fetcher, agents: agentsFor(ctx.config, "reddit", [PREVIEW_UA, PLAIN_UA]) });
+	const data = await getJson<[Listing<LinkData>, Listing<CommentData>]>(url, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: agentsFor(ctx.config, "reddit", [PREVIEW_UA, PLAIN_UA]) });
 	const link = data[0]?.data?.children?.[0]?.data;
 	if (!link) throw new Error("Reddit returned no post for that link.");
 	const post = linkPost(link);

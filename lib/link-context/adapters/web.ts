@@ -52,7 +52,7 @@ async function pullWithBrowser(url: string, ctx: AdapterContext, reason: string,
 	ctx.progress(`${reason}; reading it with a local browser`);
 	let body: string;
 	try {
-		body = await (ctx.render ?? renderPage)(url, { signal: ctx.signal, ...(typeof setting === "string" ? { browser: setting } : {}) });
+		body = await (ctx.render ?? renderPage)(url, { signal: ctx.signal, allowHost: ctx.allowHost, lookup: ctx.lookup, ...(typeof setting === "string" ? { browser: setting } : {}) });
 	} catch (error) {
 		ctx.signal?.throwIfAborted();
 		throw new Error(`${failure.message}. ${(error as Error).message}`);
@@ -78,7 +78,7 @@ async function pullImage(page: HttpResult, url: string, ctx: AdapterContext): Pr
 export async function pullWeb(url: string, ctx: AdapterContext): Promise<Pulled> {
 	let page: HttpResult;
 	try {
-		page = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, agents: agentsFor(ctx.config, "web", [BROWSER_UA, PREVIEW_UA, PLAIN_UA]) });
+		page = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: agentsFor(ctx.config, "web", [BROWSER_UA, PREVIEW_UA, PLAIN_UA]) });
 	} catch (error) {
 		ctx.signal?.throwIfAborted();
 		const reason = blockedReason(error);

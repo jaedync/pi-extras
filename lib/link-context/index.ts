@@ -11,7 +11,7 @@ import { Text, type Component } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { ALL_QUOTES, ALL_REPLIES, createReader, DEFAULT_COMMENTS, MAX_AT, type LinkReader, type Params, type ReaderOptions } from "./reader.ts";
 import { registerAutoPull } from "./auto.ts";
-import { registerHostGuard } from "./host-guard.ts";
+import { createHostGuard, hostGuardFor, registerHostGuard, type HostGuardHandle } from "./host-guard.ts";
 import { clean, page, PAGE_CHARS, safe, savedNote, TOOL_NAME, untrusted } from "./format.ts";
 import { platformName, shortUrl, summaryOf } from "./names.ts";
 import { markRow } from "../tool-row.ts";
@@ -46,6 +46,8 @@ const parameters = Type.Object({
 export interface LinkToolOptions extends ReaderOptions {
 	/** Shared with auto-pull, so both use one cache; made from the other options when absent. */
 	readonly reader?: LinkReader;
+	/** Host-guard handle for enforcing redirect and media policies during tool execution. */
+	readonly hostGuard?: HostGuardHandle;
 }
 
 function compose(pulled: Pulled, params: Params): { content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[]; next?: number; previewed?: boolean } {
@@ -66,17 +68,20 @@ function compose(pulled: Pulled, params: Params): { content: ({ type: "text"; te
 
 export function registerLinkTool(pi: ExtensionAPI, options: LinkToolOptions = {}): void {
 	const reader = options.reader ?? createReader(options);
+	const fallbackGuard = createHostGuard(options.config);
 	// Tool Display draws the row with its own layout (lib/tool-display/link.ts); these renderers are for when it is off.
 	pi.registerTool(markRow(defineTool({
 		name: TOOL_NAME,
 		label: "Pull link",
 		description: DESCRIPTION,
 		parameters,
-		async execute(_id, params: Params, signal, onUpdate) {
+		async execute(_id, params: Params, signal, onUpdate, ctx) {
 			const started = performance.now();
 			const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text: `${text}…` }], details: { progress: text } });
 			const { intent: _intent, ...cleanParams } = params;
-			const { pulled, cached } = await reader.read(cleanParams, signal, progress);
+			const guard = options.hostGuard ?? hostGuardFor(pi) ?? fallbackGuard;
+			const allowHost = guard.allowHostFor(ctx);
+			const { pulled, cached } = await reader.read(cleanParams, signal, progress, allowHost);
 			const { content, next, previewed } = compose(pulled, cleanParams);
 			return {
 				content,
@@ -122,7 +127,7 @@ function renderResult(details: unknown, theme: Theme): Component {
 export default function (pi: ExtensionAPI): void {
 	// One reader, so a pull_link call finds what auto-pull read or is still reading.
 	const reader = createReader();
-	registerLinkTool(pi, { reader });
+	const hostGuard = registerHostGuard(pi);
+	registerLinkTool(pi, { reader, hostGuard });
 	registerAutoPull(pi, { reader });
-	registerHostGuard(pi);
 }

@@ -59,7 +59,7 @@ export function nestReplies(rootId: string, descendants: readonly Status[], limi
 }
 
 export async function pullMastodon(origin: string, id: string, ctx: AdapterContext): Promise<Pulled> {
-	const options = { signal: ctx.signal, fetcher: ctx.fetcher, agents: agentsFor(ctx.config, "mastodon", [PLAIN_UA]) };
+	const options = { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: agentsFor(ctx.config, "mastodon", [PLAIN_UA]) };
 	const status = await getJson<Status>(`${origin}/api/v1/statuses/${id}`, options);
 	if (!status.account || status.content === undefined) throw new Error("Not a Mastodon status");
 	const context = ctx.options.comments > 0

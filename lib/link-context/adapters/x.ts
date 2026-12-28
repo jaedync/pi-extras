@@ -212,7 +212,7 @@ async function pullWhole(first: XThread, calls: Calls, ctx: AdapterContext, limi
 /** The v1 API: the post with its quote, and its parents one request each. */
 async function pullSingle(id: string, ctx: AdapterContext, note?: string): Promise<Pulled> {
 	const agents = agentsFor(ctx.config, "x", [PLAIN_UA]);
-	const load = async (status: string) => cleanTweet((await getJson<{ tweet?: unknown }>(`${API}${status}`, { signal: ctx.signal, fetcher: ctx.fetcher, agents, accept: (r) => r.status !== 429 && r.status < 500 })).tweet);
+	const load = async (status: string) => cleanTweet((await getJson<{ tweet?: unknown }>(`${API}${status}`, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents, accept: (r) => r.status !== 429 && r.status < 500 })).tweet);
 	const tweet = await load(id);
 	if (!tweet) throw new Error("FxTwitter found no post with that id. It may be deleted, private, or age-restricted.");
 	const parents: Post[] = [];

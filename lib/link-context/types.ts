@@ -1,4 +1,6 @@
 import type { Renderer } from "./browser.ts";
+import type { Lookup } from "./browser-guard.ts";
+import type { AllowHost } from "./host-guard.ts";
 import type { Fetcher } from "./http.ts";
 import type { Range } from "./text.ts";
 
@@ -56,6 +58,8 @@ export interface LinkConfig {
 export interface AdapterContext {
 	readonly signal?: AbortSignal;
 	readonly fetcher?: Fetcher;
+	readonly lookup?: Lookup;
+	readonly allowHost?: AllowHost;
 	readonly config: LinkConfig;
 	readonly options: PullOptions;
 	readonly progress: (text: string) => void;
