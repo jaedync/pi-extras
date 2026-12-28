@@ -72,17 +72,28 @@ export async function wantedPackage(tracked: Tracked, state: UpdateState, deps: 
 	const kept = current ? keep(tracked.key, current.id, current.label ?? current.id, current) : undefined;
 	if (tracked.mode === "skip") return kept;
 	const { origin } = tracked;
+	const readNpmAgeHours = () => (deps.npmMinAgeHours ?? (() => npmMinAgeHours(deps.runner)))();
 	if (origin.kind === "npm") {
 		// The install keeps npm's own age rule (unlike Pi's), so the version must pass it too.
-		const npmAge = await (deps.npmMinAgeHours ?? (() => npmMinAgeHours(deps.runner)))();
+		const npmAge = await readNpmAgeHours();
+		const npmMinReleaseAgeDays = npmAge > 0 ? npmAge / 24 : undefined;
 		const version = await newestNpm(origin.name, deps.runner, { minAgeHours: Math.max(deps.config.minReleaseAgeHours, npmAge), now: deps.now() });
 		if (version === undefined || version === current?.id || isBlocked(state, tracked.key, version, deps.now())) return kept;
-		return { key: tracked.key, id: version, label: `${origin.label} ${version}`, install: () => installNpmRelease(deps.paths, origin, version, deps.install) };
+		return {
+			key: tracked.key, id: version, label: `${origin.label} ${version}`,
+			install: () => installNpmRelease(deps.paths, origin, version, { ...deps.install, npmMinReleaseAgeDays }),
+		};
 	}
 	const release = await newestGit(origin.url, tracked.mode, deps.runner, { prereleases: deps.config.prereleases });
 	if (release.id === current?.id || isBlocked(state, tracked.key, release.id, deps.now())) return kept;
 	const shown = release.version ?? release.commit.slice(0, 7);
-	return { key: tracked.key, id: release.id, label: `${origin.label} ${shown}`, install: () => installGitRelease(deps.paths, origin, release, deps.install) };
+	return {
+		key: tracked.key, id: release.id, label: `${origin.label} ${shown}`,
+		install: async () => {
+			const npmMinReleaseAgeDays = deps.install.npmMinReleaseAgeDays ?? ((await readNpmAgeHours()) / 24 || undefined);
+			return installGitRelease(deps.paths, origin, release, { ...deps.install, npmMinReleaseAgeDays });
+		},
+	};
 }
 
 export async function wantedPi(state: UpdateState, deps: LookupDeps): Promise<Wanted<PiRelease> | undefined> {

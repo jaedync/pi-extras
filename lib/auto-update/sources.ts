@@ -37,6 +37,11 @@ export function isSafeNpmVersion(version: string): boolean {
 	return NPM_VERSION.test(version) && !version.includes("..");
 }
 
+function safeDecodeUriComponent(text: string): string | undefined {
+	if (/%(?![0-9a-fA-F]{2})/.test(text)) return undefined;
+	return text.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
 export function isSafeGitUrl(url: string): boolean {
 	if (!url || url.startsWith("-") || CONTROL_OR_SPACE.test(url)) return false;
 	const scp = url.match(/^git@([^:/]+):(.+)$/);
@@ -50,6 +55,11 @@ export function isSafeGitUrl(url: string): boolean {
 	if (!parsed) return false;
 	const protocol = parsed.protocol.toLowerCase();
 	if (protocol !== "http:" && protocol !== "https:" && protocol !== "ssh:" && protocol !== "git:") return false;
+	if (protocol === "ssh:" && parsed.username) {
+		if (parsed.username.startsWith("-")) return false;
+		const decoded = safeDecodeUriComponent(parsed.username);
+		if (decoded === undefined || decoded.startsWith("-") || CONTROL_OR_SPACE.test(decoded)) return false;
+	}
 	if (!parsed.hostname || parsed.hostname.startsWith("-") || !SAFE_HOST.test(parsed.hostname)) return false;
 	const pathname = parsed.pathname.replace(/^\/+/, "");
 	return pathname.length > 0 && !pathname.startsWith("-");

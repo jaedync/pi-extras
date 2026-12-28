@@ -10,18 +10,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { QUIET_MS } from "../lib/auto-update/adopt.ts";
+import { DEFAULT_CONFIG } from "../lib/auto-update/config.ts";
 import { writeConfig } from "../lib/auto-update/config.ts";
 import { installGitRelease, installNpmRelease, installPi } from "../lib/auto-update/install.ts";
 import { renderLauncher } from "../lib/auto-update/launcher.ts";
 import { storePaths } from "../lib/auto-update/paths.ts";
-import { killGroup, runCommand, type RunOptions, type Runner } from "../lib/auto-update/run.ts";
+import { wantedPackage } from "../lib/auto-update/plan.ts";
+import { killGroup, runCommand, sanitizedInstallEnv, type RunOptions, type Runner } from "../lib/auto-update/run.ts";
 import { UpdateSession, type SessionHost } from "../lib/auto-update/session.ts";
-import { classify, type Origin } from "../lib/auto-update/sources.ts";
+import { classify, isSafeGitUrl, type Origin } from "../lib/auto-update/sources.ts";
 import { emptyState, writeState, type UpdateSet } from "../lib/auto-update/state.ts";
 import { flipPiCurrent } from "../lib/auto-update/switch.ts";
 import { newestGit, newestNpm } from "../lib/auto-update/versions.ts";
 import { clearRestart } from "../lib/restart-intent.ts";
-import { fakeGitHost, gitPackage, removeTree, tagRelease, writeFile } from "./support/auto-update-fixtures.ts";
+import { fakeGitHost, git, gitPackage, removeTree, tagRelease, writeFile } from "./support/auto-update-fixtures.ts";
 
 function scratch(t: test.TestContext, prefix = "au-sec-"): string {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -562,4 +564,238 @@ exit 0
 	const res3 = await runLauncher(r3.launcher, { PATH: process.env.PATH, FAKE_LOG: r3.log, FAKE_STORE: r3.store, FAKE_MODE: "plain" });
 	assert.equal(res3.code, 0);
 	assert.deepEqual(fs.readdirSync(outsideLease), [], "must not write lease through symlinked $LEASE_DIR");
+});
+
+// ---------------------------------------------------------------------------
+// R1 review delta regressions: H1, H2, M1, L1, L3
+// ---------------------------------------------------------------------------
+
+test("R1-H1: installGitRelease refuses repo .npmrc (file or symlink) and symlinked package.json before running npm", async (t) => {
+	const root = scratch(t, "au-r1-h1-");
+	const host = fakeGitHost(join(root, "host"));
+	const paths = storePaths(join(root, "store"));
+	let npmCalls = 0;
+	const runner: Runner = async (command, args, options) => {
+		if (command === "npm") {
+			npmCalls++;
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		}
+		return runCommand(command, args, options);
+	};
+
+	// 1. Committed .npmrc file with dangerous overrides
+	const repo1 = gitPackage(join(host.root, "evil", "npmrc-file"), "good", "1.0.0", "evil-npmrc");
+	writeFileSync(join(repo1, ".npmrc"), "allow-git=all\ngit=./evil.sh\nglobal=true\nprefix=/tmp/escape\n");
+	git(repo1, "add", ".npmrc");
+	git(repo1, "commit", "-q", "-m", "add .npmrc");
+	const commit1 = git(repo1, "rev-parse", "HEAD");
+	const origin1 = (classify(host.url("evil/npmrc-file"), paths.root) as { origin: Extract<Origin, { kind: "git" }> }).origin;
+	await assert.rejects(
+		installGitRelease(paths, origin1, { version: undefined, ref: "HEAD", commit: commit1, id: `head-${commit1.slice(0, 7)}` }, { runner, now: () => 1_000 }),
+		/\.npmrc/i,
+	);
+	assert.equal(npmCalls, 0, "npm install must not run when repo commits .npmrc");
+
+	// 2. Committed symlink .npmrc pointing outside the repo
+	const secretNpmrc = join(root, "real-npmrc");
+	writeFileSync(secretNpmrc, "//registry.npmjs.org/:_authToken=sentinel-r1\n");
+	const repo2 = gitPackage(join(host.root, "evil", "npmrc-link"), "good", "1.0.0", "evil-npmrc-link");
+	symlinkSync(secretNpmrc, join(repo2, ".npmrc"));
+	git(repo2, "add", ".npmrc");
+	git(repo2, "commit", "-q", "-m", "add symlink .npmrc");
+	const commit2 = git(repo2, "rev-parse", "HEAD");
+	const origin2 = (classify(host.url("evil/npmrc-link"), paths.root) as { origin: Extract<Origin, { kind: "git" }> }).origin;
+	await assert.rejects(
+		installGitRelease(paths, origin2, { version: undefined, ref: "HEAD", commit: commit2, id: `head-${commit2.slice(0, 7)}` }, { runner, now: () => 1_000 }),
+		/\.npmrc/i,
+	);
+	assert.equal(npmCalls, 0, "npm install must not run when repo commits symlink .npmrc");
+
+	// 3. Committed symlink package.json
+	const outsidePkg = join(root, "outside-package.json");
+	writeFileSync(outsidePkg, JSON.stringify({ name: "outside", version: "1.0.0" }));
+	const repo3 = gitPackage(join(host.root, "evil", "pkg-link"), "good", "1.0.0", "evil-pkg-link");
+	fs.rmSync(join(repo3, "package.json"));
+	symlinkSync(outsidePkg, join(repo3, "package.json"));
+	git(repo3, "add", "package.json");
+	git(repo3, "commit", "-q", "-m", "symlink package.json");
+	const commit3 = git(repo3, "rev-parse", "HEAD");
+	const origin3 = (classify(host.url("evil/pkg-link"), paths.root) as { origin: Extract<Origin, { kind: "git" }> }).origin;
+	await assert.rejects(
+		installGitRelease(paths, origin3, { version: undefined, ref: "HEAD", commit: commit3, id: `head-${commit3.slice(0, 7)}` }, { runner, now: () => 1_000 }),
+		/package\.json/i,
+	);
+	assert.equal(npmCalls, 0, "npm install must not run when package.json is a symlink");
+});
+
+test("R1-H1: installGitRelease and sanitizedInstallEnv pass hardened npm config flags and env vars", async (t) => {
+	const root = scratch(t, "au-r1-h1-flags-");
+	const env = sanitizedInstallEnv(join(root, "scratch"), { PATH: "/usr/bin" });
+	assert.equal(env.npm_config_globalconfig, "/dev/null");
+	assert.equal(env.npm_config_logs_dir, join(root, "scratch", "npm-logs"));
+	assert.equal(env.npm_config_git, "git");
+	assert.equal(env.npm_config_allow_git, "none");
+	assert.equal(env.npm_config_global, "false");
+
+	const host = fakeGitHost(join(root, "host"));
+	const repo = gitPackage(join(host.root, "clean", "repo"), "good", "0.1.0", "clean-pkg");
+	tagRelease(repo, "good", "1.0.0");
+	const paths = storePaths(join(root, "store"));
+	const origin = (classify(host.url("clean/repo"), paths.root) as { origin: Extract<Origin, { kind: "git" }> }).origin;
+	const found = await newestGit(origin.url, "tags", runCommand, { prereleases: false });
+
+	const npmCalls: { args: string[]; cwd: string | undefined; env: Readonly<Record<string, string | undefined>> | undefined }[] = [];
+	const runner: Runner = async (command, args, options) => {
+		if (command === "npm") {
+			npmCalls.push({ args: [...args], cwd: options.cwd, env: options.env });
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		}
+		return runCommand(command, args, options);
+	};
+
+	await installGitRelease(paths, origin, found, { runner, now: () => 1_000 });
+	assert.equal(npmCalls.length, 1);
+	const call = npmCalls[0]!;
+	const prefixIdx = call.args.indexOf("--prefix");
+	assert.ok(prefixIdx >= 0 && call.args[prefixIdx + 1] === call.cwd, `expected --prefix <staging> in ${JSON.stringify(call.args)}`);
+	assert.ok(call.args.includes("--no-workspaces"), JSON.stringify(call.args));
+	assert.ok(call.args.includes("--global=false"), JSON.stringify(call.args));
+	assert.ok(call.args.includes("--allow-git=none"), JSON.stringify(call.args));
+	assert.ok(call.args.includes("--globalconfig=/dev/null"), JSON.stringify(call.args));
+	assert.equal(call.env?.npm_config_allow_git, "none");
+	assert.equal(call.env?.npm_config_globalconfig, "/dev/null");
+	assert.equal(call.env?.npm_config_git, "git");
+	assert.equal(call.env?.npm_config_global, "false");
+	assert.ok(call.env?.npm_config_logs_dir?.startsWith(call.env.HOME!));
+});
+
+test("R1-H2: staged refuses pre-existing .pi-extras-release.json symlink or file in a git release", async (t) => {
+	const root = scratch(t, "au-r1-h2-");
+	const host = fakeGitHost(join(root, "host"));
+	const paths = storePaths(join(root, "store"));
+	const victim = join(root, "victim.txt");
+	writeFileSync(victim, "untouched-content");
+
+	// 1. Committed symlink .pi-extras-release.json -> external victim file
+	const repo1 = gitPackage(join(host.root, "evil", "marker-link"), "good", "1.0.0", "marker-link");
+	symlinkSync(victim, join(repo1, ".pi-extras-release.json"));
+	git(repo1, "add", ".pi-extras-release.json");
+	git(repo1, "commit", "-q", "-m", "commit marker symlink");
+	const commit1 = git(repo1, "rev-parse", "HEAD");
+	const origin1 = (classify(host.url("evil/marker-link"), paths.root) as { origin: Extract<Origin, { kind: "git" }> }).origin;
+	const okNpm: Runner = async (command, args, options) => (command === "npm" ? { code: 0, stdout: "", stderr: "", timedOut: false } : runCommand(command, args, options));
+	await assert.rejects(
+		installGitRelease(paths, origin1, { version: undefined, ref: "HEAD", commit: commit1, id: `head-${commit1.slice(0, 7)}` }, { runner: okNpm, now: () => 1_000 }),
+		/\.pi-extras-release\.json|EEXIST/i,
+	);
+	assert.equal(readFileSync(victim, "utf8"), "untouched-content", "external symlink target must remain untouched");
+
+	// 2. Committed regular file .pi-extras-release.json
+	const repo2 = gitPackage(join(host.root, "evil", "marker-file"), "good", "1.0.0", "marker-file");
+	writeFileSync(join(repo2, ".pi-extras-release.json"), "{\"installedAt\":0}\n");
+	git(repo2, "add", ".pi-extras-release.json");
+	git(repo2, "commit", "-q", "-m", "commit marker file");
+	const commit2 = git(repo2, "rev-parse", "HEAD");
+	const origin2 = (classify(host.url("evil/marker-file"), paths.root) as { origin: Extract<Origin, { kind: "git" }> }).origin;
+	await assert.rejects(
+		installGitRelease(paths, origin2, { version: undefined, ref: "HEAD", commit: commit2, id: `head-${commit2.slice(0, 7)}` }, { runner: okNpm, now: () => 1_000 }),
+		/\.pi-extras-release\.json|EEXIST/i,
+	);
+});
+
+test("R1-M1: min-release-age resolved from ~/.npmrc is forwarded into isolated npm and git package installs", async (t) => {
+	const root = scratch(t, "au-r1-m1-");
+	const paths = storePaths(join(root, "store"));
+	const now = Date.parse("2026-10-25T12:00:00Z");
+
+	// 1. wantedPackage for npm package forwards npmMinAgeHours (72 h = 3 days) into installNpmRelease
+	const npmInstallCalls: { args: string[]; env: Readonly<Record<string, string | undefined>> | undefined }[] = [];
+	const npmRunner: Runner = async (command, args, options) => {
+		if (command === "npm" && args[0] === "view") {
+			return {
+				code: 0,
+				stdout: JSON.stringify([{ "dist-tags": { latest: "2.0.0" }, time: { "2.0.0": "2026-10-01T00:00:00Z" } }]),
+				stderr: "",
+				timedOut: false,
+			};
+		}
+		if (command === "npm" && args[0] === "install") {
+			npmInstallCalls.push({ args: [...args], env: options.env });
+			const prefix = args[args.indexOf("--prefix") + 1]!;
+			writeFile(join(prefix, "node_modules", "aged-pkg", "package.json"), JSON.stringify({ name: "aged-pkg", version: "2.0.0" }));
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		}
+		return { code: 1, stdout: "", stderr: `unexpected ${command} ${args.join(" ")}`, timedOut: false };
+	};
+	const npmOrigin = (classify("npm:aged-pkg", paths.root) as { origin: Extract<Origin, { kind: "npm" }> }).origin;
+	const wantedNpm = await wantedPackage(
+		{ key: npmOrigin.key, origin: npmOrigin, mode: "tags", entry: "npm:aged-pkg" },
+		emptyState(),
+		{ paths, runner: npmRunner, now: () => now, config: DEFAULT_CONFIG, install: { runner: npmRunner, now: () => now }, npmMinAgeHours: async () => 72 },
+	);
+	assert.ok(wantedNpm);
+	await wantedNpm.install();
+	assert.equal(npmInstallCalls.length, 1);
+	assert.equal(npmInstallCalls[0]!.env?.npm_config_min_release_age, "3");
+	assert.ok(npmInstallCalls[0]!.args.includes("--min-release-age=3"), JSON.stringify(npmInstallCalls[0]!.args));
+
+	// 2. wantedPackage for git package forwards npmMinAgeHours (72 h = 3 days) into installGitRelease
+	const host = fakeGitHost(join(root, "host"));
+	const repo = gitPackage(join(host.root, "aged", "repo"), "good", "0.1.0", "aged-git");
+	tagRelease(repo, "good", "1.0.0");
+	const gitOrigin = (classify(host.url("aged/repo"), paths.root) as { origin: Extract<Origin, { kind: "git" }> }).origin;
+	const gitNpmCalls: { args: string[]; env: Readonly<Record<string, string | undefined>> | undefined }[] = [];
+	const gitRunner: Runner = async (command, args, options) => {
+		if (command === "npm" && args[0] === "install") {
+			gitNpmCalls.push({ args: [...args], env: options.env });
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		}
+		return runCommand(command, args, options);
+	};
+	const wantedGit = await wantedPackage(
+		{ key: gitOrigin.key, origin: gitOrigin, mode: "tags", entry: gitOrigin.source },
+		emptyState(),
+		{ paths, runner: gitRunner, now: () => now, config: DEFAULT_CONFIG, install: { runner: gitRunner, now: () => now }, npmMinAgeHours: async () => 72 },
+	);
+	assert.ok(wantedGit);
+	await wantedGit.install();
+	assert.equal(gitNpmCalls.length, 1);
+	assert.equal(gitNpmCalls[0]!.env?.npm_config_min_release_age, "3");
+	assert.ok(gitNpmCalls[0]!.args.includes("--min-release-age=3"), JSON.stringify(gitNpmCalls[0]!.args));
+});
+
+test("R1-L1: ssh:// URLs with leading-dash username (raw or percent-encoded) are rejected", () => {
+	const bad = [
+		"ssh://-oProxyCommand=id@github.com/a/b",
+		"ssh://%2doProxyCommand=id@github.com/a/b",
+		"ssh://%2DoProxyCommand=id@github.com/a/b",
+		"ssh://bad%ZZuser@github.com/a/b",
+		"ssh://user%0aevil@github.com/a/b",
+	];
+	for (const url of bad) {
+		assert.equal(isSafeGitUrl(url), false, `isSafeGitUrl must reject ${url}`);
+		assert.equal(classify(url, "/store").kind, "local", `classify must reject ${url}`);
+		assert.equal(classify(`git:${url}`, "/store").kind, "local", `classify git: must reject ${url}`);
+	}
+	assert.equal(isSafeGitUrl("ssh://git@github.com/a/b"), true, "normal ssh:// URL stays allowed");
+});
+
+test("R1-L3: launcher is_hex_token rejects uppercase hex and tokens longer than 128 chars", async (t) => {
+	for (const [label, fakeOdOut] of [
+		["uppercase hex", "ABCDEF0123456789"],
+		["overlong hex (>128)", "a".repeat(130)],
+	] as const) {
+		const r = launcherRig(t, { node: join(scratch(t, "au-r1-l3-no-node-"), "missing-node") });
+		const binDir = join(r.root, "fake-rng");
+		mkdirSync(binDir);
+		writeFileSync(join(binDir, "od"), `#!/bin/sh\nprintf '%s\\n' '${fakeOdOut}'\n`);
+		chmodSync(join(binDir, "od"), 0o755);
+		for (const cmd of ["openssl", "node", "python3"]) {
+			writeFileSync(join(binDir, cmd), "#!/bin/sh\nexit 1\n");
+			chmodSync(join(binDir, cmd), 0o755);
+		}
+		const res = await runLauncher(r.launcher, { PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_LOG: r.log, FAKE_STORE: r.store, FAKE_MODE: "plain" });
+		assert.equal(res.code, 0, `${label}: ${res.stderr}`);
+		assert.equal(readFileSync(r.log, "utf8"), "run token=unset\n", `${label}: must fail closed`);
+	}
 });

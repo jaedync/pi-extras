@@ -84,19 +84,34 @@ function errnoCode(error: unknown): string | undefined {
 	return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
 }
 
+export interface SanitizedEnvOptions {
+	/** Resolved npm min-release-age in days (from ~/.npmrc or env), forwarded into isolated package installs. */
+	readonly npmMinReleaseAgeDays?: number;
+}
+
 /**
  * Minimal environment for untrusted package fetches and installs: copies only
  * allowlisted system/proxy keys and points HOME, npm cache, and git config at
  * a private scratch folder so ambient secrets and user config hooks never leak.
  */
-export function sanitizedInstallEnv(scratchHome: string, baseEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function sanitizedInstallEnv(
+	scratchHome: string,
+	baseEnv: NodeJS.ProcessEnv = process.env,
+	options: SanitizedEnvOptions = {},
+): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(baseEnv)) {
 		if (typeof value !== "string") continue;
 		if (SAFE_ENV_KEYS.has(key) || key.startsWith("LC_")) env[key] = value;
 	}
-	const minAge = baseEnv.npm_config_min_release_age;
-	if (typeof minAge === "string" && SAFE_MIN_RELEASE_AGE.test(minAge)) env.npm_config_min_release_age = minAge;
+	if (options.npmMinReleaseAgeDays !== undefined) {
+		if (Number.isFinite(options.npmMinReleaseAgeDays) && options.npmMinReleaseAgeDays > 0) {
+			env.npm_config_min_release_age = String(options.npmMinReleaseAgeDays);
+		}
+	} else {
+		const minAge = baseEnv.npm_config_min_release_age;
+		if (typeof minAge === "string" && SAFE_MIN_RELEASE_AGE.test(minAge)) env.npm_config_min_release_age = minAge;
+	}
 	// Preserve only local file:// insteadOf and protocol.file.allow used by offline git test fixtures.
 	const rawCount = Number.parseInt(baseEnv.GIT_CONFIG_COUNT ?? "", 10);
 	if (Number.isSafeInteger(rawCount) && rawCount > 0 && rawCount <= 16) {
@@ -118,7 +133,12 @@ export function sanitizedInstallEnv(scratchHome: string, baseEnv: NodeJS.Process
 	env.XDG_CONFIG_HOME = join(scratchHome, ".config");
 	env.XDG_CACHE_HOME = join(scratchHome, ".cache");
 	env.npm_config_cache = join(scratchHome, "npm-cache");
+	env.npm_config_logs_dir = join(scratchHome, "npm-logs");
 	env.npm_config_userconfig = join(scratchHome, ".npmrc");
+	env.npm_config_globalconfig = "/dev/null";
+	env.npm_config_git = "git";
+	env.npm_config_allow_git = "none";
+	env.npm_config_global = "false";
 	env.GIT_CONFIG_NOSYSTEM = "1";
 	env.GIT_CONFIG_GLOBAL = "/dev/null";
 	return env;

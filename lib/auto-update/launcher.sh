@@ -128,9 +128,9 @@ REQUEST=
 
 is_hex_token() {
 	case "$1" in
-		""|*[!0-9a-f]*) return 1 ;;
+		""|*[!0123456789abcdef]*) return 1 ;;
 	esac
-	[ "${#1}" -ge 16 ]
+	[ "${#1}" -ge 16 ] && [ "${#1}" -le 128 ]
 }
 
 # Before each Pi start: a new random token. The Pi of this start writes its

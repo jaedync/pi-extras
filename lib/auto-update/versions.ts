@@ -115,6 +115,10 @@ export async function newestGit(url: string, mode: "tags" | "head", runner: Runn
 }
 
 async function npmJson(args: readonly string[], runner: Runner): Promise<unknown> {
+	// Keep `[name, ...fields, "--json"]` order for fake-npm.mjs compatibility; reject any flag-like or control arg upfront.
+	if (args.length === 0 || args.some((arg) => !arg || arg.startsWith("-") || /[\s\x00-\x1f\x7f]/.test(arg))) {
+		throw new Error("unsafe npm view argument");
+	}
 	const result = await withScratchHome((scratchHome) =>
 		runner("npm", ["view", ...args, "--json"], {
 			timeoutMs: LOOKUP_TIMEOUT_MS,
