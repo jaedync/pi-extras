@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mixColors, stripTerminalSequences, type Color } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type Color } from "@earendil-works/pi-tui";
+import { blend } from "../lib/band/color.ts";
 import { lightAt, shimmerAt, shimmerWords, SHIMMER_PEAK, SHIMMER_REACH } from "../lib/fold/shimmer.ts";
 
 const rgb = (r: number, g: number, b: number): Color => ({ kind: "rgb", r, g, b });
@@ -8,7 +9,7 @@ const MUTED = rgb(138, 136, 130);
 const TEXT = rgb(207, 205, 198);
 
 /** Names the colors the tests compare: the gray, the band's middle, or `lit` for the levels between. */
-const PEAK = mixColors(MUTED, TEXT, SHIMMER_PEAK);
+const PEAK = blend(MUTED, TEXT, SHIMMER_PEAK);
 const named = (color: Color | undefined) => (color === MUTED ? "gray" : JSON.stringify(color) === JSON.stringify(PEAK) ? "peak" : "lit");
 
 /** A theme that writes each styled run as `[color:text]` and each plain one as `<key:text>`. */

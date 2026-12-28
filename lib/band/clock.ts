@@ -7,7 +7,9 @@
  *
  * The grid is real time (`performance.now`), not a count of ticks. A stall loses frames, and the first frame
  * after it stands for all of them: nothing is made up for in a burst, a slow animation keeps its beat, and the
- * next frame is back on the grid. Animations draw from elapsed time, so they are then where they should be.
+ * next frame is back on the grid. Loops draw from `motionTime`, which leaves the lost time out: after a freeze
+ * they go on from the drawing they stopped at, where real time would throw them to any point of the loop.
+ * Clocks and progress show real time.
  *
  * The pace has four cadences, each twice the one before it. Late frames or a busy loop slow it down at once;
  * only a stretch of calm speeds it up, one step at a time. A slower cadence costs less of the CPU that Pi needs
@@ -73,6 +75,9 @@ export const CALM_START: Pace = { tier: 0, load: 0, calmMs: 0, holdMs: HOLD_MS, 
 
 const toTier = (value: number): MotionTier => Math.min(3, Math.max(0, value)) as MotionTier;
 
+/** Slips alone go down to here: between them the loop is free, and motion slower still would save it nothing. */
+const SLIP_TIER: MotionTier = 2;
+
 /** The pace after one more frame: down a tier for a slip or an overload, up a tier after a calm hold. */
 export function nextPace(pace: Pace, frame: FrameHealth): Pace {
 	const spanMs = Math.max(0, frame.spanMs);
@@ -83,7 +88,8 @@ export function nextPace(pace: Pace, frame: FrameHealth): Pace {
 	if (slipped || overloaded) {
 		// A rise that fails at once was too early, so the next one waits twice as long.
 		const holdMs = sinceRiseMs < HOLD_MS ? Math.min(HOLD_MAX_MS, 2 * pace.holdMs) : pace.holdMs;
-		return { tier: toTier(pace.tier + 1), load: overloaded ? (OVERLOAD + CALM_LOAD) / 2 : load, calmMs: 0, holdMs, sinceRiseMs: Number.POSITIVE_INFINITY };
+		const tier = overloaded ? toTier(pace.tier + 1) : toTier(Math.max(pace.tier, Math.min(SLIP_TIER, pace.tier + 1)));
+		return { tier, load: overloaded ? (OVERLOAD + CALM_LOAD) / 2 : load, calmMs: 0, holdMs, sinceRiseMs: Number.POSITIVE_INFINITY };
 	}
 	// Between calm and trouble nothing is gained or lost: noise alone moves the pace neither way.
 	const calmMs = frame.lateMs < CALM_LATE_MS && load < CALM_LOAD ? pace.calmMs + spanMs : pace.calmMs;
@@ -118,6 +124,8 @@ interface Ticker {
 	/** The grid lines of the last tick and the next. */
 	line: number;
 	due: number;
+	/** Grid lines that stalls took since the epoch. */
+	lost: number;
 	pace: Pace;
 	fixed: MotionTier | undefined;
 	use?: LoopUse;
@@ -130,7 +138,7 @@ const TICKER = Symbol.for("pi-extras.frame-ticker.v6");
 
 function ticker(): Ticker {
 	const global = globalThis as Record<symbol, Ticker | undefined>;
-	return (global[TICKER] ??= { subscribers: new Map(), timer: undefined, armedMs: 0, epoch: 0, line: 0, due: 0, pace: CALM_START, fixed: undefined });
+	return (global[TICKER] ??= { subscribers: new Map(), timer: undefined, armedMs: 0, epoch: 0, line: 0, due: 0, lost: 0, pace: CALM_START, fixed: undefined });
 }
 
 /** How far the clock has slowed down; 0 while nothing moves. */
@@ -142,6 +150,16 @@ const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
 const onCadence = (frames: number, cadence: number): number => Math.ceil(frames / cadence) * cadence;
 /** Now, in grid lines. A timer never fires before its time, so a clock that says it did stood still (a test) or rounds. */
 const gridNow = (shared: Ticker, atLeast: number): number => Math.max(atLeast, (performance.now() - shared.epoch) / FRAME_MS);
+/**
+ * `ms` of real time as motion has it: less by what stalls took. A drawing made while a frame is overdue shows
+ * the moment that frame was due, so motion never runs ahead and then back.
+ */
+export function motionTime(ms: number): number {
+	const shared = ticker();
+	if (!shared.timer) return ms;
+	const overdue = Math.max(0, (performance.now() - shared.epoch) / FRAME_MS - shared.due);
+	return ms - (shared.lost + overdue) * FRAME_MS;
+}
 const cadenceOf = (shared: Ticker): number => CADENCE_MS[shared.pace.tier] / FRAME_MS;
 
 /** Arms the timer for the first line of the grid at least half a step after `from`, the last frame, so two never crowd. */
@@ -187,6 +205,9 @@ function tick(shared: Ticker): void {
 	if (shared.fixed === undefined) shared.pace = nextPace(shared.pace, { spanMs, lateMs, busy });
 	const cadence = cadenceOf(shared), line = Math.floor(now + 1e-6), before = shared.period;
 	shared.line = line;
+	shared.lost += Math.floor(now - shared.due + 1e-6);
+	// Until the next line is known, this one is due: what the callbacks draw is not overdue.
+	shared.due = now;
 	for (const [id, entry] of [...shared.subscribers]) {
 		if (shared.subscribers.get(id) !== entry) continue;
 		const frames = onCadence(entry.frames, cadence);
@@ -209,6 +230,7 @@ export function everyFrame(fn: () => void, ms = FRAME_MS): () => void {
 	if (shared.subscribers.size === 0) {
 		shared.epoch = performance.now();
 		shared.line = 0;
+		shared.lost = 0;
 		shared.fixed = paceSetting(process.env.PI_EXTRAS_MOTION_CADENCE);
 		shared.pace = shared.fixed === undefined ? CALM_START : { ...CALM_START, tier: shared.fixed };
 	}

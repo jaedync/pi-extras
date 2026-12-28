@@ -4,6 +4,8 @@
  * entry, whichever the terminal uses.
  */
 
+import { mixColors, type Color } from "@earendil-works/pi-tui";
+
 export type Rgb = readonly [number, number, number];
 export type ColorMode = "truecolor" | "256color";
 
@@ -35,6 +37,25 @@ export function parseAnsiColor(sgr: string): Rgb | undefined {
 export function mix(from: Rgb, to: Rgb, amount: number): Rgb {
 	const t = Math.min(1, Math.max(0, amount));
 	return [0, 1, 2].map((index) => Math.round(from[index]! + (to[index]! - from[index]!) * t)) as unknown as Rgb;
+}
+
+/** Steps of a cached mix: finer than the eye sees in one letter's color. */
+const BLEND_STEPS = 256;
+const blends = new WeakMap<Color, WeakMap<Color, Map<number, Color>>>();
+/**
+ * mixColors through a cache. A moving line mixes the same theme colors on
+ * every frame, and its light comes round again, so each mix is worked out
+ * once instead of for every letter of every frame.
+ */
+export function blend(from: Color, to: Color, amount: number): Color {
+	const step = Math.round(Math.min(1, Math.max(0, amount)) * BLEND_STEPS);
+	let byTarget = blends.get(from);
+	if (!byTarget) { byTarget = new WeakMap(); blends.set(from, byTarget); }
+	let bySteps = byTarget.get(to);
+	if (!bySteps) { bySteps = new Map(); byTarget.set(to, bySteps); }
+	let mixed = bySteps.get(step);
+	if (!mixed) { mixed = mixColors(from, to, step / BLEND_STEPS); bySteps.set(step, mixed); }
+	return mixed;
 }
 
 const distance = (a: Rgb, b: Rgb) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;

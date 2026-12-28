@@ -472,9 +472,17 @@ export class FoldView {
 	/** Bumped on invalidate() to drop settled facts, child skip records, and row lines in O(1). */
 	private generation = 0;
 
+	/** The live lines of the last frame. */
+	private moving: readonly FoldRow[] = [];
+
 	constructor(host: FoldHost) {
 		this.host = host;
 		this.pending = new FoldRow(host);
+	}
+
+	/** Whether a live line would look different now, so its frame is worth a redraw of the screen. */
+	moved(): boolean {
+		return this.moving.length === 0 || this.moving.some((row) => row.moved());
 	}
 
 	invalidate(): void {
@@ -580,6 +588,7 @@ export class FoldView {
 		const tucked = new Set<number>();
 		let live = false;
 		let hasRow = false;
+		const moving: FoldRow[] = [];
 		const thinksOn = !showThinking && this.thinksOn(children, plan);
 		const newest = thinksOn ? -1 : groups.findLastIndex((group) => group.facts.live && hasLine(group));
 		const putRow = () => {
@@ -601,6 +610,7 @@ export class FoldView {
 			const { row, facts, open: shown, hung } = line;
 			// Only a line drawn is live: the phase spinner yields its motion to it.
 			live ||= facts.live;
+			if (facts.live) moving.push(row);
 			const slim = shown && this.isRedundantHeader(group, facts, children, rows);
 			row.update(facts, { hung, open: shown, slim });
 			put(row, this.renderFoldRow(row, facts, width, hung, shown, slim, theme, activeTheme));
@@ -627,8 +637,10 @@ export class FoldView {
 			live = true;
 			this.pending.update({ tools: [], live, tokens: 0, begun: true, phase: this.host.phase?.() ?? "think" });
 			put(this.pending, this.pending.render(width));
+			moving.push(this.pending);
 			putRow();
 		}
+		this.moving = moving;
 		chat.childLines = childLayout(width, placed, parts, lines);
 		this.host.animate(live, hasRow);
 		return lines;

@@ -18,7 +18,7 @@ import { emptyLiveRate, liveTokensPerSecond, noteArrival, type LiveRate } from "
 import { TopBorderLink } from "../lib/top-border.ts";
 import { EditorSlot, type StatusIndicator, type WrappedEditor } from "../lib/editor-wrapper.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
-import { everyFrame, FRAME_MS } from "../lib/band/clock.ts";
+import { everyFrame, FRAME_MS, motionTime } from "../lib/band/clock.ts";
 import { offerLiveRow } from "../lib/live-row.ts";
 import { TailRow } from "../lib/tail-row.ts";
 import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
@@ -48,17 +48,17 @@ interface StatusStyle {
 // Pi's non-working statuses (compaction, retry, branch summary) take the phase
 // slot. Pi supplies the words; each status gets a spinner that acts out the event.
 const STATUS_STYLES: Record<StatusKind, StatusStyle> = {
-	// A press squeezing down, then releasing.
+	// Two walls that press what is between them down to a core.
 	compaction: {
 		animation: MODE_SPINNERS.compaction,
 		tone: "accent",
 	},
-	// A counter-clockwise lap: rewinding for another attempt.
+	// Grains that run out as the wait does.
 	retry: {
 		animation: MODE_SPINNERS.retry,
 		tone: "warning",
 	},
-	// A stem that grows, then sprouts branches down its side.
+	// Two paths that run in and join as one.
 	branchSummary: {
 		animation: MODE_SPINNERS.branchSummary,
 		tone: "mdLink",
@@ -73,10 +73,10 @@ const FALLBACK_STATUS_STYLE: StatusStyle = {
 
 // Wide enough that Pi's status text never wraps or truncates while it is read.
 const INDICATOR_TEXT_WIDTH = 1_000;
-const SEND_REFRESH_MS = 40;
-const DISPLAY_REFRESH_MS = 200;
-// An 80ms shared-grid poll sees every tenth without redrawing unchanged clocks.
-const STEP_CLOCK_REFRESH_MS = 80;
+// Whole frames of the shared clock: light that leaves with a request, light that waits, and the tenths of a step's clock.
+const SEND_REFRESH_MS = FRAME_MS;
+const DISPLAY_REFRESH_MS = 4 * FRAME_MS;
+const STEP_CLOCK_REFRESH_MS = 2 * FRAME_MS;
 /** A call that the row has no words for is named in the status line after this long; a quick one would only flicker there. */
 const UNNAMED_CALL_MS = 1_000;
 /** What Pi's working loader shows while held still; this row draws over it. */
@@ -332,13 +332,13 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 			const elapsedMs = Math.max(0, now - (statusEpisodes.get(indicator.kind) ?? statusShownAt));
 			const { label, detail } = parseStatusMessage(indicatorText(indicator));
 			const fraction = indicator.kind === "retry" && retryDelayMs !== undefined ? Math.max(0, now - statusShownAt) / retryDelayMs : undefined;
-			const spinner = slotGlyph(style.animation, elapsedMs, { reduced, fraction });
+			const spinner = slotGlyph(style.animation, motionTime(elapsedMs), { reduced, fraction });
 			return { kind: indicator.kind, spinner, elapsedMs, label, detail, style };
 		}
 		if (active && workingStatus) {
 			const style: StatusStyle = { animation: MODE_SPINNERS.peer, tone: "accent" };
 			const elapsedMs = Math.max(0, now - workingStatus.startedAt);
-			const spinner = slotGlyph(style.animation, elapsedMs, { reduced });
+			const spinner = slotGlyph(style.animation, motionTime(elapsedMs), { reduced });
 			return { kind: "working", spinner, elapsedMs, label: workingStatus.label, style };
 		}
 		return undefined;

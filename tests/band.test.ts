@@ -3,7 +3,7 @@ import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { ansi256ToRgb, bgSgr, mix, parseAnsiColor, rgbTo256 } from "../lib/band/color.ts";
 import { AnimationClock, FRAME_MS, REDUCED_FRAME_MS } from "../lib/band/clock.ts";
-import { bandBackground, easedFill, formatTime, formatWhole, isAnimated, renderBand, type BandPhase, type Motion, type Seg } from "../lib/band/band.ts";
+import { bandBackground, easedFill, formatTime, formatWhole, isAnimated, renderBand, SWEEP_MS, type BandPhase, type Motion, type Seg } from "../lib/band/band.ts";
 import { BULLET_GLYPH, PEN_FRAME_MS, PEN_FRAMES, PEN_HELD_SLOWER, SPINNER_CYCLE_MS, SPINNER_FRAME_MS, SPINNER_FRAMES, spinnerGlyph } from "../lib/band/glyph.ts";
 import { paletteFrom, type BandTheme } from "../lib/band/palette.ts";
 import { quiet } from "./support/quiet-theme.ts";
@@ -138,8 +138,8 @@ test("a running band stands clear of its unlit part while preserving APCA contra
 	const lift = (lit: readonly number[], unlit: readonly number[]) => Math.max(...lit.map((value, i) => value - unlit[i]!));
 	const progress = bandBackground(palette, { kind: "running", elapsedMs: 5_000, timeoutMs: 10_000 }, 80, 0, "full");
 	assert.ok(lift(progress(10), progress(79)) >= 18, "the fill against the unfilled rest");
-	// At 1.1s the sweep's centre is on column 40.
-	const sweep = bandBackground(palette, { kind: "running", elapsedMs: 1_000 }, 80, 1_100, "full");
+	// Halfway through, the sweep's centre is on column 40.
+	const sweep = bandBackground(palette, { kind: "running", elapsedMs: 1_000 }, 80, SWEEP_MS / 2, "full");
 	assert.ok(lift(sweep(40), sweep(0)) >= 20, "the sweep's peak against its trough");
 });
 

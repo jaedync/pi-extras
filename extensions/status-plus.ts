@@ -37,6 +37,7 @@ import { limitKey, planMember } from "../lib/plan-billing.ts";
 import { STATUS_TIME_ZONE_PROBLEM, estimateUsageCost, freeProviders, toEpochMs, withPolledBalances, type LimitEntry, type PricedModel } from "../lib/status-plus-logic.ts";
 import { splitMeshStatuses } from "../lib/status-plus-mesh.ts";
 import { swarmSource } from "../lib/tool-row.ts";
+import { stepped } from "../lib/band/cells.ts";
 import { everyFrame } from "../lib/band/clock.ts";
 import { TWEEN_FRAME_MS, flashIntensity, incrementAt, isActive, retarget, valueAt, type Tween } from "../lib/status-plus-tween.ts";
 import { EMPTY_PROVIDER, cacheState, cacheTtl } from "../lib/status-plus-render.ts";
@@ -61,6 +62,8 @@ import {
 } from "../lib/status-plus-transcript.ts";
 
 const LONG_CACHE = process.env.PI_CACHE_RETENTION === "long";
+/** Steps of light as a new charge flashes and fades. */
+const FLASH_STEPS = 10;
 const AGENT_DIR = getAgentDir();
 const LOG_FILE = join(AGENT_DIR, "status-plus.log");
 /** Pi's global settings, the file SettingsManager.create reads besides the project's. */
@@ -339,6 +342,12 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		// Antigravity (agy jobs) is still polled for the usage tool and usage guard; the footer leaves it out (owner, 2026-12-16).
 	}
 
+	/** The spend cell's light, in steps the eye can't tell apart. */
+	const flashAt = (tween: Tween | undefined, now: number): number => stepped(flashIntensity(tween, now), FLASH_STEPS);
+	/** What the spend cell shows of a tween, as a key: the same key needs no new frame. */
+	const spendLook = (tween: Tween | undefined, now: number): string =>
+		tween && isActive(tween, now) ? `${valueAt(tween, now).toFixed(4)}|${flashAt(tween, now)}` : "settled";
+
 	/**
 	 * Ease the cost figure toward the transcript total and keep frames coming
 	 * while it moves. Airtime is left raw: it already ticks live during a
@@ -351,14 +360,17 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const live = isActive(costTween, now);
 		if (live && !frameTimer) {
 			// On the shared frame grid, so the tween adds no redraws between the bands' own.
+			const drawn = spendLook(costTween, now), begunAt = performance.now();
 			const stop = everyFrame(() => {
+				// While the final figure rests at full light nothing changes, so no frame is asked for.
+				if (spendLook(costTween, now + performance.now() - begunAt) === drawn) return;
 				stop();
 				if (frameTimer === stop) frameTimer = undefined;
 				requestFooterRender?.();
 			}, TWEEN_FRAME_MS);
 			frameTimer = stop;
 		}
-		return { cost: valueAt(costTween, now), airtimeMs, flash: flashIntensity(costTween, now), delta: incrementAt(costTween, now) };
+		return { cost: valueAt(costTween, now), airtimeMs, flash: flashAt(costTween, now), delta: incrementAt(costTween, now) };
 	}
 
 	/**

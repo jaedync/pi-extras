@@ -11,6 +11,7 @@
  */
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { bandBackground, fallbackKey, paintLine, ROW_MARGIN, type BandPhase, type Motion, type Seg } from "./band.ts";
+import { motionTime } from "./clock.ts";
 import { paletteFrom, type BandTheme } from "./palette.ts";
 
 export const PROMPT = "$";
@@ -92,7 +93,7 @@ export function jobBand(theme: BandTheme, spec: JobBandSpec): string {
 	const tail: Seg[] = spec.tail && fit.tail > 0 ? [{ text: `${TAIL_MARK}${cut(spec.tail, fit.tail)}`, color: "dim" }] : [];
 	const body = groups.flatMap((group, index) => (index === 0 ? group : [{ text: GAP, color: "dim" }, ...group]));
 	const margin: Seg = { ...spec.margin, text: spec.margin.text.padEnd(ROW_MARGIN) };
-	const bgAt = palette ? bandBackground(palette, spec.phase, spec.width, spec.clockMs, spec.motion ?? "full") : undefined;
+	const bgAt = palette ? bandBackground(palette, spec.phase, spec.width, motionTime(spec.clockMs), spec.motion ?? "full") : undefined;
 	return paintLine(theme, palette, { width: spec.width, left: [margin, ...body, ...facts, ...tail], indent: 0, ...(bgAt ? { bgAt } : {}), fallbackBg: fallbackKey(spec.phase) });
 }
 

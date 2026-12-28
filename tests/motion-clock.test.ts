@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CADENCE_MS, CALM_START, FRAME_MS, everyFrame, motionTier, nextPace, paceSetting, type FrameHealth, type Pace } from "../lib/band/clock.ts";
+import { CADENCE_MS, CALM_START, FRAME_MS, everyFrame, motionTier, motionTime, nextPace, paceSetting, type FrameHealth, type Pace } from "../lib/band/clock.ts";
 import { VirtualLoop, seeded } from "./support/virtual-loop.ts";
 
 const SEEDS = Array.from({ length: 60 }, (_, at) => at + 1);
@@ -33,6 +33,43 @@ test("frames stay on one grid: timer lateness never adds up, and a late frame's 
 	loop.stall(145);
 	loop.run(400);
 	assert.equal((at.at(-1)! - start) % FRAME_MS, 0);
+});
+
+test("a freeze pauses motion instead of throwing it ahead: whatever the stalls, one frame moves it a step and a half at most, and never back", (t) => {
+	const loop = new VirtualLoop(t);
+	for (const seed of SEEDS) {
+		const random = seeded(seed), start = loop.now;
+		let last = 0, tier = 0, frames = 0;
+		const wrong: string[] = [];
+		const draw = (): void => {
+			const at = motionTime(loop.now - start), step = at - last;
+			if (step < -1e-6) wrong.push(`${step} ms back`);
+			// The way back to the grid takes half a step more, and a late frame its own lateness, up to a frame.
+			if (step > 1.5 * CADENCE_MS[Math.max(tier, motionTier())]! + FRAME_MS) wrong.push(`${step} ms ahead`);
+			last = at;
+			tier = motionTier();
+			frames++;
+		};
+		const stop = everyFrame(draw);
+		for (let round = 0; round < 40; round++) {
+			loop.run(random() * 1_200, () => random() * 6);
+			loop.stall(random() * 2_000);
+			// Pi may draw for its own reasons before the late timer gets its turn.
+			if (random() < 0.5) draw();
+		}
+		stop();
+		// The clock catches what a frame throws, so the frames only take notes.
+		assert.deepEqual(wrong, [], `seed ${seed}`);
+		assert.ok(frames > 40);
+		assert.equal(motionTime(12_345), 12_345, "with nothing moving there is nothing to hold back");
+	}
+});
+
+test("without stalls motion is real time, at every cadence", (t) => {
+	const loop = new VirtualLoop(t), start = loop.now, apart: number[] = [];
+	t.after(everyFrame(() => apart.push(Math.abs(motionTime(loop.now - start) - (loop.now - start)))));
+	loop.run(10_000);
+	assert.ok(apart.length > 100 && Math.max(...apart) < 1e-6);
 });
 
 test("a slow animation keeps real time through stalls: a one-second beat never falls behind by more than a beat", (t) => {
@@ -113,6 +150,14 @@ test("whatever the load, the tier never swings: a rise that fails doubles the wa
 		// Ten minutes: each rise needs 2.4 calm seconds, so 500 changes are possible; a swinging clock would use them.
 		assert.ok(changes <= 150, `seed ${seed}: ${changes} changes in ten minutes at ${(stallChance * 100).toFixed(1)}% stalled frames`);
 	}
+});
+
+test("stalls alone never take the last step: when the loop is free between them, an even four frames a second reads better", () => {
+	let pace = CALM_START;
+	for (let at = 0; at < 50; at++) pace = nextPace(pace, { spanMs: 700, lateMs: 600, busy: 0.4 });
+	assert.equal(pace.tier, 2);
+	for (let at = 0; at < 50; at++) pace = nextPace(pace, { spanMs: 700, lateMs: 0, busy: 0.95 });
+	assert.equal(pace.tier, 3);
 });
 
 test("a long calm forgets old trouble", () => {

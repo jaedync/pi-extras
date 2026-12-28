@@ -17,6 +17,7 @@
 import type { MarkdownTheme } from "@earendil-works/pi-tui";
 import type { AgentWork } from "../subagents/types.ts";
 import { paintLine, ROW_MARGIN, type Motion, type Seg } from "./band.ts";
+import { motionTime } from "./clock.ts";
 import { FAILURE_GLYPH, MODE_SPINNERS, SPINNER_SLOT_WIDTH, STOPPED_GLYPH, SUCCESS_GLYPH, slotGlyph, type GlyphAnimation } from "./glyph.ts";
 import { providerColor } from "../status-plus-render.ts";
 import { messageBody } from "./message.ts";
@@ -134,7 +135,8 @@ export function doingGlyph(doing: Doing, ms: number, motion: Motion = "full", hu
 	const look = MOTION[doing];
 	const color = look.color ?? hue;
 	if (!look.animation) return { glyph: inSlot(look.still ?? " "), color };
-	return { glyph: slotGlyph(look.animation, ms, { reduced: motion === "reduced", rateElapsedMs: ms }), color };
+	const at = motionTime(ms);
+	return { glyph: slotGlyph(look.animation, at, { reduced: motion === "reduced", rateElapsedMs: at }), color };
 }
 
 /** One still glyph centred in the slot spinners take. */
