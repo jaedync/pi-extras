@@ -20,6 +20,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   view that Pi takes off screen without closing it no longer counts as open.
   Before, its redraw timer kept running, and the next click on a row opened
   nothing.
+- Full-screen views share one step in how Pi draws its overlays. Before, each
+  view opened added one more, and they piled up until Pi restarted.
 
 ## 0.55.1 - 2026-12-24
 

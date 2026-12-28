@@ -7,9 +7,9 @@
  */
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { Text, TuiAltScreen, TuiMainScreen, type Component, type OverlayHandle } from "@earendil-works/pi-tui";
+import { resetCapabilitiesCache, setCapabilities, Text, TuiAltScreen, TuiMainScreen, type Component, type OverlayHandle } from "@earendil-works/pi-tui";
 import type { ShownOverlay } from "../lib/band/modal.ts";
-import { openSheet, type SheetHost, type SheetSource } from "../lib/band/sheet.ts";
+import { openSheet, Sheet, SHEET_OVERLAY, type SheetHost, type SheetSource } from "../lib/band/sheet.ts";
 import { frameSubscribers } from "./support/fullscreen.ts";
 import { quiet } from "./support/quiet-theme.ts";
 import { tuiReference } from "./support/tui-reference.ts";
@@ -43,10 +43,11 @@ const source = (live: boolean): SheetSource => ({
 /** One of Pi's renderers on a terminal that goes nowhere, with an editor that has the keyboard. */
 function stage(renderer: Renderer) {
 	let input: (data: string) => void = () => undefined;
+	const written: string[] = [];
 	const terminal: ConstructorParameters<typeof TuiAltScreen>[0] = {
 		columns: 60, rows: ROWS, kittyProtocolActive: false,
 		start(onInput: (data: string) => void) { input = onInput; },
-		stop() {}, async drainInput() {}, write() {}, moveBy() {}, hideCursor() {}, showCursor() {},
+		stop() {}, async drainInput() {}, write(data: string) { written.push(data); }, moveBy() {}, hideCursor() {}, showCursor() {},
 		clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
 	};
 	const tui = renderer === "fullscreen" ? new TuiAltScreen(terminal) : new TuiMainScreen(terminal);
@@ -61,7 +62,7 @@ function stage(renderer: Renderer) {
 	let prompt: Text | undefined;
 
 	/** Opens a view the way Pi's showExtensionCustom does: `done` hides this overlay, then disposes it. */
-	const open = (live = true): View => {
+	const open = (live = true, opener = openSheet, extra: Partial<SheetSource> = {}): View => {
 		let handle: OverlayHandle | undefined;
 		let view: View | undefined;
 		const ui: SheetHost = {
@@ -77,7 +78,7 @@ function stage(renderer: Renderer) {
 				options.onHandle?.(handle);
 			}),
 		};
-		const shown = openSheet(ui, () => source(live));
+		const shown = opener(ui, () => ({ ...source(live), ...extra }));
 		assert.ok(handle);
 		view = { live, shown, handle, onStack: true, drawn: false, ended: false };
 		views.push(view);
@@ -87,6 +88,11 @@ function stage(renderer: Renderer) {
 	return {
 		tui, views, open,
 		key: (data: string) => input(data),
+		written: () => written.join(""),
+		/** The method Pi draws its overlays with: its own, or a view's patch over it. */
+		compositor: (): unknown => Reflect.get(tui, "compositeOverlays"),
+		/** How many views that patch still serves. */
+		patchedSheets: () => (Reflect.get(tui, Symbol.for("pi-extras.sheet-composite.v1")) as { sheets: Set<unknown> } | undefined)?.sheets.size ?? 0,
 		/** The frame timers that views of this screen run now. */
 		timers: () => frameSubscribers() - timersBefore,
 		draw() {
@@ -233,6 +239,70 @@ onEachRenderer("taking one of two views away leaves the other open, whichever is
 	}
 });
 
+onEachRenderer("views leave one patch at most on Pi's compositor, however many open and however each ends", (screen) => {
+	const pis = screen.compositor();
+	const first = screen.open(false);
+	const patched = screen.compositor();
+	assert.notEqual(patched, pis, "patched while it is up");
+	screen.pop();
+	assert.equal(first.shown.isOpen(), false);
+	for (const end of ["esc", "pop", "esc", "pop"] as const) {
+		const view = screen.open(false);
+		assert.equal(screen.compositor(), patched, "the same patch again, not another over it");
+		screen.draw();
+		if (end === "esc") screen.key("\x1b");
+		else screen.pop();
+		assert.equal(view.shown.isOpen(), false);
+	}
+});
+
+// Pi loads each extension with its own copy of the module, so a tool popup and an agent's view over it are two copies.
+const otherCopy = await import(new URL("../lib/band/sheet.ts?copy=2", import.meta.url).href) as { openSheet: typeof openSheet };
+
+onEachRenderer("views from two copies of the module share the patch, whichever ends first", (screen) => {
+	for (const first of ["lower", "upper"] as const) {
+		const lower = screen.open(false);
+		const patched = screen.compositor();
+		const upper = screen.open(false, otherCopy.openSheet);
+		assert.equal(screen.compositor(), patched, "one patch");
+		screen.draw();
+		// The frame alone tells a view with no timer that it is gone, as long as another view keeps Pi drawing overlays.
+		const [gone, left] = first === "lower" ? [lower, upper] : [upper, lower];
+		screen.hide(gone);
+		screen.draw();
+		assert.equal(screen.patchedSheets(), 1, "the patch let go of the one that ended");
+		assert.equal(left.shown.isOpen(), true);
+		screen.hide(left);
+		assert.equal(left.shown.isOpen(), false);
+		assert.equal(screen.patchedSheets(), 0);
+	}
+});
+
+onEachRenderer("on the TUI itself, where the patch can be taken out, the last view to end does it", (screen) => {
+	const pis = screen.compositor();
+	const [lower, upper] = [0, 1].map(() => {
+		const sheet = new Sheet(screen.tui, quiet(), source(false), () => undefined);
+		sheet.attach(screen.tui.showOverlay(sheet, SHEET_OVERLAY));
+		return sheet;
+	});
+	const patched = screen.compositor();
+	assert.notEqual(patched, pis);
+	lower?.dispose();
+	assert.equal(screen.compositor(), patched, "the other still needs it");
+	upper?.dispose();
+	assert.equal(screen.compositor(), pis);
+});
+
+onEachRenderer("the shared patch keeps the image of a view from another copy of the module whole", (screen, t) => {
+	setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: false });
+	t.after(resetCapabilitiesCache);
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+	screen.open(false);
+	screen.open(false, otherCopy.openSheet, { images: () => [{ line: 1, data: png, mimeType: "image/png", maxHeightRows: 6 }] });
+	screen.draw();
+	assert.ok(screen.written().includes(png));
+});
+
 /** A small seeded generator, so a failing order can be run again. */
 function random(seed: number): () => number {
 	let state = seed >>> 0;
@@ -303,6 +373,7 @@ onEachRenderer("property: in any order of events, a view is open exactly while P
 		t.mock.timers.tick(FRAME_MS);
 		assert.equal(screen.timers(), 0, `seed ${seed}: no timer outlives its view`);
 		look(`seed ${seed}: at the end`);
+		assert.equal(screen.patchedSheets(), 0, `seed ${seed}: the patch serves no view that ended`);
 		screen.views.length = 0;
 	}
 });

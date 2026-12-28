@@ -194,41 +194,46 @@ function sanitizeImageBase64(data: string): string | undefined {
 
 type CompositeOverlaysFn = (this: object, lines: string[], termWidth: number, termHeight: number) => string[];
 
+/** What the patch asks of a sheet, which can come from another extension's copy of this module and so of another `Sheet` class. */
+type PatchedSheet = Pick<Sheet, "isEvicted" | "dispose" | "graphicScreenSpans">;
+
 interface CompositePatchState {
-	orig: CompositeOverlaysFn;
-	hadOwn: boolean;
-	refs: number;
-	readonly sheets: Set<Sheet>;
+	readonly orig: CompositeOverlaysFn;
+	readonly hadOwn: boolean;
+	readonly sheets: Set<PatchedSheet>;
 }
 
-const compositePatches = new WeakMap<SheetTui, CompositePatchState>();
+// On the TUI and keyed globally, so every copy of this module that Pi loads uses the one patch.
+const COMPOSITE_PATCH = Symbol.for("pi-extras.sheet-composite.v1");
 
-function installOverlayImagePassThrough(tui: SheetTui, sheet: Sheet): () => void {
+function installOverlayImagePassThrough(tui: SheetTui, sheet: PatchedSheet): () => void {
 	const existingFn: unknown = Reflect.get(tui, "compositeOverlays");
 	if (typeof existingFn !== "function") return () => {};
-	const existing = compositePatches.get(tui);
-	if (existing) {
-		existing.refs++;
-		existing.sheets.add(sheet);
-	} else {
-		const orig = existingFn as CompositeOverlaysFn;
-		const hadOwn = Object.prototype.hasOwnProperty.call(tui, "compositeOverlays");
-		const state: CompositePatchState = { orig, hadOwn, refs: 1, sheets: new Set([sheet]) };
-		compositePatches.set(tui, state);
+	const existing = Reflect.get(tui, COMPOSITE_PATCH) as CompositePatchState | undefined;
+	const state: CompositePatchState = existing ?? {
+		orig: existingFn as CompositeOverlaysFn,
+		hadOwn: Object.prototype.hasOwnProperty.call(tui, "compositeOverlays"),
+		sheets: new Set(),
+	};
+	state.sheets.add(sheet);
+	if (!existing) {
+		const { orig } = state;
 		const patched: CompositeOverlaysFn = function patchedCompositeOverlays(this: object, lines: string[], termWidth: number, termHeight: number): string[] {
 			const out = orig.call(this, lines, termWidth, termHeight);
-			// Dispose static sheets evicted by Pi without close() so the patch refcount and Kitty IDs never leak.
+			// Dispose static sheets evicted by Pi without close() so the set of sheets and the Kitty IDs never leak.
 			for (const tracked of [...state.sheets]) {
 				if (tracked.isEvicted()) tracked.dispose();
 			}
+			if (state.sheets.size === 0) return out;
 			const layouts: unknown = Reflect.get(this, "renderedOverlayLayouts");
 			if (!Array.isArray(layouts) || layouts.length === 0) return out;
 			const viewportStart = Math.max(0, out.length - termHeight);
 			for (let li = 0; li < layouts.length; li++) {
 				const layout = layouts[li] as OverlayLayoutLike | undefined;
-				if (!layout || !(layout.entry?.component instanceof Sheet)) continue;
+				const shown = [...state.sheets].find((item) => item === layout?.entry?.component);
+				if (!layout || !shown) continue;
 				if (layout.col !== 0 || layout.width !== termWidth) continue;
-				const graphicSpans = layout.entry.component.graphicScreenSpans();
+				const graphicSpans = shown.graphicScreenSpans();
 				if (graphicSpans.length === 0) continue;
 				for (const span of graphicSpans) {
 					if (span.row < 0 || span.row >= layout.height) continue;
@@ -268,20 +273,15 @@ function installOverlayImagePassThrough(tui: SheetTui, sheet: Sheet): () => void
 			return out;
 		};
 		Reflect.set(tui, "compositeOverlays", patched);
+		Reflect.set(tui, COMPOSITE_PATCH, state);
 	}
-	let released = false;
 	return () => {
-		if (released) return;
-		released = true;
-		const state = compositePatches.get(tui);
-		if (!state) return;
-		state.sheets.delete(sheet);
-		state.refs--;
-		if (state.refs <= 0) {
-			compositePatches.delete(tui);
-			if (state.hadOwn) Reflect.set(tui, "compositeOverlays", state.orig);
-			else Reflect.deleteProperty(tui, "compositeOverlays");
-		}
+		if (!state.sheets.delete(sheet) || state.sheets.size > 0) return;
+		// Pi's Proxy for its TUI drops these deletes. The patch then stays there with nothing to do, and the next sheet
+		// finds it in its slot instead of putting another over it.
+		if (state.hadOwn) Reflect.set(tui, "compositeOverlays", state.orig);
+		else Reflect.deleteProperty(tui, "compositeOverlays");
+		Reflect.deleteProperty(tui, COMPOSITE_PATCH);
 	};
 }
 
