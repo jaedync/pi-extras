@@ -2,6 +2,33 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.56.0 - 2026-12-28
+
+### Added
+
+- Unified motion system (`feat/motion-system-r2`): all terminal animations now
+  share one held real-time clock (`60`, `120`, `240`, or `480 ms` tiers,
+  `SLIP_TIER = 2` under load), one `480 ms` beat, and distinct motion across 14
+  states without mid-frame flips or backward steps when Pi's main thread stalls.
+
+### Fixed
+
+- Link-context SSRF and media guard hardening: enforces strict host allowlists
+  and private-IP checks across HTTP fetches, browser navigation, DNS resolution,
+  and media downloads, and restricts FFmpeg to local file protocols.
+- Subagent VM and public-repository isolation: hardens subagent workspace and
+  path boundaries, enforces explicit GitHub repository validation in
+  `public-repos.ts`, and fixes host-guard path handling.
+- Auto-update supply-chain hardening: adds `--ignore-scripts`, `--no-audit`,
+  `--no-fund`, and `--allow-git=none` to npm installs, rejects staging `.npmrc`
+  and symlink targets, isolates install environments, enforces CSPRNG tokens in
+  `launcher.sh`, and forwards resolved `min-release-age` settings.
+- CI test runner environment: preserves external CI markers (`GITHUB_ACTIONS`,
+  `CI`) in `scripts/test.mjs` so `tests/fix-guards.test.ts` runs accurately in
+  GitHub Actions.
+- Skills and prompts documentation: aligned 19 skill and prompt guides with live
+  code behavior, verified cross-links, and tightened technical prose.
+
 ## 0.55.2 - 2026-12-28
 
 ### Added
