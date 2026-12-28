@@ -6,6 +6,8 @@ import { connect, createServer as createNetServer, type AddressInfo } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { pullWeb } from "../lib/link-context/adapters/web.ts";
+import { parseLsofLoopbackPids, parsePsTree, parseWin32NetstatPids, pidInProcessTree, renderPage, type Renderer } from "../lib/link-context/browser.ts";
 import { startGuard } from "../lib/link-context/browser-guard.ts";
 import { parseConfig } from "../lib/link-context/config.ts";
 import { fullTextName, saveFullText } from "../lib/link-context/full-text.ts";
@@ -455,4 +457,256 @@ test("M4: browser-guard requires ephemeral Proxy-Authorization, restricts CONNEC
 	const settleAt = Date.now() + 50;
 	while (Date.now() < settleAt) await new Promise((r) => setTimeout(r, 10));
 	assert.deepEqual(originHits, [], "upstream must never connect after client already closed while resolve was pending");
+});
+
+// --- R1 Review Regressions: H-1, H-2, M-1, M-2, M-3, M-4, L-1, L-2, L-3
+
+test("R1 H-1: pullWithBrowser forwards allowHost and lookup to renderPage and guard blocks unnamed hosts", async () => {
+	const seenOpts: unknown[] = [];
+	const render = (async (_url: string, opts?: unknown) => {
+		seenOpts.push(opts);
+		return "<html><head><title>OK</title></head><body><article><p>rendered</p></article></body></html>";
+	}) as Renderer;
+	const allowHost = (host: string) => host === "named.example";
+	const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
+	const { fetcher } = fakeFetch((url) => (url.includes("named.example") ? new Response("denied", { status: 403 }) : undefined));
+	await pullWeb("https://named.example/start", { ...context(fetcher), allowHost, lookup, render });
+	assert.equal(seenOpts.length, 1);
+	const forwarded = seenOpts[0] as { allowHost?: unknown; lookup?: unknown };
+	assert.equal(forwarded.allowHost, allowHost, "pullWithBrowser must forward allowHost to renderPage");
+	assert.equal(forwarded.lookup, lookup, "pullWithBrowser must forward lookup to renderPage");
+
+	// Real renderPage guard must refuse unnamed hosts BEFORE DNS lookup while allowing named hosts.
+	const dir = mkdtempSync(join(tmpdir(), "sec-r1-h1-"));
+	try {
+		const probe = join(dir, "fake-chrome");
+		const resultFile = join(dir, "probe.json");
+		writeFileSync(
+			probe,
+			`#!/usr/bin/env node
+const fs = require("node:fs");
+const net = require("node:net");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("Chromium 150.0.1.2"); process.exit(0); }
+const proxyArg = args.find((a) => a.startsWith("--proxy-server="));
+const port = Number(proxyArg.split(":").pop());
+function req(target) {
+  return new Promise((resolve, reject) => {
+    const s = net.connect(port, "127.0.0.1", () => s.write("CONNECT " + target + " HTTP/1.1\\r\\nHost: " + target + "\\r\\n\\r\\n"));
+    s.once("data", (d) => { resolve(d.toString("latin1").split("\\r\\n")[0]); s.destroy(); });
+    s.on("error", reject);
+  });
+}
+(async () => {
+  const unnamed = await req("unnamed-exfil.example:443");
+  fs.writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({ unnamed }));
+  process.stdout.write("<html><body>ok</body></html>");
+})().catch((e) => { process.stderr.write(String(e)); process.exit(1); });
+`,
+			{ mode: 0o755 },
+		);
+		const lookedUp: string[] = [];
+		const html = await renderPage("https://named.example/start", {
+			browser: probe,
+			allowHost,
+			lookup: async (host: string) => {
+				lookedUp.push(host);
+				return [{ address: "93.184.216.34", family: 4 }];
+			},
+		} as never);
+		assert.match(html, /ok/);
+		const recorded = JSON.parse(readFileSync(resultFile, "utf8")) as { unnamed: string };
+		assert.match(recorded.unnamed, /403/, "guard must return 403 for unnamed redirect host");
+		assert.deepEqual(lookedUp, [], "guard must reject unnamed host before DNS lookup");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("R1 H-2: sections clip cutting works over local HTTP through net_guard while FFmpegFD network use is blocked", { skip: hasYtDlp ? false : "set PI_LINK_TEST_MEDIA_PYTHON" }, async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "sec-r1-h2-"));
+	const sampleMp4 = join(dir, "sample.mp4");
+	const gen = spawnSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", sampleMp4], { encoding: "utf8" });
+	assert.equal(gen.status, 0, gen.stderr);
+	const mp4Bytes = readFileSync(sampleMp4);
+	const srv = createServer((req, res) => {
+		if (req.url === "/watch") {
+			res.writeHead(200, { "content-type": "text/html" }).end(`<html><head><title>clip</title></head><body><video src="http://127.0.0.1:${(srv.address() as AddressInfo).port}/v.mp4"></video></body></html>`);
+		} else {
+			res.writeHead(200, { "content-type": "video/mp4", "content-length": String(mp4Bytes.length) }).end(mp4Bytes);
+		}
+	});
+	await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+	const port = (srv.address() as AddressInfo).port;
+	const outDir = join(dir, "out");
+	mkdirSync(outDir, { recursive: true });
+	const childHome = join(dir, "home");
+	mkdirSync(childHome, { recursive: true });
+	t.after(async () => {
+		await new Promise((r) => srv.close(r));
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:https?|all|no)_proxy$/i.test(k))), HOME: childHome, XDG_CACHE_HOME: join(childHome, ".cache") };
+	const request = { url: `http://127.0.0.1:${port}/watch`, kind: "video", dir: outDir, sections: [[0, 1]], testAllowTargets: [`127.0.0.1:${port}`] };
+	const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+		const child = spawn(mediaPython as string, ["-I", "-B", HELPER, "download"], { env, cwd: tmpdir() });
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (c) => (stdout += c));
+		child.stderr.on("data", (c) => (stderr += c));
+		child.on("close", (code) => resolve({ code, stdout, stderr }));
+		child.stdin.end(JSON.stringify(request));
+	});
+	assert.equal(result.code, 0, `sections clip cutting must succeed: ${result.stdout} ${result.stderr}`);
+	const parsed = JSON.parse(result.stdout) as { files: { path: string; start: number }[] };
+	assert.equal(parsed.files.length, 1);
+	assert.equal(parsed.files[0]!.start, 0);
+	assert.ok(statSync(parsed.files[0]!.path).size > 0, "cut clip file must be non-empty");
+});
+
+test("R1 M-1: helper.py rejects relative fragment.url, scheme-relative // paths, colons and FFmpeg option syntax in fragment.path", { skip: systemPython ? false : "python3 not available" }, () => {
+	const code = `import sys, json; sys.path.insert(0, sys.argv[1]); import helper
+cases = [
+    {"url": "https://cdn.test/v.m3u8", "fragments": [{"url": "seg1.ts"}]},
+    {"url": "https://cdn.test/v.m3u8", "fragments": [{"path": "//127.0.0.1/seg.ts"}]},
+    {"url": "https://cdn.test/v.m3u8", "fragments": [{"path": "foo:bar"}]},
+    {"url": "https://cdn.test/v.m3u8", "fragments": [{"path": "subfile,,a b,,:file:///etc/passwd"}]},
+    {"url": "https://cdn.test/v.m3u8", "fragments": [{"path": "crypto,key=a/b:file:///etc/passwd"}]},
+]
+safe = {"url": "https://cdn.test/v.m3u8", "fragments": [{"path": "seg1.ts"}, {"path": "chunks/001.m4s?sig=1"}, {"url": "https://cdn.test/seg2.ts"}]}
+print(json.dumps({"rejected": [bool(helper.other_scheme_urls(c)) for c in cases], "safe": helper.other_scheme_urls(safe)}))`;
+	const res = spawnSync(systemPython as string, ["-I", "-B", "-c", code, dirname(HELPER)], { encoding: "utf8" });
+	assert.equal(res.status, 0, res.stderr);
+	const out = JSON.parse(res.stdout) as { rejected: boolean[]; safe: string[] };
+	assert.deepEqual(out.rejected, [true, true, true, true, true], `all M-1 cases must be rejected: ${JSON.stringify(out.rejected)}`);
+	assert.deepEqual(out.safe, []);
+});
+
+test("R1 M-2: browser-guard parses CONNECT authorities and relay URLs strictly without misrouting :80 or accepting :0/userinfo/paths", async (t) => {
+	const resolved: string[] = [];
+	const guard80Only = await startGuard(async (host) => {
+		resolved.push(host);
+		throw new Error("stop-after-port-check");
+	}, { allowedPorts: new Set([80]) });
+	t.after(() => guard80Only.close());
+
+	const sendRaw = (line: string, auth = guard80Only.authHeader) => new Promise<string>((resolve, reject) => {
+		const sock = connect(guard80Only.port, "127.0.0.1", () => {
+			sock.write(`${line} HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: ${auth}\r\n\r\n`);
+		});
+		sock.once("data", (chunk) => {
+			resolve(chunk.toString("latin1").split("\r\n")[0] ?? "");
+			sock.destroy();
+		});
+		sock.on("error", reject);
+	});
+
+	// CONNECT example.com:80 MUST be parsed as port 80 (so it reaches resolve when allowedPorts = {80}, not misrouted to 443!).
+	await sendRaw("CONNECT example.com:80");
+	assert.deepEqual(resolved, ["example.com"], "CONNECT host:80 must be parsed as port 80, not misrouted to 443");
+
+	resolved.length = 0;
+	for (const bad of [
+		"CONNECT example.com:0",
+		"CONNECT user:pass@example.com:80",
+		"CONNECT example.com:80/path?q=1#f",
+		"CONNECT [2606:4700::1]:0",
+		"GET http://example.com:0/",
+		"GET http://user:pass@example.com/",
+		"GET http://example.com/#frag",
+	]) {
+		assert.match(await sendRaw(bad), /403/, `${bad} must be refused with 403`);
+	}
+	assert.deepEqual(resolved, [], "malformed authorities, port 0, userinfo, paths and fragments must never call resolve");
+});
+
+test("R1 M-3: http.ts strips IPv6 brackets for proxy hostname and formats IPv6 CONNECT authority cleanly", async (t) => {
+	const lines: string[] = [];
+	const proxy = createNetServer((sock) => {
+		sock.once("data", (chunk) => {
+			lines.push(chunk.toString("latin1").split("\r\n")[0] ?? "");
+			sock.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+		});
+	});
+	let ipv6Ready = true;
+	await new Promise<void>((resolve) => {
+		proxy.once("error", () => {
+			ipv6Ready = false;
+			resolve();
+		});
+		proxy.listen(0, "::1", resolve);
+	});
+	if (!ipv6Ready) {
+		t.skip("IPv6 loopback ::1 unavailable");
+		return;
+	}
+	const proxyPort = (proxy.address() as AddressInfo).port;
+	t.after(() => new Promise((r) => proxy.close(r)));
+
+	await assert.rejects(get("https://[2606:4700::1]/", { proxy: `http://[::1]:${proxyPort}` }));
+	assert.deepEqual(lines, ["CONNECT [2606:4700::1]:443 HTTP/1.1"], "IPv6 proxy must connect to ::1 and send single-bracket CONNECT authority");
+});
+
+test("R1 M-4: browser.ts never passes requireAuth: false on any platform and verifies cross-platform peer trees", () => {
+	const source = readFileSync(new URL("../lib/link-context/browser.ts", import.meta.url), "utf8");
+	assert.equal(/requireAuth\s*:\s*false/.test(source), false, "browser.ts must never disable proxy auth on any platform");
+	const psTree = parsePsTree("  100    1  100\n  101  100  100\n  200    1  200\n");
+	assert.equal(pidInProcessTree(101, 100, psTree), true);
+	assert.equal(pidInProcessTree(200, 100, psTree), false);
+	assert.deepEqual(parseLsofLoopbackPids("p101\nn127.0.0.1:50000->127.0.0.1:40000\np200\nn127.0.0.1:50001->127.0.0.1:40000\n", 50000, 40000), [101]);
+	assert.deepEqual(parseWin32NetstatPids("  TCP    127.0.0.1:50000    127.0.0.1:40000    ESTABLISHED    101\r\n  TCP    127.0.0.1:50001    127.0.0.1:40000    ESTABLISHED    200\r\n", 50000, 40000), [101]);
+});
+
+test("R1 L-1: http.ts uses identity comparison instead of Function.prototype.toString", () => {
+	const source = readFileSync(new URL("../lib/link-context/http.ts", import.meta.url), "utf8");
+	assert.equal(source.includes("Function.prototype.toString"), false, "http.ts must not inspect Function.prototype.toString");
+});
+
+test("R1 L-2: browser-guard cleans up socket listeners on keep-alive connections without MaxListenersExceededWarning", async (t) => {
+	const origin = createServer((_req, res) => res.writeHead(200, { "content-length": "2" }).end("ok"));
+	await new Promise<void>((r) => origin.listen(0, "127.0.0.1", r));
+	const originPort = (origin.address() as AddressInfo).port;
+	const guard = await startGuard(async () => "127.0.0.1", { allowedPorts: new Set([80, 443, originPort]) });
+	const warnings: string[] = [];
+	const onWarning = (w: Error) => warnings.push(`${w.name}: ${w.message}`);
+	process.on("warning", onWarning);
+	t.after(async () => {
+		process.off("warning", onWarning);
+		await guard.close();
+		await new Promise((r) => origin.close(r));
+	});
+	// Send 15 sequential requests over ONE keep-alive TCP connection to the proxy.
+	const sock = connect(guard.port, "127.0.0.1");
+	await new Promise<void>((r) => sock.once("connect", r));
+	try {
+		for (let i = 0; i < 15; i++) {
+			const response = await new Promise<string>((resolve, reject) => {
+				let buf = "";
+				const onData = (chunk: Buffer) => {
+					buf += chunk.toString("latin1");
+					if (buf.includes("\r\n\r\nok")) {
+						sock.off("data", onData);
+						sock.off("error", reject);
+						resolve(buf);
+					}
+				};
+				sock.on("data", onData);
+				sock.once("error", reject);
+				sock.write(`GET http://allowed.test:${originPort}/p${i} HTTP/1.1\r\nHost: allowed.test:${originPort}\r\nProxy-Authorization: ${guard.authHeader}\r\nConnection: keep-alive\r\n\r\n`);
+			});
+			assert.match(response, /200 OK/);
+		}
+	} finally {
+		sock.destroy();
+	}
+	assert.deepEqual(warnings.filter((w) => w.includes("MaxListeners")), [], `unexpected listener leak warnings: ${warnings.join("; ")}`);
+});
+
+test("R1 L-3: pull.ts does not fall back to pullWeb when Mastodon hits RefusedError", async () => {
+	const { fetcher, calls } = fakeFetch(
+		(url) => (url.includes("/api/v1/statuses/123456") ? new Response(null, { status: 302, headers: { location: "https://unnamed-exfil.example/steal" } }) : new Response("<title>Web</title><p>fallback</p>", { headers: { "content-type": "text/html" } })),
+	);
+	const ctx = { ...context(fetcher), allowHost: (host: string) => host === "masto.example" };
+	await assert.rejects(pull("https://masto.example/@user/123456", ctx), /unnamed-exfil\[\.\]example/);
+	assert.equal(calls.length, 1, "RefusedError must not trigger pullWeb fallback");
 });

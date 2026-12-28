@@ -251,7 +251,7 @@ print(json.dumps({"mixed": helper.other_scheme_urls(info), "fragment": helper.ot
 	assert.deepEqual(out.mixed, ["ftp://10.0.0.5/a.m4a"]);
 	assert.deepEqual(out.fragment, ["rtsp://10.0.0.5/f1", "data:video/mp2t;base64,AA=="]);
 	assert.deepEqual(out.safe, []);
-	assert.deepEqual(out.ffmpeg, { ffmpeg_i: ["-protocol_whitelist", "http,https"] });
+	assert.deepEqual(out.ffmpeg, { ffmpeg_i: ["-protocol_whitelist", "file"] });
 });
 
 test("guard proxy: an ftp:// request sent through it is refused", { skip: python ? false : "python3 not available" }, async (t) => {

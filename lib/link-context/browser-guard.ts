@@ -49,7 +49,7 @@ export interface GuardOptions {
 	/** Require per-instance ephemeral Basic Proxy-Authorization (default true). */
 	readonly requireAuth?: boolean;
 	/** Optional kernel-verified peer check for headless Chromium --dump-dom when no Proxy-Authorization header is sent. */
-	readonly allowPeer?: (socket: Socket) => boolean;
+	readonly allowPeer?: (socket: Socket) => boolean | Promise<boolean>;
 }
 
 export interface Guard {
@@ -72,11 +72,51 @@ function validProxyAuth(header: string | string[] | undefined, expectedDigest: B
 	return timingSafeEqual(sha256(header), expectedDigest);
 }
 
-function target(authority: string, defaultPort: number): { host: string; port: number } {
-	const url = new URL(`http://${authority}`);
-	const port = Number(url.port) || defaultPort;
+function parsePort(portText: string): number {
+	if (!/^\d{1,5}$/.test(portText)) throw new Error("invalid port");
+	const port = Number(portText);
 	if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("invalid port");
-	return { host: url.hostname, port };
+	return port;
+}
+
+/** Strictly parses a CONNECT authority (`host:port` or `[ipv6]:port`); rejects userinfo, paths, queries, fragments, and port 0. */
+function parseConnectAuthority(authority: string): { host: string; port: number } {
+	if (!authority || /[\s@/?#\\]/.test(authority)) throw new Error("invalid authority");
+	const match = authority.startsWith("[")
+		? /^\[([^\]]+)\]:(\d{1,5})$/.exec(authority)
+		: /^([^:]+):(\d{1,5})$/.exec(authority);
+	if (!match?.[1] || !match[2]) throw new Error("invalid authority");
+	const rawHost = match[1];
+	const port = parsePort(match[2]);
+	const formattedHost = rawHost.includes(":") ? `[${rawHost}]` : rawHost;
+	const parsed = new URL(`http://${formattedHost}`);
+	if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash || !parsed.hostname) {
+		throw new Error("invalid authority");
+	}
+	return { host: parsed.hostname.replace(/^\[|\]$/g, ""), port };
+}
+
+/** Strictly parses a plain HTTP proxy request-target; rejects userinfo, fragments, and port 0. */
+function parseRelayUrl(raw: string): { url: URL; host: string; port: number } {
+	if (!/^http:\/\//i.test(raw)) throw new Error("not http");
+	const rest = raw.slice("http://".length);
+	const authorityEnd = rest.search(/[/?#]/);
+	const authority = authorityEnd >= 0 ? rest.slice(0, authorityEnd) : rest;
+	if (!authority || /[\s@\\]/.test(authority)) throw new Error("invalid authority");
+	let port = 80;
+	if (authority.startsWith("[")) {
+		const close = authority.indexOf("]");
+		if (close < 0) throw new Error("invalid authority");
+		const tail = authority.slice(close + 1);
+		if (tail.startsWith(":")) port = parsePort(tail.slice(1));
+		else if (tail !== "") throw new Error("invalid authority");
+	} else {
+		const colon = authority.indexOf(":");
+		if (colon >= 0) port = parsePort(authority.slice(colon + 1));
+	}
+	const url = new URL(raw);
+	if (url.protocol !== "http:" || url.username || url.password || url.hash || !url.hostname) throw new Error("invalid url");
+	return { url, host: url.hostname.replace(/^\[|\]$/g, ""), port };
 }
 
 interface GuardRuntime {
@@ -84,17 +124,17 @@ interface GuardRuntime {
 	readonly allowedPorts: ReadonlySet<number>;
 	readonly requireAuth: boolean;
 	readonly expectedDigest: Buffer;
-	readonly allowPeer?: (socket: Socket) => boolean;
+	readonly allowPeer?: (socket: Socket) => boolean | Promise<boolean>;
 	readonly sockets: Set<Socket | Duplex>;
 	readonly requests: Set<ClientRequest>;
 	readonly isClosed: () => boolean;
 }
 
-function isAuthorized(runtime: GuardRuntime, req: IncomingMessage): boolean {
+async function isAuthorized(runtime: GuardRuntime, req: IncomingMessage): Promise<boolean> {
 	const provided = req.headers["proxy-authorization"];
 	if (provided !== undefined) return validProxyAuth(provided, runtime.expectedDigest);
 	if (!runtime.requireAuth) return true;
-	return runtime.allowPeer ? runtime.allowPeer(req.socket) : false;
+	return runtime.allowPeer ? Boolean(await runtime.allowPeer(req.socket)) : false;
 }
 
 function tunnel(runtime: GuardRuntime, req: IncomingMessage, client: Duplex, head: Buffer): void {
@@ -124,55 +164,67 @@ function tunnel(runtime: GuardRuntime, req: IncomingMessage, client: Duplex, hea
 		cleanupClient();
 		client.destroy();
 	});
-	if (!isAuthorized(runtime, req)) {
-		client.end(AUTH_REQUIRED);
-		return;
-	}
-	let to: { host: string; port: number };
-	try {
-		to = target(req.url ?? "", 443);
-	} catch {
-		client.end(REFUSED);
-		return;
-	}
-	if (!runtime.allowedPorts.has(to.port)) {
-		client.end(REFUSED);
-		return;
-	}
 	client.on("data", onEarlyData);
-	runtime.resolve(to.host).then((address) => {
+	isAuthorized(runtime, req).then((authorized) => {
 		if (runtime.isClosed() || clientGone || client.destroyed) {
 			client.off("data", onEarlyData);
 			return;
 		}
-		const socket = connect(to.port, address, () => {
+		if (!authorized) {
 			client.off("data", onEarlyData);
+			client.end(AUTH_REQUIRED);
+			return;
+		}
+		let to: { host: string; port: number };
+		try {
+			to = parseConnectAuthority(req.url ?? "");
+		} catch {
+			client.off("data", onEarlyData);
+			client.end(REFUSED);
+			return;
+		}
+		if (!runtime.allowedPorts.has(to.port)) {
+			client.off("data", onEarlyData);
+			client.end(REFUSED);
+			return;
+		}
+		runtime.resolve(to.host).then((address) => {
 			if (runtime.isClosed() || clientGone || client.destroyed) {
-				socket.destroy();
+				client.off("data", onEarlyData);
 				return;
 			}
-			client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-			for (const chunk of early) socket.write(chunk);
-			early.length = 0;
-			socket.pipe(client);
-			client.pipe(socket);
-		});
-		upstream = socket;
-		runtime.sockets.add(socket);
-		socket.setTimeout(CONNECT_TIMEOUT_MS, () => socket.destroy());
-		socket.on("error", () => {
+			const socket = connect(to.port, address, () => {
+				client.off("data", onEarlyData);
+				if (runtime.isClosed() || clientGone || client.destroyed) {
+					socket.destroy();
+					return;
+				}
+				client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+				for (const chunk of early) socket.write(chunk);
+				early.length = 0;
+				socket.pipe(client);
+				client.pipe(socket);
+			});
+			upstream = socket;
+			runtime.sockets.add(socket);
+			socket.setTimeout(CONNECT_TIMEOUT_MS, () => socket.destroy());
+			socket.on("error", () => {
+				client.off("data", onEarlyData);
+				socket.destroy();
+				if (!client.destroyed) client.destroy();
+			});
+			socket.once("close", () => {
+				runtime.sockets.delete(socket);
+				client.off("data", onEarlyData);
+				if (!client.destroyed) client.destroy();
+			});
+		}, () => {
 			client.off("data", onEarlyData);
-			socket.destroy();
-			if (!client.destroyed) client.destroy();
-		});
-		socket.once("close", () => {
-			runtime.sockets.delete(socket);
-			client.off("data", onEarlyData);
-			if (!client.destroyed) client.destroy();
+			if (!clientGone && !client.destroyed) client.end(REFUSED);
 		});
 	}, () => {
 		client.off("data", onEarlyData);
-		if (!clientGone && !client.destroyed) client.end(REFUSED);
+		if (!clientGone && !client.destroyed) client.end(AUTH_REQUIRED);
 	});
 }
 
@@ -183,62 +235,75 @@ function withoutProxyHeaders(headers: IncomingMessage["headers"]): IncomingMessa
 function relay(runtime: GuardRuntime, req: IncomingMessage, res: ServerResponse): void {
 	let clientGone = false;
 	let upstream: ClientRequest | undefined;
+	const sock = req.socket;
 	const cleanup = () => {
 		clientGone = true;
 		upstream?.destroy();
 	};
+	const detachSocket = () => {
+		sock.off("end", cleanup);
+		sock.off("close", cleanup);
+	};
 	req.once("aborted", cleanup);
 	req.on("error", cleanup);
-	req.socket.once("end", cleanup);
-	req.socket.once("close", cleanup);
+	sock.once("end", cleanup);
+	sock.once("close", cleanup);
+	res.once("finish", detachSocket);
 	res.once("close", () => {
+		detachSocket();
 		if (!res.writableFinished) cleanup();
 	});
-	if (!isAuthorized(runtime, req)) {
-		res.writeHead(407, { "Proxy-Authenticate": 'Basic realm="browser-guard"', Connection: "close" }).end();
-		return;
-	}
-	let url: URL;
-	try {
-		url = new URL(req.url ?? "");
-		if (url.protocol !== "http:") throw new Error("not http");
-	} catch {
-		res.writeHead(403).end();
-		return;
-	}
-	const port = Number(url.port) || 80;
-	if (!runtime.allowedPorts.has(port)) {
-		res.writeHead(403).end();
-		return;
-	}
-	runtime.resolve(url.hostname).then((address) => {
+	isAuthorized(runtime, req).then((authorized) => {
 		if (runtime.isClosed() || clientGone || res.destroyed || res.writableEnded) return;
-		const outgoing = httpRequest(
-			{ host: address, port, method: req.method, path: url.pathname + url.search, headers: withoutProxyHeaders(req.headers), setHost: false, agent: false },
-			(answer) => {
-				if (runtime.isClosed() || clientGone || res.destroyed) {
-					answer.destroy();
-					return;
-				}
-				res.writeHead(answer.statusCode ?? 502, answer.headers);
-				answer.on("error", () => {
-					if (!res.destroyed) res.destroy();
-				});
-				res.once("close", () => answer.destroy());
-				answer.pipe(res);
-			},
-		);
-		upstream = outgoing;
-		runtime.requests.add(outgoing);
-		outgoing.setTimeout(CONNECT_TIMEOUT_MS, () => outgoing.destroy());
-		outgoing.on("error", () => {
-			outgoing.destroy();
-			if (!res.destroyed) res.destroy();
+		if (!authorized) {
+			res.writeHead(407, { "Proxy-Authenticate": 'Basic realm="browser-guard"', Connection: "close" }).end();
+			return;
+		}
+		let parsed: { url: URL; host: string; port: number };
+		try {
+			parsed = parseRelayUrl(req.url ?? "");
+		} catch {
+			res.writeHead(403).end();
+			return;
+		}
+		const { url, host, port } = parsed;
+		if (!runtime.allowedPorts.has(port)) {
+			res.writeHead(403).end();
+			return;
+		}
+		runtime.resolve(host).then((address) => {
+			if (runtime.isClosed() || clientGone || res.destroyed || res.writableEnded) return;
+			const outgoing = httpRequest(
+				{ host: address, port, method: req.method, path: url.pathname + url.search, headers: withoutProxyHeaders(req.headers), setHost: false, agent: false },
+				(answer) => {
+					if (runtime.isClosed() || clientGone || res.destroyed) {
+						answer.destroy();
+						return;
+					}
+					res.writeHead(answer.statusCode ?? 502, answer.headers);
+					answer.on("error", () => {
+						if (!res.destroyed) res.destroy();
+					});
+					res.once("close", () => answer.destroy());
+					answer.pipe(res);
+				},
+			);
+			upstream = outgoing;
+			runtime.requests.add(outgoing);
+			outgoing.setTimeout(CONNECT_TIMEOUT_MS, () => outgoing.destroy());
+			outgoing.on("error", () => {
+				outgoing.destroy();
+				if (!res.destroyed) res.destroy();
+			});
+			outgoing.once("close", () => runtime.requests.delete(outgoing));
+			req.pipe(outgoing);
+		}, () => {
+			if (!clientGone && !res.destroyed && !res.writableEnded) res.writeHead(403).end();
 		});
-		outgoing.once("close", () => runtime.requests.delete(outgoing));
-		req.pipe(outgoing);
 	}, () => {
-		if (!clientGone && !res.destroyed && !res.writableEnded) res.writeHead(403).end();
+		if (!clientGone && !res.destroyed && !res.writableEnded) {
+			res.writeHead(407, { "Proxy-Authenticate": 'Basic realm="browser-guard"', Connection: "close" }).end();
+		}
 	});
 }
 

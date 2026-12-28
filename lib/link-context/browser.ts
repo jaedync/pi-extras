@@ -12,8 +12,10 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSyn
 import type { Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { startGuard } from "./browser-guard.ts";
+import { publicAddress, startGuard, type Lookup, type Resolve } from "./browser-guard.ts";
+import { defang, normalize, type AllowHost } from "./host-guard.ts";
 import { MAX_BODY_BYTES } from "./http.ts";
+import { tryParsePublicUrl } from "./url.ts";
 
 export const BROWSER_TIMEOUT_MS = 30_000;
 /**
@@ -36,6 +38,10 @@ export interface RenderOptions {
 	readonly candidates?: readonly string[];
 	readonly timeoutMs?: number;
 	readonly maxBytes?: number;
+	/** Host-guard predicate enforced by the browser proxy before DNS resolution. */
+	readonly allowHost?: AllowHost;
+	/** Custom DNS lookup for the browser proxy (used in tests and custom resolvers). */
+	readonly lookup?: Lookup;
 }
 
 export type Renderer = (url: string, options?: RenderOptions) => Promise<string>;
@@ -295,6 +301,65 @@ function linuxLoopbackSocketInode(clientPort: number, guardPort: number, uid: nu
 	return undefined;
 }
 
+/** Checks whether `pid` is `rootPid`, shares its process group, or descends from it. */
+export function pidInProcessTree(pid: number, rootPid: number, parents: ReadonlyMap<number, { ppid: number; pgid?: number }>): boolean {
+	let cur: number | undefined = pid;
+	for (let depth = 0; depth < 32 && cur !== undefined && cur > 1; depth++) {
+		if (cur === rootPid) return true;
+		const info = parents.get(cur);
+		if (!info) return false;
+		if (info.pgid !== undefined && info.pgid === rootPid) return true;
+		cur = info.ppid;
+	}
+	return false;
+}
+
+/** Parses `ps -axo pid=,ppid=,pgid=` output into a process parent/group map. */
+export function parsePsTree(output: string): Map<number, { ppid: number; pgid: number }> {
+	const map = new Map<number, { ppid: number; pgid: number }>();
+	for (const line of output.split("\n")) {
+		const parts = line.trim().split(/\s+/);
+		if (parts.length < 3) continue;
+		const pid = Number(parts[0]);
+		const ppid = Number(parts[1]);
+		const pgid = Number(parts[2]);
+		if (Number.isInteger(pid) && Number.isInteger(ppid) && Number.isInteger(pgid)) map.set(pid, { ppid, pgid });
+	}
+	return map;
+}
+
+/** Parses `lsof -nP -F pn` output for PIDs holding the loopback client->guard TCP connection. */
+export function parseLsofLoopbackPids(output: string, clientPort: number, guardPort: number): number[] {
+	const expected = `127.0.0.1:${clientPort}->127.0.0.1:${guardPort}`;
+	const pids: number[] = [];
+	let currentPid: number | undefined;
+	for (const line of output.split("\n")) {
+		if (line.startsWith("p")) {
+			const parsed = Number(line.slice(1).trim());
+			currentPid = Number.isInteger(parsed) ? parsed : undefined;
+		} else if (line.startsWith("n") && currentPid !== undefined && line.slice(1).trim() === expected) {
+			pids.push(currentPid);
+		}
+	}
+	return pids;
+}
+
+/** Parses Windows `netstat -ano -p TCP` output for PIDs holding `127.0.0.1:clientPort -> 127.0.0.1:guardPort`. */
+export function parseWin32NetstatPids(output: string, clientPort: number, guardPort: number): number[] {
+	const localAddr = `127.0.0.1:${clientPort}`;
+	const remoteAddr = `127.0.0.1:${guardPort}`;
+	const pids: number[] = [];
+	for (const line of output.split(/\r?\n/)) {
+		const cols = line.trim().split(/\s+/);
+		if (cols.length < 5 || cols[0]?.toUpperCase() !== "TCP") continue;
+		if (cols[1] === localAddr && cols[2] === remoteAddr) {
+			const pid = Number(cols[4]);
+			if (Number.isInteger(pid) && pid > 0) pids.push(pid);
+		}
+	}
+	return pids;
+}
+
 /** Verifies on Linux that a loopback socket belongs to the spawned Chromium process tree. */
 function linuxPeerOwnedByBrowser(socket: Socket, guardPort: number, rootPid: number): boolean {
 	const uid = process.getuid?.();
@@ -312,19 +377,8 @@ function linuxPeerOwnedByBrowser(socket: Socket, guardPort: number, rootPid: num
 		const fields = stat.slice(closeParen + 2).split(" ");
 		parents.set(Number(entry), { ppid: Number(fields[1]), pgid: Number(fields[2]) });
 	}
-	const inTree = (pid: number): boolean => {
-		let cur: number | undefined = pid;
-		for (let depth = 0; depth < 32 && cur !== undefined && cur > 1; depth++) {
-			if (cur === rootPid) return true;
-			const info = parents.get(cur);
-			if (!info) return false;
-			if (info.pgid === rootPid) return true;
-			cur = info.ppid;
-		}
-		return false;
-	};
 	for (const pid of parents.keys()) {
-		if (!inTree(pid)) continue;
+		if (!pidInProcessTree(pid, rootPid, parents)) continue;
 		for (const fd of listDir(`/proc/${pid}/fd`)) {
 			const fdPath = `/proc/${pid}/fd/${fd}`;
 			try {
@@ -336,6 +390,85 @@ function linuxPeerOwnedByBrowser(socket: Socket, guardPort: number, rootPid: num
 		}
 	}
 	return false;
+}
+
+/** Runs a short OS peer-inspection command in its own process group and kills the group on timeout. */
+function probeCommand(binary: string, args: readonly string[], timeoutMs: number): Promise<string | undefined> {
+	return new Promise((resolve) => {
+		const child = spawn(binary, args, { stdio: ["ignore", "pipe", "ignore"], detached: process.platform !== "win32" });
+		const chunks: Buffer[] = [];
+		let settled = false;
+		const finish = (output: string | undefined) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(output);
+		};
+		const timer = setTimeout(() => {
+			killTree(child);
+			finish(undefined);
+		}, timeoutMs);
+		child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+		child.on("error", () => finish(undefined));
+		child.on("close", (code) => {
+			killTree(child);
+			finish(code === 0 ? Buffer.concat(chunks).toString("utf8") : undefined);
+		});
+	});
+}
+
+/** Verifies on macOS that a loopback socket belongs to the spawned Chromium process tree. */
+async function darwinPeerOwnedByBrowser(socket: Socket, guardPort: number, rootPid: number): Promise<boolean> {
+	if (!socket.remotePort) return false;
+	const lsof = await probeCommand("lsof", ["-nP", "-F", "pn", `-iTCP@127.0.0.1:${socket.remotePort}`], 2000);
+	if (!lsof) return false;
+	const owners = parseLsofLoopbackPids(lsof, socket.remotePort, guardPort);
+	if (!owners.length) return false;
+	const ps = await probeCommand("ps", ["-axo", "pid=,ppid=,pgid="], 2000);
+	if (!ps) return false;
+	const parents = parsePsTree(ps);
+	return owners.some((pid) => pidInProcessTree(pid, rootPid, parents));
+}
+
+/** Verifies on Windows that a loopback socket belongs to the spawned Chromium process tree. */
+async function win32PeerOwnedByBrowser(socket: Socket, guardPort: number, rootPid: number): Promise<boolean> {
+	if (!socket.remotePort) return false;
+	const netstat = await probeCommand("netstat", ["-ano", "-p", "TCP"], 2000);
+	if (!netstat) return false;
+	const owners = parseWin32NetstatPids(netstat, socket.remotePort, guardPort);
+	if (!owners.length) return false;
+	if (owners.includes(rootPid)) return true;
+	const ps = await probeCommand("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }"], 3000);
+	if (!ps) return false;
+	const parents = new Map<number, { ppid: number }>();
+	for (const line of ps.split(/\r?\n/)) {
+		const parts = line.trim().split(/\s+/);
+		if (parts.length < 2) continue;
+		const pid = Number(parts[0]);
+		const ppid = Number(parts[1]);
+		if (Number.isInteger(pid) && Number.isInteger(ppid)) parents.set(pid, { ppid });
+	}
+	return owners.some((pid) => pidInProcessTree(pid, rootPid, parents));
+}
+
+async function peerOwnedByBrowser(socket: Socket, guardPort: number, rootPid: number): Promise<boolean> {
+	if (process.platform === "linux") return linuxPeerOwnedByBrowser(socket, guardPort, rootPid);
+	if (process.platform === "darwin") return darwinPeerOwnedByBrowser(socket, guardPort, rootPid);
+	if (process.platform === "win32") return win32PeerOwnedByBrowser(socket, guardPort, rootPid);
+	return false;
+}
+
+/** Browser-guard resolver that enforces host-guard before DNS resolution and rejects private targets. */
+export function createBrowserResolver(url: string, options: Pick<RenderOptions, "allowHost" | "lookup">): Resolve {
+	const initial = tryParsePublicUrl(url);
+	const initialHost = initial ? normalize(initial.hostname) : undefined;
+	return async (host: string) => {
+		const normalized = normalize(host.replace(/^\[|\]$/g, ""));
+		if (options.allowHost && normalized !== initialHost && !options.allowHost(normalized)) {
+			throw new Error(`Refused browser request to unnamed host: ${defang(normalized)}`);
+		}
+		return publicAddress(host, options.lookup);
+	};
 }
 
 /** The page's HTML after its scripts ran in a local headless browser. */
@@ -351,20 +484,17 @@ export const renderPage: Renderer = async (url, options = {}) => {
 		let browserPid: number | undefined;
 		const verifiedSockets = new WeakSet<Socket>();
 		// Chromium's --proxy-server CLI flag strips credentials and --dump-dom ignores 407 challenges.
-		// On Linux, authorize only sockets verified via /proc as owned by the spawned Chromium process tree,
-		// while still rejecting other local processes with 407 Proxy Authentication Required.
-		const guardOptions = process.platform === "linux"
-			? {
-				allowPeer: (socket: Socket) => {
-					if (verifiedSockets.has(socket)) return true;
-					if (!browserPid || !guard) return false;
-					const owned = linuxPeerOwnedByBrowser(socket, guard.port, browserPid);
-					if (owned) verifiedSockets.add(socket);
-					return owned;
-				},
-			}
-			: { requireAuth: false };
-		guard = await startGuard(undefined, guardOptions);
+		// Keep proxy auth enabled on every platform and authorize only sockets verified by the OS
+		// as owned by the spawned Chromium process tree; all other local processes receive HTTP 407.
+		guard = await startGuard(createBrowserResolver(url, options), {
+			allowPeer: async (socket: Socket) => {
+				if (verifiedSockets.has(socket)) return true;
+				if (!browserPid || !guard) return false;
+				const owned = await peerOwnedByBrowser(socket, guard.port, browserPid);
+				if (owned) verifiedSockets.add(socket);
+				return owned;
+			},
+		});
 		profile = mkdtempSync(join(tmpdir(), "pi-link-browser-"));
 		const agent = browserAgent(await versionOf(binary), process.platform);
 		const loadMs = Math.max(1000, Math.min(LOAD_LIMIT_MS, timeoutMs / 2));

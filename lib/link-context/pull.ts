@@ -13,6 +13,7 @@ import { pullLinkedin, pullThreads } from "./adapters/social-pages.ts";
 import { pullWeb } from "./adapters/web.ts";
 import { pullX } from "./adapters/x.ts";
 import { defang, normalize } from "./host-guard.ts";
+import { RefusedError } from "./http.ts";
 import { allowedMediaUrl, fetchImages, imageLinks, isAutoFetchableImage, UNLOADABLE_IMAGE } from "./media/images.ts";
 import { pullVideo } from "./media/video.ts";
 import type { AdapterContext, Pulled } from "./types.ts";
@@ -49,6 +50,7 @@ async function route(target: Target, url: string, ctx: AdapterContext, deps: Pul
 
 /** Adapters whose failure means "not this kind of page" rather than "the site refused". */
 function fallsBack(target: Target, error: unknown): boolean {
+	if (error instanceof RefusedError) return false;
 	if (error instanceof NotHandled) return true;
 	if (target.kind === "mastodon") return true;
 	// Instagram photo posts and other pages yt-dlp has no video for.

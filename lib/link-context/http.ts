@@ -108,11 +108,12 @@ export function validateProxyUrl(raw: string): URL {
 	return parsed;
 }
 
-function isNativeFetch(fn: unknown): boolean {
-	if (typeof fn !== "function" || fn.name !== "fetch") return false;
-	const source = Function.prototype.toString.call(fn);
-	return source.includes("[native code]") || source.includes("undici");
-}
+// Capture Node's built-in fetch at module load (only when not pre-replaced by an async test stub).
+const NATIVE_FETCH = typeof globalThis.fetch === "function"
+	&& globalThis.fetch.name === "fetch"
+	&& Object.prototype.toString.call(globalThis.fetch) === "[object Function]"
+	? globalThis.fetch
+	: undefined;
 
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
@@ -189,21 +190,23 @@ function proxyAuthHeader(proxy: URL): string | undefined {
 function requestViaProxy(target: URL, proxy: URL, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
 	const auth = proxyAuthHeader(proxy);
 	const baseHeaders: Record<string, string> = { "Accept-Encoding": "gzip, deflate, br", ...headers };
+	const proxyHost = proxy.hostname.replace(/^\[|\]$/g, "");
+	const targetHost = target.hostname.replace(/^\[|\]$/g, "");
 	const proxyPort = Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80);
 	const proxyFn = proxy.protocol === "https:" ? httpsRequest : httpRequest;
 	if (target.protocol === "http:") {
 		return new Promise<Response>((resolve, reject) => {
 			const reqHeaders: Record<string, string> = { ...baseHeaders, Host: target.host, ...(auth ? { "Proxy-Authorization": auth } : {}) };
-			const req = proxyFn({ hostname: proxy.hostname, port: proxyPort, method: "GET", path: target.href, headers: reqHeaders, signal, agent: false }, (res) => resolve(toWebResponse(res, req)));
+			const req = proxyFn({ hostname: proxyHost, port: proxyPort, method: "GET", path: target.href, headers: reqHeaders, signal, agent: false }, (res) => resolve(toWebResponse(res, req)));
 			req.on("error", (error) => reject(wrapTransportError(error, signal)));
 			req.end();
 		});
 	}
 	const targetPort = Number(target.port) || 443;
-	const authority = `${target.hostname.includes(":") ? `[${target.hostname}]` : target.hostname}:${targetPort}`;
+	const authority = `${targetHost.includes(":") ? `[${targetHost}]` : targetHost}:${targetPort}`;
 	return new Promise<Response>((resolve, reject) => {
 		const connectHeaders: Record<string, string> = { Host: authority, ...(auth ? { "Proxy-Authorization": auth } : {}) };
-		const tunnel = proxyFn({ hostname: proxy.hostname, port: proxyPort, method: "CONNECT", path: authority, headers: connectHeaders, signal, agent: false });
+		const tunnel = proxyFn({ hostname: proxyHost, port: proxyPort, method: "CONNECT", path: authority, headers: connectHeaders, signal, agent: false });
 		tunnel.on("error", (error) => reject(wrapTransportError(error, signal)));
 		tunnel.on("connect", (res, socket) => {
 			if (res.statusCode !== 200) {
@@ -212,7 +215,7 @@ function requestViaProxy(target: URL, proxy: URL, headers: Record<string, string
 				return;
 			}
 			const req = httpsRequest({
-				createConnection: () => tlsConnect({ socket, servername: target.hostname.replace(/^\[|\]$/g, "") }),
+				createConnection: () => tlsConnect({ socket, servername: targetHost }),
 				method: "GET",
 				path: `${target.pathname}${target.search}`,
 				headers: { ...baseHeaders, Host: target.host },
@@ -329,7 +332,7 @@ export async function request(url: string, init: RequestInitOptions): Promise<Ch
 	const firstHost = normalize(first.hostname);
 	let current = first;
 	let headers: Record<string, string> = { "User-Agent": init.agent, "Accept-Language": "en-US,en;q=0.8", ...init.headers };
-	const usePinned = !init.fetcher && (init.lookup !== undefined || init.proxy !== undefined || isNativeFetch(globalThis.fetch));
+	const usePinned = !init.fetcher && (init.lookup !== undefined || init.proxy !== undefined || (NATIVE_FETCH !== undefined && globalThis.fetch === NATIVE_FETCH));
 	if (init.proxy) validateProxyUrl(init.proxy);
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
 		let response: Response;

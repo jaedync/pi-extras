@@ -52,7 +52,7 @@ async function pullWithBrowser(url: string, ctx: AdapterContext, reason: string,
 	ctx.progress(`${reason}; reading it with a local browser`);
 	let body: string;
 	try {
-		body = await (ctx.render ?? renderPage)(url, { signal: ctx.signal, ...(typeof setting === "string" ? { browser: setting } : {}) });
+		body = await (ctx.render ?? renderPage)(url, { signal: ctx.signal, allowHost: ctx.allowHost, lookup: ctx.lookup, ...(typeof setting === "string" ? { browser: setting } : {}) });
 	} catch (error) {
 		ctx.signal?.throwIfAborted();
 		throw new Error(`${failure.message}. ${(error as Error).message}`);
