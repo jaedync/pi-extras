@@ -1,12 +1,12 @@
 # The reference films
 
 Twelve public launch films, measured frame by frame on 2026-10-28. They are the bar. `wv measure`
-prints your film's numbers beside their range, from `films.json` (the same data as the table
-below). Watch the ones whose device fits your product before you plan: the links go to the
-publisher's own upload.
+prints your film's numbers beside their range, from [films.json](films.json) (the same data as
+the table below). Watch the ones whose device fits your product before you plan: the links go to
+the publisher's own upload.
 
 Take the reason behind a device, not the device. A film about a scrum-poker app does not need a
-3D laptop; it needs the same clarity: one claim, one proof, at a size a phone can read.
+3D laptop. It needs the same clarity: one claim, one proof, legible on a phone.
 
 ## The device of each film
 
@@ -27,14 +27,14 @@ Take the reason behind a device, not the device. A film about a scrum-poker app 
 
 ## What they share
 
-- **Two families.** Montage films cut 27 to 38 times a minute; one-take films cut 0 to 2 times
+- **Two families.** Montage films cut 27 to 38 times a minute. One-take films cut 0 to 2 times
   and move the camera in a held frame. Four films sit between. Pick the family first.
 - **The rhythm is not even.** Shot length CV is 0.34 to 1.38 in the montage and middle films
   (median 0.67). An even rhythm (CV under 0.3) reads as a metronome.
 - **A third is still.** The median film is still for 34 % of its runtime. The longest still hold
   is 0.6 to 3.1 s.
-- **Moves are short.** About a quarter of the runtime is in a camera move; a move lasts about
-  0.3 to 1.5 s (median 0.64 s), and its peak speed comes early (median at 0.3 of the move).
+- **Moves are short.** About a quarter of the runtime is in a camera move. Each move lasts 0.3 to
+  1.5 s (median 0.64 s). Its peak speed comes early, at a median of 0.3 of the move.
 - **Zoom is small.** The median film magnifies 1.33x at most inside a shot. The 3x and 4x numbers
   of Apple, Vercel v0 and Screen Studio are 3D product motion or live action, not a camera on UI.
 - **The UI is never raw for long.** 11 of 12 show the UI zoomed, framed or on a ground. Type is
@@ -65,12 +65,12 @@ before this kit, which the owner rated 7 of 10.
 | Vercelv0 | one-take | 47.47 | 0 | 47.47 |  | 26 % | 0.92 | 3.47x | 0.47 | 54 % | 2.5 | -16.7 | no |
 | *pointer-golden* | montage | 30 | 28 | 2 | 0.18 | 25 % | 0.82 | 1.29x | 0.25 | 33 % | 0.57 | -16.6 | no |
 
-Medians of the 12: 17.4 cuts a minute, shot median 2.77 s, 25 % in a move, move median 0.64 s,
-zoom max 1.33x, ease peak 0.30, 34 % still, longest hold 1.33 s, -15.8 LUFS, 129 BPM.
+Medians of the 12: 17.4 cuts a minute, shot median 2.77 s, 25 % in a move, move median 0.64 s.
+Zoom max is 1.33x, ease peak 0.30, 34 % still, longest hold 1.33 s, -15.8 LUFS, 129 BPM.
 
 ## How they were measured
 
-Cuts: PySceneDetect ContentDetector at 27. Camera: ORB matches frame to frame, a similarity fit by
-RANSAC that resets at every cut, ECC as the fallback on flat UI (calibrated to 0.2 % on a known
-zoom). Still: ffmpeg freezedetect (n=0.001, d=0.15 s). Loudness: EBU R128. The device lines are
-judgement from contact sheets, not an instrument.
+Cuts use PySceneDetect ContentDetector at 27. Camera tracking uses ORB frame matches and a RANSAC
+similarity fit that resets at each cut. ECC is the fallback on flat UI (calibrated to 0.2 % on a
+known zoom). Still frames use ffmpeg freezedetect (n=0.001, d=0.15 s), and loudness uses EBU
+R128. The device lines are judgement from contact sheets, not an instrument.

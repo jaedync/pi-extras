@@ -19,18 +19,15 @@ Ask one question of every piece: should these pieces change together? Report
 each place where the code gives the wrong answer, in one of these groups:
 
 - **hidden link:** pieces that must change together, where the code does not
-  show it. Copies of logic or values; a module that reads a global or file
-  that another module sets; one feature spread over folders; a call order or
-  a convention that callers must know.
-- **needless link:** pieces tied together that change for different reasons.
-  Callers that use internals; stable code that imports more volatile code; a
-  general function with a parameter for one workflow; a shallow module whose
-  interface follows its internals.
+  show it. Look for copied logic or values, shared globals or files, one feature spread across
+  folders, or implicit call orders.
+- **needless link:** pieces tied together that change for different reasons. Look for callers
+  using internals, stable code importing volatile code, workflow-specific parameters, or shallow
+  modules.
 - **surplus:** pass-through wrappers; extension points or settings for things
   that never vary; dead code.
-- **special case:** code for one situation that does not follow from how the
-  system works: an `if` for one value, a parameter for one caller, a
-  swallowed exception, a retry or a sleep, a disabled test.
+- **special case:** code for one situation that breaks the system model. Examples: an `if` for
+  one value, a single-caller parameter, an ignored exception, a retry, a sleep or a disabled test.
 
 For each finding, write one block:
 

@@ -7,8 +7,8 @@ off. Then judge it as a designer next to the reference films and the anchor film
 You get a folder from `wv film critique`. Every picture you need is a file in it, so you need
 no ffmpeg and no write access:
 
-- `cold/`: `timeline.jpg` (the film at even steps, phone size, with the time of each frame),
-  `cuts.jpg` (one row per cut: two frames before, the cut frame, two after) and `film.mp4`.
+- `cold/`: `timeline.jpg` (phone-size steps with timestamps), `cuts.jpg` (two frames before, cut
+  frame, two after), and `film.mp4`.
 - `frames/`: the first, middle and last frame of every shot at full size
   (`<shot>-first.jpg`, `-mid.jpg`, `-last.jpg`). The first frame of a shot is its cut frame.
 - `sound.png`: the waveform, with each sound cue (red) and each cut (blue).
@@ -18,7 +18,7 @@ no ffmpeg and no write access:
 - `check.txt` and `measure.txt`: the defect check and the numbers beside the reference range.
 - `anchors/`: films the owner scored, one folder each (`<score>-<name>/`, with `film.mp4` and
   `timeline.jpg`), when the author set them.
-- `films.md`: the 12 reference films, their devices and their measured numbers.
+- [films.md](films.md): the 12 reference films, their devices and their measured numbers.
 - the taste text (`wv taste`), at the end of this brief. The owner's notes in it win.
 
 ## 1. Cold read
@@ -44,7 +44,7 @@ Before you read `shots.md`, open only `cold/`. Write these answers first, with t
 5. Sound: listen to the film, or read `loudness.png` and `cues.txt` if you cannot. Name each
    cue's sound. {{SOUND_QUESTION}}
 6. The end card: the name and where to get it, large and still long enough to read.
-7. Compare with the reference films (`films.md`): which one is this film closest to,
+7. Compare with the reference films ([films.md](films.md)): which one is this film closest to,
    and where is it weaker?
 
 ## 3. Score against the anchors
@@ -59,15 +59,15 @@ Write the cold answers. Then at most 12 notes, the most important first. One not
 P1 | 12.4 s, shot "proof" | The result appears and the cut follows 0.3 s later, so it never reads. | Taste 2: hold to read twice. | Hold the result to 1.6 s; take the time from the opener.
 ```
 
-- **P0**: the film is broken or wrong: a defect, private data, a false claim, a shot that no
-  viewer can read, music that hurts the film, or a sound that the owner rejected (a stock UI
-  "confirmation" chime, any file that `check.txt` names as `rejected_sound`).
+- **P0**: the film is broken or wrong. This covers defects, private data, false claims, unreadable
+  shots and music that hurts the film. It also covers owner-rejected sounds (a stock UI
+  "confirmation" chime, or any `rejected_sound` in `check.txt`).
 - **P1**: the film is clearly weaker than the reference films or an anchor here.
 - **P2**: polish.
 
-Each note gives the time or the shot, what you see, why it matters (a taste rule, a reference
-film, an anchor or a measure), and one fix. Be specific: "the pacing is off" is not a note;
-"shots 3 to 7 are all 2.0 s" is.
+Each note gives the time or shot, what you see and one fix. State why it matters from a taste
+rule, reference film, anchor or measure. Be specific: "the pacing is off" is not a note; "shots 3
+to 7 are all 2.0 s" is.
 
 Then write:
 

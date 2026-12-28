@@ -15,10 +15,11 @@ wv sound mix <film>/out/cues.json --sfx <film>/assets/sfx --bed <film>/score/sco
 ```
 
 The mix sees `hit-plan.json` beside `score.wav` and starts the score at 0 s, with no lift search
-and no stretch: the score is already timed to the cue sheet. After a re-time, run `wv film
-build`, `wv sound score` and `wv sound mix` again; no `liftAt` edit is needed.
+or stretch. The score is already timed to the cue sheet. After a re-time, run `wv film build`,
+`wv sound score` and `wv sound mix` again; no `music.liftAtShot` edit in `storyboard.ts` is
+needed.
 
-The hit table gives each hit's frame at the film's rate: `--fps` sets it when the cue sheet has no
+The hit table gives each hit's frame at the film's rate. Pass `--fps` when the cue sheet has no
 `fps` (the sheet from `wv film build` carries it).
 
 `wv sound score` runs the score with the film's length (`DUR`), then checks two things. It
@@ -32,8 +33,8 @@ exits 1 when one fails:
 
 ## Rules that mattered
 
-1. **Plan bars from the shots.** Make the bar plan before a note. A short shot gets a short bar
-   (a 2/4 bar for a 1 s shot), so each claim, the key action and the logo fall on a downbeat.
+1. **Plan bars from the shots.** Make the bar plan before a note. Give a short shot a short bar
+   (2/4 for 1 s). Each claim, key action and logo then falls on a downbeat.
 2. **One biggest hit.** Put it on the key action or the logo, and write down why.
 3. **Write for this picture.** Give the picture's content a musical shape. The 8/10 score
    played the five votes as five notes (equal votes one note, outliers jump). One motif: state
@@ -51,8 +52,8 @@ exits 1 when one fails:
 8. **The bed sits under the cues.** `wv sound mix` puts it at `music.db` (default -21 dB
    under the cues). The owner called that level correct. Do not raise the music to fix a weak
    section; fix the section.
-9. **Cues first at a shared hit.** Let the effect's attack go first: dip the music above 1 kHz
-   by about 7 dB for 0.1 s on the logo hit (`space_for_cues`).
+9. **Cues first at a shared hit.** Let the effect's attack go first. Dip the music above 1 kHz by
+   about 7 dB for 0.1 s on the logo hit (`space_for_cues`).
 10. **No stock chime.** A stock UI "confirmation" chime on the big moment sounds bad (owner,
     2026-10-29); `wv check` blocks the known ones. Write the moment in the score instead.
 11. **Small refinements do not show.** Four fine refinements of a good score were "really hard
@@ -61,10 +62,11 @@ exits 1 when one fails:
 
 ## Voices
 
-`sc.py` (on the score's path) has the synth voices: `supersaw2`, `pluck2`, `sub_bass`,
-`saw_bass`, `wood_bass`, `kick808`, `impact`, `riser`, plus `filt`, `duck_curve`, `gain_ramp`,
-`reverb`/`make_ir`, `delay`, `drive`, `lufs`, `true_peak`, `master` and `write_stems`. They
-need only the runtime venv (`wv setup` installs numpy, scipy, mido and pedalboard).
+`sc.py` (on the score's path) provides the synth voices: `supersaw2`, `pluck2`, `sub_bass`,
+`saw_bass`, `wood_bass`, `kick808`, `impact` and `riser`. It also provides `filt`, `duck_curve`,
+`gain_ramp`, `reverb`/`make_ir`, `delay`, `drive`, `lufs`, `true_peak`, `master` and
+`write_stems`. They need only the runtime venv (`wv setup` installs numpy, scipy, mido and
+pedalboard).
 
 Sampled parts (piano, marimba, glockenspiel, drum kit) render through `sfz_render` with
 `sfizz_render` and the sample sets in `$WV_MUSIC_KIT` (default
@@ -88,11 +90,11 @@ It downloads three pinned sources and builds one binary:
 | VCSL, 10 sample folders by sparse checkout (no Vibraphone: no map reads it) | `c1ea7bc` | about 207 MB | CC0 1.0 |
 | Salamander Grand Piano V3, 668 files, 641 FLAC samples | `3382bf9` | 714 MB | CC BY 3.0 |
 
-Then it writes `kit.sfz`, `marimba.sfz` and `glock.sfz` from the VCSL samples, trims the leading
-silence of the piano samples (at the first sample above -66 dBFS, at most 15 ms), and renders a
-short pass through each of the four SFZ files. All four must be non-silent at 48 kHz. The kit is
-built in a staging folder and renamed into place only when every step passed, so a failure never
-leaves a half kit.
+Then it writes `kit.sfz`, `marimba.sfz` and `glock.sfz` from the VCSL samples. It trims leading
+silence on piano samples (first sample above -66 dBFS, up to 15 ms). Next, it runs a short smoke
+render through all four SFZ files. All four must be non-silent at 48 kHz. The kit is built in a
+staging folder and renamed into place only when every step passed, so a failure never leaves a
+half kit.
 
 wv never deletes or replaces a kit folder. If the kit path exists and fails its check, move it
 aside, or set `WV_MUSIC_KIT` to another folder, then run the command again. The lock is a file
@@ -100,13 +102,12 @@ aside, or set `WV_MUSIC_KIT` to another folder, then run the command again. The 
 removes this run's staging folder and its lock, so a stopped install leaves no kit.
 
 The finished kit is 732 MB on disk (the piano 691 MB, the VCSL samples 39 MB, the binary 3 MB).
-It also installs the score's Python packages (numpy, soundfile, scipy, mido, pedalboard) into the
-runtime venv when they are missing, so `wv setup --music` alone can render a score with a sampled
-part.
+It also installs missing score Python packages (numpy, soundfile, scipy, mido, pedalboard) into
+the runtime venv. `wv setup --music` alone can therefore render a score with sampled parts.
 
-The SFZ maps are byte for byte the maps of the hand-built kit, and the smoke render is bit for
-bit the same WAV, so a score sounds the same on both. A second `wv setup --music` reads the kit,
-runs the smoke render and skips the download.
+The SFZ maps match the hand-built kit byte for byte. The smoke render matches its WAV bit for
+bit, so a score sounds the same on both. A second `wv setup --music` reads the kit, runs the
+smoke render and skips the download.
 
 - `wv setup --music --check` reports each part, its commit and its smoke render, and exits 1
   when one is missing.
@@ -121,10 +122,10 @@ Name every source in the delivery:
 - The synth voices and the score: your own work, no licence needed.
 - Salamander Grand Piano V3 by Alexander Holm, CC BY 3.0
   (https://creativecommons.org/licenses/by/3.0/), from
-  https://github.com/sfzinstruments/SalamanderGrandPiano. The kit trims the leading silence
-  of each sample, so a piano hit lands on its frame, and it plays the samples in a score that
-  you compose. A published film that uses the piano must carry this line, in full and on one
-  line, in its description or credits, and the delivery must repeat it:
+  https://github.com/sfzinstruments/SalamanderGrandPiano. The kit trims leading silence on each
+  sample so piano hits land on frame. It plays those samples in a composed score.
+  A published film using the piano must carry this full single-line credit in its description or
+  credits. Repeat it in delivery:
 
       Piano: Salamander Grand Piano V3 by Alexander Holm, CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/). Source: https://github.com/sfzinstruments/SalamanderGrandPiano. Changes: leading silence trimmed; used as samples in a composed score.
 

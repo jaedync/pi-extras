@@ -9,27 +9,42 @@ A swarm helps only when it scales search and adds real entropy, and when a hard 
 
 This skill works with `pi-extras` `swarm` without weakening its trust root:
 
-- **Inner layer (`swarm` tool):** plans orthogonal hypotheses, runs isolated worktree writers (`readOnly: false, isolation: "worktree"`, which have `edit` and `write` and no `shell`), or runs read-only sliced explorers and heterogeneous `vote({ voters })`. Swarm scripts have no `fs` or `shell`.
-- **Outer layer (main session):** locks the mechanical verifier before launch, runs the verifier command inside each returned worktree, records every candidate in a condensed `attempts.tsv` ledger, merges only the verified winner, removes losing worktrees, and feeds `args.attempts` and `args.forbidden` into Wave 2.
+- **Inner layer (`swarm` tool):** plans orthogonal hypotheses and runs isolated worktree writers
+  (`readOnly: false, isolation: "worktree"`, with `edit` and `write`, no `shell`). It also runs
+  read-only sliced explorers and heterogeneous `vote({ voters })`. Swarm scripts have no `fs` or
+  `shell`.
+- **Outer layer (main session):** locks the mechanical verifier before launch and runs it inside
+  each returned worktree. It logs every candidate in `attempts.tsv`, merges only the verified
+  winner, removes losing worktrees, and feeds `args.attempts` and `args.forbidden` into Wave 2.
 
-Use the copy-ready swarm script in `references/compete-template.js` for competitive search waves.
+Use the copy-ready swarm script in
+[references/compete-template.js](references/compete-template.js) for competitive search waves.
 
 ## 1. Fork-or-Single decision gate
 
 Classify the task into one of three modes before you start any worker. State the chosen mode and the reason in two lines.
 
-1. **Single worker (stop here; do not swarm):** use one agent when the implementation path is clear, the task is a single bug fix with a known repro, the change is config, docs or CLI plumbing, or no objective external verifier exists.
+1. **Single worker (do not swarm):** use one agent for clear paths or single bug fixes with a
+   repro. Also stay single-worker for config, docs, CLI plumbing, or tasks without an objective
+   external verifier.
 2. **Disjoint fan-out (`swarm` read-only `pipeline`/`parallel` + heterogeneous `vote`):** use read-only swarms for broad audits, multi-family checks, surveys, or specs where slicing prevents blind spots.
-3. **Competitive trajectory search (`swarm` worktree writers + outer mechanical verifier):** use 2 to 3 isolated worktree candidates competing against one fixed verifier when a single trajectory risks a local minimum (kernel speedups, speculative drafters, scheduling or routing heuristics, or contested designs).
+3. **Competitive search (`swarm` writers + outer verifier):** use this when one trajectory risks
+   a local minimum. Run 2 to 3 isolated worktree candidates against one fixed verifier. Good
+   targets include kernel speedups, speculative drafters, scheduling heuristics, and contested
+   designs.
 
 ## 2. Lock the verifier before searching
 
 Before you launch Wave 1, write down these four items:
 
 1. **Exact shell verifier command:** one deterministic, reproducible command that returns exit code 0 on pass and prints a parseable score.
-2. **Hard correctness floor:** the gates that every candidate must pass (unit and integration tests, ASan, UBSan or TSan, parity or exactness checks, register spill caps, lint). A candidate that fails any hard gate is discarded, even if its headline metric wins.
+2. **Hard correctness floor:** the mandatory gates every candidate must pass (tests, sanitizers,
+   parity checks, register spill caps, lint). A candidate that fails any hard gate is discarded,
+   even if its headline metric wins.
 3. **Target metric and wave cap:** the exact number that finishes the search and the maximum number of waves.
-4. **Local-minimum stop rule:** stop when the target passes, when the wave cap ends, or when 2 consecutive rounds gain less than 2 percent over the best verified score. At that point, pivot to a different mechanism family or conclude with measured evidence.
+4. **Local-minimum stop rule:** stop when the target passes or the wave cap ends. Also stop after
+   2 consecutive rounds gain less than 2 percent over the best verified score. At that point,
+   pivot to a different mechanism family or conclude with measured evidence.
 
 If no mechanical verifier exists, build a small deterministic harness first, or downgrade to Mode 2 (read-only disjoint exploration plus heterogeneous `vote({ voters })`).
 
@@ -60,7 +75,7 @@ wave	candidate	model	mechanism	score	hard_gates	verdict	why
 
 ### Inner layer: run one wave in `swarm`
 
-Use `references/compete-template.js` (or adapt it for your repository):
+Use [references/compete-template.js](references/compete-template.js) (or adapt it for your repository):
 
 1. **`phase("plan")` (optional when hypotheses are not set):** ask one planner agent for 2 to 3 mutually exclusive mechanisms given `args.goal`, `args.baseline`, `args.attempts`, and `args.forbidden`.
 2. **`phase("implement")`:** run `parallel` writers with `{ readOnly: false, isolation: "worktree", model, schema, label }`. Give each writer its assigned mechanism, the exact mechanisms it must not use, the locked verifier command, and the hard gates. Never pass `shell: true` to a writer.

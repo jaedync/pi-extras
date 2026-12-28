@@ -317,15 +317,19 @@
  "golden": {
   "slug": "pointer-golden",
   "note": "hand-made, owner 7/10: 'pacing feels off', 'transitions not fully smooth', 'music sounds awful'",
+  "family": "montage",
   "duration_s": 30.0,
   "cuts_per_min": 28.0,
   "shot_median_s": 2.0,
   "shot_cv": 0.18,
   "time_in_move": 0.245,
   "move_median_s": 0.82,
+  "zoom_max": 1.29,
   "ease_peak": 0.25,
   "frozen_share": 0.327,
+  "longest_hold_s": 0.57,
   "lufs": -16.6,
-  "true_peak": -1.8
+  "true_peak": -1.8,
+  "voiceover": false
  }
 }

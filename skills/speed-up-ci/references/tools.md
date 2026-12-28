@@ -1,7 +1,7 @@
 # Tool defaults
 
 These are starting points, not rules. Each switch needs a side-by-side run
-on the same commit (SKILL.md, step 5). Tools change fast: check the current
+on the same commit ([SKILL.md](../SKILL.md), step 5). Tools change fast: check the current
 version and its documentation before a switch, and take a newer tool when it
 is faster on this repository.
 

@@ -27,7 +27,7 @@ toward an outcome (a sign: people will meet to discuss the result). Range fits
 when the result must persuade, ship or survive hostile scrutiny. Skip an axis
 that adds nothing, and say so in one line.
 
-For one task taken through all three axes, read `references/examples.md`.
+For one task taken through all three axes, read [references/examples.md](references/examples.md).
 
 ## 1. Reframe the task
 
@@ -38,9 +38,8 @@ Depth:
 
 1. What does a top professional in this field do here that the user does not
    ask for?
-2. What is the rawest material that they start from (logs, raw tables, source
-   code, primary sources, measurements), instead of the digested material that
-   the user gave (a summary, a template, a dashboard, a screenshot)?
+2. What is the rawest primary material (logs, raw tables, source code, measurements)? Start
+   there instead of digested input (a summary, template, dashboard or screenshot).
 3. Which methods and tools do they use? Name the instrument (a database and a
    statistical model, a profiler, a fuzzer, a simulation, a test harness), not
    only its vocabulary. Plan to install and run it.
@@ -48,7 +47,7 @@ Depth:
    a check that you can run: a test, a benchmark, held-out data, a
    reproduction, a second implementation, a primary source, a measurement.
 5. What is the unreasonable target: hard, but possible for a strong expert?
-   If the user wants 5 s instead of 10 s, aim for 200 ms.
+   If the user asks for 5 s instead of 10 s, aim for 200 ms.
 
 Altitude:
 
@@ -60,11 +59,11 @@ Altitude:
 
 Range:
 
-8. Describe the task with verbs, not nouns. "A deck" becomes "get busy people
-   to believe a cause and to decide in 30 minutes". For each verb, name the
-   field whose experts do it best and one method from that field.
-9. Add one adversarial field whose work tries to prove the result wrong: a
-   short seller, a forensic accountant, a penetration tester, a peer reviewer.
+8. Restate the goal as verbs instead of artifacts. Turn "a deck" into "convince busy people of a
+   cause so they decide in 30 minutes". For each verb, name the expert field and one concrete
+   method from it.
+9. Add one adversarial field that tests and disproves weak claims. Examples: short seller,
+   forensic accountant, penetration tester, or peer reviewer.
 
 Do not play roles. Take each field's method, not its voice: do the research
 that a short seller does, do not write like one.
@@ -75,12 +74,10 @@ Write the new prompt. It says what to make, from which raw material, with
 which instruments, to which target, and which outside check decides whether
 it is correct. Below it, list the access that is missing.
 
-Show the new prompt. Wait for approval when it changes what the user gets: a
-different deliverable, a larger scope, a higher cost, or access that the user
-must give. When it only makes the method deeper inside the same request,
-show it in a few lines and start, unless the user asked to approve it first.
-When this skill loads in the middle of a task, keep the reframe short and ask
-before you change the scope.
+Show the new prompt. Wait for approval if it changes the deliverable, scope, cost, or required
+user access. If it only deepens the method inside the same request, show a short summary and
+start unless the user asked for approval first. When this skill loads in the middle of a task,
+keep the reframe short and ask before you change the scope.
 
 ## 3. Do the work at that depth
 
@@ -89,17 +86,16 @@ before you change the scope.
 - Install and run the instruments that you named. A Markdown table is not a
   statistical model. A missing free tool is not a blocker: install it in user
   or project scope.
-- Test the beliefs behind the task. Write each assumption down, then try to
-  reproduce it from the raw material ("we think churn is an onboarding
-  problem": does the data show that?). Report the ones that fail.
+- Test the beliefs behind the task. Write each assumption down, then check it against the raw
+  material ("we think churn is an onboarding problem": does the data show that?). Report the ones
+  that fail.
 - When you are deep in the material, look for something new: a blind spot, an
   earlier signal, a cause that nobody named. Show that it holds on data that
   it was not fitted on.
 - When the target seems impossible, keep going. Try a different method before
   you lower the target. If you lower it, give the measurements that forced it.
-- Do not grade your own work. Run the outside check from step 1. If no check
-  exists, build one (a test, a benchmark, a reproduction script) or get a
-  review from a fresh agent that did not do the work.
+- Do not grade your own work. Run the outside check from step 1. If no check exists, build a
+  test, benchmark or repro script, or ask a fresh agent for review.
 
 ## 4. Report
 

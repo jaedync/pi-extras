@@ -7,7 +7,7 @@ the commit and the result as you go (step 5).
 ## The list of problems
 
 ```md
-- `ui/LogoutDialog.tsx:30` waits 100ms after closing and hopes the message input can take focus by then.
+- `ui/LogoutDialog.tsx:30` waits 100ms after closing and assumes the message input can take focus by then.
 - `ui/Toolbar.tsx:40` and `ui/Menu.tsx:22` call the same actions, each with its own check for when they are disabled.
 - `checkout/submit.ts:9` depends directly on `payments/stripe.ts`.
 - `shortcuts/keymap.ts:18` has a switch with one case for each action, separate from the menu's list.
@@ -25,7 +25,7 @@ the commit and the result as you go (step 5).
 - Make the general `Dialog` give focus back to the element that had it before it opened, so the wait and the flag can both go.
   - risk: focus order in nested dialogs. guard: new test `Dialog.test.tsx` "nested dialogs restore focus in order".
   - commit: <sha>. result: done; both special cases removed.
-  - `ui/LogoutDialog.tsx:30` waits 100ms after closing and hopes the message input can take focus by then.
+  - `ui/LogoutDialog.tsx:30` waits 100ms after closing and assumes the message input can take focus by then.
   - `ui/SettingsDialog.tsx:61` sets a global `skipRefocus` flag to stop the logout dialog that it opens from sending focus to the message input.
 - Define a `PaymentProvider` interface that Stripe and PayPal both implement, so checkout and refunds no longer know which one they use.
   - risk: refund amounts for PayPal orders. guard: characterization tests in `refunds/refund.test.ts`, committed first.

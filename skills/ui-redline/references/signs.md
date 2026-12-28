@@ -1,8 +1,10 @@
 # Signs
 
-Two kinds of sign. **Measured** signs are rules of `redline audit`: the id is the rule id in
-`audit.json`, `redline rules` and `.redline.json`. **Judged** signs are the ones only a person
-can see; read them on the screenshots every time.
+There are two kinds of sign:
+
+- **Measured** signs are rules of `redline audit`; each id appears in `audit.json`,
+  `redline rules` and `.redline.json`.
+- **Judged** signs require human inspection on the screenshots every time.
 
 Each measured rule lists what it reads, then its known false positives. A false positive
 stays a finding in the output; say in the report why you left it.
@@ -34,7 +36,7 @@ frame's URL on its own.
 | `font-families` (low) | More than 2 non-mono families. | Fallback fonts that a slow load shows. |
 | `tracked-caps` (medium) | Uppercase (by transform, or 4 or more capital letters) with letter-spacing ≥ 0.05em. | A brand that sets small caps labels on purpose. |
 | `tight-small-text` (low) | Letter-spacing tighter than -0.02em at 18px or less. | |
-| `tiny-text` (medium) | Text below 11px, at both sizes. | Legal footnotes the user wants small. |
+| `tiny-text` (medium) | Text below 11px, at both sizes. | Legal footnotes kept small by design. |
 | `tabular-figures` (low) | 3 or more number-only texts without `tabular-nums`. | Figures that never change and never stack. |
 | `mixed-number-format` (low) | Money with and without decimals on one screen. | Prices next to totals in a cart, where cents matter. |
 | `long-lines` (low) | Paragraph text of 160+ characters in a box over about 90 characters wide. | |
@@ -73,17 +75,17 @@ frame's URL on its own.
 | `layout-transition` (medium) | Transitions on width, height, position, margins, padding, flex-basis. | An accordion that animates height on purpose (prefer a `grid-template-rows` transition, which this rule does not flag, or a transform). |
 | `motion-curves` (low) | More than 2 easing curves or 4 durations. | |
 | `mobile-viewport` (high, mobile) | No `<meta name="viewport" content="width=device-width">`. | |
-| `horizontal-overflow` (high) | Content wider than the screen. Skipped when `html` or `body` hides horizontal overflow, because the page cannot scroll sideways then. | Content that the hidden overflow cuts off: check the screenshots. |
-| `clipped-text` (medium) | Text cut off by `overflow: hidden` with no ellipsis. | |
+| `horizontal-overflow` (high) | Content wider than the screen, at both sizes. Skipped when `html` or `body` hides horizontal overflow, because the page cannot scroll sideways then. | Content that the hidden overflow cuts off: check the screenshots. |
+| `clipped-text` (medium) | Text cut off by `overflow: hidden` with no ellipsis, at both sizes. | |
 | `tap-target` (medium, mobile) | A control smaller than 24×24px whose 24px circle touches another target (WCAG 2.5.8 with its spacing exception). Links inside a sentence pass. | |
 
 ## Judged: look at the screenshots
 
 The tool cannot see these. Check each one on the before and the after screenshots.
 
-- **Template composition.** Headline, subline, two buttons and a picture, all stacked and
-  centered; three equal feature cards with an icon, a bold title and a vague line each; a
-  row of equal stat cards with a sparkline in every card.
+- **Template composition.** Stacked, centered headline, subline, two buttons and a picture.
+  Also watch for three equal feature cards with an icon, bold title and vague line, or equal stat
+  cards with sparklines.
 - **Decorative imagery.** Glossy 3D blobs, orbs, liquid chrome, nebulas, glowing grids,
   robots or brains for anything AI. The tool does not read images.
 - **A headline that fits any product.** Swap in another product's name: if the headline still
@@ -99,6 +101,5 @@ The tool cannot see these. Check each one on the before and the after screenshot
 - **Charts.** A rainbow of bars in one series, glowing bars, uppercase axis labels, two
   charts of the same size and kind side by side.
 - **Dark and light.** If the product has both themes, audit both (`--scheme dark`).
-- **The template look after cleanup.** Pure grey, Inter, white text and the old brand color
-  on one button, on a product whose setting is warm or bright. Clean but anonymous is the
-  next template: push the brief.
+- **The template look after cleanup.** Pure grey, Inter, white text and one accent button on a
+  product meant to feel warm or bright. Clean but anonymous is the next template: push the brief.
