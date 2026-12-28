@@ -155,9 +155,9 @@ const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
 const onCadence = (frames: number, cadence: number): number => Math.ceil(frames / cadence) * cadence;
 /** Now, in grid lines. A timer never fires before its time, so a clock that says it did stood still (a test) or rounds. */
 const gridNow = (shared: Ticker, atLeast: number): number => Math.max(atLeast, (performance.now() - shared.epoch) / FRAME_MS);
-/** Nothing moved for this many lines, a beat: what moves next starts afresh. So it does on another time (a test's). */
+/** Nothing moved for this many lines, a beat: what moves next starts afresh. So it does when time went back (a test's). */
 const REST_LINES = 8;
-const rested = (shared: Ticker, now: number): boolean => !shared.timer && Math.abs(now - shared.line) > REST_LINES;
+const rested = (shared: Ticker, now: number): boolean => !shared.timer && (now - shared.line > REST_LINES || now < shared.line - 1);
 /**
  * `ms` of real time as motion has it: up to the last frame, less what stalls took. Between two frames it holds, so
  * a redraw that Pi makes for its own reasons (a token, a key) shows the same drawings and rewrites none of their

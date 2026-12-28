@@ -345,6 +345,7 @@ describe("job widget", () => {
 
 	test("widget reads reduced motion each render and holds its running spinner still", (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+		t.mock.method(performance, "now", () => 0);
 		let factory: any;
 		let motion: "full" | "reduced" = "reduced";
 		const jobsWidget = createJobsWidget(() => motion);
@@ -362,6 +363,8 @@ describe("job widget", () => {
 	test("sampling dates a silent log from the job start and a written log from its growth", (t) => {
 		const now = 1_800_000_000_000;
 		t.mock.timers.enable({ apis: ["Date"], now });
+		// Motion holds between frames, so the clock stands still with the date.
+		t.mock.method(performance, "now", () => 0);
 		const dir = tempDir();
 		const silentLog = join(dir, "j1.log");
 		const busyLog = join(dir, "j2.log");
