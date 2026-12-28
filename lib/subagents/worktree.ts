@@ -135,13 +135,20 @@ function windowsShellPath(path: string): string {
 	return `${match[1]!.toUpperCase()}:\\${match[2]?.replaceAll("/", "\\") ?? ""}`;
 }
 
-/** Windows shell paths converted on Windows, `~` and file URLs expanded (Pi's `normalizePath`). */
+/**
+ * Windows shell paths converted on Windows, `~` and file URLs expanded (Pi's
+ * `normalizePath`). A file URL that names no file here, such as one with
+ * another host, stays as written: Pi's tools fail on it, and a guard that
+ * throws gives the model no reason.
+ */
 function expand(path: string): string {
 	const windows = process.platform === "win32";
 	const native = windows ? windowsShellPath(path) : path;
 	if (native === "~") return homedir();
 	if (native.startsWith("~/") || (windows && native.startsWith("~\\"))) return join(homedir(), native.slice(2));
-	return native.startsWith("file://") ? fileURLToPath(native) : native;
+	if (!native.startsWith("file://")) return native;
+	try { return fileURLToPath(native); }
+	catch { return native; }
 }
 
 /** A path with its Unicode spaces made plain and an `@` prefix dropped, as Pi before 1.11 reads it. */

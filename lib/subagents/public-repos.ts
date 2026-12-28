@@ -7,7 +7,7 @@
  * it is in is refused.
  */
 import { domainToASCII } from "node:url";
-import { addressesOf, decodings, FETCH_TOOLS } from "./fetch-address.ts";
+import { addressesOf, asUrl, decodings, FETCH_TOOLS } from "./fetch-address.ts";
 
 const LOOK_TIMEOUT_MS = 15_000;
 
@@ -115,7 +115,7 @@ export function publicRepos(look: Look = anonymous): RepoCheck {
 	};
 	return async (tool, input) => {
 		if (!FETCH_TOOLS.has(tool)) return undefined;
-		const pages = new Set(addressesOf(input).map(foundIn).filter((page) => page !== undefined));
+		const pages = new Set(addressesOf(input).map(asUrl).map(foundIn).filter((page) => page !== undefined));
 		if (pages.has(UNCLEAR)) return UNCLEAR_REASON;
 		const answers = await Promise.all([...pages].map(check));
 		return answers.find((answer) => answer !== undefined);

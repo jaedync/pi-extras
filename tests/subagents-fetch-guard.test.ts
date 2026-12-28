@@ -5,14 +5,17 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import { childView } from "../lib/subagents/child-view.ts";
 import { readGuard } from "../lib/subagents/child.ts";
+import { localPaths } from "../lib/subagents/fetch-address.ts";
 import { hiddenReason, type HiddenPaths, withReach, withSecrets } from "../lib/subagents/hidden.ts";
 import { reachOf } from "../lib/subagents/reach.ts";
 import type { AgentRecord } from "../lib/subagents/types.ts";
+import { toolPlaces } from "../lib/subagents/worktree.ts";
 
 const TOOLS = ["fetch_content", "pull_link", "web_fetch"];
 
@@ -45,6 +48,123 @@ test("a fetch tool opens no hidden local file for an agent whose reads are not n
 		];
 		for (const tool of TOOLS) for (const url of forms) assert.match(hiddenReason(p.secret, tool, { url }, p.project) ?? "", /is hidden from you/, `${tool} ${JSON.stringify(url)}`);
 	} finally { p.done(); }
+});
+
+test("a drive letter makes no address of a path: fetch_content takes one for a file on every system", () => {
+	const p = place();
+	try {
+		const climb = "../../../.ssh/id_ed25519";
+		for (const url of [`c:/${climb}`, `C:/${climb}`, `c:%2f${climb.replaceAll("/", "%2f")}`, `c%3a/${climb}`, ` Z:/${climb}`, `@c:/${climb}`, `c:/../${relative(process.cwd(), p.key)}`]) {
+			for (const tool of TOOLS) assert.match(hiddenReason(p.secret, tool, { url }, p.project) ?? "", /holds logins/, `${tool} ${url}`);
+		}
+		assert.deepEqual(localPaths("C:\\Users\\me\\film.mp4"), [{ path: "C:\\Users\\me\\film.mp4", sure: true }]);
+		assert.ok(localPaths("file:///C:/Users/me/film.mp4").some(({ path }) => path === "C:/Users/me/film.mp4"), "as Windows reads a file URL");
+		assert.deepEqual(localPaths("c:film.mp4"), [], "no tool takes this for a path");
+	} finally { p.done(); }
+});
+
+test("a tab or line end in a path is a name that .. takes back, though a URL loses it", () => {
+	const p = place();
+	try {
+		for (const between of ["\t", "\n", "\r", "\r\n", "\t\t"]) {
+			for (const url of [`${p.home}/dev/${between}/../../.ssh/id_ed25519`, `./${between}/../../../.ssh/id_ed25519`, ` ./${between}/../../../.ssh/id_ed25519\n`, `../${between}/../../.ssh/id_ed25519`, `c:/${between}/../../../../.ssh/id_ed25519`,
+				`file://${p.home}/dev/${between}/../../.ssh/id_ed25519`, `file://${p.home}/${between}/../../${basename(p.home)}/.ssh/id_ed25519`, `fi${between}le://${p.key}`]) {
+				for (const tool of TOOLS) assert.match(hiddenReason(p.secret, tool, { url }, p.project) ?? "", /holds logins/, `${tool} ${JSON.stringify(url)}`);
+			}
+		}
+	} finally { p.done(); }
+});
+
+test("a file counts under each name that differs from its own only in the kind of its spaces", () => {
+	const p = place();
+	const before = process.cwd();
+	try {
+		const session = join(p.home, "main session.jsonl");
+		for (const file of [session, join(p.home, "old diary.txt")]) writeFileSync(file, "x");
+		symlinkSync(p.key, join(p.project, "my\u00a0notes.pdf"));
+		const hidden = { ...p.secret, files: [session] };
+		const narrow = withReach(p.secret, reachOf({ cwd: p.project, home: p.home }));
+		for (const space of ["\u200b", "\ufeff", "\u00a0", "\u2003", "\u3000"]) for (const tool of TOOLS) {
+			const why = (hides: HiddenPaths, url: string) => hiddenReason(hides, tool, { url }, p.project) ?? "";
+			const name = JSON.stringify(space);
+			assert.match(why(hidden, join(p.home, `main${space}session.jsonl`)), /is hidden from subagents/, `${tool} ${name}`);
+			assert.match(why(hidden, `file://${p.home}/main${space}session.jsonl`), /is hidden from subagents/, `${tool} ${name} in a file URL`);
+			assert.match(why(hidden, `./my${space}notes.pdf`), /holds logins/, `${tool} ${name}, for a file with another space on the disk`);
+			// From Pi's own folder, where fetch_content starts.
+			process.chdir(p.home);
+			assert.match(why(narrow, `./old${space}diary.txt`), /outside/, `${tool} ${name} outside the places that it reads`);
+			process.chdir(before);
+		}
+		assert.match(hiddenReason(hidden, "fetch_content", { url: "./my notes.pdf" }, p.project) ?? "", /holds logins/, "a plain space");
+		assert.equal(hiddenReason(hidden, "fetch_content", { url: "./no\u200bsuch file.pdf" }, p.project), undefined);
+	} finally { process.chdir(before); p.done(); }
+});
+
+test("a file URL that names no file on this system throws in no guard, and one behind an @ is still a file", () => {
+	const p = place();
+	try {
+		const broken = ["file://evil/a", "file:///a/%ZZ", "file:///a%2fb", "file://"];
+		for (const url of broken.flatMap((each) => [each, `@${each}`, `@${each.replace("file", "FILE")}`])) {
+			for (const tool of [...TOOLS, "read"]) assert.equal(hiddenReason(p.secret, tool, { url, path: url }, p.project), undefined, `${tool} ${url}`);
+			assert.ok(toolPlaces(p.project, url).every(isAbsolute), url);
+		}
+		for (const url of [`@file://${p.key}`, `@FILE://${p.key}`, `@file://evil${p.key}`, `@file://${p.home}/%ZZ/../.ssh/id_ed25519`, `@${p.key}`]) assert.match(hiddenReason(p.secret, "fetch_content", { url }, p.project) ?? "", /holds logins/, url);
+	} finally { p.done(); }
+});
+
+/** The file that pi-web-access's `fetch_content` opens for an address, or undefined (its video-extract.ts, `localFilePath` and `resolveFilePath`). */
+function openedByFetchContent(address: string): string | undefined {
+	const input = address.trim();
+	let path = input;
+	if (input.startsWith("file://")) {
+		try { path = fileURLToPath(input); }
+		catch (error) { assert.match(String((error as { code?: string }).code ?? (error as Error).name), /^ERR_INVALID|URIError/); return undefined; }
+	} else if (!isAbsolute(input) && !win32.isAbsolute(input) && !/^\.\.?\//.test(input)) return undefined;
+	const absolute = resolve(path);
+	if (existsSync(absolute)) return realpathSync(absolute);
+	const plain = (name: string) => name.replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000\uFEFF]/g, " ");
+	const dir = dirname(absolute);
+	// Without a space in it, the name can only match itself.
+	if (!plain(basename(absolute)).includes(" ")) return undefined;
+	const found = statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(dir).find((name) => plain(name) === plain(basename(absolute))) : undefined;
+	return found === undefined ? undefined : realpathSync(join(dir, found));
+}
+
+/** Numbers from 0 to 1 from a seed (mulberry32). */
+function numbers(seed: number): () => number {
+	let state = seed;
+	return () => {
+		state = (state + 0x6d2b79f5) | 0;
+		const mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+		const again = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+		return ((again ^ (again >>> 14)) >>> 0) / 2 ** 32;
+	};
+}
+
+test("whatever hidden file fetch_content would open from Pi's folder is refused, in 5,000 made-up addresses", () => {
+	const p = place();
+	const before = process.cwd();
+	try {
+		const session = join(p.home, "main session.jsonl");
+		writeFileSync(session, "x");
+		symlinkSync(p.key, join(p.project, "my\u00a0key"));
+		const hidden = { ...p.secret, files: [session] };
+		const secrets = new Set([p.key, session]);
+		const next = numbers(20261228);
+		const pick = (all: readonly string[]): string => all[Math.floor(next() * all.length)] ?? "";
+		const starts = ["./", "../", "c:/", "C:/", "z:\\", `${p.home}/`, `${p.project}/`, `file://${p.home}/`, `file://${p.project}/`, `file://localhost${p.home}/`, "\\", "//"];
+		const parts = ["..", "..", "..", ".", "", "x", "\t", "\n", "\r", "\u200b", "\ufeff", "%2e%2e", "%09", "@", "?", "#", "c:", "dev", "proj", "keys"];
+		const ends = ["../../.ssh/id_ed25519", ".ssh/id_ed25519", "keys/id_ed25519", "my\u200bkey", "my key", "main\ufeffsession.jsonl", "main session.jsonl", "../../main\u2003session.jsonl"];
+		process.chdir(p.project);
+		let opened = 0;
+		for (let round = 0; round < 5_000; round++) {
+			const url = `${pick(["", "", " ", "\t", "\ufeff"])}${pick(starts)}${Array.from({ length: Math.floor(next() * 6) }, () => `${pick(parts)}/`).join("")}${pick(ends)}${pick(["", "", " ", "\n"])}`;
+			if (!secrets.has(openedByFetchContent(url) ?? "")) continue;
+			opened++;
+			assert.match(hiddenReason(hidden, "fetch_content", { url }, p.sessions) ?? "", /is hidden from/, JSON.stringify(url));
+		}
+		assert.ok(opened > 100, `${opened} addresses that open a hidden file`);
+	} finally { process.chdir(before); p.done(); }
 });
 
 test("each address of a call counts, also in a list written as text", () => {

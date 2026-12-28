@@ -13,10 +13,10 @@
  * an empty tmpfs where a sandbox tool is available (sandbox.ts).
  */
 import { existsSync } from "node:fs";
-import { sep } from "node:path";
+import { resolve, sep } from "node:path";
 import { PI_READ_TOOLS } from "./allowlist.ts";
 import type { HostTeam } from "./contract.ts";
-import { addressesOf, localPaths } from "./fetch-address.ts";
+import { addressesOf, asUrl, localPaths, spacedAlike } from "./fetch-address.ts";
 import { inReach, isLongOutput, type Reach, shownPath } from "./reach.ts";
 import type { Hiding } from "./sandbox.ts";
 import type { AgentRecord } from "./types.ts";
@@ -89,11 +89,14 @@ function hiddenFile(hidden: HiddenPaths, input: unknown, cwd: string): string | 
 	if (addresses.length === 0) return undefined;
 	const logins = loginsOf(hidden);
 	const { only: _only, ...anywhere } = hidden;
-	const reasonFor = (address: string, place: string, sure: boolean) => hiddenPath(sure || existsSync(place) ? hidden : anywhere, logins, place, address);
-	return addresses.flatMap((address) => localPaths(address).flatMap(({ path, sure }) => [
-		...toolPlaces(cwd, path).map((place) => reasonFor(address, place, sure)),
-		...toolPlaces(process.cwd(), path).map((place) => reasonFor(address, place, false)),
-	])).find((reason) => reason !== undefined);
+	const reasonFor = (address: string, place: string, sure: boolean) => hiddenPath(sure || existsSync(place) ? hidden : anywhere, logins, place, asUrl(address));
+	// The path as written too: Pi's file tools make its spaces plain, and a fetch tool does not.
+	const placesFrom = (folder: string, path: string, sure: boolean) => [resolve(folder, path), ...toolPlaces(folder, path)].map((place) => ({ place, sure }));
+	return addresses.flatMap((address) => {
+		const named = localPaths(address).flatMap(({ path, sure }) => [...placesFrom(cwd, path, sure), ...placesFrom(process.cwd(), path, false)]);
+		const alike = spacedAlike(named.map(({ place }) => place)).map((place) => ({ place, sure: false }));
+		return [...named, ...alike].map(({ place, sure }) => reasonFor(address, place, sure));
+	}).find((reason) => reason !== undefined);
 }
 
 /** Why the child may not run `tool` with `input` from `cwd`, or undefined when it may. */
