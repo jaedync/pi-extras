@@ -341,10 +341,10 @@ test("guard: a refused tunnel and request get 403, an allowed one is relayed", a
 	const guard = await startGuard(async (host) => {
 		if (host !== "allowed.test") throw new Error("private");
 		return "127.0.0.1";
-	});
+	}, { allowedPorts: new Set([80, 443, originPort]) });
 	try {
 		const tunnel = (target: string) => new Promise<string>((resolve, reject) => {
-			const socket = connect(guard.port, "127.0.0.1", () => socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`));
+			const socket = connect(guard.port, "127.0.0.1", () => socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nProxy-Authorization: ${guard.authHeader}\r\n\r\n`));
 			socket.once("data", (data) => {
 				resolve(String(data).split("\r\n")[0]!);
 				socket.destroy();
@@ -354,7 +354,7 @@ test("guard: a refused tunnel and request get 403, an allowed one is relayed", a
 		assert.match(await tunnel("127.0.0.1:22"), /403/);
 		assert.match(await tunnel(`allowed.test:${originPort}`), /200/);
 		const plain = (host: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
-			const req = httpRequest({ host: "127.0.0.1", port: guard.port, path: `http://${host}:${originPort}/`, headers: { host: `${host}:${originPort}` } }, (res) => {
+			const req = httpRequest({ host: "127.0.0.1", port: guard.port, path: `http://${host}:${originPort}/`, headers: { host: `${host}:${originPort}`, "proxy-authorization": guard.authHeader } }, (res) => {
 				let body = "";
 				res.on("data", (chunk) => (body += chunk));
 				res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));

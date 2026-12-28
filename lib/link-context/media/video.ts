@@ -6,19 +6,20 @@
  * transcript does not fetch the video twice.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
+import { isAllowed, isNamed, normalize } from "../host-guard.ts";
 import { renderReplies, type Reply } from "../post.ts";
 import { plainLine, proseLines } from "../summary.ts";
 import { clock, cutIndex, isoDate, stats, type Range } from "../text.ts";
 import type { AdapterContext, ImageBlock, Pulled } from "../types.ts";
 import { extractFrames, sampleTimes, type FrameResult, type FrameSource } from "./frames.ts";
-import { fetchImages } from "./images.ts";
+import { allowedMediaUrl, fetchImages } from "./images.ts";
 import { ensureAsr, ensureMedia, type Toolchain } from "./provision.ts";
 import { runHelper } from "./run.ts";
 import { getJson, PLAIN_UA } from "../http.ts";
 import { tiktokComments, tiktokVideoId, type TiktokRead } from "./tiktok.ts";
-import { parseUrl } from "../url.ts";
+import { parseUrl, tryParsePublicUrl } from "../url.ts";
 
 const KEEP_PULLS_MS = 2 * 86_400_000;
 const MAX_DESCRIPTION = 6_000;
@@ -112,7 +113,59 @@ export function brief(info: VideoInfo, url: string): string {
 /** YouTube's 480x360 thumbnail is enough to recognise the video and costs far less than the full one. */
 export function thumbnailUrl(info: VideoInfo): string | undefined {
 	if (info.extractor_key === "Youtube" && info.id && /^[\w-]{11}$/.test(info.id)) return `https://i.ytimg.com/vi/${info.id}/hqdefault.jpg`;
-	return info.thumbnail && /^https:\/\//.test(info.thumbnail) ? info.thumbnail : undefined;
+	if (!info.thumbnail) return undefined;
+	const parsed = tryParsePublicUrl(info.thumbnail);
+	return parsed && parsed.protocol === "https:" ? parsed.href : undefined;
+}
+
+const TRUSTED_THUMBNAIL_HOSTS: Readonly<Record<string, readonly string[]>> = {
+	youtube: ["i.ytimg.com", "i9.ytimg.com", "yt3.ggpht.com"],
+	vimeo: ["i.vimeocdn.com"],
+	twitch: ["static-cdn.jtvnw.net", "clips-media-assets2.twitch.tv"],
+	dailymotion: ["s1.dmcdn.net", "s2.dmcdn.net"],
+	loom: ["cdn.loom.com"],
+	streamable: ["cdn-cf-east.streamable.com"],
+};
+
+const TRUSTED_THUMBNAIL_SUFFIXES: Readonly<Record<string, readonly string[]>> = {
+	tiktok: ["tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com"],
+	instagram: ["cdninstagram.com", "fbcdn.net"],
+};
+
+function isTrustedThumbnailHost(host: string, site: string): boolean {
+	const exact = TRUSTED_THUMBNAIL_HOSTS[site];
+	if (exact?.includes(host)) return true;
+	const suffixes = TRUSTED_THUMBNAIL_SUFFIXES[site];
+	return suffixes ? suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)) : false;
+}
+
+function allowedThumbnailUrl(info: VideoInfo, pageUrl: string, site: string, ctx: AdapterContext): string | undefined {
+	const thumb = thumbnailUrl(info);
+	if (!thumb) return undefined;
+	const thumbParsed = tryParsePublicUrl(thumb);
+	const pageParsed = tryParsePublicUrl(pageUrl);
+	if (!thumbParsed || !pageParsed) return undefined;
+	const thumbHost = normalize(thumbParsed.hostname);
+	const pageHost = normalize(pageParsed.hostname);
+	const trustedOrigin = thumbParsed.origin === pageParsed.origin
+		|| isNamed(thumbHost, new Set([pageHost]))
+		|| isTrustedThumbnailHost(thumbHost, site)
+		|| isAllowed(thumbHost, ctx.config.hostGuardAllow);
+	if (!trustedOrigin) return undefined;
+	return allowedMediaUrl(thumb, pageUrl, ctx.allowHost) ? thumb : undefined;
+}
+
+/** Atomic owner-only write: temp file with random suffix + 0o600 + rename. */
+function writeCacheAtomic(file: string, content: string): void {
+	const temporary = join(dirname(file), `.${basename(file)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+	try {
+		writeFileSync(temporary, content, { mode: 0o600, flag: "wx" });
+		chmodSync(temporary, 0o600);
+		renameSync(temporary, file);
+	} catch (error) {
+		rmSync(temporary, { force: true });
+		throw error;
+	}
 }
 
 function within(range: Range | undefined, at: number): boolean {
@@ -202,8 +255,8 @@ function keptFiles(dir: string): MediaFile[] | undefined {
 
 /** A new, empty folder beside `dir` for one call's own files. */
 function uniqueDir(dir: string): string {
-	const staging = `${dir}.part-${process.pid}-${randomBytes(4).toString("hex")}`;
-	mkdirSync(staging, { recursive: true });
+	const staging = `${dir}.part-${process.pid}-${randomBytes(8).toString("hex")}`;
+	mkdirSync(staging, { recursive: true, mode: 0o700 });
 	return staging;
 }
 
@@ -281,7 +334,7 @@ class VideoJob {
 		if (hit) return { ...hit, comments: hit.comments?.slice(0, comments) };
 		this.ctx.progress(comments ? "reading video details and comments" : "reading video details");
 		const info = await this.run<VideoInfo>("info", { url: this.url, comments }, comments ? 240_000 : 120_000);
-		writeFileSync(file, JSON.stringify(info));
+		writeCacheAtomic(file, JSON.stringify(info));
 		return info;
 	}
 
@@ -294,9 +347,7 @@ class VideoJob {
 		const read = await tiktokComments(id, limit, this.ctx);
 		if (!read.error && read.comments.length) {
 			const file = join(this.dir, `tiktok-comments-${limit}.json`);
-			const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-			writeFileSync(temporary, JSON.stringify(read));
-			renameSync(temporary, file);
+			writeCacheAtomic(file, JSON.stringify(read));
 		}
 		return read;
 	}
@@ -317,7 +368,7 @@ class VideoJob {
 			this.ctx.progress(`downloading ${kind}${sections ? ` (${sections.length === 1 ? `${clock(sections[0][0])}-${sections[0][1] !== undefined ? clock(sections[0][1]) : "end"}` : `${sections.length} clips`})` : ""}`);
 			const result = await this.run<{ files: MediaFile[] }>("download", { url: this.url, kind, maxHeight, dir: staging, sections }, 900_000);
 			const files = result.files.map((file) => ({ ...file, path: join(dir, relative(staging, file.path)) }));
-			writeFileSync(join(staging, "files.json"), JSON.stringify(files));
+			writeCacheAtomic(join(staging, "files.json"), JSON.stringify(files));
 			return publish(staging, dir) ?? files;
 		} finally {
 			rmSync(staging, { recursive: true, force: true });
@@ -357,7 +408,7 @@ class VideoJob {
 			transcript = { ...heard, segments: heard.segments.map((s) => ({ ...s, start: s.start + audio.start, end: s.end + audio.start })), errors: transcript.errors };
 			if (range) return transcript;
 		}
-		writeFileSync(file, JSON.stringify(transcript));
+		writeCacheAtomic(file, JSON.stringify(transcript));
 		return transcript;
 	}
 
@@ -470,7 +521,7 @@ const BLOCKED_NOTE = "YouTube refused this host (it blocks most datacenter IP ad
 async function blockedInfo(url: string, error: Error, ctx: AdapterContext): Promise<VideoInfo & { blocked: string }> {
 	const id = youtubeId(url);
 	if (!id) throw error;
-	const oembed = await getJson<{ title?: string; author_name?: string }>(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}`, { signal: ctx.signal, fetcher: ctx.fetcher, agents: [PLAIN_UA] }).catch(() => ({}) as { title?: string; author_name?: string });
+	const oembed = await getJson<{ title?: string; author_name?: string }>(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}`, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: [PLAIN_UA] }).catch(() => ({}) as { title?: string; author_name?: string });
 	return { id, title: oembed.title, channel: oembed.author_name, extractor_key: "Youtube", webpage_url: `https://www.youtube.com/watch?v=${id}`, has_video: true, blocked: `${BLOCKED_NOTE} (${error.message.slice(0, 200)})` };
 }
 
@@ -480,7 +531,7 @@ export async function pullVideo(url: string, site: string, ctx: AdapterContext, 
 	const tools = await deps.ensure({ refreshDays: ctx.config.refreshDays, progress: ctx.progress, signal: ctx.signal, home: deps.home });
 	prunePulls(tools.home);
 	const dir = pullDir(tools.home, url);
-	mkdirSync(dir, { recursive: true });
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const job = new VideoJob(tools, dir, url, ctx, deps);
 	const info: VideoInfo & { blocked?: string } = await job.info().catch((error: Error) => {
 		if (site === "youtube" && AGE_GATE.test(error.message)) throw new Error(`This video is age-restricted, so YouTube needs a signed-in account. Set linkContext.cookies to a cookies.txt file from a signed-in browser. (${error.message.slice(0, 200)})`);
@@ -495,9 +546,9 @@ export async function pullVideo(url: string, site: string, ctx: AdapterContext, 
 	const images: ImageBlock[] = [];
 	let files: string[] | undefined;
 	// Frames show the video already; the thumbnail is for a text-only call.
-	const thumbnail = !at.length && !ctx.options.frames && ctx.options.images ? thumbnailUrl(info) : undefined;
+	const thumbnail = !at.length && !ctx.options.frames && ctx.options.images ? allowedThumbnailUrl(info, url, site, ctx) : undefined;
 	// The thumbnail downloads while the transcript is read; a no-op catch keeps it handled when the transcript throws first.
-	const thumbnailImages = thumbnail ? deps.images([thumbnail], { signal: ctx.signal, fetcher: ctx.fetcher }) : undefined;
+	const thumbnailImages = thumbnail ? deps.images([thumbnail], { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, sourceUrl: url }) : undefined;
 	thumbnailImages?.catch(() => {});
 	const transcript = ctx.options.transcript ? await transcriptSection(job, info, ctx) : undefined;
 	if (thumbnailImages) {

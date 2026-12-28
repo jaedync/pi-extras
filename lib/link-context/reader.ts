@@ -6,10 +6,11 @@
  */
 import { loadConfig } from "./config.ts";
 import { SAVE_CHARS, saveFullText } from "./full-text.ts";
+import { normalize, type AllowHost } from "./host-guard.ts";
 import { pull, type PullDeps } from "./pull.ts";
 import { parseClock, parseRange } from "./text.ts";
 import type { AdapterContext, LinkConfig, Pulled, PullOptions } from "./types.ts";
-import { classify, parseUrl } from "./url.ts";
+import { classify, parseUrl, tryParsePublicUrl } from "./url.ts";
 
 const CACHE_MS = 30 * 60_000;
 const CACHE_ENTRIES = 16;
@@ -111,7 +112,7 @@ export interface ReaderOptions {
 
 export interface LinkReader {
 	/** A pull_link call: a kept result, a shared read in flight, or a new read. */
-	read(params: Params, signal: AbortSignal | undefined, progress: (text: string) => void): Promise<Read>;
+	read(params: Params, signal: AbortSignal | undefined, progress: (text: string) => void, allowHost?: AllowHost): Promise<Read>;
 	/** Auto-pull: a link as a plain `pull_link({ url })` reads it, but video transcripts from captions only. */
 	readPlain(url: string, signal: AbortSignal): Promise<Read>;
 }
@@ -164,23 +165,32 @@ export function createReader(options: ReaderOptions = {}): LinkReader {
 		}
 	};
 	/** `plain` is auto-pull's read: captions only for a video, the shorter time limit for a conversation. */
-	const context = (url: URL, params: Params, signal: AbortSignal | undefined, progress: (text: string) => void, plain = false): AdapterContext => {
+	const context = (url: URL, params: Params, signal: AbortSignal | undefined, progress: (text: string) => void, plain = false, allowHost?: AllowHost): AdapterContext => {
 		const kind = classify(url).kind;
 		const isVideo = kind === "video";
 		const whole = WHOLE_CONVERSATIONS.has(kind);
 		const resolved = resolveOptions(params, isVideo, whole);
 		const limited = plain ? { ...resolved, ...(isVideo ? { speech: false } : {}), ...(whole ? { readMs: options.autoReadMs ?? AUTO_READ_MS } : {}) } : resolved;
-		return { signal, fetcher: options.fetcher, config: (options.config ?? loadConfig)(), options: limited, progress };
+		return { signal, fetcher: options.fetcher, ...(allowHost ? { allowHost } : {}), config: (options.config ?? loadConfig)(), options: limited, progress };
 	};
 	/** A plain read that a default call would give more of is kept under its own key, so the next pull_link call reads the link in full. */
 	const plainKey = (key: string, pulled: Pulled) => (pulled.speechSkipped ? key + CAPTIONS_ONLY : pulled.timeLimited ? key + TIME_LIMITED : key);
 	return {
-		async read(params, signal, progress) {
+		async read(params, signal, progress, allowHost) {
 			const key = cacheKey(params);
+			const cachedAllowed = (pulled: Pulled): boolean => {
+				if (!allowHost) return true;
+				const requested = tryParsePublicUrl(params.url);
+				const resolved = tryParsePublicUrl(pulled.url);
+				if (!requested || !resolved) return false;
+				const reqHost = normalize(requested.hostname);
+				const resHost = normalize(resolved.hostname);
+				return resHost === reqHost || allowHost(resHost);
+			};
 			// After a failed or captions-only shared read, another waiter may have started the full read already.
 			for (let round = 0; round < SHARED_ROUNDS; round++) {
 				const kept = recall(key);
-				if (kept) return { pulled: kept, cached: true };
+				if (kept && cachedAllowed(kept)) return { pulled: kept, cached: true };
 				const pending = entries.get(key)?.pending;
 				if (!pending) break;
 				progress("waiting for the read of this link that is already running");
@@ -189,10 +199,10 @@ export function createReader(options: ReaderOptions = {}): LinkReader {
 					signal?.throwIfAborted();
 					return undefined;
 				});
-				if (shared && !shared.speechSkipped && !shared.timeLimited) return { pulled: shared, cached: true };
+				if (shared && !shared.speechSkipped && !shared.timeLimited && cachedAllowed(shared)) return { pulled: shared, cached: true };
 			}
 			const url = parseUrl(params.url);
-			const ctx = context(url, params, signal, progress);
+			const ctx = context(url, params, signal, progress, false, allowHost);
 			const wantsVideo = params.transcript === true || (params.frames ?? 0) > 0 || !!params.at?.length;
 			// Parts that failed because of the abort read as "no transcript" or "frames failed"; never keep or return them.
 			const pulled = await track(key, pull(url.href, ctx, options.deps, wantsVideo).then(keepFull), () => (signal?.aborted ? undefined : key));

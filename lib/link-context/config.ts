@@ -4,8 +4,8 @@ import type { LinkConfig } from "./types.ts";
 
 export const SECTION = "linkContext";
 const DEFAULT_REFRESH_DAYS = 3;
-// Models from other providers have dialed hosts they made up (Qwen3.8 and its Alibaba OSS relay URLs).
-const DEFAULT_HOST_GUARD_EXEMPT: readonly string[] = ["anthropic"];
+// No provider is exempt by default; operators may opt providers out explicitly via linkContext.hostGuardExempt.
+const DEFAULT_HOST_GUARD_EXEMPT: readonly string[] = [];
 
 function agentChains(value: unknown): Record<string, string[]> {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return {};

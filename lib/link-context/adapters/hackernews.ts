@@ -33,7 +33,7 @@ export function hnReplies(items: readonly HnItem[] | undefined, limit: number, d
 }
 
 export async function pullHackerNews(id: string, ctx: AdapterContext): Promise<Pulled> {
-	const item = await getJson<HnItem>(`https://hn.algolia.com/api/v1/items/${id}`, { signal: ctx.signal, fetcher: ctx.fetcher, agents: agentsFor(ctx.config, "hackernews", [PLAIN_UA]) });
+	const item = await getJson<HnItem>(`https://hn.algolia.com/api/v1/items/${id}`, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: agentsFor(ctx.config, "hackernews", [PLAIN_UA]) });
 	const link = `https://news.ycombinator.com/item?id=${id}`;
 	const head = item.title ? `# ${item.title}${item.url ? `\n${item.url}` : ""}` : "";
 	const body = htmlToText(item.text ?? "");

@@ -3,7 +3,7 @@
  * show a preview of such a result; the file lets the agent read or search the
  * rest with its own tools instead of paging through it call by call.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LINK_CHARS } from "./auto-message.ts";
@@ -63,10 +63,16 @@ export function saveFullText(pulled: Pulled, dir = fullTextDir(), now = Date.now
 	const name = fullTextName(pulled);
 	const path = join(dir, name);
 	if (!existsSync(path)) {
-		// A temporary name and a rename, so a reader never sees half a file.
-		const temporary = join(dir, `.${name}.${process.pid}.tmp`);
-		writeFileSync(temporary, `${untrusted(pulled.url, pulled.markdown)}\n`, { mode: 0o600 });
-		renameSync(temporary, path);
+		// A temporary name with a random suffix and a rename, so a reader never sees half a file and concurrent writes never collide.
+		const temporary = join(dir, `.${name}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+		try {
+			writeFileSync(temporary, `${untrusted(pulled.url, pulled.markdown)}\n`, { mode: 0o600, flag: "wx" });
+			chmodSync(temporary, 0o600);
+			renameSync(temporary, path);
+		} catch (error) {
+			rmSync(temporary, { force: true });
+			throw error;
+		}
 	} else {
 		// A reused file counts as new, so pruning does not remove it while the cache still names it.
 		utimesSync(path, now / 1000, now / 1000);

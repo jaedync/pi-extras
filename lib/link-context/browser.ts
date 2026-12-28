@@ -8,7 +8,8 @@
  * so the agent names the browser's own version without it.
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import type { Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { startGuard } from "./browser-guard.ts";
@@ -192,12 +193,13 @@ function killTree(child: ChildProcess): void {
 
 const lastLine = (text: string) => text.trim().split("\n").at(-1)?.trim().slice(0, 300) ?? "";
 
-function run(binary: string, args: readonly string[], signal: AbortSignal | undefined, timeoutMs: number, maxBytes: number): Promise<string> {
+function run(binary: string, args: readonly string[], signal: AbortSignal | undefined, timeoutMs: number, maxBytes: number, onSpawn?: (pid: number) => void): Promise<string> {
 	// The caller can give up while the slot and the version are awaited; then no browser starts at all.
 	signal?.throwIfAborted();
 	return new Promise((resolve, reject) => {
 		// Its own process group, so one signal stops the renderers and helpers too.
 		const child = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+		if (child.pid !== undefined) onSpawn?.(child.pid);
 		const chunks: Buffer[] = [];
 		let bytes = 0;
 		let stderr = "";
@@ -264,6 +266,78 @@ export function findDefaultBrowser(
 	return found;
 }
 
+function errorCode(error: unknown): string | undefined {
+	return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
+}
+
+function readProcText(path: string): string | undefined {
+	if (!existsSync(path)) return undefined;
+	try {
+		return readFileSync(path, "utf8");
+	} catch (error) {
+		const code = errorCode(error);
+		if (code === "ENOENT" || code === "EACCES" || code === "ESRCH") return undefined;
+		throw error;
+	}
+}
+
+/** Looks up the Linux socket inode and UID for a loopback client connecting to `guardPort`. */
+function linuxLoopbackSocketInode(clientPort: number, guardPort: number, uid: number): string | undefined {
+	const table = readProcText("/proc/net/tcp");
+	if (!table) return undefined;
+	const localHex = `0100007F:${clientPort.toString(16).toUpperCase().padStart(4, "0")}`;
+	const remoteHex = `0100007F:${guardPort.toString(16).toUpperCase().padStart(4, "0")}`;
+	for (const line of table.split("\n").slice(1)) {
+		const cols = line.trim().split(/\s+/);
+		if (cols.length < 10) continue;
+		if (cols[1] === localHex && cols[2] === remoteHex && Number(cols[7]) === uid) return cols[9];
+	}
+	return undefined;
+}
+
+/** Verifies on Linux that a loopback socket belongs to the spawned Chromium process tree. */
+function linuxPeerOwnedByBrowser(socket: Socket, guardPort: number, rootPid: number): boolean {
+	const uid = process.getuid?.();
+	if (uid === undefined || !socket.remotePort) return false;
+	const inode = linuxLoopbackSocketInode(socket.remotePort, guardPort, uid);
+	if (!inode) return false;
+	const target = `socket:[${inode}]`;
+	const parents = new Map<number, { ppid: number; pgid: number }>();
+	for (const entry of listDir("/proc")) {
+		if (!/^\d+$/.test(entry)) continue;
+		const stat = readProcText(`/proc/${entry}/stat`);
+		if (!stat) continue;
+		const closeParen = stat.lastIndexOf(")");
+		if (closeParen < 0) continue;
+		const fields = stat.slice(closeParen + 2).split(" ");
+		parents.set(Number(entry), { ppid: Number(fields[1]), pgid: Number(fields[2]) });
+	}
+	const inTree = (pid: number): boolean => {
+		let cur: number | undefined = pid;
+		for (let depth = 0; depth < 32 && cur !== undefined && cur > 1; depth++) {
+			if (cur === rootPid) return true;
+			const info = parents.get(cur);
+			if (!info) return false;
+			if (info.pgid === rootPid) return true;
+			cur = info.ppid;
+		}
+		return false;
+	};
+	for (const pid of parents.keys()) {
+		if (!inTree(pid)) continue;
+		for (const fd of listDir(`/proc/${pid}/fd`)) {
+			const fdPath = `/proc/${pid}/fd/${fd}`;
+			try {
+				if (readlinkSync(fdPath) === target) return true;
+			} catch (error) {
+				const code = errorCode(error);
+				if (code !== "ENOENT" && code !== "EACCES" && code !== "ESRCH") throw error;
+			}
+		}
+	}
+	return false;
+}
+
 /** The page's HTML after its scripts ran in a local headless browser. */
 export const renderPage: Renderer = async (url, options = {}) => {
 	const binary = options.browser ?? (options.candidates ? findBrowser(options.candidates) : findDefaultBrowser());
@@ -274,11 +348,34 @@ export const renderPage: Renderer = async (url, options = {}) => {
 	let guard: Awaited<ReturnType<typeof startGuard>> | undefined;
 	let profile: string | undefined;
 	try {
-		guard = await startGuard();
+		let browserPid: number | undefined;
+		const verifiedSockets = new WeakSet<Socket>();
+		// Chromium's --proxy-server CLI flag strips credentials and --dump-dom ignores 407 challenges.
+		// On Linux, authorize only sockets verified via /proc as owned by the spawned Chromium process tree,
+		// while still rejecting other local processes with 407 Proxy Authentication Required.
+		const guardOptions = process.platform === "linux"
+			? {
+				allowPeer: (socket: Socket) => {
+					if (verifiedSockets.has(socket)) return true;
+					if (!browserPid || !guard) return false;
+					const owned = linuxPeerOwnedByBrowser(socket, guard.port, browserPid);
+					if (owned) verifiedSockets.add(socket);
+					return owned;
+				},
+			}
+			: { requireAuth: false };
+		guard = await startGuard(undefined, guardOptions);
 		profile = mkdtempSync(join(tmpdir(), "pi-link-browser-"));
 		const agent = browserAgent(await versionOf(binary), process.platform);
 		const loadMs = Math.max(1000, Math.min(LOAD_LIMIT_MS, timeoutMs / 2));
-		return await run(binary, chromeArgs(url, profile, guard.port, agent, loadMs), options.signal, timeoutMs, options.maxBytes ?? MAX_BODY_BYTES);
+		return await run(
+			binary,
+			chromeArgs(url, profile, guard.port, agent, loadMs),
+			options.signal,
+			timeoutMs,
+			options.maxBytes ?? MAX_BODY_BYTES,
+			(pid) => { browserPid = pid; },
+		);
 	} finally {
 		await guard?.close();
 		if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 3 });

@@ -164,6 +164,8 @@ export class Calls {
 			const body = await getJson<unknown>(`${API}${path}`, {
 				signal: required ? this.ctx.signal : this.optional,
 				fetcher: this.ctx.fetcher,
+				lookup: this.ctx.lookup,
+				allowHost: this.ctx.allowHost,
 				agents: agentsFor(this.ctx.config, "x", [PLAIN_UA]),
 				accept: (r) => r.status === 200 || r.status === 404,
 			});

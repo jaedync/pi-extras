@@ -12,7 +12,8 @@ import { pullReddit } from "./adapters/reddit.ts";
 import { pullLinkedin, pullThreads } from "./adapters/social-pages.ts";
 import { pullWeb } from "./adapters/web.ts";
 import { pullX } from "./adapters/x.ts";
-import { fetchImages, imageLinks, UNLOADABLE_IMAGE } from "./media/images.ts";
+import { defang, normalize } from "./host-guard.ts";
+import { allowedMediaUrl, fetchImages, imageLinks, isAutoFetchableImage, UNLOADABLE_IMAGE } from "./media/images.ts";
 import { pullVideo } from "./media/video.ts";
 import type { AdapterContext, Pulled } from "./types.ts";
 import { classify, parseUrl, type Target } from "./url.ts";
@@ -55,16 +56,21 @@ function fallsBack(target: Target, error: unknown): boolean {
 }
 
 /** Transcript and frames of a video inside a post, with the video's own heading dropped. */
-async function attachVideo(pulled: Pulled, ctx: AdapterContext, deps: PullDeps): Promise<Pulled> {
+async function attachVideo(pulled: Pulled, sourceUrl: string, ctx: AdapterContext, deps: PullDeps): Promise<Pulled> {
 	if (!pulled.videoUrl) return pulled;
 	try {
 		// The URL comes from the post's third-party JSON, so it gets the same check as a link the user gave.
-		const video = await deps.video(parseUrl(pulled.videoUrl).href, "file", { ...ctx, options: { ...ctx.options, comments: 0, images: false } });
+		const checked = parseUrl(pulled.videoUrl);
+		if (ctx.allowHost && !allowedMediaUrl(checked.href, sourceUrl, ctx.allowHost)) {
+			return { ...pulled, markdown: `${pulled.markdown}\n\n_The attached video was not read because host-guard refused ${defang(normalize(checked.hostname))}._` };
+		}
+		const video = await deps.video(checked.href, "file", { ...ctx, options: { ...ctx.options, comments: 0, images: false } });
 		const sections = video.markdown.split(/\n(?=## )/).filter((part) => /^## (Transcript|Frames)/.test(part)).map((part) => part.trim());
 		return { ...pulled, markdown: [pulled.markdown, "# Attached video", ...sections].join("\n\n"), images: [...(pulled.images ?? []), ...(video.images ?? [])], files: video.files };
 	} catch (error) {
 		ctx.signal?.throwIfAborted();
-		return { ...pulled, markdown: `${pulled.markdown}\n\n_The attached video could not be read: ${(error as Error).message}_` };
+		const message = error instanceof Error ? error.message : String(error);
+		return { ...pulled, markdown: `${pulled.markdown}\n\n_The attached video could not be read: ${message}_` };
 	}
 }
 
@@ -79,17 +85,22 @@ export async function pull(raw: string, ctx: AdapterContext, deps: PullDeps = DE
 		if (!fallsBack(target, error)) throw error;
 		pulled = await pullWeb(url.href, ctx);
 	}
-	const photos = [...new Set([...(pulled.photos ?? []), ...(LINKED_IMAGES.has(pulled.platform) ? imageLinks(pulled.markdown) : [])])];
+	const linked = LINKED_IMAGES.has(pulled.platform)
+		? imageLinks(pulled.markdown).filter((img) => isAutoFetchableImage(img, url.href, ctx.config.hostGuardAllow))
+		: [];
+	const photos = [...new Set([...(pulled.photos ?? []), ...linked])].filter((img) => allowedMediaUrl(img, url.href, ctx.allowHost));
 	// The attached video is read while the photos download. If the photos fail, the video read is stopped,
 	// and a no-op catch keeps its rejection handled.
 	const stopVideo = new AbortController();
 	const videoCtx = { ...ctx, signal: ctx.signal ? AbortSignal.any([ctx.signal, stopVideo.signal]) : stopVideo.signal };
-	const video = target.kind !== "video" && wantsVideo ? attachVideo(pulled, videoCtx, deps) : undefined;
+	const video = target.kind !== "video" && wantsVideo ? attachVideo(pulled, url.href, videoCtx, deps) : undefined;
 	video?.catch(() => {});
 	let images: Awaited<ReturnType<PullDeps["images"]>> | undefined;
 	const wantImages = ctx.options.images && (pulled.platform !== "web" || ctx.options.imagesExplicit === true);
 	try {
-		images = wantImages && photos.length ? await deps.images(photos, { fetcher: ctx.fetcher, signal: ctx.signal }) : undefined;
+		images = wantImages && photos.length
+			? await deps.images(photos, { fetcher: ctx.fetcher, signal: ctx.signal, lookup: ctx.lookup, allowHost: ctx.allowHost, sourceUrl: url.href })
+			: undefined;
 		if (images && target.kind === "image" && !images.length) throw new Error(UNLOADABLE_IMAGE);
 	} catch (error) {
 		stopVideo.abort();

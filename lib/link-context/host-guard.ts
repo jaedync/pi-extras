@@ -25,7 +25,7 @@ import type { LinkConfig } from "./types.ts";
 import { sameFamily } from "../provider-family.ts";
 
 /** Tools whose `url` / `urls` / `proxy` inputs go to the network as given. */
-export const GUARDED_TOOLS: ReadonlySet<string> = new Set([TOOL_NAME, "fetch_content"]);
+export const GUARDED_TOOLS: ReadonlySet<string> = new Set([TOOL_NAME, "fetch_content", "web_fetch"]);
 
 /** Subagent mail and reports (lib/subagents/deliver.ts): another model's text, so it names nothing. */
 export const MODEL_WRITTEN_TYPES: ReadonlySet<string> = new Set(["subagent-message", "subagent-report"]);
@@ -250,29 +250,69 @@ export function refusal(hosts: readonly string[], invalid: boolean): string {
 		+ "Is this a URL you made up? Use a URL from the task or from a tool result. If you know that the site exists, search for it first: it passes once a result names it.";
 }
 
-export function registerHostGuard(pi: ExtensionAPI, config: () => LinkConfig = loadConfig): void {
+/** True when host-guard applies to this provider under `settings`. */
+export function hostGuardActive(settings: LinkConfig, provider?: string): boolean {
+	return settings.hostGuard && !settings.hostGuardExempt.some((exempt) => sameFamily(exempt, provider));
+}
+
+export type HostGuardContext = Pick<ExtensionContext, "sessionManager" | "getSystemPrompt" | "model">;
+export type AllowHost = (host: string) => boolean;
+
+export interface HostGuardHandle {
+	/** Returns a predicate for allowed hosts when host-guard is active for `ctx`, or undefined when inactive. */
+	allowHostFor(ctx: HostGuardContext | undefined): AllowHost | undefined;
+	register(pi: ExtensionAPI): void;
+}
+
+const BY_EXTENSION = new WeakMap<object, HostGuardHandle>();
+
+/** The host-guard instance registered on `pi`, if any. */
+export function hostGuardFor(pi: ExtensionAPI): HostGuardHandle | undefined {
+	return BY_EXTENSION.get(pi);
+}
+
+export function createHostGuard(config: () => LinkConfig = loadConfig): HostGuardHandle {
 	const cache = new NamedHostCache();
 	// Nested results (a codemode script's search, then its fetch) reach the branch only with the outer result.
 	let nested: { session: string; hosts: Set<string> } | undefined;
 
-	pi.on("tool_result", (event, ctx) => {
-		if (!event.parentToolCallId) return;
-		const session = ctx.sessionManager.getSessionId();
-		if (nested?.session !== session || nested.hosts.size > NESTED_LIMIT) nested = { session, hosts: new Set() };
-		for (const host of resultHosts(textOf(event.content), event.input, event.toolName)) nested.hosts.add(host);
-	});
-
-	pi.on("tool_call", (event, ctx) => {
-		if (!GUARDED_TOOLS.has(event.toolName)) return undefined;
+	const allowHostFor = (ctx: HostGuardContext | undefined): AllowHost | undefined => {
+		if (!ctx?.sessionManager) return undefined;
 		const settings = config();
 		// An exempt provider exempts its family (lib/provider-family.ts): claude-code runs the same Claude models as anthropic.
-		if (!settings.hostGuard || settings.hostGuardExempt.some((exempt) => sameFamily(exempt, ctx.model?.provider))) return undefined;
-		const { hosts, invalid } = requestedTargets(event.toolName, event.input);
-		if (hosts.length === 0 && !invalid) return undefined;
+		if (!hostGuardActive(settings, ctx.model?.provider)) return undefined;
 		const named = cache.namedHosts(ctx);
 		if (nested?.session === ctx.sessionManager.getSessionId()) for (const host of nested.hosts) named.add(host);
-		const unnamed = hosts.filter((host) => !isDocumented(host) && !isAllowed(host, settings.hostGuardAllow) && !isNamed(host, named));
-		// A URL that does not parse is refused too: the tool's own error would repeat it, and that echo is a tool result.
-		return unnamed.length || invalid ? { block: true, reason: refusal(unnamed, invalid) } : undefined;
-	});
+		return (host: string) => isDocumented(host) || isAllowed(host, settings.hostGuardAllow) || isNamed(host, named);
+	};
+
+	const register = (pi: ExtensionAPI): void => {
+		BY_EXTENSION.set(pi, handle);
+		pi.on("tool_result", (event, ctx) => {
+			if (!event.parentToolCallId) return;
+			const session = ctx.sessionManager.getSessionId();
+			if (nested?.session !== session || nested.hosts.size > NESTED_LIMIT) nested = { session, hosts: new Set() };
+			for (const host of resultHosts(textOf(event.content), event.input, event.toolName)) nested.hosts.add(host);
+		});
+
+		pi.on("tool_call", (event, ctx) => {
+			if (!GUARDED_TOOLS.has(event.toolName)) return undefined;
+			const allowHost = allowHostFor(ctx);
+			if (!allowHost) return undefined;
+			const { hosts, invalid } = requestedTargets(event.toolName, event.input);
+			if (hosts.length === 0 && !invalid) return undefined;
+			const unnamed = hosts.filter((host) => !allowHost(host));
+			// A URL that does not parse is refused too: the tool's own error would repeat it, and that echo is a tool result.
+			return unnamed.length || invalid ? { block: true, reason: refusal(unnamed, invalid) } : undefined;
+		});
+	};
+
+	const handle: HostGuardHandle = { allowHostFor, register };
+	return handle;
+}
+
+export function registerHostGuard(pi: ExtensionAPI, config: () => LinkConfig = loadConfig): HostGuardHandle {
+	const handle = createHostGuard(config);
+	handle.register(pi);
+	return handle;
 }

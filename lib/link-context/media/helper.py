@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import sys
+from urllib.parse import urlsplit
 
 PREFERRED_LANGS = ["en", "en-US", "en-GB", "en-orig"]
 
@@ -273,22 +274,67 @@ def download_limits(kind):
             raise RuntimeError("this is a live stream, and pull_link does not download live streams")
         return None
 
-    # ffmpeg reads clips itself; only HTTP through the guard proxy (and HLS's encrypted and inline parts) may reach it.
+    # Restrict ffmpeg to http/https only (no raw tcp/tls/crypto/httpproxy/data) and keep HLS on yt-dlp's native downloader through net_guard.
     ffmpeg_input = ["-protocol_whitelist", FFMPEG_PROTOCOLS]
-    return {"max_filesize": limit, "progress_hooks": [size_guard], "match_filter": refuse_live, "external_downloader_args": {"ffmpeg_i": ffmpeg_input}}
+    return {
+        "max_filesize": limit,
+        "progress_hooks": [size_guard],
+        "match_filter": refuse_live,
+        "hls_prefer_native": True,
+        "external_downloader_args": {"ffmpeg_i": ffmpeg_input},
+    }
 
 
-FFMPEG_PROTOCOLS = "http,https,tls,tcp,crypto,data,httpproxy"
-URL_SCHEMES = ("http", "https", "data")
+FFMPEG_PROTOCOLS = "http,https"
+URL_SCHEMES = ("http", "https")
 URL_KEYS = ("url", "manifest_url", "fragment_base_url")
+# Matches any RFC 3986 scheme or FFmpeg nested/option protocol prefix (such as crypto:tcp:// or subfile,,start,0,,:).
+PROTOCOL_PREFIX = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.,=_-]*:")
+HTTP_PREFIX = re.compile(r"^https?://", re.IGNORECASE)
+
+
+def is_disallowed_url(value, allow_relative=False):
+    """True when `value` uses any protocol other than plain http:// or https://, including nested FFmpeg prefixes."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return True
+    if PROTOCOL_PREFIX.match(text) or "://" in text:
+        if not HTTP_PREFIX.match(text):
+            return True
+        try:
+            parsed = urlsplit(text)
+        except ValueError:
+            return True
+        return parsed.scheme.lower() not in URL_SCHEMES or not parsed.hostname
+    return not allow_relative
+
+
+def _scheme_label(url):
+    text = url.strip()
+    if ":" in text:
+        return text.split(":", 1)[0].split(",", 1)[0].lower()
+    return text[:24]
 
 
 def other_scheme_urls(info):
-    """URLs of the chosen formats that are not http, https or data: ffmpeg would open an ftp:// or rtsp:// URL directly, around the proxy."""
+    """URLs of the chosen formats that are not plain http or https: blocks ftp://, rtsp://, data:, file:, and nested FFmpeg prefixes."""
     found = []
     for fmt in info.get("requested_formats") or [info]:
-        urls = [fmt.get(key) for key in URL_KEYS] + [f.get("url") for f in fmt.get("fragments") or []]
-        found += [u for u in urls if isinstance(u, str) and "://" in u[:12] and u.split(":", 1)[0].lower() not in URL_SCHEMES]
+        for key in URL_KEYS:
+            value = fmt.get(key)
+            if is_disallowed_url(value, allow_relative=False):
+                found.append(value)
+        for fragment in fmt.get("fragments") or []:
+            if not isinstance(fragment, dict):
+                continue
+            for key in ("url", "path"):
+                value = fragment.get(key)
+                if is_disallowed_url(value, allow_relative=True):
+                    found.append(value)
     return found
 
 
@@ -296,7 +342,7 @@ def refuse_other_schemes(info):
     other = other_scheme_urls(info)
     if other:
         # Not PostProcessingError: yt-dlp logs that one and downloads anyway.
-        raise RuntimeError(f"pull_link downloads only http and https media, not {other[0].split(':', 1)[0]}://")
+        raise RuntimeError(f"pull_link downloads only http and https media, not {_scheme_label(other[0])}://")
 
 
 def http_only(ydl):

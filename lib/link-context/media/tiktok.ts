@@ -97,11 +97,11 @@ function hasMore(value: unknown): boolean {
 class Refused extends Error {}
 
 /** One page of the list, or a Refused with the reason in words. */
-async function readPage(id: string, size: number, cursor: number, ctx: Pick<AdapterContext, "signal" | "fetcher">): Promise<RawList> {
+async function readPage(id: string, size: number, cursor: number, ctx: Pick<AdapterContext, "signal" | "fetcher" | "lookup" | "allowHost">): Promise<RawList> {
 	const url = `${LIST}?aid=1988&aweme_id=${encodeURIComponent(id)}&count=${size}&cursor=${cursor}`;
 	let result: HttpResult;
 	try {
-		result = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, agents: [BROWSER_UA], headers: { Accept: "application/json, text/plain, */*", Referer: "https://www.tiktok.com/" }, accept: () => true, maxBytes: MAX_LIST_BYTES });
+		result = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: [BROWSER_UA], headers: { Accept: "application/json, text/plain, */*", Referer: "https://www.tiktok.com/" }, accept: () => true, maxBytes: MAX_LIST_BYTES });
 	} catch (error) {
 		ctx.signal?.throwIfAborted();
 		throw new Refused(`The TikTok comment list could not be read: ${clean(error instanceof Error ? error.message : error, 200).replace(/\.$/, "")}.`);
@@ -127,7 +127,7 @@ async function readPage(id: string, size: number, cursor: number, ctx: Pick<Adap
  * until there are enough, the list ends, or the page cap is reached. A failure
  * keeps the comments read before it and names the reason; an abort throws.
  */
-export async function tiktokComments(id: string, limit: number, ctx: Pick<AdapterContext, "signal" | "fetcher">, delayMs = PAGE_DELAY_MS): Promise<TiktokRead> {
+export async function tiktokComments(id: string, limit: number, ctx: Pick<AdapterContext, "signal" | "fetcher" | "lookup" | "allowHost">, delayMs = PAGE_DELAY_MS): Promise<TiktokRead> {
 	const found = new Map<string, VideoComment>();
 	let total: number | undefined;
 	let error: string | undefined;

@@ -85,11 +85,11 @@ export function linkedinFromHtml(html: string, url: string, limit: number): Pull
 }
 
 export async function pullThreads(url: string, ctx: AdapterContext): Promise<Pulled> {
-	const page = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, agents: agentsFor(ctx.config, "threads", [PLAIN_UA, PREVIEW_UA]), accept: (r) => r.status === 200 && metaTags(r.body).get("og:type") === "article" });
+	const page = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: agentsFor(ctx.config, "threads", [PLAIN_UA, PREVIEW_UA]), accept: (r) => r.status === 200 && metaTags(r.body).get("og:type") === "article" });
 	return threadsFromHtml(page.body, page.url);
 }
 
 export async function pullLinkedin(url: string, ctx: AdapterContext): Promise<Pulled> {
-	const page = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, agents: agentsFor(ctx.config, "linkedin", [PLAIN_UA, PREVIEW_UA]), accept: (r) => r.status === 200 && (jsonLd(r.body).some(isPosting) || metaTags(r.body).has("og:description")) });
+	const page = await get(url, { signal: ctx.signal, fetcher: ctx.fetcher, lookup: ctx.lookup, allowHost: ctx.allowHost, agents: agentsFor(ctx.config, "linkedin", [PLAIN_UA, PREVIEW_UA]), accept: (r) => r.status === 200 && (jsonLd(r.body).some(isPosting) || metaTags(r.body).has("og:description")) });
 	return linkedinFromHtml(page.body, page.url, ctx.options.comments);
 }

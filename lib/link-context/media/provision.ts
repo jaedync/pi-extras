@@ -7,7 +7,8 @@
  * models are installed only when a video has no captions.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, closeSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -190,12 +191,16 @@ class Installer {
 		if (!asset) throw new Error(`pull_link media support is not available on ${process.platform}-${process.arch}`);
 		this.progress("downloading uv");
 		mkdirSync(join(this.home, "bin"), { recursive: true, mode: 0o700 });
-		const archive = join(this.home, "bin", "uv.tar.gz");
-		await downloadVerified(asset, archive, () => {}, deadline(this.signal, STEP_TIMEOUT_MS.download));
-		await this.run("tar", ["-xzf", archive, "-C", join(this.home, "bin")], STEP_TIMEOUT_MS.tar);
-		renameSync(join(this.home, "bin", asset.dir, "uv"), own);
-		rmSync(join(this.home, "bin", asset.dir), { recursive: true, force: true });
-		rmSync(archive, { force: true });
+		chmodSync(join(this.home, "bin"), 0o700);
+		const archive = join(this.home, "bin", `uv.${process.pid}.${randomBytes(8).toString("hex")}.tar.gz`);
+		try {
+			await downloadVerified(asset, archive, () => {}, deadline(this.signal, STEP_TIMEOUT_MS.download));
+			await this.run("tar", ["-xzf", archive, "-C", join(this.home, "bin")], STEP_TIMEOUT_MS.tar);
+			renameSync(join(this.home, "bin", asset.dir, "uv"), own);
+			rmSync(join(this.home, "bin", asset.dir), { recursive: true, force: true });
+		} finally {
+			rmSync(archive, { force: true });
+		}
 		return own;
 	}
 
@@ -246,11 +251,16 @@ function nodeDir(home: string): string {
 	}
 	try {
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		chmodSync(dir, 0o700);
 		// A rename replaces the link in one step, so a second process never sees the folder without node.
-		const temp = `${link}.${process.pid}`;
-		rmSync(temp, { force: true });
-		symlinkSync(process.execPath, temp);
-		renameSync(temp, link);
+		const temp = `${link}.${process.pid}.${randomBytes(8).toString("hex")}`;
+		try {
+			symlinkSync(process.execPath, temp);
+			renameSync(temp, link);
+		} catch (error) {
+			rmSync(temp, { force: true });
+			throw error;
+		}
 		return dir;
 	} catch {
 		return dirname(process.execPath);
