@@ -18,7 +18,7 @@ import { emptyLiveRate, liveTokensPerSecond, noteArrival, type LiveRate } from "
 import { TopBorderLink } from "../lib/top-border.ts";
 import { EditorSlot, type StatusIndicator, type WrappedEditor } from "../lib/editor-wrapper.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
-import { everyFrame, FRAME_MS, motionTime } from "../lib/band/clock.ts";
+import { everyFrame, FRAME_MS, frameIsDue, motionTime } from "../lib/band/clock.ts";
 import { offerLiveRow } from "../lib/live-row.ts";
 import { TailRow } from "../lib/tail-row.ts";
 import { DISPLAY_SETTINGS_EVENT, FOLD_LIVE_EVENT, RUN_PHASE_EVENT, WORKING_STATUS_EVENT, readSection } from "../lib/extras-config.ts";
@@ -414,7 +414,9 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		const width = activeTui.terminal?.columns ?? 120;
 		const inner = transcriptWidth ?? width;
 		// The transcript draws the row under a live folded line, and in an open group the live thinking, by the same clock.
-		const drawing = [...drawTail(inner), ...(rowShows() ? drawLiveRow(inner) : [])].join("\n") + thinking.shownLength(now) + borderFingerprint(now, width);
+		const tail = [...drawTail(inner), ...(rowShows() ? drawLiveRow(inner) : [])].join("\n");
+		// The divider last, as on the screen, for it says what the row does not; by then `now` is a while ago.
+		const drawing = tail + thinking.shownLength(now) + borderFingerprint(performance.now(), width);
 		ensureTimer();
 		if (drawing === lastDrawing) return;
 		lastDrawing = drawing;
@@ -591,11 +593,17 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		rowTells = thinking.call(calls.parts(now), true, names) || (names.length === 0 && thinking.saysCall);
 	}
 
-	function runLine(now: number): RunLine {
+	/** Moves the wave and the count of tokens on to `now`. */
+	function countTokens(now: number): void {
 		rate = streamRate(rate, now, streamedChars);
 		const target = Math.round(streamedChars / CHARS_PER_TOKEN);
 		shownTokens = reduced ? target : smoothTokens(shownTokens, target, now - tokensAt);
 		tokensAt += Math.floor(Math.max(0, now - tokensAt) / 50) * 50;
+	}
+
+	function runLine(now: number): RunLine {
+		// They hold between two frames, as all motion does: each word that streams in redraws the line.
+		if (frameIsDue()) countTokens(now);
 		return { verb, phase, elapsedMs: now - lineStartedAt, phaseMs: now - phaseStartedAt,
 			tokens: shownTokens, clockMs: now - lineStartedAt, reduced, waitingOnPeers: calls.waits(),
 			...(phase === "run" ? { doing: calls.phrase(now) } : {}), told: rowShows() && (rowTells || now - phaseStartedAt < UNNAMED_CALL_MS),
@@ -746,7 +754,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (settings?.motion !== undefined) reduced = settings.motion === "reduced";
 		if (reduced) cancelWave();
 		liveSettings = { ...liveSettings, ...settings };
-		restartFrames(() => { if (active || statusIndicator || wave) ensureTimer(); });
+		restartFrames(ensureTimer);
 		tick();
 	});
 	pi.events?.on(FOLD_LIVE_EVENT, (value) => {
@@ -757,7 +765,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		foldRow = row;
 		// Its words belong to that line: something else is the last thing now, or a new line starts with its own.
 		if (!live && (reachedAgentEnd || phase !== "think")) thinking.clear();
-		restartFrames(() => { if (active || statusIndicator || wave) ensureTimer(); });
+		restartFrames(ensureTimer);
 		tick();
 	});
 	pi.events?.on(CHAIN_STEP_EVENT, (note) => calls.step(note, performance.now()));

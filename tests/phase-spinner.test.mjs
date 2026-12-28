@@ -42,12 +42,13 @@ function piLayout() {
 }
 
 const {setVerbs}=await import("./fixtures/phase-config.mjs");
-function harness(t, events, { layout, nativeStatus = false, theme, verbs = "playful", sessionId, thinkingLevel, mode = "tui" } = {}) {
+function harness(t, events, { layout, nativeStatus = false, theme, verbs = "playful", sessionId, thinkingLevel, mode = "tui", readMs = 0 } = {}) {
  setVerbs(verbs);
 	let now = 0;
 	let idle = false;
 	let pending = false;
-	t.mock.method(performance, "now", () => now);
+	// Real time goes on while a line is drawn: each reading can cost `readMs`.
+	t.mock.method(performance, "now", () => (now += readMs));
 	const handlers = new Map();
 	const entries = [];
 	phaseSpinner({ on: (name, handler) => handlers.set(name, handler), events, registerEntryRenderer() {}, ...(thinkingLevel ? { getThinkingLevel: () => thinkingLevel } : {}), appendEntry: (type, data) => entries.push({type, data}) });
@@ -1069,6 +1070,56 @@ test("motion goes on while groups open and settle faster than a slow clock ticks
 	}
 	const moved = motionTime(5000) - from;
 	assert.ok(moved > 3000, `${moved} ms of motion in 4000`);
+});
+
+test("a live compaction goes on moving while groups open and settle faster than a slow clock ticks", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	process.env.PI_EXTRAS_MOTION_CADENCE = "480";
+	t.after(() => { delete process.env.PI_EXTRAS_MOTION_CADENCE; });
+	const events = eventBus(), h = harness(t, events, { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+	h.render();
+	h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 182_000 }, signal: new AbortController().signal }, 1000);
+	const from = motionTime(1000);
+	for (let turn = 0, at = 1400; at <= 5000; turn++, at += 400) {
+		h.advance(at, 400);
+		if (turn % 4 === 3) events.emit(DISPLAY_SETTINGS_EVENT, { motion: "full" });
+		else events.emit(FOLD_LIVE_EVENT, { live: turn % 2 === 0 });
+	}
+	const moved = motionTime(5000) - from;
+	assert.ok(moved > 3000, `${moved} ms of motion in 4000`);
+});
+
+test("a line begins with the first drawing of its loop, and a frame asks for the drawing that its redraw shows, though time goes on in between", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const painted = [];
+	const theme = { fg: (_tone, text) => { if (/^[ \u2800-\u28ff]+$/.test(text) && text.trim()) painted.push(text); return text; } };
+	const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme, readMs: 0.05 });
+	h.render();
+	h.emit("agent_start", {}, 1000);
+	h.update("thinking_delta", "plan", 1001);
+	const first = slotGlyph(MODE_SPINNERS.think, 0);
+	assert.equal(painted.at(-1), first, "the frame");
+	h.render();
+	assert.equal(painted.at(-1), first, "and its redraw");
+	const wrong = [], shown = new Set();
+	/** A frame, its redraw, then a word that streams in before the next frame, and the redraw for it. */
+	const frame = (at, kind) => {
+		h.advance(at, 60);
+		const asked = painted.at(-1);
+		h.render();
+		if (painted.at(-1) !== asked) wrong.push(`${kind} at ${at}: ${asked} then ${painted.at(-1)}`);
+		h.update(kind, "word by word ", at + 25);
+		h.render(at + 40);
+		if (painted.at(-1) !== asked) wrong.push(`${kind} at ${at + 40}: ${asked} then ${painted.at(-1)}`);
+		shown.add(kind + asked);
+	};
+	for (let at = 1060; at <= 2920; at += 60) frame(at, "thinking_delta");
+	assert.ok(shown.size > 24, `${shown.size} drawings of the braid`);
+	h.update("text_delta", "Done. ", 2921);
+	h.render();
+	for (let at = 2980; at <= 4900; at += 60) frame(at, "text_delta");
+	assert.ok([...shown].filter((glyph) => glyph.startsWith("text")).length > 16, "the wave moves too");
+	assert.deepEqual(wrong, []);
 });
 
 test("the tail is laid out once for a width, also between two frames", t => {

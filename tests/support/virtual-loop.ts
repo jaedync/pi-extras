@@ -10,6 +10,8 @@ interface Timer { at: number; readonly ms: number; readonly fn: () => void }
 
 export class VirtualLoop {
 	now = 1_000;
+	/** How far the clock moves each time it is read: real time goes on while a row is drawn. */
+	readMs = 0;
 	/** Timers created, for tests of how often the clock arms one. */
 	armed = 0;
 	private busyMs = 0;
@@ -25,7 +27,7 @@ export class VirtualLoop {
 		}) as unknown as typeof setInterval;
 		globalThis.clearInterval = ((handle?: object) => { if (handle) this.timers.delete(handle); }) as typeof clearInterval;
 		t.after(() => { globalThis.setInterval = setInterval; globalThis.clearInterval = clearInterval; });
-		t.mock.method(performance, "now", () => this.now);
+		t.mock.method(performance, "now", () => (this.now += this.readMs));
 		type Use = { idle: number; active: number };
 		// As Node's: the use so far, since `one`, or from `two` to `one`.
 		t.mock.method(performance, "eventLoopUtilization", (one?: Use, two?: Use) => {

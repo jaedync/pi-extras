@@ -7,9 +7,9 @@
  *
  * The grid is real time (`performance.now`), not a count of ticks. A stall loses frames, and the first frame
  * after it stands for all of them: nothing is made up for in a burst, a slow animation keeps its beat, and the
- * next frame is back on the grid. Loops draw from `motionTime`, which leaves the lost time out: after a freeze
- * they go on from the drawing they stopped at, where real time would throw them to any point of the loop.
- * Clocks and progress show real time.
+ * next frame is back on the grid. Loops draw from `motionTime`, one clock that all of them share and only a frame
+ * moves, by the wait that was planned for it: after a freeze they go on from the drawing they stopped at, where
+ * real time would throw them to any point of the loop. Clocks and progress show real time.
  *
  * The pace has four cadences, each twice the one before it. Late frames or a busy loop slow it down at once;
  * only a stretch of calm speeds it up, one step at a time. A slower cadence costs less of the CPU that Pi needs
@@ -128,9 +128,11 @@ interface Ticker {
 	/** The grid lines of the last tick and the next. */
 	line: number;
 	due: number;
-	/** Grid lines that stalls took since the epoch, and those that the last callbacks took, which the next tick adds. */
-	lost: number;
-	spent: number;
+	/** Motion so far, in frames, and what the next tick adds to it: the frames it was to wait, whatever it waits. */
+	motion: number;
+	advance: number;
+	/** When the pace last took in how the loop does, in grid lines. */
+	gauged: number;
 	pace: Pace;
 	fixed: MotionTier | undefined;
 	use?: LoopUse;
@@ -139,11 +141,11 @@ interface Ticker {
 }
 
 // On globalThis because each extension loads its own copy of this module; the shape is versioned so an older copy never shares a different one.
-const TICKER = Symbol.for("pi-extras.frame-ticker.v6");
+const TICKER = Symbol.for("pi-extras.frame-ticker.v7");
 
 function ticker(): Ticker {
 	const global = globalThis as Record<symbol, Ticker | undefined>;
-	return (global[TICKER] ??= { subscribers: new Map(), timer: undefined, ticking: false, armedMs: 0, epoch: 0, line: Number.NEGATIVE_INFINITY, due: 0, lost: 0, spent: 0, pace: CALM_START, fixed: undefined });
+	return (global[TICKER] ??= { subscribers: new Map(), timer: undefined, ticking: false, armedMs: 0, epoch: 0, line: Number.NEGATIVE_INFINITY, due: 0, motion: 0, advance: 0, gauged: 0, pace: CALM_START, fixed: undefined });
 }
 
 /** How far the clock has slowed down; 0 while nothing moves. */
@@ -159,15 +161,20 @@ const gridNow = (shared: Ticker, atLeast: number): number => Math.max(atLeast, (
 const REST_LINES = 8;
 const rested = (shared: Ticker, now: number): boolean => !shared.timer && (now - shared.line > REST_LINES || now < shared.line - 1);
 /**
- * `ms` of real time as motion has it: up to the last frame, less what stalls took. Between two frames it holds, so
- * a redraw that Pi makes for its own reasons (a token, a key) shows the same drawings and rewrites none of their
- * rows. It moves by whole frames, so a timer that is a little late makes no uneven step.
+ * Where every loop is now: the time that motion has had, in whole frames. Only a frame moves it, so a redraw that Pi
+ * makes in between for its own reasons (a token, a key) shows the same drawings and rewrites none of their rows.
+ * While nothing moves it is `ms`, the caller's own time. With frames it can't be: a caller read its clock a moment
+ * ago, some read one of whole milliseconds, and some count from their own start, so a loop on the edge of its next
+ * drawing would flip back and forth between the two.
  */
 export function motionTime(ms: number): number {
-	const shared = ticker(), now = (performance.now() - shared.epoch) / FRAME_MS;
-	if (rested(shared, now)) return ms;
-	// Rounded, or the sum could end just short of the frame that it is.
-	return Math.round((ms - (shared.lost + Math.max(0, now - shared.line)) * FRAME_MS) * 1_000) / 1_000;
+	const shared = ticker();
+	return rested(shared, (performance.now() - shared.epoch) / FRAME_MS) ? ms : shared.motion * FRAME_MS;
+}
+/** No frame holds what is drawn now: one is being drawn, the next one is late, or none comes. What a frame counts moves then. */
+export function frameIsDue(): boolean {
+	const shared = ticker();
+	return !shared.timer || shared.ticking || (performance.now() - shared.epoch) / FRAME_MS >= shared.due;
 }
 const cadenceOf = (shared: Ticker): number => CADENCE_MS[shared.pace.tier] / FRAME_MS;
 /** The grid that all subscribers fit on at this pace, in lines. */
@@ -193,10 +200,8 @@ function arm(shared: Ticker, now: number, due: number, firedAt?: number): void {
 }
 
 function halt(shared: Ticker): void {
-	// The last frame is now, with motion where it is, so the rest is counted from here.
-	const now = gridNow(shared, shared.line);
-	shared.lost += now - shared.line;
-	shared.line = now;
+	// The rest is counted from here.
+	shared.line = gridNow(shared, shared.line);
 	if (shared.timer) clearInterval(shared.timer);
 	shared.timer = undefined;
 	shared.period = undefined;
@@ -206,11 +211,20 @@ function halt(shared: Ticker): void {
 /** Fits the timer to who is subscribed now. */
 function refreshTicker(shared: Ticker): void {
 	if (shared.ticking) return;
-	const step = stepOf(shared);
+	let step = stepOf(shared);
 	if (step === undefined) return halt(shared);
-	if (shared.timer && shared.period === step * FRAME_MS) return;
+	const period = shared.timer ? shared.period : undefined;
+	if (period === step * FRAME_MS) return;
+	const now = gridNow(shared, shared.line);
+	// The slow timer can't be late for a stall that ended before its line; a frame that is late already tells of its own.
+	if (period !== undefined && period > step * FRAME_MS && now < shared.due) {
+		gauge(shared, now);
+		step = stepOf(shared) ?? step;
+	}
 	shared.period = step * FRAME_MS;
-	const now = gridNow(shared, shared.line), next = lineFrom(now + step / 2, step);
+	const next = lineFrom(now + step / 2, step);
+	// Who joins a slow animation takes motion on from where it is, by one of its own frames, not by the whole slow wait.
+	shared.advance = shared.timer ? Math.min(shared.advance, step) : step;
 	// A frame already due keeps its line: whoever comes or goes, it isn't put off, and a stall is still seen as one.
 	arm(shared, now, shared.timer ? Math.min(shared.due, next) : next);
 }
@@ -223,13 +237,23 @@ function busyShare(shared: Ticker, spanMs: number): number {
 	return since && since.active + since.idle > spanMs / 2 ? since.utilization : 0;
 }
 
+/**
+ * Takes into the pace how the loop did since the last time. With no frame to be late, the busy share says it: a loop
+ * with no room for frames would have held one up for as long as it was busy.
+ */
+function gauge(shared: Ticker, now: number, lateMs?: number): void {
+	const spanMs = Math.max(0, now - shared.gauged) * FRAME_MS, busy = busyShare(shared, spanMs);
+	shared.gauged = now;
+	if (shared.fixed !== undefined) return;
+	shared.pace = nextPace(shared.pace, { spanMs, lateMs: lateMs ?? (busy > OVERLOAD ? busy * spanMs : 0), busy });
+}
+
 function tick(shared: Ticker): void {
-	const now = gridNow(shared, shared.due), spanMs = (now - shared.line) * FRAME_MS;
-	const lateMs = (now - shared.due) * FRAME_MS, busy = busyShare(shared, spanMs);
-	if (shared.fixed === undefined) shared.pace = nextPace(shared.pace, { spanMs, lateMs, busy });
+	const now = gridNow(shared, shared.due);
+	gauge(shared, now, (now - shared.due) * FRAME_MS);
 	const cadence = cadenceOf(shared), line = Math.floor(now + 1e-6);
 	shared.line = line;
-	shared.lost += Math.floor(now - shared.due + 1e-6) + shared.spent;
+	shared.motion += shared.advance;
 	shared.ticking = true;
 	let drew = false;
 	for (const [id, entry] of [...shared.subscribers]) {
@@ -248,23 +272,24 @@ function tick(shared: Ticker): void {
 	const step = stepOf(shared);
 	if (step === undefined) return halt(shared);
 	shared.period = step * FRAME_MS;
-	// The callbacks took time too: whole frames of it are lost, and what is left until the next line is counted from now.
-	const after = gridNow(shared, now);
-	shared.spent = Math.floor(after - now + 1e-6);
 	// Half a step after a frame at least, so two never crowd.
-	arm(shared, after, lineFrom(Math.max(now + (drew ? step / 2 : 0.5), after), step), now);
+	const after = gridNow(shared, now), due = lineFrom(Math.max(now + (drew ? step / 2 : 0.5), after), step);
+	// The callbacks took time too, and whole frames of it are lost to motion as a stall's are.
+	shared.advance = due - line - Math.floor(after - now + 1e-6);
+	arm(shared, after, due, now);
 }
 
 /** Gets an empty ticker ready for its first subscriber. */
 function begin(shared: Ticker): void {
-	const now = (performance.now() - shared.epoch) / FRAME_MS, fresh = rested(shared, now);
-	// One line that settles as the next one starts is a single run of motion: it goes on, at the pace it had.
-	const lost = fresh ? 0 : shared.lost + Math.max(0, now - shared.line);
-	shared.epoch = performance.now();
+	const at = performance.now(), fresh = rested(shared, (at - shared.epoch) / FRAME_MS);
+	shared.epoch = at;
 	shared.line = 0;
-	shared.lost = lost;
-	shared.spent = 0;
+	shared.gauged = 0;
+	// The loop's use counts from here, so that the first look at it has a span.
+	shared.use = performance.eventLoopUtilization();
+	// One line that settles as the next one starts is a single run of motion: it goes on, at the pace it had.
 	if (!fresh) return;
+	shared.motion = 0;
 	shared.fixed = paceSetting(process.env.PI_EXTRAS_MOTION_CADENCE);
 	shared.pace = shared.fixed === undefined ? CALM_START : { ...CALM_START, tier: shared.fixed };
 }

@@ -8,6 +8,7 @@
  */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { motionTime } from "../lib/band/clock.ts";
 import { JOB_ANIMATION, JOB_STOPPING_ANIMATION, animationCycle } from "../lib/band/glyph.ts";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -344,8 +345,8 @@ describe("job widget", () => {
 	});
 
 	test("widget reads reduced motion each render and holds its running spinner still", (t) => {
-		t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
-		t.mock.method(performance, "now", () => 0);
+		t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 10_000 });
+		t.mock.method(performance, "now", () => Date.now());
 		let factory: any;
 		let motion: "full" | "reduced" = "reduced";
 		const jobsWidget = createJobsWidget(() => motion);
@@ -356,7 +357,9 @@ describe("job widget", () => {
 			t.mock.timers.tick(JOB_ANIMATION.durationsMs[0]!);
 			assert.strictEqual(bare(component.render(80))[0]![0], first);
 			motion = "full";
-			assert.strictEqual(bare(component.render(80))[0]![0], frameAt(SPINNER_FRAMES, Date.now()));
+			const running = bare(component.render(80))[0]![0];
+			assert.strictEqual(running, frameAt(SPINNER_FRAMES, motionTime(Date.now())), "where the shared clock's motion is");
+			assert.notStrictEqual(running, first);
 		} finally { jobsWidget.detach(); }
 	});
 

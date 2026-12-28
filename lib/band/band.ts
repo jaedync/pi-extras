@@ -99,14 +99,14 @@ const HUE: Record<Outcome, keyof Palette> = { ok: "success", fail: "error", time
 
 /** The band's background at each column. */
 export function bandBackground(palette: Palette, phase: BandPhase, width: number, clockMs: number, motion: Motion): (x: number) => Rgb {
-	const { base, accent } = palette;
+	const { base, accent } = palette, at = Number.isFinite(clockMs) ? clockMs : 0;
 	switch (phase.kind) {
 		case "writing": return () => base;
 		case "queued": { const shade = mix(base, palette.muted, 0.05); return () => shade; }
 		case "calm": { const shade = mix(base, accent, 0.06); return () => shade; }
 		case "done": {
 			const settled = palette[phase.outcome];
-			if (motion === "reduced" || phase.sinceMs >= FLASH_MS) return () => settled;
+			if (motion === "reduced" || !(phase.sinceMs < FLASH_MS)) return () => settled;
 			const flashed = mix(settled, palette[HUE[phase.outcome]] as Rgb, 0.3 * (1 - phase.sinceMs / FLASH_MS));
 			return () => flashed;
 		}
@@ -117,14 +117,14 @@ export function bandBackground(palette: Palette, phase: BandPhase, width: number
 			const whole = Math.floor(exact);
 			const filled = mix(base, accent, RUN_TINT.fill);
 			const rest = mix(base, accent, RUN_TINT.rest);
-			const lead = mix(base, accent, RUN_TINT.lead + pulse(clockMs, motion));
+			const lead = mix(base, accent, RUN_TINT.lead + pulse(at, motion));
 			const crossing = mix(rest, lead, stepped(exact - whole, 16));
 			return (x) => (x < whole ? filled : x === whole ? crossing : rest);
 		}
 		case "running": {
 			if (!phase.timeoutMs) {
 				if (motion === "reduced" || lightIsStill()) { const steady = mix(base, accent, RUN_TINT.steady); return () => steady; }
-				const center = ((((clockMs % SWEEP_MS) + SWEEP_MS) % SWEEP_MS) / SWEEP_MS) * (width + 30) - 15;
+				const center = ((((at % SWEEP_MS) + SWEEP_MS) % SWEEP_MS) / SWEEP_MS) * (width + 30) - 15;
 				const shades = sweepShades(palette);
 				return (x) => shades[Math.round(SWEEP_STEPS * Math.pow(clamp(1 - Math.abs(x - center) / SWEEP_REACH), 1.4))] ?? base;
 			}
@@ -133,7 +133,7 @@ export function bandBackground(palette: Palette, phase: BandPhase, width: number
 			// The heat follows the real share of the timeout, so amber means a kill is actually close.
 			const hue = mix(accent, palette.warning, clamp((share - 0.5) / 0.4));
 			const filled = mix(base, hue, RUN_TINT.fill);
-			const lead = mix(base, hue, RUN_TINT.lead + pulse(clockMs, motion));
+			const lead = mix(base, hue, RUN_TINT.lead + pulse(at, motion));
 			const rest = mix(base, accent, RUN_TINT.rest);
 			return (x) => (x === edge - 1 ? lead : x < edge ? filled : rest);
 		}
@@ -233,6 +233,8 @@ const BLANK: Glyph = { text: " ", width: 1, color: "", bold: false };
 /** Background escapes by color and mode: a sweep repeats the same few shades on every frame. */
 const bgCodes = new Map<number, string>();
 function bgSgrCached(rgb: Rgb, mode: ColorMode): string {
+	// What is no color has the key of black, and would take its place for good.
+	if (!Number.isFinite(rgb[0] + rgb[1] + rgb[2])) return "\x1b[49m";
 	const key = (rgb[0] << 17) | (rgb[1] << 9) | (rgb[2] << 1) | (mode === "truecolor" ? 1 : 0);
 	let code = bgCodes.get(key);
 	if (code === undefined) {
@@ -271,7 +273,8 @@ export function paintLine(theme: BandTheme, palette: Palette | undefined, spec: 
 	const codes = new Map<string, string>();
 	const codeOf = (color: string): string => {
 		let code = codes.get(color);
-		if (code === undefined) { code = fgCode(theme, color); codes.set(color, code); }
+		// A key that the theme does not know ends the color before it, or its text would take that one on.
+		if (code === undefined) { code = fgCode(theme, color) || "\x1b[39m"; codes.set(color, code); }
 		return code;
 	};
 	let lastBg: Rgb | undefined;

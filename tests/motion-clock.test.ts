@@ -106,6 +106,78 @@ test("between two frames motion holds, so the redraws that Pi makes for its own 
 	assert.ok([...seen].every((ms) => ms % FRAME_MS === 0), "and each step is one frame, however late the timer is");
 });
 
+test("whatever a caller counts from, and whenever it read its clock, motion holds between two frames and never goes back", (t) => {
+	const loop = new VirtualLoop(t);
+	for (const seed of SEEDS) {
+		const random = seeded(seed), wrong: string[] = [];
+		loop.readMs = random() * 0.4;
+		let frames = 0;
+		const stop = everyFrame(() => frames++);
+		t.after(stop);
+		// Bands and folded lines pass Date.now(), whole milliseconds; tool rows count from their start; the status line from performance.now().
+		const starts = Array.from({ length: 12 }, () => { loop.run(random() * 30); return Math.floor(loop.now); }), lineStart = loop.now;
+		const read = (): number[] => [() => Math.floor(loop.now), () => loop.now - lineStart, ...starts.map((at) => () => Math.floor(loop.now) - at)].map((clock) => {
+			const ms = clock();
+			// A row is laid out before its motion is asked for.
+			loop.now += random() * 3;
+			return motionTime(ms);
+		});
+		let last = read(), drawnIn = frames;
+		for (let round = 0; round < 300; round++) {
+			loop.run(4 + random() * 4);
+			if (random() < 0.02) loop.stall(random() * 900);
+			const before = frames, next = read();
+			next.forEach((ms, at) => {
+				if (ms < last[at]!) wrong.push(`${(last[at]! - ms).toFixed(2)} ms back`);
+				if (before === drawnIn && ms !== last[at]) wrong.push(`${(ms - last[at]!).toFixed(2)} ms between two frames`);
+			});
+			last = next;
+			drawnIn = before;
+		}
+		stop();
+		assert.deepEqual(wrong.slice(0, 5), [], `seed ${seed}: ${wrong.length} wrong`);
+		loop.readMs = 0;
+		loop.run(600);
+	}
+});
+
+test("a fast animation that joins a slow one goes on from where motion is, by a frame, whenever it comes", (t) => {
+	const loop = new VirtualLoop(t);
+	for (const wait of [70, 500, 930]) {
+		const stopSlow = everyFrame(() => {}, 960);
+		t.after(stopSlow);
+		loop.run(wait);
+		const from = motionTime(loop.now), moved: number[] = [];
+		const stopFast = everyFrame(() => moved.push(motionTime(loop.now) - from));
+		t.after(stopFast);
+		assert.equal(motionTime(loop.now), from, "to join moves nothing by itself");
+		loop.run(400);
+		assert.deepEqual(moved.slice(0, 5), [1, 2, 3, 4, 5].map((frames) => frames * FRAME_MS), `joined after ${wait} ms`);
+		assert.equal(motionTier(), 0, "a loop that only waited is not slow");
+		stopFast();
+		stopSlow();
+		loop.run(600);
+	}
+});
+
+test("a stall that a slow timer slept through, or was late for, slows the clock once a fast animation joins", (t) => {
+	const loop = new VirtualLoop(t);
+	// 500 ms end before the slow frame is due; 1300 ms make it late.
+	for (const held of [500, 1_300]) {
+		const stopSlow = everyFrame(() => {}, 960), from = motionTime(loop.now), moved: number[] = [];
+		t.after(stopSlow);
+		loop.stall(held);
+		const stopFast = everyFrame(() => moved.push(motionTime(loop.now) - from));
+		t.after(stopFast);
+		loop.run(130);
+		assert.equal(motionTier(), 1, `${held} ms held: one stall, one tier`);
+		assert.ok(moved.length > 0 && moved[0]! > 0 && moved[0]! <= CADENCE_MS[1], `${held} ms held: ${moved[0]} ms in the first frame`);
+		stopFast();
+		stopSlow();
+		loop.run(600);
+	}
+});
+
 test("a stop and a new start in one go keep the pace; after a rest it is new", (t) => {
 	const loop = new VirtualLoop(t);
 	let stop = everyFrame(() => {});
@@ -245,6 +317,20 @@ test("stalls alone never take the last step: when the loop is free between them,
 	assert.equal(pace.tier, 2);
 	for (let at = 0; at < 50; at++) pace = nextPace(pace, { spanMs: 700, lateMs: 0, busy: 0.95 });
 	assert.equal(pace.tier, 3);
+});
+
+test("at a slow cadence a frame has slipped only when three quarters of a beat are gone, and less keeps the calm that was gathered", () => {
+	for (const tier of [0, 1, 2, 3] as const) {
+		const from: Pace = { ...CALM_START, tier, calmMs: 1_000, sinceRiseMs: 500 }, slipMs = [90, 90, 180, 360][tier]!;
+		const after = (lateMs: number): Pace => nextPace(from, { spanMs: CADENCE_MS[tier] + lateMs, lateMs, busy: 0.1 });
+		for (const lateMs of [60, 90, 120, 179, 180, 240, 359].filter((ms) => ms < slipMs)) {
+			assert.equal(after(lateMs).calmMs, 1_000, `tier ${tier}: ${lateMs} ms late is no slip`);
+			assert.equal(after(lateMs).holdMs, CALM_START.holdMs);
+			assert.equal(after(lateMs).tier, tier);
+		}
+		assert.equal(after(slipMs).calmMs, 0, `tier ${tier}: ${slipMs} ms late is a slip`);
+		assert.equal(after(slipMs).holdMs, 2 * CALM_START.holdMs, "and the rise before it came too early");
+	}
 });
 
 test("a long calm forgets old trouble", () => {

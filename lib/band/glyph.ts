@@ -197,7 +197,7 @@ export function glyphAt(value: GlyphAnimation, ms: number, context: GlyphContext
 	if(value.kind==="fraction"&&context.fraction!==undefined&&Number.isFinite(context.fraction))return value.frames[Math.round(Math.max(0,Math.min(1,context.fraction))*(value.frames.length-1))]!;
 	if(context.reduced)return value.frames[value.still??0]??value.frames[0]!;
 	const clock=value.kind==="rate"?context.rateElapsedMs??0:ms;
-	// Motion time starts below zero for what began after a stall; a loop has a drawing there too.
+	// A caller's own time can be below zero, and a loop has a drawing there too.
 	const at=(((Number.isFinite(clock)?clock:0)%cycle)+cycle)%cycle;
 	return frames[step!==undefined?Math.floor(at/step):ends.findIndex(end=>at<end)]!;
 }
