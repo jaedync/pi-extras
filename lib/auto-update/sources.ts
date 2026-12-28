@@ -21,7 +21,53 @@ export type Classified =
 	| { readonly kind: "pinned" }
 	| { readonly kind: "local" };
 
-const NPM_SPEC = /^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/;
+const CONTROL_OR_SPACE = /[\s\x00-\x1f\x7f]/;
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+const NPM_NAME = /^(?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*$/i;
+const NPM_SPEC = /^((?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*)(?:@([^\s\x00-\x1f\x7f]+))?$/i;
+const NPM_VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
+const SAFE_HOST = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)$/;
+const GIT_REF_FORBIDDEN = /[~^:?*[\\\s\x00-\x1f\x7f]|@\{|\.\./;
+
+export function isSafeNpmName(name: string): boolean {
+	return NPM_NAME.test(name);
+}
+
+export function isSafeNpmVersion(version: string): boolean {
+	return NPM_VERSION.test(version) && !version.includes("..");
+}
+
+function safeDecodeUriComponent(text: string): string | undefined {
+	if (/%(?![0-9a-fA-F]{2})/.test(text)) return undefined;
+	return text.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
+export function isSafeGitUrl(url: string): boolean {
+	if (!url || url.startsWith("-") || CONTROL_OR_SPACE.test(url)) return false;
+	const scp = url.match(/^git@([^:/]+):(.+)$/);
+	if (scp) {
+		const host = scp[1] ?? "";
+		const repoPath = scp[2] ?? "";
+		return SAFE_HOST.test(host) && repoPath.length > 0 && !repoPath.startsWith("-") && !repoPath.includes("::");
+	}
+	if (!/^(https?|ssh|git):\/\//i.test(url)) return false;
+	const parsed = URL.parse(url);
+	if (!parsed) return false;
+	const protocol = parsed.protocol.toLowerCase();
+	if (protocol !== "http:" && protocol !== "https:" && protocol !== "ssh:" && protocol !== "git:") return false;
+	if (protocol === "ssh:" && parsed.username) {
+		if (parsed.username.startsWith("-")) return false;
+		const decoded = safeDecodeUriComponent(parsed.username);
+		if (decoded === undefined || decoded.startsWith("-") || CONTROL_OR_SPACE.test(decoded)) return false;
+	}
+	if (!parsed.hostname || parsed.hostname.startsWith("-") || !SAFE_HOST.test(parsed.hostname)) return false;
+	const pathname = parsed.pathname.replace(/^\/+/, "");
+	return pathname.length > 0 && !pathname.startsWith("-");
+}
+
+export function isSafeGitRef(ref: string): boolean {
+	return ref.length > 0 && !ref.startsWith("-") && !ref.endsWith(".") && !ref.endsWith("/") && !GIT_REF_FORBIDDEN.test(ref);
+}
 
 /** A store key part: lowercase letters, digits, dots and dashes only. */
 function slug(text: string): string {
@@ -80,15 +126,22 @@ function hostPath(repo: string): { host: string; path: string } | undefined {
 function classifyGit(source: string): Classified {
 	const prefixed = source.startsWith("git:");
 	const url = prefixed ? source.slice(4).trim() : source;
+	if (!url || url.startsWith("-") || CONTROL_OR_SPACE.test(url)) return { kind: "local" };
 	if (url.includes("#")) return { kind: "pinned" };
 	const split = splitRef(url);
 	if (split.ref) return { kind: "pinned" };
+	if (split.repo.includes("::")) return { kind: "local" };
+	const isUrl = /^(https?|ssh|git):\/\//i.test(split.repo) || split.repo.startsWith("git@");
+	if (!isUrl && /^[a-z][a-z0-9+.-]*:/i.test(split.repo)) return { kind: "local" };
 	const where = hostPath(split.repo);
 	const path = where?.path.replace(/\.git$/, "").replace(/\/+$/, "");
-	if (!where?.host || !path || path.split("/").length < 2) return { kind: "local" };
-	const isUrl = /^(https?|ssh|git):\/\//i.test(split.repo) || split.repo.startsWith("git@");
+	const segments = path ? path.split("/") : [];
+	if (!where?.host || !path || !SAFE_HOST.test(where.host) || segments.length < 2 || segments.some((seg) => !seg || seg === "." || seg === "..")) {
+		return { kind: "local" };
+	}
 	const cloneUrl = isUrl ? split.repo : `https://${split.repo}`;
-	return { kind: "managed", origin: { kind: "git", source, url: cloneUrl, key: storeKeyFor("git", `${where.host}/${path}`), label: path.split("/").at(-1) ?? path } };
+	if (!isSafeGitUrl(cloneUrl)) return { kind: "local" };
+	return { kind: "managed", origin: { kind: "git", source, url: cloneUrl, key: storeKeyFor("git", `${where.host}/${path}`), label: segments.at(-1) ?? path } };
 }
 
 /** The key and release id of a store path `<root>/packages/<key>/<id>/...`, or undefined. */
@@ -106,6 +159,7 @@ function storeKey(path: string, storeRoot: string): string | undefined {
 
 export function classify(source: string, storeRoot: string): Classified {
 	const trimmed = source.trim();
+	if (CONTROL_CHARS.test(trimmed)) return { kind: "local" };
 	if (trimmed.startsWith("npm:")) {
 		const match = trimmed.slice(4).trim().match(NPM_SPEC);
 		if (!match?.[1]) return { kind: "local" };

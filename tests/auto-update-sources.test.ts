@@ -6,7 +6,7 @@ import { DEFAULT_CONFIG } from "../lib/auto-update/config.ts";
 import { wantedPackage, wantedPi } from "../lib/auto-update/plan.ts";
 import { storePaths } from "../lib/auto-update/paths.ts";
 import { emptyState } from "../lib/auto-update/state.ts";
-import type { RunResult, Runner } from "../lib/auto-update/run.ts";
+import { SAFE_GIT_FLAGS, type RunResult, type Runner } from "../lib/auto-update/run.ts";
 import type { UpdateSet } from "../lib/auto-update/state.ts";
 
 const STORE = "/s";
@@ -107,22 +107,25 @@ test("newestGit takes the newest stable v tag and its peeled commit", async () =
 		"5555555555555555555555555555555555555555\trefs/tags/release-9",
 	].join("\n");
 	const calls: string[][] = [];
-	const runner = fakeRunner({ "git ls-remote --tags": { stdout: lsRemote } }, calls);
+	const safePrefix = `git ${SAFE_GIT_FLAGS.join(" ")} ls-remote`;
+	const runner = fakeRunner({ [`${safePrefix} --tags`]: { stdout: lsRemote } }, calls);
 	const found = await newestGit("https://github.com/a/b", "tags", runner, { prereleases: false });
 	assert.deepEqual(found, { version: "0.30.0", ref: "v0.30.0", commit: "3333333333333333333333333333333333333333", id: "0.30.0-3333333" });
-	assert.deepEqual(calls[0], ["git", "ls-remote", "--tags", "https://github.com/a/b"]);
+	assert.deepEqual(calls[0], ["git", ...SAFE_GIT_FLAGS, "ls-remote", "--tags", "--", "https://github.com/a/b"]);
 	const pre = await newestGit("https://github.com/a/b", "tags", runner, { prereleases: true });
 	assert.equal(pre.version, "0.31.0-rc.1");
 });
 
 test("newestGit falls back to HEAD when a repository has no semver tags, or when asked", async () => {
-	const runner = fakeRunner({ "git ls-remote --tags": { stdout: "" }, "git ls-remote https://x/a/b HEAD": { stdout: "abcdef0123456789abcdef0123456789abcdef01\tHEAD\n" } });
+	const safePrefix = `git ${SAFE_GIT_FLAGS.join(" ")} ls-remote`;
+	const runner = fakeRunner({ [`${safePrefix} --tags`]: { stdout: "" }, [`${safePrefix} -- https://x/a/b HEAD`]: { stdout: "abcdef0123456789abcdef0123456789abcdef01\tHEAD\n" } });
 	assert.deepEqual(await newestGit("https://x/a/b", "tags", runner, { prereleases: false }), { version: undefined, ref: "HEAD", commit: "abcdef0123456789abcdef0123456789abcdef01", id: "head-abcdef0" });
 	assert.equal((await newestGit("https://x/a/b", "head", runner, { prereleases: false })).ref, "HEAD");
 });
 
 test("a failed lookup throws a sanitized one-line reason", async () => {
-	const runner = fakeRunner({ "git ls-remote": { code: 128, stderr: "fatal: could not read from https://u:p@x/a/b\n" } });
+	const safePrefix = `git ${SAFE_GIT_FLAGS.join(" ")} ls-remote`;
+	const runner = fakeRunner({ [safePrefix]: { code: 128, stderr: "fatal: could not read from https://u:p@x/a/b\n" } });
 	await assert.rejects(newestGit("https://u:p@x/a/b", "tags", runner, { prereleases: false }), (error: Error) => {
 		assert.match(error.message, /exit 128: fatal: could not read from https:\/\/\*\*\*@x\/a\/b/);
 		assert.doesNotMatch(error.message, /u:p@/);

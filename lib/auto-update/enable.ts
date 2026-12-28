@@ -23,7 +23,7 @@ import { sanitize, type Runner } from "./run.ts";
 import { entrySource, restoreOriginals } from "./sources.ts";
 import { emptyState, readState, StateError, updateState, writeState, type EnableRecord, type ManagedEntry, type PackageRelease, type UpdateSet, type UpdateState } from "./state.ts";
 import { readUndo, removeUndo, undoFile } from "./undo.ts";
-import { newestNpm } from "./versions.ts";
+import { newestNpm, npmMinAgeHours } from "./versions.ts";
 
 export interface EnableDeps {
 	readonly home: string;
@@ -107,7 +107,12 @@ function takeLock(paths: StorePaths): FileLock {
 /** Builds the first set from the newest releases. Any failure stops `enable`: nothing is switched yet. */
 async function firstSet(deps: EnableDeps, old: OldPi, packages: readonly unknown[]): Promise<UpdateSet> {
 	const config = { ...readConfig(deps.agentDir), enabled: true };
-	const lookup: LookupDeps = { paths: deps.paths, runner: deps.runner, now: deps.now, config, install: { runner: deps.runner, now: deps.now, timeoutMs: INSTALL_TIMEOUT_MS } };
+	let npmAge: Promise<number> | undefined;
+	const lookup: LookupDeps = {
+		paths: deps.paths, runner: deps.runner, now: deps.now, config,
+		install: { runner: deps.runner, now: deps.now, timeoutMs: INSTALL_TIMEOUT_MS },
+		npmMinAgeHours: () => (npmAge ??= npmMinAgeHours(deps.runner)),
+	};
 	const seed = emptyState();
 	// With `pi: "skip"`, or when no release is old enough, the first set keeps the Pi version that runs now.
 	const newest = config.pi === "skip" ? undefined : await newestNpm(old.name, deps.runner, { minAgeHours: config.minReleaseAgeHours, now: deps.now() });

@@ -3,7 +3,8 @@
  * cycle, the status line, and adoption (reload or restart when idle). All
  * Pi access goes through `SessionHost`, so tests drive it with fakes.
  */
-import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { decide, fingerprint, idleFor, packagesDiffer, piDiffers, type Decision, type IdleSignals, type OwnSet } from "./adopt.ts";
 import { isLockHeld } from "../file-lock.ts";
@@ -148,6 +149,12 @@ function stuckRestarts(): Set<string> {
 	return (slot[STUCK_RESTARTS] ??= new Set());
 }
 
+const SAFE_RESTART_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function isSafeRestartToken(token: string | undefined): token is string {
+	return typeof token === "string" && SAFE_RESTART_TOKEN.test(token) && !token.includes("..");
+}
+
 function undoRestart(request: string): void {
 	stuckRestarts().delete(request);
 	clearRestart();
@@ -207,7 +214,7 @@ export class UpdateSession {
 	}
 
 	private restartRequestPath(): string | undefined {
-		return this.host.restartToken ? join(this.host.paths.restart, this.host.restartToken) : undefined;
+		return isSafeRestartToken(this.host.restartToken) ? join(this.host.paths.restart, this.host.restartToken) : undefined;
 	}
 
 	/** Session start: the "Updated" line after an adoption, then the timers (TUI and RPC only). */
@@ -299,7 +306,7 @@ export class UpdateSession {
 	/** The launcher started this process, and the request file can name the session and the options line by line. */
 	private canRestart(): boolean {
 		const file = this.host.sessionFile();
-		return this.host.restartToken !== undefined && this.host.launchedByLauncher && file !== undefined && !/[\r\n]/.test(file) && replayArgs(this.host.argv).ok;
+		return isSafeRestartToken(this.host.restartToken) && this.host.launchedByLauncher && file !== undefined && !/[\r\n]/.test(file) && replayArgs(this.host.argv).ok;
 	}
 
 	decision(state = safeState(this.host.paths)): Decision {
@@ -395,16 +402,25 @@ export class UpdateSession {
 	private requestRestart(target: string, after: string): string | undefined {
 		const file = this.host.sessionFile();
 		const replay = replayArgs(this.host.argv);
-		if (!file || !this.host.restartToken || !replay.ok || !this.canRestart()) return undefined;
+		if (!file || !isSafeRestartToken(this.host.restartToken) || !replay.ok || !this.canRestart()) return undefined;
+		if (lstatSync(this.host.paths.restart, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			throw new Error(`refusing to write restart request through symlink: ${this.host.paths.restart}`);
+		}
 		mkdirSync(this.host.paths.restart, { recursive: true, mode: 0o700 });
+		if (lstatSync(this.host.paths.restart).isSymbolicLink()) {
+			throw new Error(`refusing to write restart request through symlink: ${this.host.paths.restart}`);
+		}
 		const request = join(this.host.paths.restart, this.host.restartToken);
+		if (lstatSync(request, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			throw new Error(`refusing to overwrite symlinked restart request: ${request}`);
+		}
 		// Line 1: the session to resume. Line 2: what the restarted Pi says when the session has no file yet.
 		// Line 3: the target, for the launcher's count. Then one launch option per line (none holds a line break).
 		const lines = [file, after.replace(/[\r\n]+/g, " "), target.replace(/[\r\n]+/g, " ")];
 		// The launcher restarts on any request file it finds, so a request appears whole or not at all.
-		const temp = `${request}.${process.pid}.tmp`;
+		const temp = `${request}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
 		try {
-			writeFileSync(temp, [...lines, ...replay.args].map((line) => `${line}\n`).join(""), { mode: 0o600 });
+			writeFileSync(temp, [...lines, ...replay.args].map((line) => `${line}\n`).join(""), { mode: 0o600, flag: "wx" });
 			renameSync(temp, request);
 		} catch (error) {
 			rmSync(temp, { force: true });

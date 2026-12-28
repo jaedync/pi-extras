@@ -39,7 +39,7 @@ export PI_EXTRAS_UPDATE_STORE
 # the next GC removes it.
 LEASE_DIR="$STORE/leases"
 LEASE="$LEASE_DIR/launcher-$$.json"
-LEASE_TMP="$LEASE_DIR/.launcher-$$.tmp"
+LEASE_TMP=
 
 # The start time as lib/auto-update/leases.ts reads it: field 22 of
 # /proc/<pid>/stat (counted after the command name in parentheses), or
@@ -61,13 +61,20 @@ json_text() {
 # with a control character gives a file that does not parse, which GC
 # removes: that Pi is then not protected, as without this lease.
 write_lease() {
-	[ -n "$LEASE_START" ] && [ -d "$STORE" ] || return 0
+	[ -n "$LEASE_START" ] && [ -d "$STORE" ] && [ ! -L "$LEASE_DIR" ] || return 0
+	LEASE_TMP="$LEASE_DIR/.launcher-$$-${PI_EXTRAS_RESTART_TOKEN:-0}.tmp"
 	(
 		umask 077
+		set -C
 		{ [ -d "$LEASE_DIR" ] || mkdir "$LEASE_DIR"; } &&
+			[ ! -L "$LEASE_DIR" ] && [ ! -L "$LEASE" ] && [ ! -L "$LEASE_TMP" ] &&
 			printf '{"pid":%s,"start":"%s","piDir":"%s","releases":[],"mode":"launcher","updatedAt":%s000}\n' "$$" "$(json_text "$LEASE_START")" "$(json_text "$1")" "$(date +%s)" > "$LEASE_TMP" &&
 			mv -f "$LEASE_TMP" "$LEASE"
-	) 2>/dev/null || rm -f "$LEASE_TMP"
+	) 2>/dev/null || {
+		if [ ! -L "$LEASE_DIR" ] && [ -n "$LEASE_TMP" ] && [ ! -L "$LEASE_TMP" ]; then
+			rm -f "$LEASE_TMP"
+		fi
+	}
 }
 
 # Sets PI (and the lease) before each start. The real folder, not the
@@ -80,7 +87,7 @@ pick_pi() {
 	else
 		printf 'pi-extras launcher: %s is missing. Starting %s.\n' "$STORE/pi-current" "$FALLBACK_PI" >&2
 		PI=$FALLBACK_PI
-		rm -f "$LEASE"
+		if [ ! -L "$LEASE_DIR" ] && [ ! -L "$LEASE" ]; then rm -f "$LEASE"; fi
 	fi
 }
 
@@ -104,13 +111,13 @@ fi
 
 # While auto-update manages Pi, Pi's own "New version ... Run pi update"
 # banner is noise. The cycle keeps this marker in step with `pi` in the config.
-if [ -e "$STORE/pi-managed" ]; then
+if [ ! -L "$STORE/pi-managed" ] && [ -f "$STORE/pi-managed" ]; then
 	PI_SKIP_VERSION_CHECK=1
 	export PI_SKIP_VERSION_CHECK
 fi
 
 LEASE_START=$(start_time)
-trap 'rm -f "$LEASE" "$LEASE_TMP"' EXIT
+trap 'if [ ! -L "$LEASE_DIR" ]; then [ ! -L "$LEASE" ] && rm -f "$LEASE"; [ -n "$LEASE_TMP" ] && [ ! -L "$LEASE_TMP" ] && rm -f "$LEASE_TMP"; fi' EXIT
 # A TERM or HUP to this shell alone: sh runs the trap once the foreground
 # Pi has ended, so the lease stays while Pi runs. Then no restart.
 trap 'finish 143' TERM
@@ -119,25 +126,54 @@ trap 'finish 129' HUP
 REQUEST_DIR="$STORE/restart"
 REQUEST=
 
+is_hex_token() {
+	case "$1" in
+		""|*[!0123456789abcdef]*) return 1 ;;
+	esac
+	[ "${#1}" -ge 16 ] && [ "${#1}" -le 128 ]
+}
+
 # Before each Pi start: a new random token. The Pi of this start writes its
 # restart request to restart/<token>, so a file left over from an earlier
 # start, or one put there by something else, never matches. No file times
-# are compared.
+# are compared. If all CSPRNG sources fail, restart stays off (fail closed).
 new_token() {
-	PI_EXTRAS_RESTART_TOKEN=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
-	[ -n "$PI_EXTRAS_RESTART_TOKEN" ] || PI_EXTRAS_RESTART_TOKEN="$$-$(date +%s)-$restarts"
-	export PI_EXTRAS_RESTART_TOKEN
-	REQUEST="$REQUEST_DIR/$PI_EXTRAS_RESTART_TOKEN"
+	token=
+	if [ -r /dev/urandom ]; then
+		token=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \t\r\n')
+	fi
+	if ! is_hex_token "$token" && command -v openssl >/dev/null 2>&1; then
+		token=$(openssl rand -hex 8 2>/dev/null | tr -d ' \t\r\n')
+	fi
+	if ! is_hex_token "$token"; then
+		nb=$(node_bin)
+		if command -v "$nb" >/dev/null 2>&1; then
+			token=$("$nb" -e 'process.stdout.write(require("node:crypto").randomBytes(8).toString("hex"))' 2>/dev/null | tr -d ' \t\r\n')
+		fi
+	fi
+	if ! is_hex_token "$token" && command -v python3 >/dev/null 2>&1; then
+		token=$(python3 -c 'import secrets; print(secrets.token_hex(8), end="")' 2>/dev/null | tr -d ' \t\r\n')
+	fi
+	if is_hex_token "$token"; then
+		PI_EXTRAS_RESTART_TOKEN=$token
+		export PI_EXTRAS_RESTART_TOKEN
+		REQUEST="$REQUEST_DIR/$PI_EXTRAS_RESTART_TOKEN"
+	else
+		unset PI_EXTRAS_RESTART_TOKEN
+		REQUEST=
+	fi
 }
 
 # A restart only after a clean exit: a Pi that crashed after it wrote its
 # request is not started again, and its exit code passes through.
 restart_wanted() {
-	[ "$code" -eq 0 ] && [ -f "$REQUEST" ]
+	[ "$code" -eq 0 ] && [ -n "$REQUEST" ] && [ ! -L "$REQUEST_DIR" ] && [ -d "$REQUEST_DIR" ] && [ ! -L "$REQUEST" ] && [ -f "$REQUEST" ]
 }
 
 finish() {
-	[ -z "$REQUEST" ] || rm -f "$REQUEST"
+	if [ -n "$REQUEST" ] && [ ! -L "$REQUEST_DIR" ] && [ ! -L "$REQUEST" ]; then
+		rm -f "$REQUEST"
+	fi
 	exit "$1"
 }
 
@@ -160,6 +196,7 @@ while restart_wanted; do
 	target=
 	line_no=0
 	set --
+	[ ! -L "$REQUEST_DIR" ] && [ ! -L "$REQUEST" ] && [ -f "$REQUEST" ] || finish "$code"
 	while IFS= read -r line || [ -n "$line" ]; do
 		line_no=$((line_no + 1))
 		case $line_no in
@@ -169,7 +206,9 @@ while restart_wanted; do
 			*) set -- "$@" "$line" ;;
 		esac
 	done < "$REQUEST"
-	rm -f "$REQUEST"
+	if [ ! -L "$REQUEST_DIR" ] && [ ! -L "$REQUEST" ]; then
+		rm -f "$REQUEST"
+	fi
 	[ -n "$session" ] || finish "$code"
 	now=$(date +%s)
 	if [ $((now - window_start)) -ge "$RESTART_WINDOW_S" ]; then
