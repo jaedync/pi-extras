@@ -8,13 +8,15 @@
  *
  * Pi's read, grep, find and ls tools are checked before and after they run
  * (child.ts), so a symlink made between the two can't take a read past the
- * check. A child's bash runs with the folder covered by an empty tmpfs where
- * a sandbox tool is available (sandbox.ts).
+ * check. So is a local file that a call gives a fetch tool in place of an
+ * address (fetch-address.ts). A child's bash runs with the folder covered by
+ * an empty tmpfs where a sandbox tool is available (sandbox.ts).
  */
 import { existsSync } from "node:fs";
-import { sep } from "node:path";
+import { resolve, sep } from "node:path";
 import { PI_READ_TOOLS } from "./allowlist.ts";
 import type { HostTeam } from "./contract.ts";
+import { addressesOf, asUrl, localPaths, spacedAlike } from "./fetch-address.ts";
 import { inReach, isLongOutput, type Reach, shownPath } from "./reach.ts";
 import type { Hiding } from "./sandbox.ts";
 import type { AgentRecord } from "./types.ts";
@@ -42,16 +44,16 @@ export interface HiddenPaths {
 	outside?(path: string): void;
 }
 
-const NOTHING: HiddenPaths = { dirs: [], files: [], readable: () => true };
+export const NOTHING_HIDDEN: HiddenPaths = { dirs: [], files: [], readable: () => true };
 
 /** What `hidden` hides, and the user's logins. */
 export function withSecrets(hidden: HiddenPaths | undefined, secrets: () => Hiding): HiddenPaths {
-	return { ...(hidden ?? NOTHING), secrets };
+	return { ...(hidden ?? NOTHING_HIDDEN), secrets };
 }
 
 /** What `hidden` hides, and everything outside `only`. */
 export function withReach(hidden: HiddenPaths | undefined, only: Reach, outside?: (path: string) => void): HiddenPaths {
-	return { ...(hidden ?? NOTHING), only, ...(outside ? { outside } : {}) };
+	return { ...(hidden ?? NOTHING_HIDDEN), only, ...(outside ? { outside } : {}) };
 }
 
 /** All of it, for a sandbox that covers it whole. */
@@ -75,19 +77,31 @@ const loginsOf = (hidden: HiddenPaths): readonly string[] => {
 
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
 
-/** The local files that a call gives a tool in place of an address: pi-web-access's `fetch_content` reads a film from the disk. */
-function localFiles(input: unknown): string[] {
-	const { url, urls } = (input ?? {}) as { url?: unknown; urls?: unknown };
-	return [url, ...(Array.isArray(urls) ? urls : [])].filter((each): each is string => typeof each === "string" && /^(?:\/|\.\.?\/|~|file:)/.test(each));
+/**
+ * Why a call may not have the local file that it gives a tool in place of an
+ * address: pi-web-access's `fetch_content` reads films and PDFs from the disk,
+ * from Pi's own folder. A place that the address only may mean, such as
+ * `example.com/a` in the child's folder, is held to what is hidden; to the
+ * places that a narrow child reads only when it is there.
+ */
+function hiddenFile(hidden: HiddenPaths, input: unknown, cwd: string): string | undefined {
+	const addresses = addressesOf(input);
+	if (addresses.length === 0) return undefined;
+	const logins = loginsOf(hidden);
+	const { only: _only, ...anywhere } = hidden;
+	const reasonFor = (address: string, place: string, sure: boolean) => hiddenPath(sure || existsSync(place) ? hidden : anywhere, logins, place, asUrl(address));
+	// The path as written too: Pi's file tools make its spaces plain, and a fetch tool does not.
+	const placesFrom = (folder: string, path: string, sure: boolean) => [resolve(folder, path), ...toolPlaces(folder, path)].map((place) => ({ place, sure }));
+	return addresses.flatMap((address) => {
+		const named = localPaths(address).flatMap(({ path, sure }) => [...placesFrom(cwd, path, sure), ...placesFrom(process.cwd(), path, false)]);
+		const alike = spacedAlike(named.map(({ place }) => place)).map((place) => ({ place, sure: false }));
+		return [...named, ...alike].map(({ place, sure }) => reasonFor(address, place, sure));
+	}).find((reason) => reason !== undefined);
 }
 
 /** Why the child may not run `tool` with `input` from `cwd`, or undefined when it may. */
 export function hiddenReason(hidden: HiddenPaths, tool: string, input: unknown, cwd: string): string | undefined {
-	if (!HIDDEN_READ_TOOLS.has(tool)) {
-		if (!hidden.only) return undefined;
-		const logins = loginsOf(hidden);
-		return localFiles(input).flatMap((file) => toolPlaces(cwd, file).map((place) => hiddenPath(hidden, logins, place, file))).find((reason) => reason !== undefined);
-	}
+	if (!HIDDEN_READ_TOOLS.has(tool)) return hiddenFile(hidden, input, cwd);
 	const raw = (input as { path?: unknown } | undefined)?.path;
 	// A malformed path fails in the tool itself.
 	if (raw !== undefined && typeof raw !== "string") return undefined;

@@ -5,8 +5,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { checkAllowlist } from "../lib/subagents/allowlist.ts";
@@ -60,7 +61,7 @@ test("the Linux prefix: read-only root, fresh /dev, /proc and /tmp, no network, 
 	const prefix = readOnlyShellPrefix(NO_HIDING, "linux");
 	assert.ok(prefix);
 	assert.deepEqual(prefix.slice(0, 2), ["/bin/sh", "-c"]);
-	assert.match(prefix[2]!, /^exec 4<&0; printf '(\\[0-7]{3}){80}' \| \{ exec "\$0" "\$@" 3<&0 0<&4 4<&-; \}$/, "the filter is in the command line, not in a file");
+	assert.match(prefix[2]!, /^exec 4<&0; printf '(\\[0-7]{3}){120}' \| \{ exec "\$0" "\$@" 3<&0 0<&4 4<&-; \}$/, "the filter is in the command line, not in a file");
 	assert.deepEqual(prefix.slice(3), ["bwrap", "--seccomp", "3", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--unshare-ipc", "--proc", "/proc", "--tmpfs", "/tmp",
 		"--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--setenv", "TMPDIR", "/tmp"]);
 	assert.equal(readOnlyShellPrefix(NO_HIDING, "win32"), undefined);
@@ -79,10 +80,54 @@ test("macOS has no read-only shell: sandbox-exec leaves system services that wri
 	assert.equal(readOnlyShellPrefix(NO_HIDING, "darwin"), undefined);
 });
 
-test("the seccomp filter: 10 instructions for x64 and arm64, none for an unknown architecture", () => {
-	assert.equal(unixSocketFilter("x64")!.length, 80);
+test("the seccomp filter: 15 instructions for x64 and arm64, none for an unknown architecture", () => {
+	assert.equal(unixSocketFilter("x64")!.length, 120);
+	assert.equal(unixSocketFilter("arm64")!.length, 120);
 	assert.equal(unixSocketFilter("arm64")!.readUInt32LE(12), 0xc00000b7, "the arm64 audit architecture");
 	assert.equal(unixSocketFilter("riscv64"), undefined);
+});
+
+/** Runs a classic BPF program over one system call, as the kernel does: the filter's answer. */
+function answerOf(filter: Buffer, call: { audit: number; nr: number; args?: readonly number[] }): number {
+	const data = Buffer.alloc(64);
+	data.writeUInt32LE(call.nr >>> 0, 0);
+	data.writeUInt32LE(call.audit, 4);
+	(call.args ?? []).forEach((value, index) => data.writeUInt32LE(value >>> 0, 16 + index * 8));
+	let held = 0;
+	for (let at = 0; at < filter.length / 8; at++) {
+		const code = filter.readUInt16LE(at * 8), jt = filter.readUInt8(at * 8 + 2), jf = filter.readUInt8(at * 8 + 3), k = filter.readUInt32LE(at * 8 + 4);
+		if (code === 0x20) held = data.readUInt32LE(k);
+		else if (code === 0x54) held = (held & k) >>> 0;
+		else if (code === 0x15) at += held === k ? jt : jf;
+		else if (code === 0x35) at += held >= k ? jt : jf;
+		else if (code === 0x06) return k;
+		else assert.fail(`instruction ${at} has the unknown code ${code}`);
+	}
+	return assert.fail("the program ends without an answer");
+}
+
+test("the seccomp filter refuses each way to a Unix socket that can name its peer, and nothing else", () => {
+	const ALLOW = 0x7fff0000, DENY = 0x0005000d;
+	const FLAGS = 0o2004000; // SOCK_CLOEXEC | SOCK_NONBLOCK
+	const [STREAM, DGRAM, RAW, SEQPACKET] = [1, 2, 3, 5];
+	for (const { arch, audit, socket, socketpair, connect, sendto } of [
+		{ arch: "x64", audit: 0xc000003e, socket: 41, socketpair: 53, connect: 42, sendto: 44 },
+		{ arch: "arm64", audit: 0xc00000b7, socket: 198, socketpair: 199, connect: 203, sendto: 206 },
+	]) {
+		const filter = unixSocketFilter(arch)!;
+		const says = (nr: number, ...args: number[]) => answerOf(filter, { audit, nr, args });
+		for (const flags of [0, FLAGS]) {
+			for (const type of [STREAM, DGRAM, RAW, SEQPACKET]) assert.equal(says(socket, 1, type | flags), DENY, `${arch} socket(AF_UNIX, ${type})`);
+			for (const type of [STREAM, SEQPACKET]) assert.equal(says(socketpair, 1, type | flags), ALLOW, `${arch} socketpair(${type}): its two ends know only each other`);
+			// Linux makes a datagram socket of SOCK_RAW too.
+			for (const type of [DGRAM, RAW, 0, 4, 10]) assert.equal(says(socketpair, 1, type | flags), DENY, `${arch} socketpair(${type})`);
+			assert.equal(says(socket, 2, DGRAM | flags), ALLOW, `${arch} an internet socket`);
+		}
+		for (const nr of [0, 1, connect, sendto]) assert.equal(says(nr, 1, DGRAM), ALLOW, `${arch} call ${nr}`);
+		assert.equal(says(425), DENY, "io_uring_setup");
+		assert.equal(says(0x40000000 + socketpair, 1, STREAM), DENY, "x32");
+		assert.equal(answerOf(filter, { audit: 0x40000003, nr: 1 }), DENY, "another architecture's call");
+	}
 });
 
 test("without a sandbox, the child's bash refuses every command", async () => {
@@ -147,6 +192,35 @@ test("a real read-only shell: reads and git work; writes, the network and the hi
 		assert.equal(stdin.stdout, "from stdin", "the command keeps its own stdin");
 		assert.equal(run("ls /dev/mqueue 2>/dev/null; ipcs -m 2>/dev/null | grep -c '^0x' || true").stdout.trim().split("\n").at(-1), "0", "no host shared memory");
 	} finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a real read-only shell can't reach a program's datagram socket, and Node's child processes still talk to each other", { skip: !bwrapWorks && "needs a working bwrap" }, async () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "subagents-roshell-")));
+	const at = join(root, "s");
+	const got = join(root, "got");
+	// A program of the user's outside the sandbox that takes datagrams, as the journal and a service manager do.
+	const program = spawn("python3", ["-c", "import socket, sys\ns = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)\ns.bind(sys.argv[1])\nprint('ready', flush=True)\nwhile True:\n    open(sys.argv[2], 'ab').write(s.recv(99) + b'\\n')", at, got], { stdio: ["ignore", "pipe", "inherit"] });
+	try {
+		await once(program.stdout, "data");
+		const prefix = readOnlyShellFor(NO_HIDING, (why) => assert.fail(why), root)?.();
+		assert.ok(prefix);
+		const run = (command: string, ...args: string[]) => spawnSync(prefix[0]!, [...prefix.slice(1), command, ...args], { encoding: "utf8", cwd: root, timeout: 20_000 });
+		const python = (code: string) => run("python3", "-c", `import socket\n${code}`);
+		assert.equal(python(`import os; print(os.path.exists(${JSON.stringify(at)}))`).stdout, "True\n", "the socket is in its view");
+		for (const type of ["SOCK_DGRAM", "SOCK_RAW"]) {
+			assert.match(python(`a, b = socket.socketpair(socket.AF_UNIX, socket.${type}); a.sendto(b"sendto", ${JSON.stringify(at)})`).stderr, /PermissionError: \[Errno 13\]/, type);
+			assert.match(python(`a, b = socket.socketpair(socket.AF_UNIX, socket.${type}); a.connect(${JSON.stringify(at)}); a.send(b"connect")`).stderr, /PermissionError: \[Errno 13\]/, type);
+		}
+		for (const type of ["SOCK_STREAM", "SOCK_SEQPACKET"]) {
+			assert.equal(python(`a, b = socket.socketpair(socket.AF_UNIX, socket.${type}); a.send(b"p"); print(b.recv(1).decode())`).stdout, "p\n", type);
+			assert.match(python(`a, b = socket.socketpair(socket.AF_UNIX, socket.${type}); a.connect(${JSON.stringify(at)})`).stderr, /OSError|ConnectionRefusedError|IsADirectoryError/, `${type}: a pair stays a pair`);
+			assert.match(python(`a, b = socket.socketpair(socket.AF_UNIX, socket.${type}); b.close(); a.sendto(b"x", ${JSON.stringify(at)})`).stderr, /Error/, type);
+		}
+		assert.equal(existsSync(got) ? readFileSync(got, "utf8") : "", "", "nothing reached the program");
+		writeFileSync(join(root, "child.cjs"), "process.on('message', (m) => { process.send(m + '-back'); process.disconnect(); });");
+		const node = run(process.execPath, "-e", "const child = require('node:child_process').fork('./child.cjs', [], { stdio: ['pipe', 'pipe', 'inherit', 'ipc'] }); child.on('message', (m) => console.log(m)); child.send('there');");
+		assert.equal(node.stdout, "there-back\n", node.stderr);
+	} finally { program.kill(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a real read-only shell puts temp files in its private /tmp, whatever TMPDIR main has", { skip: !bwrapWorks && "needs a working bwrap" }, () => {

@@ -25,12 +25,14 @@ import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
 import { callId, type HostActivity } from "./contract.ts";
 import { type ChildSide, outsideList, skillPlaces } from "./child-view.ts";
+import { FETCH_TOOLS } from "./fetch-address.ts";
 import { inReach, type Place } from "./reach.ts";
 import { withOutsideNotes } from "./reach-note.ts";
 import { onlyPublicRepos, type RepoCheck } from "./public-repos.ts";
-import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths } from "./hidden.ts";
+import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths, NOTHING_HIDDEN } from "./hidden.ts";
 import { confine, type HidingSource, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
 import { withoutSecrets } from "./secrets.ts";
+import { withoutLogins } from "./without-logins.ts";
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
@@ -70,6 +72,8 @@ const EDIT_GUARD_NAME = "subagent-edit-guard";
 const EDIT_GUARD_PATH = `<inline:${EDIT_GUARD_NAME}>`;
 const READ_GUARD_NAME = "subagent-read-guard";
 const READ_GUARD_PATH = `<inline:${READ_GUARD_NAME}>`;
+const HOST_GUARD_NAME = "subagent-host-guard";
+const HOST_GUARD_PATH = `<inline:${HOST_GUARD_NAME}>`;
 const BUDGET_GUARD_NAME = "subagent-budget-guard";
 const BUDGET_GUARD_PATH = `<inline:${BUDGET_GUARD_NAME}>`;
 const TIMEOUT_NAME = "subagent-default-timeout";
@@ -369,23 +373,53 @@ export function editGuard(check: EditCheck, track?: EditTracker): InlineExtensio
  * Keeps a child's read, grep, find and ls calls out of the paths hidden from
  * it (hidden.ts). A call is checked before it runs and again on its result:
  * a link that an earlier call of the same reply makes could take the path
- * into a hidden folder in between, and then the result is replaced.
+ * into a hidden folder in between, and then the result is replaced. So are the
+ * local files that a call gives a fetch tool. With `publicOnly` the fetch
+ * tools take from GitHub only what anyone can see (public-repos.ts).
  */
-export function readGuard(hidden: HiddenPaths, cwd: string, repository: RepoCheck = onlyPublicRepos): InlineExtension {
+export function readGuard(hidden: HiddenPaths, cwd: string, repository: RepoCheck = onlyPublicRepos, publicOnly = lacksLogins(hidden)): InlineExtension {
 	return {
 		name: READ_GUARD_NAME,
 		factory(pi) {
 			pi.on("tool_call", async (event) => {
-				const reason = hiddenReason(hidden, event.toolName, event.input, cwd) ?? (hidden.only ? await repository(event.toolName, event.input) : undefined);
+				const reason = hiddenReason(hidden, event.toolName, event.input, cwd) ?? (publicOnly ? await repository(event.toolName, event.input) : undefined);
 				return reason ? { block: true, reason } : undefined;
 			});
 			pi.on("tool_result", (event) => {
-				if (!HIDDEN_READ_TOOLS.has(event.toolName)) return undefined;
+				if (!HIDDEN_READ_TOOLS.has(event.toolName) && !FETCH_TOOLS.has(event.toolName)) return undefined;
 				const reason = hiddenReason(hidden, event.toolName, event.input, cwd);
 				return reason ? { content: [{ type: "text", text: reason }], details: undefined, isError: true } : undefined;
 			});
 		},
 	};
+}
+
+/** Whether a child with `hidden` goes without the user's logins: they are hidden from it, or it reads only some places. */
+const lacksLogins = (hidden: HiddenPaths | undefined): boolean => hidden?.secrets !== undefined || hidden?.only !== undefined;
+
+/**
+ * Pull Link's host guard for a child that has any web tool. Main has it with
+ * `pull_link`, but a child loads only the files that own its tools, so one
+ * with `fetch_content` alone would go without. It registers no tool. Beside a
+ * loaded Pull Link it asks the same question twice, with the same answer.
+ * It is read with the first such child, since Pull Link's code brings an HTML
+ * parser that main's start should not wait for. Where it can't be read the
+ * launch fails: Pi only notes a factory that fails, and the child would run
+ * without the guard.
+ */
+async function hostGuard(): Promise<InlineExtension> {
+	const { registerHostGuard } = await import("../link-context/host-guard.ts");
+	return { name: HOST_GUARD_NAME, factory(pi) { registerHostGuard(pi); } };
+}
+
+/** Makes the fetch tools of `extension` run without the user's logins (without-logins.ts). */
+function fetchWithoutLogins(extension: { readonly tools: Map<string, { definition: ToolDefinition }> }): void {
+	for (const [name, tool] of extension.tools) {
+		if (!FETCH_TOOLS.has(name)) continue;
+		const { definition } = tool;
+		// In place: the extension's own API writes to this map.
+		extension.tools.set(name, { ...tool, definition: { ...definition, execute: (...call) => withoutLogins(() => definition.execute(...call)) } });
+	}
 }
 
 /** Blocks every tool call while the run wraps up at its budget (wrap-up.ts); `blocked` says why, and that is the call's result. */
@@ -473,6 +507,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const settled = stampOf(generation, launchFiles(agentDir, cwd, sdk.CONFIG_DIR_NAME ?? ".pi"));
 			const { modelRuntime, model } = await childModel(deps, record);
 			const wanted = new Set(scripted ? [...tools, CODEMODE_TOOL] : tools);
+			const webGuard = [...wanted].some((name) => WEB_TOOLS.has(name)) ? await hostGuard() : undefined;
 			const telemetryOptions: LimitTelemetryOptions = {
 				shareDir: join(agentDir, "status-plus-limits"),
 				onShareError: (error) => operationalError(join(agentDir, "subagents-child.log"), "subagents", `${record.name}: limit share failed: ${errorText(error)}`),
@@ -498,7 +533,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			// A check runs as the child's own bash would; a child without bash gets one made the same way when it needs it.
 			let checkBash = bash;
 			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden, place), command, options);
-			const loader = childLoader(deps, record, { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
+			const loader = childLoader(deps, record, { cwd, settingsManager, guard, webGuard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
 			await loader.reload();
 			skills = skillPlaces(loader);
 			const stamp = withFiles(settled, resourceFiles(loader), begun);
@@ -576,6 +611,8 @@ interface LoaderInputs {
 	readonly cwd: string;
 	readonly settingsManager: SettingsManager;
 	readonly guard: ReturnType<typeof createChildRateLimitGuard>;
+	/** For a child with a web tool. */
+	readonly webGuard: InlineExtension | undefined;
 	/** The child's tools, and the extension files that own them. */
 	readonly wanted: ReadonlySet<string>;
 	readonly loaded: readonly string[];
@@ -595,9 +632,11 @@ interface LoaderInputs {
 }
 
 function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInputs) {
-	const { cwd, settingsManager, guard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked, allowance, telemetryOptions } = inputs;
+	const { cwd, settingsManager, guard, webGuard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked, allowance, telemetryOptions } = inputs;
 	// Read at each launch, as main reads it at each session start.
 	const timeout = resolveDefaultSeconds(process.env.PI_BASH_DEFAULT_TIMEOUT);
+	const publicOnly = record.readOnlyShell === true || lacksLogins(hidden);
+	const guarded = hidden ?? (publicOnly ? NOTHING_HIDDEN : undefined);
 	return new deps.sdk.DefaultResourceLoader({
 		cwd, agentDir: deps.agentDir, settingsManager, noPromptTemplates: true, noThemes: true,
 		// Besides Cache Compaction, load only files that own the child's tools. Every factory is handed the
@@ -610,14 +649,16 @@ function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInpu
 		agentsFilesOverride: (base) => ({ agentsFiles: childContextFiles(base.agentsFiles, { agentDir: deps.agentDir, cwd, full: record.fullInstructions === true, warn: unreadContext }) }),
 		// The budget guard comes first: a call it blocks takes no edit lock.
 		extensionFactories: [budgetGuard(blocked), guard.extension, editGuard(editCheck, editTracker(deps.activity, record.name, cwd)),
-			...(hidden ? [readGuard(hidden, cwd)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)]), allowanceMeter(allowance, record.allowance ?? 0), limitTelemetry(telemetryOptions),
+			...(webGuard ? [webGuard] : []),
+			...(guarded ? [readGuard(guarded, cwd, onlyPublicRepos, publicOnly)] : []), ...(timeout === undefined ? [] : [defaultTimeout(timeout)]), allowanceMeter(allowance, record.allowance ?? 0), limitTelemetry(telemetryOptions),
 			// Pi's own codemode with the child's mode, so main's `codemode.mode` setting does not decide it.
 			...(codemode === "off" ? [] : [{ name: CODEMODE_NAME, factory: deps.sdk.createCodemodeExtension({ mode: codemode }) }])],
-		extensionsOverride: (base) => ({
-			...base,
-			extensions: base.extensions.filter((extension) => [BUDGET_GUARD_PATH, CHILD_GUARD_PATH, EDIT_GUARD_PATH, READ_GUARD_PATH, TIMEOUT_PATH, METER_PATH, LIMIT_TELEMETRY_PATH, CHILD_CACHE_COMPACTION_PATH, CODEMODE_PATH].includes(extension.path)
-				|| [...extension.tools.keys()].some((name) => wanted.has(name))),
-		}),
+		extensionsOverride: (base) => {
+			const extensions = base.extensions.filter((extension) => [BUDGET_GUARD_PATH, CHILD_GUARD_PATH, EDIT_GUARD_PATH, HOST_GUARD_PATH, READ_GUARD_PATH, TIMEOUT_PATH, METER_PATH, LIMIT_TELEMETRY_PATH, CHILD_CACHE_COMPACTION_PATH, CODEMODE_PATH].includes(extension.path)
+				|| [...extension.tools.keys()].some((name) => wanted.has(name)));
+			if (publicOnly) extensions.forEach(fetchWithoutLogins);
+			return { ...base, extensions };
+		},
 	});
 }
 
