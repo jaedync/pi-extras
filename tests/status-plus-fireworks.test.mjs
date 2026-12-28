@@ -85,7 +85,7 @@ async function open(t, { reload, reason } = {}) {
 	await emit("session_start");
 	return { emit, branch, sent, ctx, store: sharedLimitStore(),
 		row: () => footer.render(240).map(stripAnsi).find(line => line.startsWith("Fw ")) ?? "",
-		tool: async () => JSON.parse((await tool.execute("t", {}, undefined, undefined, ctx)).content[0].text),
+		tool: async (params = {}) => JSON.parse((await tool.execute("t", params, undefined, undefined, ctx)).content[0].text),
 		command: () => command.handler("", ctx),
 		context: async messages => (await handlers.get("context")[0]({ messages }, ctx)).messages,
 	};
@@ -220,6 +220,62 @@ for (const reason of ["forbidden", "no identity", "key removed", "custom host"])
 		assert.doesNotMatch(app.row(), /100%/);
 	});
 }
+
+for (const virtual of [false, true]) {
+	test("a 402 refresh survives message_end during credential lookup: " + (virtual ? "virtual" : "direct"), async t => {
+		const polls = meter(t, n => usage(n === 1 ? 40 : 100));
+		const app = await open(t);
+		const reply = { role: "assistant", provider: "fireworks", model: model.id, timestamp: now, content: [],
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0.1 } } };
+		if (virtual) {
+			app.ctx.model = { id: "auto", provider: "router", api: "pi-virtual" };
+			app.branch.push({ type: "message", id: "prev", timestamp: new Date(now).toISOString(), message: { ...reply, stopReason: "stop" } });
+		}
+		t.mock.timers.tick(6000);
+		const gate = Promise.withResolvers();
+		app.ctx.modelRegistry.getApiKeyForProvider = async () => gate.promise;
+		await app.emit("after_provider_response", { status: 402, headers: {} });
+		await app.emit("message_end", { message: { ...reply, stopReason: "error" } });
+		gate.resolve("private-fixture");
+		await setImmediate();
+		assert.equal(polls(), 2);
+		assert.match(app.row(), /5h 100%/);
+		t.mock.timers.tick(6000);
+		await app.store.refresh("fireworks", false);
+		assert.equal(polls(), 2, "a subsequent routine poll keeps its normal gap");
+	});
+}
+
+test("the usage tool waits for a forced refresh when model_select starts a later lookup", async t => {
+	const polls = meter(t, n => usage(n === 1 ? 40 : 100));
+	const app = await open(t);
+	t.mock.timers.tick(6000);
+	const first = Promise.withResolvers();
+	const second = Promise.withResolvers();
+	let calls = 0;
+	app.ctx.modelRegistry.getApiKeyForProvider = async () => ++calls === 1 ? first.promise : second.promise;
+	const report = app.tool({ refresh: true });
+	await app.emit("model_select", { model });
+	first.resolve("private-fixture");
+	await setImmediate();
+	second.resolve("private-fixture");
+	assert.equal((await report).action, "exhausted");
+	assert.equal(polls(), 2);
+});
+
+test("changing credentials cancels the old delayed payment refresh", async t => {
+	const polls = meter(t, () => usage(10));
+	const app = await open(t);
+	t.mock.timers.tick(2000);
+	await app.emit("after_provider_response", { status: 402, headers: {} });
+	let checks = 0;
+	app.ctx.modelRegistry.getApiKeyForProvider = async () => { checks++; return "replacement"; };
+	await app.store.refresh("fireworks", false);
+	assert.equal(polls(), 2);
+	t.mock.timers.tick(3000);
+	await setImmediate();
+	assert.equal(checks, 1);
+});
 
 test("a new key bypasses the prior no-plan gap, but a transient error on that key keeps its reading", async t => {
 	const polls = meter(t, n => n === 1 ? new Response(null, { status: 404 }) : n === 2 ? usage(95) : new Response(null, { status: 503 }));

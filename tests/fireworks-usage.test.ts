@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseFireworksUsage, prepareFireworksUsage, PollIdentityUnavailable, PollRefused, type FetchLike, type RegistryLike } from "../lib/provider-limits.ts";
 import { LIMIT_POLLERS, limitFamily } from "../lib/status-plus-limits.ts";
-import { DEFAULT_GUARD_CONFIG, usageReport } from "../lib/usage-guard-core.ts";
+import { CYCLE_TOLERANCE_MS, DEFAULT_GUARD_CONFIG, usageReport, warningApplies } from "../lib/usage-guard-core.ts";
 
 async function pollFireworksUsage(source: RegistryLike, fetcher: FetchLike) {
 	return (await prepareFireworksUsage(source, fetcher))?.read();
@@ -90,6 +90,38 @@ test("the verified developer selects only their own seat, including on later pag
 	for (let i = 0; i < 2; i++) assert.deepEqual(await pollFireworksUsage(source, fetcher), parseFireworksUsage(body));
 	assert.equal(calls.length, 5);
 	assert.deepEqual(calls.slice(-2), [USAGE, USAGE]);
+});
+
+test("an empty user header falls back to the verified developer", async () => {
+	const fetcher: FetchLike = async url => {
+		if (url === API + "/verifyApiKey") return verified({ "x-fireworks-user-id": "" });
+		if (url === USAGE) return Response.json(body);
+		assert.ok(url.startsWith(USERS + "?"));
+		return Response.json({ users: [seat] });
+	};
+	assert.deepEqual(await pollFireworksUsage(registry(), fetcher), parseFireworksUsage(body));
+});
+
+test("account path segments are encoded on both requests, while resource names stay raw", async () => {
+	const fetcher: FetchLike = async url => {
+		if (url === API + "/verifyApiKey") return verified({ "x-fireworks-account-id": "test+group" });
+		const prefix = API + "/v1/accounts/test%2Bgroup/users";
+		if (url.startsWith(prefix + "?")) return Response.json({ users: [{ ...seat, name: "accounts/test+group/users/seat+one" }] });
+		assert.equal(url, prefix + "/seat%2Bone/nexusPlanUsage");
+		return Response.json(body);
+	};
+	assert.deepEqual(await pollFireworksUsage(registry(), fetcher), parseFireworksUsage(body));
+});
+
+test("a warning tolerates reset jitter within the same Nexus cycle only", () => {
+	const resetMs = Date.parse(rollingWindow.endTime);
+	const now = Date.parse(rollingWindow.startTime);
+	const details = { key: "fireworks|rolling|90|" + resetMs, provider: "fireworks", reason: "band" };
+	for (const drift of [-600001, -600000, -1000, -1, 0, 1, 1000, 600000, 600001]) {
+		const entry = { key: "rolling", label: "5h", usedPct: 91, resetMs: resetMs + drift };
+		const applies = warningApplies(details, { provider: "fireworks" }, now, { atMs: now, source: "poll", entries: [entry] });
+		assert.equal(applies, Math.abs(drift) <= CYCLE_TOLERANCE_MS, String(drift));
+	}
 });
 
 test("a missing key, a custom host or an unverifiable identity never selects a different user's plan", async (t) => {

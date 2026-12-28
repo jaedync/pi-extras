@@ -200,7 +200,7 @@ export function warningApplies(details: unknown, model: ActiveModel, now?: numbe
 	if (!model.provider || storeKey(parts.provider) !== limitKey(model.provider)) return false;
 	const current = snapshot?.entries.find((entry) => (entry.key ?? entry.label) === parts.window);
 	// Nexus snapshots are complete. A missing window no longer supports a warning from the prior seat or cycle.
-	if (parts.provider === "fireworks" && (!current || (resetMs !== undefined && current.resetMs !== resetMs))) return false;
+	if (parts.provider === "fireworks" && (!current || !keyNamesCycle(record.key, parts.provider, current))) return false;
 	// Keep raw history, but do not carry a disproved block or a void threshold into another model request.
 	if (record.reason === "exhausted" && current?.exhausted === false) return false;
 	if (record.reason !== "exhausted" && thresholdLapsed(record, parts, current, now, budget)) return false;

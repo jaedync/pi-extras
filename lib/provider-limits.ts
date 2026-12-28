@@ -200,17 +200,18 @@ const validId = (id: string | null): id is string => id !== null && /^[a-zA-Z0-9
 type FireworksGet = (path: string) => Promise<Response>;
 
 /** Match the verified developer locally: keep the email out of URLs and never assume the first user owns the key. */
-async function developerId(get: FireworksGet, users: string, email: string): Promise<string | undefined> {
+async function developerId(get: FireworksGet, account: string, email: string): Promise<string | undefined> {
+	const prefix = `accounts/${account}/users/`;
 	const query = new URLSearchParams({ pageSize: "200", readMask: "name,email" });
 	for (let page = 0; page < MAX_USER_PAGES; page++) {
-		const response = await get(`/v1/${users}?${query}`);
+		const response = await get(`/v1/accounts/${encodeURIComponent(account)}/users?${query}`);
 		if (!response.ok) throw refused(response);
 		const body: unknown = await response.json();
 		if (!record(body) || !Array.isArray(body.users)) return undefined;
 		for (const user of body.users) {
 			if (!record(user) || typeof user.email !== "string" || user.email.toLowerCase() !== email.toLowerCase()) continue;
-			if (typeof user.name !== "string" || !user.name.startsWith(users + "/")) continue;
-			const id = user.name.slice(users.length + 1);
+			if (typeof user.name !== "string" || !user.name.startsWith(prefix)) continue;
+			const id = user.name.slice(prefix.length);
 			if (validId(id)) return id;
 		}
 		if (typeof body.nextPageToken !== "string" || !body.nextPageToken) return undefined;
@@ -224,10 +225,9 @@ async function fireworksSeat(get: FireworksGet): Promise<string | undefined> {
 	if (!response.ok) throw refused(response);
 	const account = response.headers.get("x-fireworks-account-id");
 	if (!validId(account)) return undefined;
-	const users = `accounts/${account}/users`;
 	const email = response.headers.get("x-fireworks-developer-email");
-	const id = response.headers.get("x-fireworks-user-id") ?? (email ? await developerId(get, users, email) : null);
-	return id && validId(id) ? `/v1/${users}/${encodeURIComponent(id)}/nexusPlanUsage` : undefined;
+	const id = response.headers.get("x-fireworks-user-id") || (email ? await developerId(get, account, email) : null);
+	return id && validId(id) ? `/v1/accounts/${encodeURIComponent(account)}/users/${encodeURIComponent(id)}/nexusPlanUsage` : undefined;
 }
 
 /** Resolve once before applying the poll gap. A changed key invalidates both the old seat and its windows. */

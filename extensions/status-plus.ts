@@ -82,6 +82,11 @@ const LOGGED_READINGS_MAX = 200;
 /** An unknown STATUSLINE_TZ is logged with the first session, not with each one. */
 let zoneLogged = false;
 
+interface PollLookup {
+	readonly force: boolean;
+	replacement?: Promise<void>;
+}
+
 interface FooterData {
 	getGitBranch(): string | null;
 	getExtensionStatuses(): ReadonlyMap<string, string>;
@@ -155,7 +160,8 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	const seenProviders = new Set<string>();
 	const lastPollMs = new Map<string, number>();
 	const pollIdentities = storePollIdentities(providerLimits);
-	const lookups = new Map<string, symbol>();
+	const lookups = new Map<string, PollLookup>();
+	let nexusRefresh: ReturnType<typeof setTimeout> | undefined;
 	/** Consecutive failed polls per provider, for backoff when the shared poll file is out of reach. */
 	const pollFailures = new Map<string, number>();
 	/** A provider's Retry-After, kept here too: the shared poll file can be out of reach. */
@@ -733,6 +739,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		const identity = { fingerprint };
 		pollIdentities.set(provider, identity);
 		if (!prior) return identity;
+		if (provider === "fireworks") cancelNexusRefresh();
 		lastPollMs.delete(provider);
 		polledAtMs.delete(provider);
 		pollFailures.delete(provider);
@@ -762,18 +769,28 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		// A forced refresh too: these limits come only from reply headers, never from a request of our own.
 		if (headerOnly(provider, ctx)) return adoptHeaderReading(provider);
 		if (isOffline() || process.env.STATUS_PLUS_POLL_LIMITS === "0") return;
+		if (!LIMIT_POLLERS[provider]?.prepare) return pollLimits(provider, ctx, force);
+		// A scheduled read may replace a pending credential lookup, but not its forced refresh.
+		const previous = lookups.get(provider);
+		const lookup: PollLookup = { force: force || previous?.force === true };
+		lookups.set(provider, lookup);
+		const result = pollLimits(provider, ctx, lookup.force, lookup);
+		if (previous) previous.replacement = result;
+		return result;
+	}
+
+	async function pollLimits(provider: string, ctx: ExtensionContext, force: boolean, lookup?: PollLookup): Promise<void> {
 		const poller = LIMIT_POLLERS[provider]!;
 		let prepared;
-		if (poller.prepare) {
-			// Pi can resolve a key asynchronously. A later request may finish first.
-			const lookup = Symbol(provider);
-			lookups.set(provider, lookup);
+		if (lookup && poller.prepare) {
 			try {
 				prepared = await poller.prepare(ctx);
 			} catch {
 				operationalError(LOG_FILE, "status-plus", `${provider} credential lookup failed`);
 			}
-			if (lookups.get(provider) !== lookup) return;
+			// The usage tool must wait for the winning read, even when its original lookup resolves first.
+			if (lookups.get(provider) !== lookup) return lookup.replacement;
+			lookups.delete(provider);
 		}
 		const identity = poller.prepare ? pollIdentity(provider, prepared?.fingerprint) : undefined;
 		if (poller.prepare && !prepared) return;
@@ -871,7 +888,10 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	 */
 	let virtualHeaders: { headers: Record<string, string>; status: number; atMs: number } | undefined;
 
-	let nexusRefresh: ReturnType<typeof setTimeout> | undefined;
+	function cancelNexusRefresh(): void {
+		if (nexusRefresh) clearTimeout(nexusRefresh);
+		nexusRefresh = undefined;
+	}
 
 	/** Several refusals inside the forced-poll floor need only one read when the gap ends. */
 	function refreshNexus(ctx: ExtensionContext): void {
@@ -1070,8 +1090,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		providerLimits.setRefresher(undefined);
 		lookups.clear();
 		lastPollMs.clear();
-		if (nexusRefresh) clearTimeout(nexusRefresh);
-		nexusRefresh = undefined;
+		cancelNexusRefresh();
 		virtualHeaders = undefined;
 		latestCtx = undefined;
 		if (timer) clearInterval(timer);
