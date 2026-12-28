@@ -3,13 +3,16 @@
  * holder's pid is written to a temporary file and linked into place, so the
  * lock never appears empty. A lock whose pid is dead is taken over.
  *
- * One window remains: two processes can see the same dead lock, and the
- * second one's check can pass just after the first replaced it. The check
- * compares the inode and mtime it saw, which keeps that window to a few
- * system calls.
+ * No call removes a lock it did not look at. Between a look at `path` and an
+ * unlink, another process can put its own lock there, so a lock is first moved
+ * to a name of its own and looked at again, and one that is someone else's
+ * goes back (removeIf). A dead lock is removed by one process at a time
+ * (removeStale). One window remains: a holder that works past `staleMs` and
+ * releases just as another process takes its lock over moves the new lock away
+ * for a few system calls, and a third process can take the free path.
  */
 import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, linkSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, type Stats } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { basename } from "node:path";
 
@@ -103,9 +106,21 @@ function publish(path: string, token: string): boolean {
 	}
 }
 
-type Holder = { readonly state: "gone" | "held" } | { readonly state: "stale"; readonly seen: Stats };
+/** One look at a lock file. */
+interface Look {
+	readonly seen: Stats;
+	readonly text: string | undefined;
+}
 
-function readHolder(path: string): { readonly seen: Stats; readonly text: string | undefined } | undefined {
+type Holder = { readonly state: "gone" | "held" } | { readonly state: "stale"; readonly look: Look };
+
+/**
+ * The text counts too: a file system can give a new lock the inode of one just
+ * removed, within the same tick of its clock, and the text of each is unique.
+ */
+const sameLock = (a: Look, b: Look | undefined): boolean => b !== undefined && a.seen.ino === b.seen.ino && a.seen.mtimeMs === b.seen.mtimeMs && a.text === b.text;
+
+function readHolder(path: string): Look | undefined {
 	let seen: Stats;
 	try {
 		seen = statSync(path);
@@ -128,9 +143,9 @@ function inspect(path: string, options: LockOptions): Holder {
 	// A clock change or a network file system can date a lock in the future; count that distance as age too.
 	const age = Math.abs((options.now ?? Date.now)() - holder.seen.mtimeMs);
 	const pid = Number.parseInt(holder.text ?? "", 10);
-	if (!Number.isInteger(pid) || pid <= 0) return age < (options.settleMs ?? DEFAULT_SETTLE_MS) ? { state: "held" } : { state: "stale", seen: holder.seen };
-	if (options.staleMs !== undefined && age > options.staleMs) return { state: "stale", seen: holder.seen };
-	return pidAlive(pid) ? { state: "held" } : { state: "stale", seen: holder.seen };
+	if (!Number.isInteger(pid) || pid <= 0) return age < (options.settleMs ?? DEFAULT_SETTLE_MS) ? { state: "held" } : { state: "stale", look: holder };
+	if (options.staleMs !== undefined && age > options.staleMs) return { state: "stale", look: holder };
+	return pidAlive(pid) ? { state: "held" } : { state: "stale", look: holder };
 }
 
 /**
@@ -147,13 +162,58 @@ export function isLockHeld(path: string, options: LockOptions = {}): boolean {
 	}
 }
 
-/** Removes the stale lock only if it is still the file that was judged stale. */
-function removeStale(path: string, seen: Stats): void {
+/** Puts a lock back where it was, unless the path has a new one by now. */
+function putBack(aside: string, path: string): void {
+	if (linkInto(aside, path) !== undefined) return;
 	try {
-		const now = statSync(path);
-		if (now.ino === seen.ino && now.mtimeMs === seen.mtimeMs) unlinkSync(path);
+		writeExclusive(path, readFileSync(aside, "utf8"));
 	} catch (error) {
-		if (errorCode(error) !== "ENOENT") throw error;
+		if (errorCode(error) !== "EEXIST") throw error;
+	}
+}
+
+/** Removes the lock at `path` only if it is the one that `isIt` knows, whatever other processes do meanwhile. */
+function removeIf(path: string, isIt: (file: string) => boolean): void {
+	const aside = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.old`;
+	try {
+		// Most locks that are not ours are seen here and never move.
+		if (!isIt(path)) return;
+		renameSync(path, aside);
+	} catch (error) {
+		if (errorCode(error) === "ENOENT") return;
+		throw error;
+	}
+	let found = false;
+	try {
+		found = isIt(aside);
+	} finally {
+		if (!found) putBack(aside, path);
+		rmSync(aside, { force: true });
+	}
+}
+
+/** Removes the lock at `path` only if it is still the one that was looked at. */
+const removeSeen = (path: string, look: Look): void => removeIf(path, (file) => sameLock(look, readHolder(file)));
+
+/**
+ * Removes a stale lock while this process alone may do so: of several that see
+ * the same dead lock, the later ones would else find the new lock of the first
+ * at the path. Where another one is at it, this call does nothing, and the
+ * caller looks at the lock again.
+ */
+function removeStale(path: string, look: Look): void {
+	const turn = `${path}.takeover`;
+	const token = `${process.pid} ${randomBytes(6).toString("hex")}`;
+	if (!publish(turn, token)) {
+		// The turn of a process that died in it must not keep the stale lock for good.
+		const other = inspect(turn, SHORT_LOCK);
+		if (other.state === "stale") removeSeen(turn, other.look);
+		return;
+	}
+	try {
+		removeSeen(path, look);
+	} finally {
+		removeIf(turn, (file) => readFileSync(file, "utf8") === token);
 	}
 }
 
@@ -170,14 +230,8 @@ function releaser(path: string, token: string): FileLock {
 				throw error;
 			}
 		},
-		release: () => {
-			// A lock taken over as stale belongs to someone else now; leave it.
-			try {
-				if (readFileSync(path, "utf8") === token) unlinkSync(path);
-			} catch (error) {
-				if (errorCode(error) !== "ENOENT") throw error;
-			}
-		},
+		// A lock taken over as stale belongs to someone else now; leave it.
+		release: () => removeIf(path, (file) => readFileSync(file, "utf8") === token),
 	};
 }
 
@@ -188,7 +242,7 @@ export function tryLock(path: string, options: LockOptions = {}): FileLock | und
 		if (publish(path, token)) return releaser(path, token);
 		const holder = inspect(path, options);
 		if (holder.state === "held") return undefined;
-		if (holder.state === "stale") removeStale(path, holder.seen);
+		if (holder.state === "stale") removeStale(path, holder.look);
 	}
 	return undefined;
 }

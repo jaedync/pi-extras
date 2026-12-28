@@ -55,9 +55,18 @@ export interface Self {
 	readonly paneId?: string;
 }
 
-/** A session name as a tab label: one line, no control characters, at most LABEL_MAX characters. */
+/** Looks like "-", and no program reads it as the start of an option. */
+const NON_BREAKING_HYPHEN = "\u2011";
+
+/**
+ * A session name as a tab label: one line, no control characters, at most
+ * LABEL_MAX characters. A leading "-" becomes a non-breaking hyphen: the herdr
+ * CLI (0.9.5) reads `--session=x` and `--remote=x` as its own options wherever
+ * they stand, so such a name would send the rename to another server. A `--`
+ * before the label does not help: that CLI makes it a part of the label.
+ */
 export function labelFor(name: string): string {
-	const line = name.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim();
+	const line = name.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim().replace(/^-/, NON_BREAKING_HYPHEN);
 	const points = [...line];
 	return points.length <= LABEL_MAX ? line : `${points.slice(0, LABEL_MAX - 1).join("").trimEnd()}…`;
 }

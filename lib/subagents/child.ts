@@ -32,7 +32,7 @@ import { onlyPublicRepos, type RepoCheck } from "./public-repos.ts";
 import { covered, HIDDEN_READ_TOOLS, hiddenEdit, hiddenReason, type HiddenPaths, NOTHING_HIDDEN } from "./hidden.ts";
 import { confine, type HidingSource, hidingFor, NO_HIDING, readOnlyShellFor, sandboxFor } from "./sandbox.ts";
 import { withoutSecrets } from "./secrets.ts";
-import { withoutLogins } from "./without-logins.ts";
+import { loginReason, withoutLogins } from "./without-logins.ts";
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
@@ -375,14 +375,16 @@ export function editGuard(check: EditCheck, track?: EditTracker): InlineExtensio
  * a link that an earlier call of the same reply makes could take the path
  * into a hidden folder in between, and then the result is replaced. So are the
  * local files that a call gives a fetch tool. With `publicOnly` the fetch
- * tools take from GitHub only what anyone can see (public-repos.ts).
+ * tools take none of the user's logins (without-logins.ts), and from GitHub
+ * only what anyone can see (public-repos.ts).
  */
 export function readGuard(hidden: HiddenPaths, cwd: string, repository: RepoCheck = onlyPublicRepos, publicOnly = lacksLogins(hidden)): InlineExtension {
 	return {
 		name: READ_GUARD_NAME,
 		factory(pi) {
 			pi.on("tool_call", async (event) => {
-				const reason = hiddenReason(hidden, event.toolName, event.input, cwd) ?? (publicOnly ? await repository(event.toolName, event.input) : undefined);
+				const reason = hiddenReason(hidden, event.toolName, event.input, cwd)
+					?? (publicOnly ? loginReason(event.toolName, event.input) ?? await repository(event.toolName, event.input) : undefined);
 				return reason ? { block: true, reason } : undefined;
 			});
 			pi.on("tool_result", (event) => {

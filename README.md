@@ -386,7 +386,9 @@ it is lower. The model guide is
   `pi-extras.json`: disable Herdr Tab Name. In a Herdr tab with one pane, it
   keeps Pi's session name and the tab's label the same. A session that has a
   name puts it on the tab, at the start and after each `/name` (a name longer
-  than 48 characters is cut). A session with no name takes the tab's label,
+  than 48 characters is cut, and a `-` at its start becomes a non-breaking
+  hyphen, `‑`, since the `herdr` command can read it as an option). A session
+  with no name takes the tab's label,
   unless the label is empty or a number. A tab renamed in Herdr renames the
   session after the next run; when both changed, the session name wins. A
   label set in Herdr that is longer than 48 characters, or has spaces around
@@ -1430,8 +1432,8 @@ Settings, in `~/.pi/agent/pi-extras.json`:
 ```
 
 - `tokenfold.url` must use `https`, or `http` to this machine only. The key
-  file holds a read-only key that Tokenfold accepts on `GET /api/ha`. The tool
-  never shows the key or the key file path.
+  file holds a read-only key that Tokenfold accepts on `GET /api/ha`. It must be
+  a regular file, not a link. The tool never shows the key or the key file path.
 - `opencodeGo.plan` is `go` (the default) or `go-plus`. `monthlyCaps`
   replaces the cap of a model when OpenCode changes it.
 - Remote answers are kept for one minute. `refresh: true` reads them again.
@@ -3219,7 +3221,8 @@ and in the folders directly in it whose name says token, API key, credential,
 secret or password, and a file that a variable such as `KAGI_TOKEN_FILE` names. Their read tools refuse
 these paths, also through a link, and the environment of other programs in
 `/proc`. In their shell the folders are empty, the files can't be opened, and
-variables such as `GITHUB_TOKEN` are gone. `grep` and `find` refuse a folder
+variables such as `GITHUB_TOKEN` are gone. Their fetch tools refuse `auth`, which
+would use a login saved in the browser tools. `grep` and `find` refuse a folder
 that holds one of them, such as the whole home folder; `grep` in their shell
 leaves them out. What the agent works on stays readable: a `.env` in the
 repository, or a file of a dotfiles repository that your home folder links to.
@@ -3692,7 +3695,7 @@ No credential is included, requested in chat, or provisioned by installation.
 2. Save it, or just its token, in a private local file using your editor.
 3. Restrict that file to your user (`chmod 600 /path/to/your/token-file`).
 4. Set `KAGI_TOKEN_FILE` to that path before starting Pi. The default is
-   `~/.secrets/kagi_token`.
+   `~/.secrets/kagi_token`. The path must be the file itself, not a link to it.
 
 Never paste a session link or token into a prompt, issue, shell command argument,
 repository, or Pi settings. No paid Search API key is needed or accepted as a
@@ -3791,8 +3794,8 @@ proxy (see below) needs a key too. Give the key to the tool in one of these ways
 - Put it in the environment variable `FIRECRAWL_API_KEY`.
 - Put it in the file `~/.secrets/firecrawl_api_key` (one line). Set
   `FIRECRAWL_API_KEY_FILE` to use a different path. Restrict the file to your
-  user (`chmod 600`). A tool such as Dotfleet can deploy the file for each
-  machine.
+  user (`chmod 600`). It must be a regular file, not a link. A tool such as
+  Dotfleet can deploy the file for each machine.
 
 The environment variable wins when both are set. No variable and no default
 file means a search without a key. A key file that exists but cannot be read

@@ -5,10 +5,10 @@
  * installed first; better tiers are layered on afterwards.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import {
 	CPU_PACKAGES,
 	LARGE_MODEL,
@@ -142,34 +142,55 @@ export function acquireLock(home: string): { release(): void } | undefined {
 
 const PROGRESS_STEP = 0.01;
 
+/** What follows the name of `dest` in a partial download: nothing random up to v0.56.0, 16 hex digits since. */
+const PART_SUFFIX = /^\.(?:[0-9a-f]{16}\.)?part$/;
+
+/** Removes what a Pi that died during a download of `dest` left. The caller's install lock says that no other one runs. */
+function sweepParts(dest: string): void {
+	const [dir, name] = [dirname(dest), basename(dest)];
+	for (const entry of readdirSync(dir)) {
+		if (entry.startsWith(name) && PART_SUFFIX.test(entry.slice(name.length))) rmSync(join(dir, entry), { force: true });
+	}
+}
+
+/**
+ * Downloads `asset` to `dest`, which appears only once its size and hash are
+ * right. Callers hold an install lock. The download goes to a new file with a
+ * random name, so no link that waits there leads it to another file, and it
+ * ends at the first byte past the pinned size.
+ */
 export async function downloadVerified(asset: Asset, dest: string, onFraction: (fraction: number) => void, signal?: AbortSignal): Promise<void> {
-	const part = `${dest}.part`;
+	sweepParts(dest);
+	const part = `${dest}.${randomBytes(8).toString("hex")}.part`;
 	const response = await fetch(asset.url, { redirect: "follow", signal });
 	if (!response.ok || !response.body) throw new Error(`download failed: HTTP ${response.status} for ${asset.url}`);
 	const hash = createHash("sha256");
-	const file = await open(part, "w", 0o600);
+	const file = await open(part, "wx", 0o600);
 	let received = 0;
 	let reported = -1;
 	try {
-		for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
-			hash.update(chunk);
-			await file.write(chunk);
-			received += chunk.length;
-			const fraction = Math.min(1, received / asset.bytes);
-			if (fraction - reported >= PROGRESS_STEP) {
-				reported = fraction;
-				onFraction(fraction);
+		try {
+			for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+				received += chunk.length;
+				if (received > asset.bytes) throw new Error(`download failed: ${asset.url} sent more than the ${asset.bytes} bytes of the pinned file`);
+				hash.update(chunk);
+				await file.write(chunk);
+				const fraction = Math.min(1, received / asset.bytes);
+				if (fraction - reported >= PROGRESS_STEP) {
+					reported = fraction;
+					onFraction(fraction);
+				}
 			}
+		} finally {
+			await file.close();
 		}
-	} finally {
-		await file.close();
-	}
-	const digest = hash.digest("hex");
-	if (digest !== asset.sha256) {
+		const digest = hash.digest("hex");
+		if (digest !== asset.sha256) throw new Error(`sha256 mismatch for ${asset.url}: got ${digest}`);
+		renameSync(part, dest);
+	} catch (error) {
 		rmSync(part, { force: true });
-		throw new Error(`sha256 mismatch for ${asset.url}: got ${digest}`);
+		throw error;
 	}
-	renameSync(part, dest);
 	if (reported < 1) onFraction(1);
 }
 

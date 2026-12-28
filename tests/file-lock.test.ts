@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { acquireLock, tryLock, waitForLock } from "../lib/file-lock.ts";
+import { interruptedAt, withoutLinks } from "./support/fs-steps.ts";
 
 function scratch(t: test.TestContext): string {
 	const dir = mkdtempSync(join(tmpdir(), "file-lock-"));
@@ -90,6 +91,83 @@ test("acquireLock waits without blocking the thread, then gives up while the hol
 	const free = await acquireLock(path, 200);
 	assert.ok(free, "a free lock is taken at once");
 	free.release();
+});
+
+/** The lock of another live process: the test runner's parent always lives. */
+const OTHER = `${process.ppid} 0123456789ab`;
+
+const FILE_SYSTEMS = [{ on: "with hard links", run: <T>(work: () => T): T => work() }, { on: "without hard links", run: withoutLinks }];
+
+for (const { on, run } of FILE_SYSTEMS) test(`release never removes a lock that another process took over, in every order of their steps, ${on}`, (t) => {
+	for (let step = 1, more = true; more; step++) {
+		const dir = scratch(t);
+		const path = join(dir, "x.lock");
+		const lock = tryLock(path);
+		assert.ok(lock);
+		const takeOver = () => {
+			rmSync(path, { force: true });
+			writeFileSync(path, OTHER, { mode: 0o600 });
+		};
+		more = run(() => interruptedAt(step, takeOver, () => lock.release())).interrupted;
+		if (more) assert.equal(existsSync(path) && readFileSync(path, "utf8"), OTHER, `taken over before step ${step}`);
+		assert.deepEqual(readdirSync(dir), more ? ["x.lock"] : [], "nothing else is left behind");
+	}
+});
+
+for (const { on, run } of FILE_SYSTEMS) test(`a dead lock goes to one of two processes that find it at the same time, in every order of their steps, ${on}`, (t) => {
+	const DEAD = "999999999";
+	for (let step = 1, more = true; more; step++) {
+		const dir = scratch(t);
+		const path = join(dir, "x.lock");
+		writeFileSync(path, DEAD);
+		let taken = false;
+		const other = () => {
+			// The other process obeys the lock: it takes a dead one or none.
+			if (existsSync(path) && readFileSync(path, "utf8") !== DEAD) return;
+			rmSync(path, { force: true });
+			writeFileSync(path, OTHER, { mode: 0o600 });
+			taken = true;
+		};
+		const { result: lock, interrupted } = run(() => interruptedAt(step, other, () => tryLock(path)));
+		more = interrupted;
+		const text = readFileSync(path, "utf8");
+		if (taken) assert.deepEqual([lock, text], [undefined, OTHER], `the other took it before step ${step}`);
+		else assert.ok(lock && text.startsWith(`${process.pid} `), `step ${step}`);
+		assert.deepEqual(readdirSync(dir), ["x.lock"], "nothing else is left behind");
+	}
+});
+
+test("a dead lock goes to one of three processes, whenever the second and the third look", (t) => {
+	const dir = scratch(t);
+	let orders = 0;
+	for (let second = 1, moreSeconds = true; moreSeconds; second++) {
+		moreSeconds = false;
+		for (let third = 1, moreThirds = true; moreThirds; third++) {
+			const path = join(dir, `${second}-${third}.lock`);
+			writeFileSync(path, "999999999");
+			// Nobody releases, so each one that got the lock holds it still. The second can also come in the middle of the third, and the other way round.
+			const got: unknown[] = [];
+			const take = () => { got.push(tryLock(path)); };
+			const outer = interruptedAt(second, take, () => interruptedAt(third, take, take));
+			moreSeconds ||= outer.interrupted;
+			moreThirds = outer.result.interrupted;
+			orders++;
+			assert.equal(got.filter(Boolean).length, 1, `${got.length} processes, the second before step ${second}, the third before step ${third}`);
+		}
+		assert.deepEqual(readdirSync(dir).filter((name) => !/^\d+-\d+\.lock$/.test(name)), [], "nothing else is left behind");
+	}
+	assert.ok(orders > 100, `${orders} orders`);
+});
+
+test("a process that died while it took a dead lock over does not keep the others from it", (t) => {
+	const dir = scratch(t);
+	const path = join(dir, "x.lock");
+	writeFileSync(path, "999999999");
+	writeFileSync(`${path}.takeover`, "999999998 0123456789ab");
+	const lock = tryLock(path);
+	assert.ok(lock);
+	lock.release();
+	assert.deepEqual(readdirSync(dir), []);
 });
 
 test("touch keeps a long holder's lock from counting as stale, and reports a lock that is no longer its own", (t) => {

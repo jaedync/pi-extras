@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -18,11 +19,13 @@ export function parseCredential(value: string): string {
   if (!token || token.length > 4096 || !/^[A-Za-z0-9._~+/%=:-]+$/.test(token)) throw new KagiError('credential');
   return token;
 }
+/** The token file must be a regular file and no link; without O_NONBLOCK, the open of a pipe waits for its writer. */
+const OPEN_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
 export async function readCredential(signal?: AbortSignal, path = credentialPath()): Promise<string> {
   let file;
   try {
     signal?.throwIfAborted();
-    file = await open(path, 'r');
+    file = await open(path, OPEN_FLAGS);
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > 8192) throw new KagiError('credential');
     const data = await file.readFile({ encoding: 'utf8', signal });

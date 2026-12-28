@@ -93,7 +93,7 @@ export default function herdrTabNameExtension(pi: ExtensionAPI, options: HerdrTa
 				nameGate.run(() => { if (pi.getSessionName() === before) pi.setSessionName(name); });
 			},
 			snapshot: async () => answer(await run(["api", "snapshot"])),
-			// The label is one argument, and Herdr takes it as written, a leading dash too.
+			// The label is one argument, and labelFor gives none that starts with a dash, which the CLI could read as an option.
 			renameTab: async (tabId, label) => { answer(await run(["tab", "rename", tabId, label])); },
 			onError,
 		});

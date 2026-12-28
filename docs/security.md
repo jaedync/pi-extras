@@ -66,6 +66,8 @@ another `PI_CODING_AGENT_DIR`, both files are in that folder.
 Polls use your existing provider authentication through Pi's model registry.
 To tell a Sign in with ChatGPT login from an `openai` API key, Status Plus
 reads the login type from Pi's `auth.json`; it sends no token from that file.
+Polls follow no redirect, so a key goes only to the address that this page
+names, and they stop at an answer larger than 2 MiB.
 Provider endpoints are not guaranteed stable. Missing credentials, unavailable
 quotas and provider errors should not prevent Pi from running.
 
@@ -75,6 +77,13 @@ A proxy's approximate reading can differ by 20 points or more from the last
 usage-endpoint reading, more than normal use explains. Then that log also gets
 both readings. The line has limit percentages, reset times, ages and the
 proxy's status, and no credentials.
+
+This log and the others that `lib/operational-log.ts` writes share their rules.
+Each file has mode `0600`. An error message goes in as one line of at most 1,000
+characters, and text that looks like a credential becomes `***`. That test uses
+known shapes and the values of environment variables with a secret-like name, so
+a credential of another form can pass. At 1 MiB a log moves to `<name>.1`, in
+place of the older copy. A log that is a symbolic link is not moved.
 
 Cost totals are recorded usage or catalog estimates, not authoritative invoices.
 TTFT and throughput describe observed request timing, not server-only decoding.
@@ -126,7 +135,8 @@ For dollar figures, a `usage` call and `/usage` can send two more requests:
 - When Status Plus has polled OpenRouter credits, it sends Pi's OpenRouter API
   key to `https://openrouter.ai/api/v1/key`.
 
-Both requests refuse redirects and stop after 3 seconds. `PI_OFFLINE=1`,
+Both requests refuse redirects and answers larger than 2 MiB, and stop after 3
+seconds. The key file must be a regular file, not a link. `PI_OFFLINE=1`,
 `true` or `yes` stops both. The answers stay in memory for one minute. The
 report's notes never contain a key, the Tokenfold URL or a response body.
 
@@ -207,8 +217,9 @@ prefix-sharing responses also record stop reason and input, cache-read,
 cache-write and output usage. Unknown estimates are `null`. The file is created
 with mode `0600`. Log writes are best effort and never block compaction on an
 unwritable file. The log has no message content, summaries, headers, payloads
-or provider error text. It is local, is not uploaded and has no automatic
-rotation. Remove it when you no longer need the diagnostic history.
+or provider error text. It is local and is not uploaded. At 1 MiB it moves to
+`cache-compaction.log.1`, in place of the older copy. Remove both when you no
+longer need the diagnostic history.
 
 **Limits.** Cache hits and expiry can't be guaranteed. Anything uncertain uses
 Pi's own compaction. A failed attempt is billed by the provider but not
@@ -310,7 +321,8 @@ search URLs; redirect destinations are restricted. No login UI or challenge
 bypass is provided. Neither tokens nor raw authenticated pages belong in bug
 reports. Tests use synthetic HTML and token values.
 
-A token file should be readable only by its owner. The extension does not change
+A token file should be readable only by its owner. It must be a regular file, not
+a link. The extension does not change
 permissions, rotate credentials, or copy them elsewhere. `KAGI_TOKEN_FILE` is a
 path, never the token value. The files with which the agents of the machine take
 turns (`~/.local/state/pi-extras/kagi/`) hold turn numbers and, after a refusal,
@@ -328,8 +340,9 @@ agent calls it. It is on by default; `govSearch.enabled: false` in
 search and sends it only in the `Authorization` header. The key is removed from
 every error text, also when the API repeats it, and never goes to `details` or
 a log. A key with spaces or control characters is refused before a request.
-The key file should be readable only by its owner. The tool does not check or
-change its permissions, as with the Kagi token file.
+The key file must be a regular file, not a link, and should be readable only by
+its owner. The tool does not check or change its permissions, as with the Kagi
+token file.
 
 With a proxy set (`PI_GOV_SEARCH_PROXY` or `govSearch.proxy`), the search fails
 closed: a proxy URL that is not correct, a settings file that does not parse,
@@ -894,8 +907,9 @@ root is the caps and the sandbox:
   except to a dependency folder of the same name, such as `node_modules`. A
   GitHub repository is looked up without a login first, and one that is not
   public is not fetched, since pi-web-access clones with the user's `gh` login
-  (`lib/subagents/public-repos.ts`). Its shell starts from an empty root that holds
-  only those places, mounted read-only.
+  (`lib/subagents/public-repos.ts`). A call that asks a fetch tool for a saved
+  login (`auth`) is refused (`lib/subagents/without-logins.ts`). Its shell starts
+  from an empty root that holds only those places, mounted read-only.
 - What is in those places can still go out through a URL, a `.env` in the
   repository too. The script that main writes chooses `read`, and the plan shows
   it. Use `web: false` for work on files that must not leave the machine. With

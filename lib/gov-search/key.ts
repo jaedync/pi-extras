@@ -4,8 +4,9 @@
  * Kagi reads its token file. Read at each search, so a key deployed or
  * changed later applies without /reload. No default file means a search
  * without a key; a file that is there but cannot be used is an error, since
- * its owner meant to send a key.
+ * its owner meant to send a key. It must be a regular file and no link.
  */
+import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,8 @@ import { errorCode, errors, GovSearchError } from "./errors.ts";
 export const KEY_ENV = "FIRECRAWL_API_KEY";
 export const KEY_FILE_ENV = "FIRECRAWL_API_KEY_FILE";
 const MAX_FILE_BYTES = 4096;
+/** Without O_NONBLOCK, the open of a pipe waits for its writer, and no search could be cancelled meanwhile. */
+const OPEN_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
 
 export const defaultKeyFile = () => join(homedir(), ".secrets", "firecrawl_api_key");
 
@@ -28,7 +31,7 @@ async function readKeyFile(path: string, explicit: boolean, signal?: AbortSignal
 	const source = explicit ? `the file in ${KEY_FILE_ENV}` : "~/.secrets/firecrawl_api_key";
 	let file;
 	try {
-		file = await open(path, "r");
+		file = await open(path, OPEN_FLAGS);
 	} catch (error) {
 		if (errorCode(error) === "ENOENT" && !explicit) return undefined;
 		throw errors.keyFile(source, errorCode(error));

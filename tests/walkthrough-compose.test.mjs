@@ -112,6 +112,23 @@ test("the cursor presses each click on its first frame, inside the target", () =
 	assert.ok(press.x > t.x && press.x < t.x + t.width && press.y > t.y && press.y < t.y + t.height);
 });
 
+test("a camera ease is a GSAP ease name, and nothing else reaches the page's script", () => {
+	const page = (ease) => {
+		const plan = buildPlan(capture(), { shots: [{ events: ["e2"] }, { events: ["e3"] }] });
+		const camera = plan.camera.map((key, index) => (index === 1 ? { ...key, ease } : key));
+		return renderHtml({ ...plan, camera }, {}, { src: "edit.mp4", ...plan.edit }, "gsap.min.js");
+	};
+	for (const ease of ["none", "linear", "power3.inOut", "power0", "sine.in", "expo.out", "back.out(1.7)", "elastic.inOut(1, 0.3)", "steps(12)"]) {
+		assert.ok(page(ease).includes(`ease: "${ease}", immediateRender: false`), ease);
+	}
+	for (const ease of [undefined, null]) assert.ok(page(ease).includes('ease: "power3.inOut"'));
+	const payloads = [
+		'none" }); alert(1); ({ x: "', "none</script><script>alert(1)</script>", "none'", "none;", "none\\", "none\n", " none", "", "power9.in", "power3.sideways", "constructor", "${alert(1)}",
+		"back.out(alert(1))", "steps(1);", "cubic-bezier(0.4, 0, 0.2, 1)", 3, {}, ["none"], { toString: () => "none" },
+	];
+	for (const ease of payloads) assert.throws(() => page(ease), /is not a GSAP ease/, JSON.stringify(ease));
+});
+
 test("the camera never exceeds the upscale limit and ends at zoom 1", () => {
 	const plan = buildPlan(capture(), { shots: [{ events: ["e2"] }, { events: ["e3"] }] });
 	for (const k of plan.camera) assert.ok(k.zoom <= maxZoom(source, output) + 1e-9);

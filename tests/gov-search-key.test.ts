@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -59,6 +60,29 @@ test("an empty key file is no key; a file that cannot be used is an error that n
 		mkdirSync(folder);
 		await assert.rejects(readKey({}, undefined, folder), failsWith("keyFile"));
 		await assert.rejects(readKey({ FIRECRAWL_API_KEY: "has space s" }), failsWith("key", "has space s"));
+	});
+});
+
+test("a pipe in the place of the key file is an error, not a wait for a writer", { skip: process.platform === "win32" }, async () => {
+	await withDir(async (dir) => {
+		const pipe = join(dir, "key");
+		assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+		// In a process of its own: an open that waits would keep this one from ending.
+		const script = `const { readKey } = await import(${JSON.stringify(new URL("../lib/gov-search/key.ts", import.meta.url).href)});
+await readKey({}, undefined, process.argv[1]).then(() => console.log("a key"), (error) => console.log(error.code, error.message));`;
+		const child = spawnSync(process.execPath, ["--input-type=module", "-e", script, pipe], { encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" });
+		assert.equal(child.signal, null, "it waited for a writer");
+		assert.match(child.stdout, /^keyFile .*not a file/);
+	});
+});
+
+test("a link in the place of the key file is not followed", { skip: process.platform === "win32" }, async () => {
+	await withDir(async (dir) => {
+		const file = join(dir, "real"), link = join(dir, "key");
+		writeFileSync(file, KEY, { mode: 0o600 });
+		symlinkSync(file, link);
+		await assert.rejects(readKey({}, undefined, link), failsWith("keyFile", KEY));
+		await assert.rejects(readKey({ [KEY_FILE_ENV]: link }), failsWith("keyFile", KEY));
 	});
 });
 
