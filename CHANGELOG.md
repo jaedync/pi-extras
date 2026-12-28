@@ -2,6 +2,14 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.56.1 - 2026-12-28
+
+### Fixed
+
+- README preview image metadata: re-rendered `.github/preview/pi-extras@2x.webp`
+  and updated `.github/preview/meta.json` to `0.56.1` using the committed
+  `scripts/preview/frame.ansi` so the package contract test passes on `0.56.x`.
+
 ## 0.56.0 - 2026-12-28
 
 ### Added
