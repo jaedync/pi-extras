@@ -15,8 +15,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join } from "node:path";
 import { RELEASE_MARKER, STAGING_TAG } from "./gc.ts";
 import type { StorePaths } from "./paths.ts";
-import { describeFailure, type Runner } from "./run.ts";
-import type { Origin } from "./sources.ts";
+import { describeFailure, SAFE_GIT_FLAGS, sanitizedInstallEnv, withScratchHome, type Runner } from "./run.ts";
+import { isSafeGitRef, isSafeGitUrl, isSafeNpmName, isSafeNpmVersion, type Origin } from "./sources.ts";
 import type { PackageRelease, PiRelease } from "./state.ts";
 import type { GitRelease } from "./versions.ts";
 
@@ -60,9 +60,18 @@ function removeStaging(dir: string): void {
 	rmSync(dir, { recursive: true, force: true });
 }
 
-/** Runs one install step; `step` names it in the error ("git clone"). */
-async function run(deps: InstallDeps, step: string, command: string, args: readonly string[], cwd?: string): Promise<void> {
-	const result = await deps.runner(command, args, { cwd, timeoutMs: deps.timeoutMs ?? INSTALL_TIMEOUT_MS });
+const GIT_COMMIT = /^[0-9a-f]{40,64}$/;
+
+/** Runs one install step in an isolated environment; `step` names it in the error ("git clone"). */
+async function run(
+	deps: InstallDeps,
+	step: string,
+	command: string,
+	args: readonly string[],
+	env: Readonly<Record<string, string>>,
+	cwd?: string,
+): Promise<void> {
+	const result = await deps.runner(command, args, { cwd, timeoutMs: deps.timeoutMs ?? INSTALL_TIMEOUT_MS, env, isolateEnv: true });
 	if (result.code !== 0) throw new Error(`${step} failed: ${describeFailure(result)}`);
 }
 
@@ -97,9 +106,16 @@ async function staged(final: string, deps: InstallDeps, build: (staging: string)
 const NO_NPM_AGE = "--min-release-age=0";
 
 export async function installPi(paths: StorePaths, name: string, version: string, deps: InstallDeps): Promise<PiRelease> {
+	if (!isSafeNpmName(name)) throw new Error("unsafe npm package name");
+	if (!isSafeNpmVersion(version)) throw new Error("unsafe npm package version");
 	const dir = paths.piDir(version);
 	await staged(dir, deps, async (staging) => {
-		await run(deps, "npm install", "npm", ["install", "-g", "--prefix", staging, "--ignore-scripts", NO_NPM_AGE, `${name}@${version}`]);
+		await withScratchHome(async (scratchHome) => {
+			const env = sanitizedInstallEnv(scratchHome);
+			await run(deps, "npm install", "npm", [
+				"install", "-g", "--prefix", staging, "--ignore-scripts", "--no-audit", "--no-fund", NO_NPM_AGE, "--", `${name}@${version}`,
+			], env);
+		});
 		const manifest = readJson(join(staging, "lib", "node_modules", name, "package.json"));
 		if (manifest?.version !== version) throw new Error(`npm installed ${String(manifest?.version)} of ${name}, not ${version}`);
 		if (!existsSync(join(staging, "bin", "pi"))) throw new Error(`the ${name} install has no bin/pi`);
@@ -108,33 +124,51 @@ export async function installPi(paths: StorePaths, name: string, version: string
 }
 
 export async function installNpmRelease(paths: StorePaths, origin: NpmOrigin, version: string, deps: InstallDeps): Promise<PackageRelease> {
+	if (!isSafeNpmName(origin.name)) throw new Error("unsafe npm package name");
+	if (!isSafeNpmVersion(version)) throw new Error("unsafe npm package version");
 	const dir = paths.releaseDir(origin.key, version);
 	const entry = join(dir, "node_modules", origin.name);
 	await staged(dir, deps, async (staging) => {
 		// npm installs into the prefix only when it holds a package.json.
 		writeFileSync(join(staging, "package.json"), `${JSON.stringify({ name: "pi-extras-release", private: true })}\n`);
-		await run(deps, "npm install", "npm", ["install", `${origin.name}@${version}`, "--prefix", staging, "--legacy-peer-deps"]);
+		await withScratchHome(async (scratchHome) => {
+			const env = sanitizedInstallEnv(scratchHome);
+			await run(deps, "npm install", "npm", [
+				"install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", staging, "--legacy-peer-deps", "--", `${origin.name}@${version}`,
+			], env);
+		});
 		const manifest = readJson(join(staging, "node_modules", origin.name, "package.json"));
 		if (manifest?.version !== version) throw new Error(`npm installed ${String(manifest?.version)} of ${origin.name}, not ${version}`);
 	});
 	return { origin: origin.source, id: version, dir, entry, label: `${origin.label} ${version}` };
 }
 
-async function headCommit(deps: InstallDeps, dir: string): Promise<string> {
-	const result = await deps.runner("git", ["-C", dir, "rev-parse", "HEAD"], { timeoutMs: 30_000 });
+async function headCommit(deps: InstallDeps, dir: string, env: Readonly<Record<string, string>>): Promise<string> {
+	const result = await deps.runner("git", [...SAFE_GIT_FLAGS, "-C", dir, "rev-parse", "HEAD"], { timeoutMs: 30_000, env, isolateEnv: true });
 	if (result.code !== 0) throw new Error(`git rev-parse failed: ${describeFailure(result)}`);
 	return result.stdout.trim();
 }
 
 export async function installGitRelease(paths: StorePaths, origin: GitOrigin, release: GitRelease, deps: InstallDeps): Promise<PackageRelease> {
+	if (!isSafeGitUrl(origin.url)) throw new Error("unsafe git URL");
+	if (!isSafeGitRef(release.ref)) throw new Error("unsafe git ref");
+	if (!GIT_COMMIT.test(release.commit)) throw new Error("unsafe git commit");
 	const dir = paths.releaseDir(origin.key, release.id);
 	await staged(dir, deps, async (staging) => {
-		const branch = release.ref === "HEAD" ? [] : ["--branch", release.ref];
-		await run(deps, "git clone", "git", ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--single-branch", ...branch, origin.url, staging]);
-		const commit = await headCommit(deps, staging);
-		// The tag or branch moved after the lookup: the next cycle installs what it points to then.
-		if (commit !== release.commit) throw new Error(`${release.ref} moved during the install`);
-		if (existsSync(join(staging, "package.json"))) await run(deps, "npm install", "npm", ["install", "--omit=dev", "--legacy-peer-deps"], staging);
+		await withScratchHome(async (scratchHome) => {
+			const env = sanitizedInstallEnv(scratchHome);
+			const branch = release.ref === "HEAD" ? [] : ["--branch", release.ref];
+			await run(deps, "git clone", "git", [
+				...SAFE_GIT_FLAGS, "-c", "advice.detachedHead=false", "clone", "--quiet", "--no-checkout", "--depth", "1", "--single-branch", ...branch, "--", origin.url, staging,
+			], env);
+			const commit = await headCommit(deps, staging, env);
+			// The tag or branch moved after the lookup: abort before checking out any files.
+			if (commit !== release.commit) throw new Error(`${release.ref} moved during the install`);
+			await run(deps, "git checkout", "git", [...SAFE_GIT_FLAGS, "-c", "advice.detachedHead=false", "-C", staging, "checkout", "--quiet", "HEAD"], env);
+			if (existsSync(join(staging, "package.json"))) {
+				await run(deps, "npm install", "npm", ["install", "--omit=dev", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund"], env, staging);
+			}
+		});
 	});
 	const manifest = readJson(join(dir, "package.json"));
 	const name = typeof manifest?.name === "string" ? manifest.name : origin.label;

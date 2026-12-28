@@ -4,7 +4,8 @@
  * the branch head; a repository without such tags follows its default
  * branch. Every lookup has a time limit and fails with a sanitized line.
  */
-import { describeFailure, type Runner } from "./run.ts";
+import { describeFailure, SAFE_GIT_FLAGS, sanitizedInstallEnv, withScratchHome, type Runner } from "./run.ts";
+import { isSafeGitRef, isSafeGitUrl, isSafeNpmName } from "./sources.ts";
 
 export const LOOKUP_TIMEOUT_MS = 60_000;
 
@@ -65,7 +66,13 @@ export interface GitRelease {
 const SHA = /^[0-9a-f]{40,64}$/;
 
 async function lsRemote(args: readonly string[], runner: Runner): Promise<string> {
-	const result = await runner("git", ["ls-remote", ...args], { timeoutMs: LOOKUP_TIMEOUT_MS });
+	const result = await withScratchHome((scratchHome) =>
+		runner("git", [...SAFE_GIT_FLAGS, "ls-remote", ...args], {
+			timeoutMs: LOOKUP_TIMEOUT_MS,
+			env: sanitizedInstallEnv(scratchHome),
+			isolateEnv: true,
+		}),
+	);
 	if (result.code !== 0) throw new Error(`git ls-remote failed: ${describeFailure(result)}`);
 	return result.stdout;
 }
@@ -84,19 +91,21 @@ function tagCommits(output: string): Map<string, string> {
 }
 
 async function headRelease(url: string, runner: Runner): Promise<GitRelease> {
-	const output = await lsRemote([url, "HEAD"], runner);
+	if (!isSafeGitUrl(url)) throw new Error("unsafe git URL");
+	const output = await lsRemote(["--", url, "HEAD"], runner);
 	const sha = output.split("\n").map((line) => line.trim().split(/\s+/)).find(([, ref]) => ref === "HEAD")?.[0];
 	if (!sha || !SHA.test(sha)) throw new Error("git ls-remote found no HEAD");
 	return { version: undefined, ref: "HEAD", commit: sha, id: `head-${sha.slice(0, 7)}` };
 }
 
 export async function newestGit(url: string, mode: "tags" | "head", runner: Runner, options: { prereleases: boolean }): Promise<GitRelease> {
+	if (!isSafeGitUrl(url)) throw new Error("unsafe git URL");
 	if (mode === "head") return headRelease(url, runner);
 	// Not --refs: an annotated tag needs its peeled line to give the commit.
-	const tags = tagCommits(await lsRemote(["--tags", url], runner));
+	const tags = tagCommits(await lsRemote(["--tags", "--", url], runner));
 	let best: { semver: Semver; name: string; commit: string } | undefined;
 	for (const [name, commit] of tags) {
-		if (!name.startsWith("v")) continue;
+		if (!name.startsWith("v") || !isSafeGitRef(name)) continue;
 		const semver = parseSemver(name);
 		if (!semver || (semver.pre !== undefined && !options.prereleases)) continue;
 		if (!best || compareSemver(semver, best.semver) > 0) best = { semver, name, commit };
@@ -106,7 +115,13 @@ export async function newestGit(url: string, mode: "tags" | "head", runner: Runn
 }
 
 async function npmJson(args: readonly string[], runner: Runner): Promise<unknown> {
-	const result = await runner("npm", ["view", ...args, "--json"], { timeoutMs: LOOKUP_TIMEOUT_MS });
+	const result = await withScratchHome((scratchHome) =>
+		runner("npm", ["view", ...args, "--json"], {
+			timeoutMs: LOOKUP_TIMEOUT_MS,
+			env: sanitizedInstallEnv(scratchHome),
+			isolateEnv: true,
+		}),
+	);
 	if (result.code !== 0) throw new Error(`npm view failed: ${describeFailure(result)}`);
 	try {
 		return JSON.parse(result.stdout);
@@ -159,6 +174,7 @@ function onePackageField(name: string, value: unknown): unknown {
  * old enough. Undefined when no version is old enough.
  */
 export async function newestNpm(name: string, runner: Runner, options: { minAgeHours: number; now: number }): Promise<string | undefined> {
+	if (!isSafeNpmName(name)) throw new Error("unsafe npm package name");
 	if (options.minAgeHours <= 0) {
 		return oneVersion(name, await npmJson([name, "version"], runner));
 	}

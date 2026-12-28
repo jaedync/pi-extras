@@ -55,7 +55,7 @@ test("pi-extras v0.29.0, an annotated tag, gives commit 769297a in the lookup, t
 	const runner: Runner = async (command, args, options) => {
 		if (command === "npm") return { code: 0, stdout: "", stderr: "", timedOut: false };
 		const result = await runCommand(command, args, options);
-		if (args[0] !== "ls-remote") return result;
+		if (!args.includes("ls-remote")) return result;
 		assert.match(result.stdout, /^e7ea1cb[0-9a-f]+\trefs\/tags\/v0\.29\.0$/m);
 		return { ...result, stdout: result.stdout.split("\n").filter((line) => /\trefs\/tags\/v0\.29\.0(\^\{\})?$/.test(line)).join("\n") };
 	};
