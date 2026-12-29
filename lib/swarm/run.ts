@@ -164,7 +164,7 @@ export class SwarmRun {
 		this.growth = new Growth(deps.id, deps.planned);
 		this.refusedCalls = new RefusedCalls(deps.id);
 		this.journal = new JournalWriter(deps.journalFile, this.timers, () => this.journalData(), deps.warn);
-		this.controls = new RunControls({ agents: this.agents, scheduler: this.scheduler, caps: this.caps, team: deps.team, running: () => this.state === "running", changed: () => this.changed(), now: deps.now });
+		this.controls = new RunControls({ agents: this.agents, scheduler: this.scheduler, caps: this.caps, team: deps.team, running: () => this.state === "running", changed: () => this.changed(), now: deps.now, clearTurnedAway: (seq) => { this.turnedAway.delete(seq); } });
 	}
 
 	/** Starts the script; `done` resolves once the report went to main. */
@@ -328,6 +328,7 @@ export class SwarmRun {
 		let result = await this.job(entry, prompt, plan);
 		for (let back = this.turnedAway.get(entry.seq); back; back = this.turnedAway.get(entry.seq)) {
 			this.turnedAway.delete(entry.seq);
+			if (entry.state === "stopped") break;
 			result = await this.job(entry, prompt, plan, { again: true, ...back });
 		}
 		this.caps.holds.left(entry.model, entry.seq);
@@ -421,7 +422,7 @@ export class SwarmRun {
 		const { goesOn, last = false, turned } = this.caps.holds.refused(entry.model, { job, agent: entry.seq }, refusal, now);
 		if (turned === "held") this.log(`${entry.model} turns every agent away: ${refusal.why}; one at a time tries it again now and then`);
 		if (turned === "out") this.log(`${entry.model} kept turning agents away; no more of its agents start`);
-		if (this.caps.stopsAgain(now) !== undefined || this.closing || this.halting) return;
+		if (this.caps.stopsAgain(now) !== undefined || this.closing || this.halting || entry.state === "stopped") return;
 		if (goesOn) {
 			this.turnedAway.set(entry.seq, { last });
 			entry.state = "queued";

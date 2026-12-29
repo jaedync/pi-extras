@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireParent, LeaseHeld, takeOverParent } from "../lib/subagents/ownership.ts";
@@ -123,4 +123,159 @@ test("takeover says so when the owner lets the lease go, then stops again on its
 	const result = await takeOverParent(dir);
 	assert.equal(result.ok, true);
 	assert.match(result.ok ? result.notice ?? "" : "", new RegExp(`Process ${owner.pid} let the subagents go but is still suspended\\. Run fg in its terminal`));
+});
+
+/** Spawns a live child that counts SIGTERM deliveries and replies to stdin pings without fixed sleeps. */
+async function startSignalProbe(t: { after(fn: () => void): void }) {
+	const script = [
+		"let terms = 0;",
+		"process.on('SIGTERM', () => { terms += 1; });",
+		"process.stdin.setEncoding('utf8');",
+		"process.stdin.on('data', () => process.stdout.write(`pong:${terms}\\n`));",
+		"process.stdout.write('ready\\n');",
+	].join(" ");
+	const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "ignore"] });
+	t.after(() => { child.kill("SIGKILL"); });
+	const readLine = () => new Promise<string>((resolve, reject) => {
+		let buf = "";
+		const onData = (chunk: Buffer) => {
+			buf += chunk.toString("utf8");
+			const nl = buf.indexOf("\n");
+			if (nl >= 0) {
+				child.stdout?.off("data", onData);
+				resolve(buf.slice(0, nl).trim());
+			}
+		};
+		child.once("exit", () => reject(new Error("probe exited unexpectedly")));
+		child.stdout?.on("data", onData);
+	});
+	assert.equal(await readLine(), "ready");
+	const ping = async (): Promise<number> => {
+		const reply = readLine();
+		child.stdin?.write("ping\n");
+		const line = await reply;
+		return Number(line.split(":")[1]);
+	};
+	return { child, pid: child.pid ?? 0, ping };
+}
+
+test("takeover re-checks owner.json after confirm() and sends no signals when the lease freed or swapped", posixOnly, async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "lease-confirm-race-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const first = await startSignalProbe(t);
+	const second = await startSignalProbe(t);
+	assert.ok(first.pid > 0 && second.pid > 0);
+
+	// 1) Lease freed while confirm() is pending: returns ok: true and sends zero SIGTERM signals.
+	const lock = lease(dir, { pid: first.pid, token: "tok-1" });
+	const freed = await takeOverParent(dir, {
+		waitMs: 250,
+		confirm: async () => {
+			rmSync(lock, { recursive: true, force: true });
+			return true;
+		},
+	});
+	assert.deepEqual(freed, { ok: true });
+	assert.equal(await first.ping(), 0, "freed lease must not signal the previous owner");
+
+	// 2) Lease owner swapped while confirm() is pending: refuses and sends zero SIGTERM signals.
+	lease(dir, { pid: first.pid, token: "tok-1" });
+	const swapped = await takeOverParent(dir, {
+		waitMs: 250,
+		confirm: async () => {
+			writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: second.pid, token: "tok-2", host: hostname() }));
+			return true;
+		},
+	});
+	assert.equal(swapped.ok, false);
+	assert.match(swapped.ok ? "" : swapped.error, /changed owner while waiting for confirmation/);
+	assert.equal(await first.ping(), 0, "swapped lease must not signal the old owner");
+	assert.equal(await second.ping(), 0, "swapped lease must not signal the new owner");
+});
+
+test("takeover re-verifies process birth time after confirm() so PID reuse never signals an unrelated process", posixOnly, async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "lease-pid-reuse-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const victim = await startSignalProbe(t);
+	assert.ok(victim.pid > 0);
+
+	lease(dir, { pid: victim.pid, token: "tok-reuse" });
+	let currentBirth = "Mon Dec 28 10:00:00 2026";
+	const result = await takeOverParent(dir, {
+		waitMs: 250,
+		birthOf: (pid) => (pid === victim.pid ? currentBirth : undefined),
+		confirm: async () => {
+			// Original process exited and the OS reused its PID for an unrelated process with a newer birth time.
+			currentBirth = "Mon Dec 28 10:05:00 2026";
+			return true;
+		},
+	} as Parameters<typeof takeOverParent>[1]);
+	assert.deepEqual(result, { ok: true });
+	assert.equal(await victim.ping(), 0, "reused PID must never receive SIGTERM or SIGCONT");
+});
+
+test("acquireParent writes owner.json atomically with mode 0600 and survives stale/vanishing lock races without raw ENOENT/EEXIST", posixOnly, async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "lease-atomic-race-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	// 1) Atomic write leaves mode 0600 owner.json and no temp files.
+	const release = acquireParent(dir);
+	const lock = join(dir, ".owner");
+	const entries = readdirSync(lock);
+	assert.deepEqual(entries, ["owner.json"]);
+	assert.equal(statSync(join(lock, "owner.json")).mode & 0o777, 0o600);
+	release();
+
+	// 2) Abandoned incomplete .owner directory older than INCOMPLETE_GRACE_MS is reaped cleanly.
+	mkdirSync(lock, { recursive: true });
+	const old = new Date(Date.now() - 10_000);
+	utimesSync(lock, old, old);
+	acquireParent(dir)();
+
+	// 3) Stale reaping marker older than REAPER_GRACE_MS is recovered cleanly.
+	const dead = spawn("true", [], { stdio: "ignore" });
+	await exited(dead);
+	lease(dir, { pid: dead.pid });
+	const reaping = join(lock, "reaping");
+	mkdirSync(reaping);
+	const ancient = new Date(Date.now() - 10 * 60_000);
+	utimesSync(reaping, ancient, ancient);
+	acquireParent(dir)();
+
+	// 4) Concurrent processes racing to reap a stale lock never fail with raw ENOENT/EEXIST.
+	lease(dir, { pid: dead.pid });
+	const ownershipUrl = new URL("../lib/subagents/ownership.ts", import.meta.url).href;
+	const workerCode = [
+		`import { acquireParent, LeaseHeld } from ${JSON.stringify(ownershipUrl)};`,
+		`const dir = process.argv[1];`,
+		`try {`,
+		`  const rel = acquireParent(dir);`,
+		`  process.stdout.write(JSON.stringify({ ok: true }) + "\\n");`,
+		`  rel();`,
+		`} catch (err) {`,
+		`  const code = err && typeof err === "object" && "code" in err ? err.code : undefined;`,
+		`  const msg = err instanceof Error ? err.message : String(err);`,
+		`  const structured = err instanceof LeaseHeld || /already opening|recovering|contended/.test(msg);`,
+		`  process.stdout.write(JSON.stringify({ ok: false, code, structured, msg }) + "\\n");`,
+		`}`,
+	].join("\n");
+	const runWorker = () => new Promise<{ ok: boolean; code?: string; structured?: boolean; msg?: string }>((resolve, reject) => {
+		const child = spawn(process.execPath, ["--input-type=module", "-e", workerCode, dir], { stdio: ["ignore", "pipe", "pipe"] });
+		let out = "";
+		let err = "";
+		child.stdout.on("data", (c) => { out += String(c); });
+		child.stderr.on("data", (c) => { err += String(c); });
+		child.once("exit", (exitCode) => {
+			if (exitCode !== 0) reject(new Error(`worker exited ${exitCode}: ${err}`));
+			else resolve(JSON.parse(out.trim()));
+		});
+	});
+	const outcomes = await Promise.all(Array.from({ length: 6 }, () => runWorker()));
+	assert.ok(outcomes.some((o) => o.ok), `expected at least one worker to acquire lease: ${JSON.stringify(outcomes)}`);
+	for (const o of outcomes) {
+		if (!o.ok) {
+			assert.equal(o.code, undefined, `raw fs error leaked: ${JSON.stringify(o)}`);
+			assert.equal(o.structured, true, `unexpected unstructured error: ${JSON.stringify(o)}`);
+		}
+	}
 });

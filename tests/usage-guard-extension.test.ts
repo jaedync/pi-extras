@@ -671,3 +671,52 @@ test("the prompt guidelines hold no rule that sizes the model, scope or maxCost 
 	assert.match(text, /never call it the user's/);
 	assert.doesNotMatch(tool.description, /usage pace/);
 });
+
+test("session_start re-subscribes to the limit store after session_shutdown without double-subscribing", async () => {
+	const dir = tempDir("usage-guard-resub-");
+	const configFile = join(dir, "pi-extras.json");
+	saveGuardConfig({ enabled: true }, configFile);
+	const store = createLimitStore();
+	let subscribeCalls = 0;
+	const rawSubscribe = store.subscribe.bind(store);
+	store.subscribe = (listener) => {
+		subscribeCalls += 1;
+		return rawSubscribe(listener);
+	};
+	const baseDollars = createDollarsCollector({ agentDir: dir, configFile, fetch: async () => { throw new TypeError("no network in tests"); } });
+	let observeCalls = 0;
+	const dollars = {
+		...baseDollars,
+		observe: (...args: Parameters<typeof baseDollars.observe>) => {
+			observeCalls += 1;
+			return baseDollars.observe(...args);
+		},
+	};
+	const pi = fakePi();
+	usageGuard(pi as never, { store, configFile, now: () => NOW, dollars });
+	assert.equal(subscribeCalls, 1, "subscribes once at load");
+
+	const emit = async (name: string, event: unknown, ctx: unknown) => {
+		const handler = pi.handlers.get(name);
+		assert.ok(handler, `expected handler ${name}`);
+		await handler(event, ctx);
+	};
+
+	const ctx1 = fakeCtx(pi, { provider: "anthropic", id: "claude-sonnet-5" });
+	await emit("session_start", {}, ctx1);
+	await emit("session_start", {}, ctx1);
+	assert.equal(subscribeCalls, 1, "repeated session_start without shutdown must not double-subscribe");
+
+	await emit("session_shutdown", { reason: "new" }, ctx1);
+	const beforeShutdownPoll = observeCalls;
+	anthropicSnapshot(store, 20);
+	assert.equal(observeCalls, beforeShutdownPoll, "no listener runs while shut down");
+
+	const ctx2 = fakeCtx(pi, { provider: "anthropic", id: "claude-sonnet-5" });
+	await emit("session_start", {}, ctx2);
+	assert.equal(subscribeCalls, 2, "session_start after session_shutdown re-subscribes once");
+	const beforeRestartPoll = observeCalls;
+	anthropicSnapshot(store, 85);
+	assert.equal(observeCalls, beforeRestartPoll + 1, "store.set invokes dollars.observe after restart");
+	assert.equal(store.isHot("anthropic"), true, "store.set evaluates and marks hot providers after restart");
+});

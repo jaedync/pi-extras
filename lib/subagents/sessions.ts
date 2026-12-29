@@ -45,6 +45,8 @@ export interface SessionOptions {
 export class OpenSessions {
 	private readonly handles = new Map<string, ChildHandle>();
 	private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly releasing = new Map<string, Promise<void>>();
+	private readonly pendingDisposals = new Set<Promise<void>>();
 	/** Pi rebuilds shorter message lists on compaction, but retains message identities. */
 	private readonly runStarts = new Map<string, ReadonlySet<unknown>>();
 	private readonly options: SessionOptions;
@@ -157,13 +159,40 @@ export class OpenSessions {
 		return handle !== undefined && !(this.options.launcher.codeCurrent?.(handle) ?? true);
 	}
 
-	async release(name: string): Promise<void> {
+	release(name: string): Promise<void> {
 		const handle = this.handles.get(name);
-		if (!handle) return;
+		if (!handle) return this.releasing.get(name) ?? Promise.resolve();
 		this.handles.delete(name);
 		this.keep(name);
-		try { await handle.dispose(); }
-		catch (error) { this.options.warn(`subagents: releasing ${name}'s session failed: ${(error as Error).message}`); }
+		const previous = this.releasing.get(name);
+		const run = async (): Promise<void> => {
+			if (previous) await previous;
+			try { await handle.dispose(); }
+			catch (error) { this.options.warn(`subagents: releasing ${name}'s session failed: ${error instanceof Error ? error.message : String(error)}`); }
+		};
+		const task = run().finally(() => {
+			if (this.releasing.get(name) === task) this.releasing.delete(name);
+			this.pendingDisposals.delete(task);
+		});
+		this.releasing.set(name, task);
+		this.pendingDisposals.add(task);
+		return task;
+	}
+
+	isReleasing(name: string): boolean {
+		return this.releasing.has(name);
+	}
+
+	async waitReleased(name: string): Promise<void> {
+		while (this.releasing.has(name)) await this.releasing.get(name);
+	}
+
+	hasReleasing(): boolean {
+		return this.pendingDisposals.size > 0;
+	}
+
+	async drainReleases(): Promise<void> {
+		while (this.pendingDisposals.size > 0) await Promise.allSettled([...this.pendingDisposals]);
 	}
 
 	/** For a team that closes: no session goes on a timer any more; it lets them all go itself. */

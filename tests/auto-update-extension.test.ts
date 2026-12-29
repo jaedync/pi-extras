@@ -246,3 +246,52 @@ test("a hold from another extension keeps the session where it is; the quiet tim
 	// Here, not in t.after: it writes to the folder that machine() removes there.
 	fake.emit("session_shutdown", { reason: "quit" });
 });
+
+test("cancelled compaction without session_compact clears via idle transition, signal abort, agent_start, input, and watchdog", (t) => {
+	const COMPACT_MAX_MS = 10 * 60_000;
+	for (const mode of ["idle-transition", "signal-abort", "agent-start", "input", "watchdog"] as const) {
+		t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_800_000_000_000 });
+		const m = machine(t);
+		mkdirSync(m.paths.root, { recursive: true });
+		const store = storePaths(realpathSync(m.paths.root));
+		const dir = store.releaseDir("npm-pi-extras", "99.0.0");
+		const entry = join(dir, "node_modules", "pi-extras");
+		const current = { pi: { version: VERSION, dir: realpathSync(getPackageDir()) }, packages: { "npm-pi-extras": { origin: "npm:pi-extras", id: "99.0.0", dir, entry, label: "pi-extras 99.0.0" } } };
+		mkdirSync(entry, { recursive: true });
+		flipPiCurrent(store, current.pi.dir);
+		writeState(store.state, { ...emptyState(), current, lastCheck: Date.now() });
+		writeConfig(m.agentDir, { enabled: true, intervalMinutes: 24 * 60 });
+		const settings = join(m.agentDir, "settings.json");
+		writeFileSync(settings, JSON.stringify({ packages: [] }));
+		let idle = mode !== "idle-transition";
+		const fake = fakePi();
+		fake.ctx.isIdle = () => idle;
+		const commands: string[] = [];
+		autoUpdate({ ...fake.pi, sendUserMessage: (text: string) => commands.push(text) } as never);
+		fake.emit("session_start", { reason: "startup" });
+		writeFileSync(settings, JSON.stringify({ packages: [entry] }));
+		const ac = new AbortController();
+		fake.emit("session_before_compact", { reason: "threshold", signal: ac.signal });
+		// Still compacting: reload must wait.
+		t.mock.timers.tick(QUIET_MS + 20_000);
+		assert.deepEqual(commands, [], `${mode}: blocked while compacting`);
+		if (mode === "idle-transition") {
+			idle = true;
+			t.mock.timers.tick(QUIET_MS + 20_000);
+		} else if (mode === "signal-abort") {
+			ac.abort();
+			t.mock.timers.tick(QUIET_MS + 20_000);
+		} else if (mode === "agent-start") {
+			fake.emit("agent_start", {});
+			t.mock.timers.tick(QUIET_MS + 20_000);
+		} else if (mode === "input") {
+			fake.emit("input", { text: "hi", source: "interactive" });
+			t.mock.timers.tick(QUIET_MS + 20_000);
+		} else {
+			t.mock.timers.tick(COMPACT_MAX_MS + QUIET_MS + 20_000);
+		}
+		assert.equal(commands[0], `/${APPLY_COMMAND}`, `${mode}: pending reload must dispatch after cancelled compaction recovers`);
+		fake.emit("session_shutdown", { reason: "quit" });
+		t.mock.timers.reset();
+	}
+});

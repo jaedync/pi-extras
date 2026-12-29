@@ -82,7 +82,7 @@ export const initialState = (): State => ({ running: false, compacting: false, l
 
 export function transition(state: State, action: Action): State {
 	switch (action.type) {
-		case "begin": return { ...state, running: true, failure: undefined, phase: "thinking", tools: {} };
+		case "begin": return { ...state, running: true, compacting: false, failure: undefined, phase: "thinking", tools: {} };
 		case "settled": return { ...state, running: false, compacting: false, dialog: undefined, tools: {}, rateWait: false };
 		case "compactStart": return { ...state, compacting: true, tools: {} };
 		case "compactEnd": return { ...state, compacting: false, ...(action.retry ? { running: true, failure: undefined, phase: "retrying" } : {}) };

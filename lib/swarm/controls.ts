@@ -19,6 +19,7 @@ export interface ControlDeps {
 	readonly running: () => boolean;
 	readonly changed: () => void;
 	readonly now: () => number;
+	readonly clearTurnedAway?: (seq: number) => void;
 }
 
 export interface Tally { readonly verified: number; readonly refuted: number; readonly unverified: number }
@@ -67,12 +68,16 @@ export class RunControls {
 		if (!entry || (entry.state !== "queued" && entry.state !== "live")) return `agent ${seq} is not queued or live`;
 		if (entry.state === "queued") {
 			entry.state = "stopped";
+			delete entry.turnedAway;
+			this.deps.clearTurnedAway?.(seq);
 			entry.reason = `stopped ${entry.startedAt === undefined ? "before it started" : "while it waited for its provider"}: ${why}`;
 			this.deps.scheduler.cancel(this.jobs.get(seq) ?? -1, entry.reason);
 			this.deps.changed();
 			return undefined;
 		}
 		this.restarting.delete(seq);
+		delete entry.turnedAway;
+		this.deps.clearTurnedAway?.(seq);
 		await this.deps.team()?.stop(entry.name ?? "", { by: MAIN, reason: why });
 		return undefined;
 	}

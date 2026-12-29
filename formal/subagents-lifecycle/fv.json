@@ -10,6 +10,7 @@
     "mailKept",
     "stopMeansStopped",
     "oneSession",
+    "noOverlapSession",
     "stopHonored",
     "parentStopSilent"
   ],
@@ -128,8 +129,23 @@
       }
     },
     {
-      "name": "mutant-old-stop-clears-ending",
+      "name": "mutant-open-ignores-releasing",
       "base": "faithful",
+      "mirrors": "lib/subagents/team.ts open() without awaiting sessions.waitReleased(name): a relaunch or fallback opens a second session while the old handle's dispose() is still in flight",
+      "replace": [
+        {
+          "from": "pure val OPEN_WAITS_RELEASE = true",
+          "to": "pure val OPEN_WAITS_RELEASE = false"
+        }
+      ],
+      "expect": {
+        "violates": "noOverlapSession"
+      }
+    },
+    {
+      "name": "mutant-old-stop-clears-ending",
+      "base": "mutant-open-ignores-releasing",
+      "why": "Under faithful (OPEN_WAITS_RELEASE = true), waitReleased already prevents two overlapping sessions of one child; checking this mutant on top of OPEN_WAITS_RELEASE = false keeps the F4 guard verified for paths the flat model leaves out (child-tree stops and GATE_WAIT_MS timeouts).",
       "mirrors": "lib/subagents/team.ts stop's relaunch branch with `this.ending.delete(name)` for any stop, as at HEAD (finding F4)",
       "replace": [
         {
@@ -448,11 +464,10 @@
       "witnessNoQueuedRelaunchInStop",
       "witnessNoStopInPre",
       "witnessNoDisposedBeforeRun",
-      "witnessNoTwoStops",
-      "witnessNoParentStopOverStop",
+      "witnessNoStopWhileEnding",
+      "witnessNoParentStopOverEnding",
       "witnessNoSteerWait",
-      "witnessNoStaleStopOverStop",
-      "witnessNoStaleStopOverParentStop"
+      "witnessNoWaitRelease"
     ]
   }
 }

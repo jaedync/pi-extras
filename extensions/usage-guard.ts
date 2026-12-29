@@ -743,8 +743,31 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		},
 	});
 
+	// Idle polls still select faster polling near a threshold, but never persist
+	// a fired key or queue model-facing text before the next prompt chooses its model.
+	const onStoreUpdate = (): void => {
+		if (closed) return;
+		// The first meter reading of the day anchors "spent today", and each window reading can show a
+		// granted reset, for every process. Only polls see every reading; usage calls come too late.
+		// observe() isolates its two steps and keeps their failures for the report's notes; this guard
+		// only keeps an unexpected error out of the poll loop.
+		try {
+			dollars.observe(store.entries(), now());
+		} catch (error) {
+			operationalError(logFile, "usage-guard", `dollars observe failed: ${error instanceof Error ? error.message : "error"}`);
+		}
+		const ctx = latestCtx;
+		if (ctx && idle(ctx)) evaluate(ctx);
+	};
+
+	let unsubscribe: (() => void) | undefined = store.subscribe(onStoreUpdate);
+	const ensureSubscribed = (): void => {
+		unsubscribe ??= store.subscribe(onStoreUpdate);
+	};
+
 	pi.on("session_start", async (_event, ctx) => {
 		closed = false;
+		ensureSubscribed();
 		succeededAt.clear();
 		rejectedInRun.clear();
 		confirmAskedAt.clear();
@@ -838,25 +861,10 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		};
 	});
 
-	// Idle polls still select faster polling near a threshold, but never persist
-	// a fired key or queue model-facing text before the next prompt chooses its model.
-	const unsubscribe = store.subscribe(() => {
-		// The first meter reading of the day anchors "spent today", and each window reading can show a
-		// granted reset, for every process. Only polls see every reading; usage calls come too late.
-		// observe() isolates its two steps and keeps their failures for the report's notes; this guard
-		// only keeps an unexpected error out of the poll loop.
-		try {
-			dollars.observe(store.entries(), now());
-		} catch (error) {
-			operationalError(logFile, "usage-guard", `dollars observe failed: ${(error as Error)?.message ?? "error"}`);
-		}
-		const ctx = latestCtx;
-		if (ctx && idle(ctx)) evaluate(ctx);
-	});
-
 	pi.on("session_shutdown", async () => {
 		closed = true;
-		unsubscribe();
+		unsubscribe?.();
+		unsubscribe = undefined;
 		latestCtx = undefined;
 	});
 }

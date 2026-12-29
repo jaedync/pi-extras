@@ -507,7 +507,7 @@ export class Team implements HostTeam {
 	 * that is left.
 	 */
 	quiet(): boolean {
-		return !this.closed && this.live().length === 0 && this.opening.size === 0 && this.ending.size === 0 && this.questions.size === 0;
+		return !this.closed && this.live().length === 0 && this.opening.size === 0 && this.ending.size === 0 && this.questions.size === 0 && !this.sessions.hasReleasing();
 	}
 
 	/** Whether `name` is `ancestor` or sits anywhere under it. */
@@ -542,13 +542,16 @@ export class Team implements HostTeam {
 		this.checks.abort();
 		this.sessions.stopTimers();
 		return this.closing = (async () => {
+			const liveHandles = this.sessions.all();
+			this.sessions.clear();
 			await Promise.all([
-				Promise.allSettled(this.sessions.all().map(async (handle) => {
+				Promise.allSettled(liveHandles.map(async (handle) => {
 					try { await handle.abort(); } finally { await handle.dispose(); }
 				})),
 				Promise.allSettled([...this.opening]),
+				this.sessions.drainReleases(),
 			]);
-			this.sessions.clear();
+			await this.sessions.drainReleases();
 		})();
 	}
 
@@ -730,6 +733,10 @@ export class Team implements HostTeam {
 
 	/** Shutdown must wait for launchers too, or they can write into a newly reopened transcript. */
 	private async open(name: string, launch: number): Promise<ChildHandle | null> {
+		if (this.sessions.isReleasing(name)) {
+			await this.sessions.waitReleased(name);
+			if (this.gone(name, launch)) return null;
+		}
 		const handle = await this.options.launcher.launch(this.records.get(name)!, {
 			// An older session's late events belong to a run that has ended.
 			turnEnded: () => this.launches.get(name) === launch && this.turnEnded(name),

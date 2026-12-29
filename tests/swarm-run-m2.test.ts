@@ -15,7 +15,7 @@ import { SPEND_MS } from "../lib/swarm/journal.ts";
 import { planAgent } from "../lib/swarm/calls.ts";
 import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { newEntry, runWithRestarts } from "../lib/swarm/worker.ts";
-import { setup, until } from "./support/swarm-run-harness.ts";
+import { clocked, setup, until } from "./support/swarm-run-harness.ts";
 
 const usage = (cost: number) => ({ input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost });
 
@@ -348,4 +348,34 @@ test("each local model waits in its own machine line, with its own limit (owner,
 		await s.cleanup();
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("stopping a refused agent inside backInLine's changed() callback never relaunches it as live", async () => {
+	let stopAsked = false;
+	const s = clocked("return await agent('task', { label: 'one' })", {
+		deps: {
+			changed: () => {
+				const entry = s.run.agents[0];
+				if (!stopAsked && entry?.state === "queued" && entry.turnedAway !== undefined) {
+					stopAsked = true;
+					void s.run.controls.stopAgent(1);
+				}
+			},
+		},
+	});
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the first worker");
+		const first = s.running()[0]?.name ?? "";
+		s.call(first).fail(new Error("503 service unavailable"));
+		await s.settled();
+		s.pass(60_000);
+		await s.settled();
+		assert.equal(stopAsked, true, "stopAgent(1) ran right after backInLine() queued the agent");
+		assert.equal(s.workers().length, 1, "a stopped agent must never be relaunched");
+		assert.equal(s.run.agents[0]?.state, "stopped");
+		assert.equal(s.run.agents[0]?.turnedAway, undefined);
+		assert.match(s.run.agents[0]?.reason ?? "", /stopped while it waited for its provider/);
+		await done;
+	} finally { await s.cleanup(); }
 });
