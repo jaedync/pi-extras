@@ -255,7 +255,12 @@ export class History {
 			const wanted = state.opened ? "open" : showThinking ? "visible" : "folded";
 			if (state.built === wanted) continue;
 			state.built = wanted;
-			child.invalidate();
+			try {
+				child.invalidate();
+			} catch (error) {
+				state.built = undefined;
+				throw error;
+			}
 			this.changedAt = Math.min(this.changedAt, index);
 			this.items[index]!.last = undefined;
 			if (group < 0) rebuilt.push(index);

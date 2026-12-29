@@ -331,6 +331,7 @@ export class FoldView {
 		this.placement = new Placement();
 		this.poll = new Poll();
 		this.drawn = [];
+		this.moving = [];
 	}
 
 	/** Asked while Pi builds a reply, including when it rebuilds outside render. */
@@ -356,7 +357,7 @@ export class FoldView {
 			return this.draw(chat, width);
 		} catch (error) {
 			// Some edits are already marked as seen, and nothing shows them yet.
-			this.invalidate();
+			this.release();
 			throw error;
 		}
 	}

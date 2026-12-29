@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { AssistantMessageComponent, initTheme } from "@earendil-works/pi-coding-agent";
 import { Container, type Component } from "@earendil-works/pi-tui";
 import { FoldView, installFold, type Box } from "../lib/fold/transcript.ts";
+import { installThinkingTail } from "../lib/tool-display/thinking.ts";
 
+initTheme("dark");
 setFlagsFromString("--expose-gc");
 const collect = runInNewContext("gc") as () => void;
 
@@ -68,6 +71,36 @@ test("a new transcript whose first row throws once is folded from the next frame
 	assert.equal(failures.length, 1);
 });
 
+test("a reply that throws once as its group opens is still opened in the next frame", () => {
+	const reply = new AssistantMessageComponent({ role: "assistant", content: [{ type: "thinking", thinking: "weigh both ways" }, { type: "toolCall", id: "a", name: "read", arguments: {} }], stopReason: "toolUse", usage: { output: 4, input: 9 }, timestamp: 1000 } as never, true);
+	const { chat, failures } = fixture([reply, call("a")]);
+	const view = newView();
+	const undoThinking = installThinkingTail({
+		mode: () => "tail", hiddenAtStart: () => true, theme: () => undefined, gutter: () => true, summary: () => "∴ Thought",
+		folds: (row) => view.foldsThinking(row), opens: (row) => view.opensThinking(row), expands: (row) => view.expandsThinking(row),
+	});
+	installFold(chat as unknown as Box, view, () => true, (error) => { failures.push(String(error)); });
+	try {
+		const lines = chat.render(80);
+		const invalidate = reply.invalidate.bind(reply);
+		let throws = true;
+		reply.invalidate = () => {
+			if (throws) {
+				throws = false;
+				throw new Error("the reply broke once");
+			}
+			invalidate();
+		};
+		const y = lines.findIndex((line) => line.includes("Read 1 file"));
+		chat.handleMouse({ type: "click", button: "left", x: 4, y, width: 80, height: lines.length } as never);
+		chat.render(80);
+		assert.equal(failures.length, 1);
+		assert.deepEqual(chat.render(80), ["", "● Read 1 file, ↑9 ↓4", "│ ∴ Thought", "│ a", "╰─ close"]);
+	} finally {
+		undoThinking();
+	}
+});
+
 /** Whether the rows that `fill` adds are still in memory after `leave`. */
 async function kept(leave: (chat: Container, undo: () => void, off: () => void) => void): Promise<number> {
 	const { chat, install } = fixture([]);
@@ -92,6 +125,15 @@ test("a session switch frees the rows of the session before", async () => {
 		undo();
 		chat.clear();
 		installFold(chat as unknown as Box, newView(), () => true);
+	}), 0);
+});
+
+test("rows that a failed frame replaced are freed", async () => {
+	assert.equal(await kept((chat) => {
+		const card = new Card("broken");
+		card.throws = true;
+		chat.clear();
+		chat.addChild(card);
 	}), 0);
 });
 

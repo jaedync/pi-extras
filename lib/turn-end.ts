@@ -16,7 +16,7 @@ interface Join { readonly watcher: Watcher; joined: boolean }
 
 const JOIN_EVENT = "pi-extras:turn-end-join.v2";
 
-/** Runs `watcher` at the end of each turn. A handler that returns entries or `continue` needs its own pi.on. */
+/** Runs `watcher` at the end of each turn. Call it while the extension loads. A handler that returns entries or `continue` needs its own pi.on. */
 export function onTurnEnd(pi: Pick<ExtensionAPI, "on"> & Partial<Pick<ExtensionAPI, "events">>, watcher: Watcher): void {
 	const watchers = [watcher];
 	let settled = false;
