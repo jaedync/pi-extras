@@ -42,18 +42,26 @@ const RAW_POINTER_PATTERNS = [
   /\bPR\s*#\d+\b/i,
 ];
 
-const WARM_NEGATION_RE = /\b(?:do not|don't|omit|avoid|without|no|ignore|skip|exclude)\b[^\n.;]{0,50}\b(?:author(?:'s)?\s+(?:report|summary|claims?)|worker(?:'s)?\s+(?:report|summary)|report\.md)\b/i;
+const DOCS_REPORT_RE = /(?:^|[\s(`'"*])(?:[^\s`'"*]*\/)?docs\/(?:[^\s`'"*]*\/)?report\.md\b/gi;
+
+const WARM_NOUN = `(?:author(?:['’]s)?\\s+(?:report|summary|claims?)|worker(?:['’]s)?\\s+(?:report|summary)|[\`'"*]{0,2}(?:[^\\s\`'"*]*\\/)?report\\.md[\`'"*]{0,2})`;
+const WARM_VERB = `(?:read(?:ing)?|see(?:ing)?|open(?:ing)?|inspect(?:ing)?|check(?:ing)?|review(?:ing)?|verify(?:ing)?|follow(?:ing)?|trust(?:ing)?|pass(?:ing)?|includ(?:e|ing)|attach(?:ing)?|rely(?:ing)?\\s+on|us(?:e|ing))`;
+const NEGATED_WARM_PREFIX_RE = new RegExp(
+  `\\b(?:do\\s+not|don['’]t|never|omit(?:ted|ting)?|avoid(?:ed|ing)?|without|no|ignore(?:d|s|ing)?|skip(?:ped|ping)?|exclude(?:d|s|ing)?)\\s+(?:${WARM_VERB}\\s+)?(?:(?:the|any|an|a)\\s+)?${WARM_NOUN}`,
+  'gi',
+);
+const NEGATED_WARM_PASSIVE_RE = new RegExp(
+  `\\b(?:the\\s+)?${WARM_NOUN}\\s+(?:is|are|was|were|has\\s+been|have\\s+been)\\s+(?:omitted|excluded|withheld|not\\s+(?:attached|included|provided))\\b`,
+  'gi',
+);
 
 const WARM_REVIEW_PATTERNS = [
-  /\b(?:read|see|open|inspect|check|review|verify|follow)\b[^\n.;]{0,60}\b(?:author(?:'s)?\s+(?:report|summary|claims?)|worker(?:'s)?\s+(?:report|summary))\b/i,
-  /\b(?:read|see|open|inspect|check|review|verify|follow)\b[^\n.;]{0,60}(?:^|[\s(`'"*])(?!docs\/)(?:[^\s`'"*]*\/)?report\.md\b/i,
-  /(?:^|[\s(`'"*])(?!docs\/)(?:(?:[^\s`'"*]*\/)?report\.md)\b/i,
+  /(?:^|[\s(`'"*])(?:[^\s`'"*]*\/)?report\.md\b/i,
   /\bcheck\s+each\s+item\s+the\s+author\s+claimed\b/i,
-  /\b(?:author(?:'s)?\s+(?:report|summary|claims?)|worker(?:'s)?\s+(?:report|summary))\b/i,
+  /\b(?:author(?:['’]s)?\s+(?:report|summary|claims?)|worker(?:['’]s)?\s+(?:report|summary))\b/i,
 ];
 
-const DOCS_REPORT_RE = /(?:^|[\s(`'"*])(?:[^\s`'"*]*\/)?docs\/(?:[^\s`'"*]*\/)?report\.md\b/gi;
-const LOCAL_PATH_RE = /(^|[\s(`'"*])((?:~\/|\/(?:home|Users|private|tmp|var|etc|opt|srv|usr|mnt|Volumes|run)\/)[a-zA-Z0-9_./*-]+(?:\?[a-zA-Z0-9_./*-]+)*)(?=$|[\s)`'",:;?!])/g;
+const LOCAL_PATH_RE = /(^|[\s(`'"]|\*+)((?:~\/|\/(?:home|Users|private|tmp|var|etc|opt|srv|usr|mnt|Volumes|run)\/)[a-zA-Z0-9_./*-]+(?:\?+[a-zA-Z0-9_./*-]+)*)(?=$|[\s)`'",:;?!])/g;
 const URL_RE = /https?:\/\/[^\s)>\]]+/g;
 
 /** Remove line-anchored fenced code blocks (CommonMark 4.5). */
@@ -83,11 +91,16 @@ function stripFences(markdown) {
   return out.join('\n');
 }
 
-/** Remove CommonMark inline code spans within a single paragraph. */
+/** Remove CommonMark inline code spans within a single paragraph block. */
 function stripParagraphInlineCode(paragraph) {
   let out = '';
   let i = 0;
   while (i < paragraph.length) {
+    if (paragraph[i] === '\\' && paragraph[i + 1] === '`') {
+      out += '\\`';
+      i += 2;
+      continue;
+    }
     if (paragraph[i] === '`') {
       let ticks = 0;
       while (i + ticks < paragraph.length && paragraph[i + ticks] === '`') ticks += 1;
@@ -122,12 +135,10 @@ function stripParagraphInlineCode(paragraph) {
   return out;
 }
 
-/** Remove CommonMark inline code spans per paragraph so unclosed backticks never cross blank lines. */
+/** Remove CommonMark inline code spans per block so unclosed backticks never cross paragraphs or list/heading boundaries. */
 function stripInlineCode(text) {
-  const parts = text.split(/(\r?\n[ \t]*\r?\n)/);
-  return parts
-    .map((part, idx) => (idx % 2 === 1 ? part : stripParagraphInlineCode(part)))
-    .join('');
+  const blocks = text.split(/(?=\r?\n(?:[ \t]*\r?\n| {0,3}#{1,6}[ \t]| {0,3}[-*+][ \t]| {0,3}\d+[.)][ \t]))/);
+  return blocks.map((block) => stripParagraphInlineCode(block)).join('');
 }
 
 function findShoutedDirectives(prose) {
@@ -166,20 +177,11 @@ function hasRawPointer(rawText) {
 }
 
 function hasWarmReviewCue(textWithoutFences) {
-  const sanitized = textWithoutFences.replace(DOCS_REPORT_RE, ' ');
-  const lines = sanitized.split(/\r?\n/);
-  for (const line of lines) {
-    const clauses = line.split(/[;]+|\.(?=\s+[A-Z])/);
-    for (const clause of clauses) {
-      if (WARM_NEGATION_RE.test(clause)) {
-        continue;
-      }
-      if (WARM_REVIEW_PATTERNS.some((pattern) => pattern.test(clause))) {
-        return true;
-      }
-    }
-  }
-  return false;
+  const cleaned = textWithoutFences
+    .replace(DOCS_REPORT_RE, ' ')
+    .replace(NEGATED_WARM_PREFIX_RE, ' ')
+    .replace(NEGATED_WARM_PASSIVE_RE, ' ');
+  return WARM_REVIEW_PATTERNS.some((pattern) => pattern.test(cleaned));
 }
 
 function findMissingLocalPaths(textWithoutFences) {
@@ -187,10 +189,12 @@ function findMissingLocalPaths(textWithoutFences) {
   const seen = new Set();
   for (const match of textWithoutFences.matchAll(LOCAL_PATH_RE)) {
     const lead = match[1];
-    let raw = match[2].replace(/[.,;:]+$/, '');
-    if (lead === '*' && /[^/]\*+$/.test(raw)) {
-      raw = raw.replace(/\*+$/, '');
+    let raw = match[2];
+    const starCount = /^\*+$/.test(lead) ? lead.length : 0;
+    if (starCount > 0 && raw.endsWith('*'.repeat(starCount))) {
+      raw = raw.slice(0, -starCount);
     }
+    raw = raw.replace(/[.,;:]+$/, '');
     if (raw.includes('*') || raw.includes('?')) continue;
     if (seen.has(raw)) continue;
     seen.add(raw);

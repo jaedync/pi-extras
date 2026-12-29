@@ -80,6 +80,12 @@ describe('delegate-brief linter', () => {
     const unclosedRes = lintBrief(unclosedTick, { mode: 'worker' });
     assert.equal(unclosedRes.ok, false);
     assert.ok(unclosedRes.errors.some((item) => item.rule === 'no-shouting'));
+
+    const tightBullet = '- Goal: fix `src/app.ts.\n- CRITICAL: NEVER skip tests.\n- Done: run `pytest`.\n';
+    assert.equal(lintBrief(tightBullet, { mode: 'worker' }).ok, false);
+
+    const escapedTick = 'Goal: escape \\` in `src/app.ts`.\nCRITICAL: NEVER skip `pytest`.\n';
+    assert.equal(lintBrief(escapedTick, { mode: 'worker' }).ok, false);
   });
 
   it('flags bloated briefs over 500 prose words and warns over 300 prose words', () => {
@@ -116,6 +122,14 @@ describe('delegate-brief linter', () => {
       'Review `8bb0d27..1a12de99` in `src/app.ts`.\n\nSources:\n- `/tmp/worker/report.md`\n',
       'Review `8bb0d27..1a12de99` in `src/app.ts`.\nWorker report: `/tmp/worker/report.md`\nCheck `/tmp/worker/report.md`.\n',
       'Review `8bb0d27..1a12de99`. Do not rely only on the worker report; read `/tmp/worker/report.md` and check each item the author claimed.\n',
+      'Review `8bb0d27..1a12de99` in `src/app.ts`. Do not edit files, just read `/tmp/worker/report.md`.\n',
+      'Review `8bb0d27..1a12de99`. Do not rely only on the worker report, read `/tmp/worker/report.md`.\n',
+      'Review `8bb0d27..1a12de99`. Do not trust the worker report. `/tmp/worker/report.md` is attached.\n',
+      'Review `8bb0d27..1a12de99` in `src/app.ts`. No tests exist yet, so read `/tmp/worker/report.md`.\n',
+      'Review `8bb0d27..1a12de99`. Do not stop at the worker report: read `/tmp/worker/report.md`.\n',
+      'Review `8bb0d27..1a12de99` in `src/app.ts`. Skip benchmarks and verify the author\'s claims.\n',
+      'Review `8bb0d27..1a12de99`. Read `/tmp/worker/report.md` without relying on the author\'s summary.\n',
+      'Review `8bb0d27..1a12de99`. Check each item the author claimed in `/tmp/worker/report.md` (no worker summary attached).\n',
     ];
     for (const text of warmCases) {
       const result = lintBrief(text, { mode: 'review' });
@@ -127,6 +141,10 @@ describe('delegate-brief linter', () => {
       'Cold review of `8bb0d27..1a12de99` in `docs/report.md`. Do not read any worker report; check `docs/DESIGN.md`.',
       'Cold review of `8bb0d27..1a12de99`. Read `docs/report.md` to verify the report format.\n',
       'Cold review of `8bb0d27..1a12de99` in `src/app.ts`. No author summary is attached.\n',
+      'Cold review of `8bb0d27..1a12de99` in `src/app.ts`. We omitted the worker report.\n',
+      'Cold review of `8bb0d27..1a12de99` in `src/app.ts`. The author\'s summary is excluded.\n',
+      'Cold review of `8bb0d27..1a12de99` in `src/app.ts`. Never read the worker report.\n',
+      'Cold review of `8bb0d27..1a12de99` in `src/app.ts`. Don’t read the worker report.\n',
     ];
     for (const text of coldCases) {
       const result = lintBrief(text, { mode: 'review' });
@@ -141,20 +159,21 @@ describe('delegate-brief linter', () => {
       const missingFile = join(dir, 'missing.md');
       writeFileSync(realFile, '# spec\n', 'utf8');
       const result = lintBrief(
-        `Goal: implement **${realFile}**, match ${join(dir, 'sp*.md')}, and check ${missingFile}?\n\`\`\`sh\ncat /tmp/example-inside-fence-999.md\n\`\`\``,
+        `Goal: implement **${realFile}.**, match ${join(dir, 'sp*.md')}, and check ${missingFile}?\n\`\`\`sh\ncat /tmp/example-inside-fence-999.md\n\`\`\``,
         { mode: 'worker', checkPaths: true },
       );
       assert.equal(result.ok, false);
       const missing = result.errors.find((item) => item.rule === 'missing-path');
       assert.ok(missing, JSON.stringify(result));
       assert.match(missing.detail, /missing\.md/);
+      assert.doesNotMatch(missing.detail, /spec\.md/);
       assert.doesNotMatch(missing.detail, /sp/);
       assert.doesNotMatch(missing.detail, /example-inside-fence/);
 
-      const globOnly = lintBrief(`Goal: inspect ${join(dir, 'sp*.md')} and ${join(dir, 'spec?.md')}.\n`, {
-        mode: 'worker',
-        checkPaths: true,
-      });
+      const globOnly = lintBrief(
+        `Goal: inspect ${join(dir, 'sp*.md')}, ${join(dir, 'spec?.md')}, /var/log/app-????-??-??.log, **${join(dir, 'nonexistent/***')}**, and *${join(dir, 'nonexistent-sp**')}*.\n`,
+        { mode: 'worker', checkPaths: true },
+      );
       assert.equal(globOnly.ok, true, JSON.stringify(globOnly));
 
       const missingMount = lintBrief('Goal: inspect /mnt/nonexistent-lint-brief-xyz/spec.md.\n', {
