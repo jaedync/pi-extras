@@ -252,6 +252,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		lastChildIndexId = childIndexIdentity(ctx);
 		const loading = transcriptStats?.partial === true;
 		transcriptStats = transcripts.collect(transcriptSource(ctx));
+		for (const id of transcriptStats.chains.keys()) liveChains.delete(id);
 		childrenWereActive = transcripts.hasActiveChildren() || processBusy();
 		// What the last walk could not read yet is loading, not spend: no animation for it.
 		if (loading) costTween = undefined;

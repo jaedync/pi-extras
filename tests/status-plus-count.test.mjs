@@ -43,6 +43,7 @@ function app(branch) {
 		start: () => handlers.get("session_start")({}, ctx),
 		stop: () => handlers.get("session_shutdown")({}, ctx),
 		emit: (name, data) => listeners.get(name)(data),
+		event: (name, data = {}) => handlers.get(name)({ type: name, ...data }, ctx),
 		tools: () => /(\d+) tools/.exec(stripAnsi(component.render(200).join("\n")))[1],
 		/** The counters line as drawn: the figure must be as dim as the counts before it. */
 		dimTools: () => /\x1b\[2m\s*\d+ prompts · \d+ turns · \d+ tools\x1b\[22m/.test(component.render(200).join("\n")),
@@ -88,5 +89,31 @@ test("the tool figure counts chain steps by default; a click counts calls, is sa
 		assert.equal(second.tools(), "3");
 	} finally {
 		await second.stop();
+	}
+});
+
+test("a chain saved in the transcript is no longer kept as a live one", async () => {
+	const branch = [assistant(["a && b && c"])];
+	const app1 = app(branch);
+	await app1.start();
+	try {
+		app1.emit(CHAIN_EVENT, { toolCallId: "c1", ran: 3 });
+		branch.push({ type: "custom", timestamp: new Date(START + 1000).toISOString(), customType: CHAIN_ENTRY, data: { v: 1, toolCallId: "c1", steps: [step, step, step] } });
+		app1.event("turn_end");
+		await new Promise(setImmediate);
+		assert.equal(app1.tools(), "3");
+		const OriginalMap = globalThis.Map;
+		const merged = [];
+		globalThis.Map = class extends OriginalMap {
+			constructor(iterable) {
+				super(iterable);
+				if (Array.isArray(iterable) && iterable.length > 0 && iterable.every((entry) => Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "number")) merged.push(iterable.length);
+			}
+		};
+		try { app1.tools(); } finally { globalThis.Map = OriginalMap; }
+		assert.ok(merged.length > 0);
+		assert.equal(Math.max(...merged), 1, `merged chain entries: ${merged}`);
+	} finally {
+		await app1.stop();
 	}
 });
