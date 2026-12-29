@@ -261,7 +261,7 @@ How a board works:
   and the refusal names who still reads posts.
 - A post that comes while a worker writes its last reply gives it one more turn.
   It is told to reply again with its whole result. With a `schema`, the last
-  reply that passes counts.
+  reply that passes counts. When that turn breaks, the earlier reply counts.
 - After its first final reply a worker posts no more, and its `post` tool says
   so. So two workers can't keep each other at work, and a drain ends.
 - An agent at its [turn limit](#turn-limit), or one that a limit on the run ends,

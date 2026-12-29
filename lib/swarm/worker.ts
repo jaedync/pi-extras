@@ -6,7 +6,7 @@ import { MAIN, NAME_MAX } from "../subagents/names.ts";
 import type { HostTeam } from "../subagents/contract.ts";
 import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
-import { NOTE_PREFIX } from "../subagents/sessions.ts";
+import { finalText } from "../subagents/sessions.ts";
 import type { BoardSeat } from "./board.ts";
 import { type AgentPlan, type Checked, correction, resultOf, workerTask } from "./calls.ts";
 import { ownCopy } from "../own-copy.ts";
@@ -118,11 +118,11 @@ function stoppedRecord(team: HostTeam, entry: AgentEntry, reason: string, now: n
 }
 
 /**
- * The result of a worker on a board. A post can come after its reply, and then it replies again: the team's report has the longest reply first
- * and later ones as notes (subagents/sessions.ts), so with a schema the last reply that passes counts.
+ * The result of a worker on a board. A post can come after its reply, and then it replies again, so with a schema the last reply that passes
+ * counts. The report has only the longest reply and those after it (subagents/sessions.ts), so this reads the replies themselves.
  */
-function lastResult({ name, report }: Pick<AgentRecord, "name" | "report">, plan: AgentPlan): Checked {
-	const replies = plan.schema ? (report ?? "").split(`\n\n${NOTE_PREFIX}${name}:\n`).reverse() : [];
+function lastResult(team: HostTeam, { name, report }: AgentRecord, plan: AgentPlan): Checked {
+	const replies = plan.schema ? team.messages(name).map(finalText).filter(Boolean).reverse() : [];
 	return replies.map((reply) => resultOf(reply, plan)).find((checked) => checked.ok) ?? resultOf(report, plan);
 }
 
@@ -146,7 +146,7 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 	entry.startedAt = run.now();
 	if (!again) run.board?.hand(true);
 	run.live();
-	const result = (ended: AgentRecord) => (run.board ? lastResult(ended, plan) : resultOf(ended.report, plan));
+	const result = (ended: AgentRecord) => (run.board ? lastResult(team, ended, plan) : resultOf(ended.report, plan));
 	let record = await team.whenDone(name);
 	let checked = result(record);
 	let first: { firstEnd?: string } = {};
@@ -161,6 +161,8 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 			checked = result(record);
 		}
 	}
+	// A post that comes after a worker's final reply only lets it reply again: when that turn breaks, the reply it gave still counts.
+	if (run.board && record.replied && record.state === "failed" && checked.ok) record = { ...record, state: "idle" };
 	if (checked.ok) return { record, value: checked.value, atTurnLimit, ...first };
 	// The checker's words quote the reply (its keys, its JSON), and the reason goes into main's report as a fact; the worker got them in its correction (review M4 round 2, M1).
 	return { record, problem: plan.schema && record.report?.trim() ? SCHEMA_MISS : checked.error, value: null, atTurnLimit, ...first };

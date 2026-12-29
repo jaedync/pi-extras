@@ -33,6 +33,9 @@ export const finalReply = (entry: ReplyLike): boolean => entry.role === "assista
 	&& !["aborted", "error", "length"].includes(String(entry.stopReason ?? ""))
 	&& !(Array.isArray(entry.content) && entry.content.some((part) => (part as { type?: unknown }).type === "toolCall"));
 
+/** The text of a message that is a final reply; empty for any other. */
+export const finalText = (message: unknown): string => (finalReply(message as ReplyLike) ? textOf(message as ReplyLike) : "");
+
 export interface SessionOptions {
 	readonly launcher: Launcher;
 	/** How long a finished child keeps its session; default IDLE_RELEASE_MS. */
@@ -102,8 +105,7 @@ export class OpenSessions {
 		if (at < 0) return undefined;
 		const text = textOf(messages[at] as ReplyLike);
 		const replies = messages.flatMap((message, index) => {
-			const entry = message as ReplyLike;
-			const said = finalReply(entry) ? textOf(entry) : "";
+			const said = finalText(message);
 			return said ? [{ index, said }] : [];
 		});
 		// A tie goes to the later reply, so the last one stays the report as it did before.

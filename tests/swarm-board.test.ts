@@ -133,6 +133,22 @@ test("after its first final reply a worker posts no more, and a later post still
 	});
 });
 
+test("a worker that gave its final reply keeps it when the turn that a later post brought breaks", async () => {
+	for (const error of ["the model broke", "429 usage limit reached; resets in 5 minutes"]) {
+		await withRun(TEAM, { args: ["a", "b"] }, async (s) => {
+			await until(() => s.running().length === 2, "the team");
+			const a = worker(s, "a"), b = worker(s, "b");
+			await b.post("look again");
+			s.h.late.set(a.name, s.h.steered.get(a.name) ?? []);
+			a.finish("first");
+			await until(() => s.h.calls.get(a.name)?.length === 2, "the late post");
+			s.h.lastCall(a.name).fail(new Error(error));
+			await until(() => s.run.agents[0]?.state !== "live", "a's end");
+			assert.deepEqual([s.run.agents[0]?.state, s.run.agents[0]?.result], ["done", "first"]);
+		});
+	}
+});
+
 test("a reply at the turn limit counts, and the run says which posts its agent did not read", async () => {
 	const s = clocked('return parallel(["a", "b"].map((label) => () => agent("Audit " + label, { label, board: "audit", ...(label === "b" ? { maxTurns: 1 } : {}) })))');
 	try {
@@ -247,6 +263,23 @@ test("with a schema, the last reply that passes counts when a post made the work
 		b.finish('{"n": 9}');
 		await done;
 		assert.deepEqual(s.run.agents.map((agent) => agent.result), [{ n: 2 }, { n: 9 }]);
+	});
+});
+
+test("a longer reply after a late post that misses the schema does not hide the earlier one that passed", async () => {
+	await withRun('return parallel(["a", "b"].map((label) => () => agent("Count", { label, board: "audit", schema: { type: "integer" } })))', {}, async (s, done) => {
+		await until(() => s.running().length === 2, "the team");
+		const a = worker(s, "a"), b = worker(s, "b");
+		await b.post("anything else?");
+		s.h.late.set(a.name, s.h.steered.get(a.name) ?? []);
+		a.finish("2");
+		await until(() => s.h.calls.get(a.name)?.length === 2, "the second reply");
+		a.finish("No, that is everything that I found.");
+		b.finish("3");
+		await until(() => s.run.endedAt !== undefined || s.h.calls.get(a.name)?.length === 3, "the end, or a correction");
+		assert.equal(s.h.calls.get(a.name)?.length, 2, "no correction");
+		await done;
+		assert.deepEqual(s.run.agents.map((agent) => agent.result), [2, 3]);
 	});
 });
 
