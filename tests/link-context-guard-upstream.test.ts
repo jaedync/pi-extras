@@ -224,7 +224,9 @@ interface Run { readonly setup?: string; readonly results: string[]; readonly re
  * `dns` maps fake names to the addresses that the guard's lookup returns.
  */
 async function drive(config: { proxy?: string; env?: Record<string, string>; allow?: string[]; dns?: Record<string, string[]>; steps: Step[] }): Promise<Run> {
-	const code = `import sys, json, os, socket, urllib.request, urllib.error; sys.path.insert(0, sys.argv[1]); import helper
+	const code = `import base64, sys, json, os, socket, urllib.request, urllib.error
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1]); import helper
 cfg = json.loads(sys.argv[2])
 real = socket.getaddrinfo
 def fake(host, port, *args, **kwargs):
@@ -249,8 +251,11 @@ def get(step):
     except Exception as error:
         return f"error {error}"
 def tunnel(step):
-    with socket.create_connection(("127.0.0.1", int(req["proxy"].rsplit(":", 1)[1])), timeout=20) as s:
-        s.sendall(f"CONNECT {step['host']}:{step['port']} HTTP/1.1\\r\\nHost: {step['host']}:{step['port']}\\r\\n\\r\\n".encode())
+    parts = urlsplit(req["proxy"])
+    auth = "Basic " + base64.b64encode(f"{parts.username}:{parts.password or ''}".encode()).decode() if parts.username else ""
+    auth_line = f"Proxy-Authorization: {auth}\\r\\n" if auth else ""
+    with socket.create_connection(("127.0.0.1", parts.port), timeout=20) as s:
+        s.sendall(f"CONNECT {step['host']}:{step['port']} HTTP/1.1\\r\\nHost: {step['host']}:{step['port']}\\r\\n{auth_line}\\r\\n".encode())
         head = b""
         while b"\\r\\n\\r\\n" not in head:
             chunk = s.recv(1)
@@ -349,7 +354,7 @@ test("guard upstream: a private target is refused and never reaches the user's p
 	const steps: Step[] = [
 		{ kind: "get", host: "127.0.0.1", port: site.port, path: "/private" },
 		{ kind: "connect", host: "127.0.0.1", port: site.port, path: "/private" },
-		{ kind: "get", host: "inside.test", port: site.port, path: "/rebound" },
+		{ kind: "get", host: "inside.test", port: 80, path: "/rebound" },
 	];
 	const dns = { "inside.test": ["93.184.216.34", "10.0.0.7"] };
 	const viaHttp = await drive({ proxy: `http://127.0.0.1:${proxy.port}`, dns, steps });
@@ -511,7 +516,7 @@ test("guard upstream: a NO_PROXY host goes direct and is still checked", { skip:
 		steps: [
 			{ kind: "get", host: "direct.test", port: site.port, path: "/direct" },
 			{ kind: "connect", host: "direct.test", port: site.port, path: "/direct-tunnel" },
-			{ kind: "get", host: "private.test", port: site.port, path: "/private" },
+			{ kind: "get", host: "private.test", port: 80, path: "/private" },
 			{ kind: "get", host: "proxied.test", port: site.port, path: "/proxied" },
 		],
 	});
@@ -697,4 +702,40 @@ test("yt-dlp: with linkContext.proxy set, its requests go through that proxy and
 	assert.ok(proxy.auths.every((auth) => auth === basic("user:hunter2")));
 	assert.deepEqual(inside.hits, [], "the redirect target was never requested");
 	assert.equal(result.out.includes("hunter2"), false);
+});
+
+test("PR-1 guard upstream: unauthenticated requests get 407 and disallowed ports get 403 without contacting upstream proxy", { skip: SKIP }, async (t) => {
+	const proxy = await httpProxy();
+	t.after(proxy.close);
+	const code = `import base64, json, socket, sys
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1])
+import helper
+req = {"proxy": sys.argv[2]}
+helper.guard_network(req)
+parts = urlsplit(req["proxy"])
+auth = "Basic " + base64.b64encode(f"{parts.username}:{parts.password or ''}".encode()).decode() if parts.username else ""
+def raw(lines):
+    with socket.create_connection(("127.0.0.1", parts.port), timeout=10) as s:
+        s.sendall(("\\r\\n".join(lines) + "\\r\\n\\r\\n").encode("latin-1"))
+        return s.recv(4096).decode("latin-1").split("\\r\\n")[0]
+print(json.dumps({
+    "unauth": raw(["CONNECT example.com:443 HTTP/1.1", "Host: example.com:443"]),
+    "port22": raw(["CONNECT example.com:22 HTTP/1.1", "Host: example.com:22", f"Proxy-Authorization: {auth}"]),
+    "port8080": raw(["GET http://example.com:8080/ HTTP/1.1", "Host: example.com:8080", f"Proxy-Authorization: {auth}"]),
+}))`;
+	const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+		const child = spawn(python as string, ["-I", "-B", "-c", code, dirname(HELPER), `http://127.0.0.1:${proxy.port}`], { env: BASE_ENV, cwd: tmpdir() });
+		let out = "";
+		let err = "";
+		child.stdout.on("data", (chunk) => (out += chunk));
+		child.stderr.on("data", (chunk) => (err += chunk));
+		child.on("close", (exit) => resolve({ status: exit, stdout: out, stderr: err }));
+	});
+	assert.equal(result.status, 0, result.stderr);
+	const out = JSON.parse(result.stdout) as { unauth: string; port22: string; port8080: string };
+	assert.match(out.unauth, /^HTTP\/1\.1 407/);
+	assert.match(out.port22, /^HTTP\/1\.1 403/);
+	assert.match(out.port8080, /^HTTP\/1\.1 403/);
+	assert.deepEqual(proxy.lines, [], "upstream proxy must receive zero requests on 407 or disallowed ports");
 });

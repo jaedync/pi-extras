@@ -575,6 +575,16 @@ COMMANDS = {
 }
 
 
+def _scrub_value(value, guard):
+    if isinstance(value, str):
+        return guard.scrub_secret(value)
+    if isinstance(value, list):
+        return [_scrub_value(item, guard) for item in value]
+    if isinstance(value, dict):
+        return {k: _scrub_value(v, guard) for k, v in value.items()}
+    return value
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
         emit({"error": f"usage: helper.py {'|'.join(COMMANDS)}"}, 2)
@@ -590,6 +600,8 @@ def main():
         reply, code = {"error": f"{type(error).__name__}: {message[0][:500] if message else ''}"}, 1
         if guard and guard.REFUSED:
             reply = {"error": f"Refusing a private or local address: {guard.REFUSED[0]} (the link sent yt-dlp there). {reply['error']}"}
+    if guard is not None:
+        reply = _scrub_value(reply, guard)
     emit(reply, code)
 
 

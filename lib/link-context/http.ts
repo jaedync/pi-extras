@@ -9,8 +9,8 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { LookupFunction } from "node:net";
-import type { Readable } from "node:stream";
+import { isIP, type LookupFunction } from "node:net";
+import { Transform, type Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { connect as tlsConnect } from "node:tls";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
@@ -117,33 +117,76 @@ const NATIVE_FETCH = typeof globalThis.fetch === "function"
 
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
-function decodeStream(res: IncomingMessage, headers: Headers): Readable {
-	const encoding = (res.headers["content-encoding"] ?? "").split(",")[0]?.trim().toLowerCase();
-	if (encoding === "gzip" || encoding === "x-gzip") {
-		headers.delete("content-encoding");
-		headers.delete("content-length");
-		const gunzip = createGunzip();
-		res.on("error", (error) => gunzip.destroy(error));
-		return res.pipe(gunzip);
-	}
-	if (encoding === "deflate") {
-		headers.delete("content-encoding");
-		headers.delete("content-length");
-		const inflate = createInflate();
-		res.on("error", (error) => inflate.destroy(error));
-		return res.pipe(inflate);
-	}
-	if (encoding === "br") {
-		headers.delete("content-encoding");
-		headers.delete("content-length");
-		const brotli = createBrotliDecompress();
-		res.on("error", (error) => brotli.destroy(error));
-		return res.pipe(brotli);
-	}
-	return res;
+const DECODE_CHUNK_BYTES = 16 * 1024;
+
+interface DecodedStream {
+	readonly stream: Readable;
+	readonly destroyAll: () => void;
+	readonly error?: HttpError;
 }
 
-function toWebResponse(res: IncomingMessage, req: ClientRequest): Response {
+function decodeStream(res: IncomingMessage, headers: Headers, maxBytes: number, status: number): DecodedStream {
+	const raw = res.headers["content-encoding"];
+	const joined = Array.isArray(raw) ? raw.join(",") : (raw ?? "");
+	const encodings = joined
+		.split(",")
+		.map((token) => token.trim().toLowerCase())
+		.filter((token) => token.length > 0 && token !== "identity");
+	if (encodings.length === 0) return { stream: res, destroyAll: () => {} };
+	if (encodings.length > 1) {
+		return {
+			stream: res,
+			destroyAll: () => {},
+			error: new HttpError("Unsupported stacked Content-Encoding", status),
+		};
+	}
+	const encoding = encodings[0];
+	const decoder = encoding === "gzip" || encoding === "x-gzip"
+		? createGunzip({ chunkSize: DECODE_CHUNK_BYTES })
+		: encoding === "deflate"
+			? createInflate({ chunkSize: DECODE_CHUNK_BYTES })
+			: encoding === "br"
+				? createBrotliDecompress({ chunkSize: DECODE_CHUNK_BYTES })
+				: undefined;
+	if (!decoder) return { stream: res, destroyAll: () => {} };
+	headers.delete("content-encoding");
+	headers.delete("content-length");
+	let decoded = 0;
+	const cap = new Transform({
+		highWaterMark: DECODE_CHUNK_BYTES,
+		transform(chunk: Buffer | Uint8Array, _enc, cb) {
+			decoded += chunk.byteLength;
+			if (decoded > maxBytes) {
+				res.unpipe(decoder);
+				decoder.unpipe(cap);
+				res.destroy();
+				decoder.destroy();
+				cb(new HttpError(`Response is larger than ${Math.round(maxBytes / 1e6) || 1} MB`, status));
+				return;
+			}
+			cb(null, chunk);
+		},
+	});
+	res.on("error", (error) => {
+		decoder.destroy(error);
+		cap.destroy(error);
+	});
+	decoder.on("error", (error) => {
+		cap.destroy(error);
+	});
+	res.pipe(decoder).pipe(cap);
+	return {
+		stream: cap,
+		destroyAll: () => {
+			res.unpipe(decoder);
+			decoder.unpipe(cap);
+			cap.destroy();
+			decoder.destroy();
+		},
+	};
+}
+
+function toWebResponse(res: IncomingMessage, req: ClientRequest, maxBytes = MAX_BODY_BYTES): Response {
 	const status = res.statusCode ?? 500;
 	const headers = new Headers();
 	for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
@@ -155,21 +198,105 @@ function toWebResponse(res: IncomingMessage, req: ClientRequest): Response {
 		res.resume();
 		return new Response(null, { status, statusText: res.statusMessage ?? "", headers });
 	}
-	const stream = decodeStream(res, headers);
-	const body = new ReadableStream<Uint8Array>({
-		start(controller) {
-			stream.on("data", (chunk: Buffer | Uint8Array) => {
-				controller.enqueue(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
+	const { stream, destroyAll, error: decodeError } = decodeStream(res, headers, maxBytes, status);
+	let closed = false;
+	let waiting = false;
+	let streamClosed = false;
+	let emittedBytes = 0;
+	let pullNext: (() => void) | undefined;
+	const teardown = () => {
+		waiting = false;
+		destroyAll();
+		res.destroy();
+		req.destroy();
+	};
+	if (decodeError) {
+		let ignoredError = false;
+		res.on("error", () => {
+			ignoredError = true;
+		});
+		teardown();
+		const errored = new ReadableStream<Uint8Array>(
+			{
+				pull(controller) {
+					if (closed) return;
+					closed = true;
+					void ignoredError;
+					controller.error(decodeError);
+				},
+				cancel() {
+					closed = true;
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		return new Response(errored, { status, statusText: res.statusMessage ?? "", headers });
+	}
+	const body = new ReadableStream<Uint8Array>(
+		{
+			start(controller) {
+			const pump = () => {
+				if (closed || !waiting) return;
+				const chunk: unknown = stream.read();
+				if (chunk === null) {
+					if (stream.readableEnded) {
+						closed = true;
+						waiting = false;
+						controller.close();
+					} else if (streamClosed) {
+						closed = true;
+						waiting = false;
+						controller.error(new TypeError("fetch failed", { cause: new Error("stream closed prematurely") }));
+					}
+					return;
+				}
+				waiting = false;
+				const bytes = chunk instanceof Uint8Array ? chunk : Buffer.from(String(chunk));
+				emittedBytes += bytes.byteLength;
+				if (emittedBytes > maxBytes) {
+					closed = true;
+					teardown();
+					controller.error(new HttpError(`Response is larger than ${Math.round(maxBytes / 1e6) || 1} MB`, status));
+					return;
+				}
+				controller.enqueue(bytes);
+			};
+			pullNext = pump;
+			stream.on("readable", pump);
+			stream.on("end", () => {
+				if (closed) return;
+				closed = true;
+				waiting = false;
+				controller.close();
 			});
-			stream.on("end", () => controller.close());
-			stream.on("error", (error) => controller.error(error));
+			stream.on("error", (error) => {
+				if (closed) return;
+				closed = true;
+				teardown();
+				controller.error(error);
+			});
+			stream.on("close", () => {
+				streamClosed = true;
+				if (closed || stream.readableLength > 0) return;
+				closed = true;
+				waiting = false;
+				if (stream.readableEnded) controller.close();
+				else controller.error(new TypeError("fetch failed", { cause: new Error("stream closed prematurely") }));
+			});
 		},
-		cancel() {
-			stream.destroy();
-			res.destroy();
-			req.destroy();
+		pull() {
+			if (closed) return;
+			waiting = true;
+			pullNext?.();
 		},
-	});
+			cancel() {
+				if (closed) return;
+				closed = true;
+				teardown();
+			},
+		},
+		{ highWaterMark: 0 },
+	);
 	return new Response(body, { status, statusText: res.statusMessage ?? "", headers });
 }
 
@@ -187,41 +314,57 @@ function proxyAuthHeader(proxy: URL): string | undefined {
 	return `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
 }
 
-function requestViaProxy(target: URL, proxy: URL, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
+function requestViaProxy(
+	target: URL,
+	proxy: URL,
+	pinned: { readonly address: string; readonly family: 4 | 6 },
+	headers: Record<string, string>,
+	signal: AbortSignal,
+	maxBytes: number,
+): Promise<Response> {
 	const auth = proxyAuthHeader(proxy);
-	const baseHeaders: Record<string, string> = { "Accept-Encoding": "gzip, deflate, br", ...headers };
+	const hasEncoding = Object.keys(headers).some((key) => key.toLowerCase() === "accept-encoding");
+	const baseHeaders: Record<string, string> = hasEncoding ? { ...headers } : { "Accept-Encoding": "gzip, deflate, br", ...headers };
 	const proxyHost = proxy.hostname.replace(/^\[|\]$/g, "");
 	const targetHost = target.hostname.replace(/^\[|\]$/g, "");
+	const pinnedHost = pinned.address.includes(":") ? `[${pinned.address}]` : pinned.address;
 	const proxyPort = Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80);
 	const proxyFn = proxy.protocol === "https:" ? httpsRequest : httpRequest;
 	if (target.protocol === "http:") {
+		const targetPort = Number(target.port) || 80;
+		const pinnedHref = `http://${pinnedHost}:${targetPort}${target.pathname}${target.search}`;
 		return new Promise<Response>((resolve, reject) => {
 			const reqHeaders: Record<string, string> = { ...baseHeaders, Host: target.host, ...(auth ? { "Proxy-Authorization": auth } : {}) };
-			const req = proxyFn({ hostname: proxyHost, port: proxyPort, method: "GET", path: target.href, headers: reqHeaders, signal, agent: false }, (res) => resolve(toWebResponse(res, req)));
+			const req = proxyFn({ hostname: proxyHost, port: proxyPort, method: "GET", path: pinnedHref, headers: reqHeaders, signal, agent: false }, (res) => resolve(toWebResponse(res, req, maxBytes)));
 			req.on("error", (error) => reject(wrapTransportError(error, signal)));
 			req.end();
 		});
 	}
 	const targetPort = Number(target.port) || 443;
-	const authority = `${targetHost.includes(":") ? `[${targetHost}]` : targetHost}:${targetPort}`;
+	const authority = `${pinnedHost}:${targetPort}`;
 	return new Promise<Response>((resolve, reject) => {
 		const connectHeaders: Record<string, string> = { Host: authority, ...(auth ? { "Proxy-Authorization": auth } : {}) };
 		const tunnel = proxyFn({ hostname: proxyHost, port: proxyPort, method: "CONNECT", path: authority, headers: connectHeaders, signal, agent: false });
 		tunnel.on("error", (error) => reject(wrapTransportError(error, signal)));
 		tunnel.on("connect", (res, socket) => {
+			if (signal.aborted) {
+				socket.destroy();
+				reject(wrapTransportError(signal.reason ?? new Error("aborted"), signal));
+				return;
+			}
 			if (res.statusCode !== 200) {
 				socket.destroy();
 				reject(new TypeError("fetch failed", { cause: new Error(`Proxy CONNECT returned HTTP ${res.statusCode ?? 0}`) }));
 				return;
 			}
+			const tlsOpts = isIP(targetHost) ? { socket, host: targetHost } : { socket, servername: targetHost };
 			const req = httpsRequest({
-				createConnection: () => tlsConnect({ socket, servername: targetHost }),
+				createConnection: () => tlsConnect(tlsOpts),
 				method: "GET",
 				path: `${target.pathname}${target.search}`,
-				headers: { ...baseHeaders, Host: target.host },
+				headers: { ...baseHeaders, Host: target.host, Connection: "close" },
 				signal,
-				agent: false,
-			}, (answer) => resolve(toWebResponse(answer, req)));
+			}, (answer) => resolve(toWebResponse(answer, req, maxBytes)));
 			req.on("error", (error) => reject(wrapTransportError(error, signal)));
 			req.end();
 		});
@@ -233,8 +376,21 @@ function requestViaProxy(target: URL, proxy: URL, headers: Record<string, string
  * Direct HTTP/HTTPS GET pinned to DNS answers validated right before TCP connect.
  * Eliminates TOCTOU and DNS rebinding across every request and redirect hop.
  */
-function pinnedFetch(target: URL, headers: Record<string, string>, signal: AbortSignal, lookup: Lookup, proxy?: string): Promise<Response> {
-	if (proxy) return requestViaProxy(target, validateProxyUrl(proxy), headers, signal);
+async function pinnedFetch(
+	target: URL,
+	headers: Record<string, string>,
+	signal: AbortSignal,
+	lookup: Lookup,
+	proxy?: string,
+	maxBytes = MAX_BODY_BYTES,
+): Promise<Response> {
+	if (proxy) {
+		const validated = validateProxyUrl(proxy);
+		const addresses = await resolvePublicAddresses(target.hostname, lookup);
+		const pinned = addresses[0];
+		if (!pinned) throw new RefusedError(`Refusing ${target.hostname}: no public address`);
+		return requestViaProxy(target, validated, pinned, headers, signal, maxBytes);
+	}
 	const pinnedLookup: LookupFunction = (hostname, opts, cb) => {
 		resolvePublicAddresses(hostname, lookup).then(
 			(addresses) => {
@@ -257,7 +413,7 @@ function pinnedFetch(target: URL, headers: Record<string, string>, signal: Abort
 	const hasEncoding = Object.keys(headers).some((key) => key.toLowerCase() === "accept-encoding");
 	const reqHeaders = hasEncoding ? headers : { "Accept-Encoding": "gzip, deflate, br", ...headers };
 	return new Promise<Response>((resolve, reject) => {
-		const req = send(target, { method: "GET", headers: reqHeaders, signal, lookup: pinnedLookup, agent: false }, (res) => resolve(toWebResponse(res, req)));
+		const req = send(target, { method: "GET", headers: reqHeaders, signal, lookup: pinnedLookup, agent: false }, (res) => resolve(toWebResponse(res, req, maxBytes)));
 		req.on("error", (error) => reject(wrapTransportError(error, signal)));
 		req.end();
 	});
@@ -302,6 +458,7 @@ export interface RequestInitOptions {
 	readonly lookup?: Lookup;
 	readonly allowHost?: AllowHost;
 	readonly proxy?: string;
+	readonly maxBytes?: number;
 }
 
 function parseCheckedUrl(raw: string): URL {
@@ -337,7 +494,7 @@ export async function request(url: string, init: RequestInitOptions): Promise<Ch
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
 		let response: Response;
 		if (usePinned) {
-			response = await pinnedFetch(current, headers, init.signal, init.lookup ?? systemLookup, init.proxy);
+			response = await pinnedFetch(current, headers, init.signal, init.lookup ?? systemLookup, init.proxy, init.maxBytes ?? MAX_BODY_BYTES);
 		} else {
 			if (init.lookup) await resolvePublicAddresses(current.hostname, init.lookup);
 			const fetcher = init.fetcher ?? globalThis.fetch;
@@ -361,6 +518,7 @@ export async function request(url: string, init: RequestInitOptions): Promise<Ch
 }
 
 async function once(url: string, agent: string, options: GetOptions, signal: AbortSignal): Promise<HttpResult> {
+	const maxBytes = options.maxBytes ?? MAX_BODY_BYTES;
 	const { response, url: final } = await request(url, {
 		agent,
 		headers: options.headers,
@@ -369,8 +527,9 @@ async function once(url: string, agent: string, options: GetOptions, signal: Abo
 		lookup: options.lookup,
 		allowHost: options.allowHost,
 		proxy: options.proxy,
+		maxBytes,
 	});
-	const bytes = await readBytes(response, options.maxBytes ?? MAX_BODY_BYTES);
+	const bytes = await readBytes(response, maxBytes);
 	const retryAfter = retryDelay(response.headers.get("retry-after"));
 	const contentType = response.headers.get("content-type") ?? "";
 	const image = IMAGE_TYPE.test(contentType);

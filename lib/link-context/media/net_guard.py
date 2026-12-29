@@ -14,12 +14,17 @@ it, to the checked address and not the name.
 Stdlib only. Loaded by helper.py from this folder.
 """
 import base64
+import hmac
 import ipaddress
 import os
+import secrets
 import selectors
+import signal
 import socket
 import socketserver
 import ssl
+import subprocess
+import sys
 import threading
 from urllib.parse import unquote, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment
@@ -31,6 +36,9 @@ HEAD_TIMEOUT = 30
 # A stalled transfer ends after this long with no byte in either direction.
 IDLE_TIMEOUT = 300
 BUFFER = 64 * 1024
+ALLOWED_PORTS = frozenset({80, 443})
+AUTH_USERNAME = "pi-guard"
+PEER_PROBE_TIMEOUT = 2.0
 
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 # Local-use NAT64, 6to4 and Teredo carry or route to an address that cannot be checked here.
@@ -38,6 +46,22 @@ EMBEDDING_V4 = [ipaddress.ip_network(net) for net in ("64:ff9b:1::/48", "2002::/
 
 # Names that resolved to a refused address, so the caller can say why a request failed.
 REFUSED = []
+# Active per-run Basic auth tokens so helper.py can scrub them from every reply.
+SECRETS = []
+
+
+def scrub_secret(text, secret=None):
+    """Replaces active guard auth secrets (raw and Basic base64) with <redacted>."""
+    if not isinstance(text, str):
+        return text
+    tokens = [secret] if secret else list(SECRETS)
+    result = text
+    for token in tokens:
+        if not token:
+            continue
+        encoded = base64.b64encode(f"{AUTH_USERNAME}:{token}".encode("ascii")).decode("ascii")
+        result = result.replace(encoded, "<redacted>").replace(token, "<redacted>")
+    return result
 
 
 def private_address(text):
@@ -60,14 +84,252 @@ def refused(address):
         return True
 
 
+def is_private_literal(host):
+    """True when host parses as an IP literal and is not plainly public (zero DNS lookups)."""
+    try:
+        return private_address(host)
+    except ValueError:
+        return False
+
+
+def _pid_in_tree(pid, root_pid, parents):
+    """True when pid is root_pid, shares its process group, or descends from it."""
+    cur = pid
+    for _ in range(32):
+        if cur is None or cur <= 1:
+            return False
+        if cur == root_pid:
+            return True
+        info = parents.get(cur)
+        if info is None:
+            return False
+        ppid, pgid = info
+        if pgid is not None and pgid == root_pid:
+            return True
+        cur = ppid
+    return False
+
+
+def _parse_ps_tree(output):
+    parents = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        try:
+            parents[int(parts[0])] = (int(parts[1]), int(parts[2]))
+        except ValueError:
+            continue
+    return parents
+
+
+def _parse_lsof_loopback_pids(output, client_port, server_port):
+    expected = f"127.0.0.1:{client_port}->127.0.0.1:{server_port}"
+    pids = []
+    current_pid = None
+    for line in output.splitlines():
+        if line.startswith("p"):
+            try:
+                current_pid = int(line[1:].strip())
+            except ValueError:
+                current_pid = None
+        elif line.startswith("n") and current_pid is not None and line[1:].strip() == expected:
+            pids.append(current_pid)
+    return pids
+
+
+def _parse_win32_netstat_pids(output, client_port, server_port):
+    local_addr = f"127.0.0.1:{client_port}"
+    remote_addr = f"127.0.0.1:{server_port}"
+    pids = []
+    for line in output.splitlines():
+        cols = line.split()
+        if len(cols) < 5 or cols[0].upper() != "TCP":
+            continue
+        if cols[1] == local_addr and cols[2] == remote_addr:
+            try:
+                pid = int(cols[4])
+            except ValueError:
+                continue
+            if pid > 0:
+                pids.append(pid)
+    return pids
+
+
+def _kill_probe(proc):
+    try:
+        if sys.platform != "win32":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=1.0)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+
+
+def _run_probe(cmd, timeout=PEER_PROBE_TIMEOUT):
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            start_new_session=(sys.platform != "win32"),
+        )
+    except OSError:
+        return None
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_probe(proc)
+        return None
+    return out if proc.returncode == 0 else None
+
+
+def _fd_has_socket(pid, target):
+    try:
+        entries = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return False
+    for fd in entries:
+        try:
+            if os.readlink(f"/proc/{pid}/fd/{fd}") == target:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _linux_peer_owned(client_port, server_port, root_pid):
+    try:
+        with open("/proc/net/tcp", encoding="ascii", errors="replace") as handle:
+            lines = handle.read().splitlines()[1:]
+    except OSError:
+        return False
+    local_hex = f"0100007F:{client_port:04X}"
+    remote_hex = f"0100007F:{server_port:04X}"
+    uid_text = str(os.getuid())
+    inode = None
+    for line in lines:
+        cols = line.split()
+        if len(cols) >= 10 and cols[1] == local_hex and cols[2] == remote_hex and cols[7] == uid_text and cols[9] != "0":
+            inode = cols[9]
+            break
+    if not inode:
+        return False
+    target = f"socket:[{inode}]"
+    if _fd_has_socket(root_pid, target):
+        return True
+    parents = {}
+    try:
+        proc_entries = os.listdir("/proc")
+    except OSError:
+        return False
+    for entry in proc_entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", encoding="ascii", errors="replace") as handle:
+                stat = handle.read()
+        except OSError:
+            continue
+        close_paren = stat.rfind(")")
+        if close_paren < 0:
+            continue
+        fields = stat[close_paren + 2:].split()
+        if len(fields) < 3:
+            continue
+        try:
+            parents[int(entry)] = (int(fields[1]), int(fields[2]))
+        except ValueError:
+            continue
+    for pid in parents:
+        if pid != root_pid and _pid_in_tree(pid, root_pid, parents) and _fd_has_socket(pid, target):
+            return True
+    return False
+
+
+def _darwin_peer_owned(client_port, server_port, root_pid):
+    lsof = _run_probe(["lsof", "-nP", "-F", "pn", f"-iTCP@127.0.0.1:{client_port}"])
+    if not lsof:
+        return False
+    owners = _parse_lsof_loopback_pids(lsof, client_port, server_port)
+    if not owners:
+        return False
+    if root_pid in owners:
+        return True
+    ps = _run_probe(["ps", "-axo", "pid=,ppid=,pgid="])
+    if not ps:
+        return False
+    parents = _parse_ps_tree(ps)
+    return any(_pid_in_tree(pid, root_pid, parents) for pid in owners)
+
+
+def _win32_peer_owned(client_port, server_port, root_pid):
+    netstat = _run_probe(["netstat", "-ano", "-p", "TCP"])
+    if not netstat:
+        return False
+    owners = _parse_win32_netstat_pids(netstat, client_port, server_port)
+    if not owners:
+        return False
+    if root_pid in owners:
+        return True
+    ps = _run_probe([
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }',
+    ], timeout=3.0)
+    if not ps:
+        return False
+    parents = {}
+    for line in ps.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            parents[int(parts[0])] = (int(parts[1]), None)
+        except ValueError:
+            continue
+    return any(_pid_in_tree(pid, root_pid, parents) for pid in owners)
+
+
+def peer_owned_by_tree(sock, server_port, root_pid):
+    """True when loopback client socket belongs to root_pid or a descendant in its process tree."""
+    try:
+        peer = sock.getpeername()
+    except OSError:
+        return False
+    if len(peer) < 2:
+        return False
+    peer_host, client_port = peer[0], peer[1]
+    if peer_host != "127.0.0.1" or not isinstance(client_port, int) or client_port <= 0:
+        return False
+    if sys.platform.startswith("linux"):
+        return _linux_peer_owned(client_port, server_port, root_pid)
+    if sys.platform == "darwin":
+        return _darwin_peer_owned(client_port, server_port, root_pid)
+    if sys.platform == "win32":
+        return _win32_peer_owned(client_port, server_port, root_pid)
+    return False
+
+
 class Unresolved(Exception):
     pass
 
 
 class Guard:
-    def __init__(self, allow=()):
+    def __init__(self, allow=(), allowed_ports=ALLOWED_PORTS):
         # Exact host:port pairs that skip the check; only the tests set them.
         self.allow = frozenset(allow)
+        self.allowed_ports = frozenset(allowed_ports)
+
+    def port_allowed(self, host, port):
+        return port in self.allowed_ports or f"{host}:{port}" in self.allow
 
     def resolve(self, host, port):
         """The checked addresses to try in turn, [] when the host is refused; Unresolved when DNS fails."""
@@ -127,11 +389,27 @@ def copy(sockets, pairs):
 
 def split_target(target):
     """The host and the port text from a CONNECT line: host:port or [v6]:port."""
+    if not target or any(ch.isspace() or ch in "@/?#\\" for ch in target):
+        raise ValueError("invalid connect target")
     if target.startswith("["):
+        if "]" not in target:
+            raise ValueError("unclosed bracket in connect target")
         host, _, rest = target[1:].partition("]")
-        return host, rest.lstrip(":")
-    host, _, port = target.partition(":")
-    return host, port
+        if not host:
+            raise ValueError("empty host in connect target")
+        if rest == "":
+            return host, ""
+        if not rest.startswith(":") or len(rest) == 1:
+            raise ValueError("invalid port in connect target")
+        return host, rest[1:]
+    if target.count(":") > 1:
+        raise ValueError("unbracketed colons in connect target")
+    if ":" in target:
+        host, _, port = target.partition(":")
+        if not host or not port:
+            raise ValueError("empty host or port in connect target")
+        return host, port
+    return target, ""
 
 
 def port_number(text, default):
@@ -146,13 +424,17 @@ def port_number(text, default):
 def request_target(method, target):
     """The URL (None for CONNECT), host and port of a request line, with port None when it is not usable.
 
-    ValueError for a URL that urlsplit cannot read.
+    ValueError for a malformed CONNECT authority or an unsafe URL.
     """
     if method == "CONNECT":
         host, port = split_target(target)
         return None, host, port_number(port, 443)
+    if not target or any(ch.isspace() for ch in target):
+        raise ValueError("invalid request target")
     url = urlsplit(target)
-    host = url.hostname or ""
+    if url.scheme.lower() != "http" or not url.hostname or "@" in url.netloc or url.username is not None or url.password is not None or url.fragment:
+        raise ValueError("invalid http proxy target")
+    host = url.hostname
     try:
         port = url.port
     except ValueError:
@@ -461,11 +743,18 @@ def absolute_target(url, address, port):
 
 
 class Handler(socketserver.BaseRequestHandler):
-    def reply(self, status, text):
+    def reply(self, status, text, extra_headers=()):
         body = f"{text}\n".encode()
-        self.request.sendall(b"HTTP/1.1 %s\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (status.encode(), len(body), body))
+        head_lines = [f"HTTP/1.1 {status}", "Content-Type: text/plain", *extra_headers, "Connection: close", f"Content-Length: {len(body)}"]
+        payload = ("\r\n".join(head_lines) + "\r\n\r\n").encode("latin-1") + body
+        try:
+            self.request.sendall(payload)
+        except OSError:
+            return
 
     def handle(self):
+        if not self.server.peer_check(self.request, self.server.server_address[1]):
+            return self.reply("403 Forbidden", "pull_link's proxy refused a connection from another process")
         self.request.settimeout(HEAD_TIMEOUT)
         try:
             head = read_head(self.request)
@@ -479,6 +768,14 @@ class Handler(socketserver.BaseRequestHandler):
         parts = line.split(" ")
         if len(parts) != 3:
             return self.reply("400 Bad Request", "pull_link's proxy could not read the request")
+        if self.server.require_auth:
+            auth_values = [h.split(":", 1)[1].strip() for h in headers if h.lower().startswith("proxy-authorization:")]
+            if len(auth_values) != 1 or not hmac.compare_digest(auth_values[0], self.server.expected_auth):
+                return self.reply(
+                    "407 Proxy Authentication Required",
+                    "pull_link's proxy requires authentication",
+                    ('Proxy-Authenticate: Basic realm="net-guard"',),
+                )
         method, target, version = parts
         if method != "CONNECT" and not target.lower().startswith("http://"):
             # urllib sends ftp:// through an HTTP proxy too; only plain http is forwarded here.
@@ -489,6 +786,11 @@ class Handler(socketserver.BaseRequestHandler):
             return self.reply("403 Forbidden", f"pull_link refused a private or local address: {target[:200]}")
         if port is None:
             return self.reply("400 Bad Request", "pull_link's proxy needs a port from 1 to 65535")
+        if f"{host}:{port}" not in self.server.guard.allow and is_private_literal(host):
+            REFUSED.append(host)
+            return self.reply("403 Forbidden", f"pull_link refused a private or local address: {host}")
+        if not self.server.guard.port_allowed(host, port):
+            return self.reply("403 Forbidden", f"pull_link's proxy allows only ports {sorted(self.server.guard.allowed_ports)}, not {port}")
         try:
             addresses = self.server.guard.resolve(host, port)
         except Unresolved:
@@ -572,13 +874,23 @@ class Server(socketserver.ThreadingTCPServer):
     request_queue_size = 128
 
 
-def start(allow=(), routes=None):
+def start(allow=(), routes=None, allowed_ports=ALLOWED_PORTS, require_auth=True, peer_check=None):
     """Starts the proxy on a free loopback port; returns its URL. It lives as long as the process."""
     server = Server(("127.0.0.1", 0), Handler)
-    server.guard = Guard(allow)
+    token = secrets.token_hex(16)
+    expected_auth = "Basic " + base64.b64encode(f"{AUTH_USERNAME}:{token}".encode("ascii")).decode("ascii")
+    SECRETS.append(token)
+    server.guard = Guard(allow, allowed_ports)
     server.routes = routes or Routes()
+    server.require_auth = require_auth
+    server.expected_auth = expected_auth
+    server.auth_token = token
+    server.peer_check = peer_check or (lambda sock, port: peer_owned_by_tree(sock, port, os.getpid()))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{server.server_address[1]}"
+    port = server.server_address[1]
+    if require_auth:
+        return f"http://{AUTH_USERNAME}:{token}@127.0.0.1:{port}"
+    return f"http://127.0.0.1:{port}"
 
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")

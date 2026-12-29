@@ -84,7 +84,9 @@ print(json.dumps({a: net_guard.private_address(a) for a in sys.argv[2:]}))`;
 test("guard proxy: plain and CONNECT requests to a loopback host are refused unless the test allows that exact host", { skip: python ? false : "python3 not available" }, async (t) => {
 	const target = await listen((_path, res) => res.end("secret"));
 	t.after(target.close);
-	const code = `import sys, json, socket, urllib.request; sys.path.insert(0, sys.argv[1]); import net_guard
+	const code = `import base64, sys, json, socket, urllib.request
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1]); import net_guard
 port = int(sys.argv[2])
 def get(proxy):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy}))
@@ -93,9 +95,10 @@ def get(proxy):
     except Exception as error:
         return str(error)
 def connect(proxy):
-    host, proxy_port = proxy.rsplit(":", 1)
-    with socket.create_connection(("127.0.0.1", int(proxy_port)), timeout=10) as s:
-        s.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\\r\\nHost: 127.0.0.1:{port}\\r\\n\\r\\n".encode())
+    parts = urlsplit(proxy)
+    auth = "Basic " + base64.b64encode(f"{parts.username}:{parts.password or ''}".encode()).decode()
+    with socket.create_connection(("127.0.0.1", parts.port), timeout=10) as s:
+        s.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\\r\\nHost: 127.0.0.1:{port}\\r\\nProxy-Authorization: {auth}\\r\\n\\r\\n".encode())
         return s.recv(200).decode().split("\\r\\n")[0]
 strict = net_guard.start()
 allowing = net_guard.start([f"127.0.0.1:{port}"])
@@ -129,10 +132,14 @@ test("guard proxy: one plain request per connection, so a reused connection neve
 		await second.close();
 		await new Promise((resolve) => poster.close(resolve));
 	});
-	const code = `import sys, json, socket; sys.path.insert(0, sys.argv[1]); import net_guard
+	const code = `import base64, sys, json, socket
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1]); import net_guard
 a, b, p = sys.argv[2], sys.argv[3], sys.argv[4]
 proxy = net_guard.start([f"127.0.0.1:{a}", f"127.0.0.1:{b}", f"127.0.0.1:{p}"])
-port = int(proxy.rsplit(":", 1)[1])
+parts = urlsplit(proxy)
+port = parts.port
+auth = "Basic " + base64.b64encode(f"{parts.username}:{parts.password or ''}".encode()).decode()
 def read_response(s):
     data = b""
     while b"\\r\\n\\r\\n" not in data:
@@ -146,15 +153,15 @@ def read_response(s):
         rest += s.recv(4096)
     return head.decode(), rest[:length].decode()
 with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
-    s.sendall(f"GET http://127.0.0.1:{a}/x HTTP/1.1\\r\\nHost: 127.0.0.1:{a}\\r\\nConnection: keep-alive\\r\\n\\r\\n".encode())
+    s.sendall(f"GET http://127.0.0.1:{a}/x HTTP/1.1\\r\\nHost: 127.0.0.1:{a}\\r\\nProxy-Authorization: {auth}\\r\\nConnection: keep-alive\\r\\n\\r\\n".encode())
     head, body = read_response(s)
     try:
-        s.sendall(f"GET http://127.0.0.1:{b}/y HTTP/1.1\\r\\nHost: 127.0.0.1:{b}\\r\\nCookie: session=secret\\r\\n\\r\\n".encode())
+        s.sendall(f"GET http://127.0.0.1:{b}/y HTTP/1.1\\r\\nHost: 127.0.0.1:{b}\\r\\nProxy-Authorization: {auth}\\r\\nCookie: session=secret\\r\\n\\r\\n".encode())
         after = s.recv(4096).decode()
     except OSError as error:
         after = type(error).__name__
 with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
-    s.sendall(f"POST http://127.0.0.1:{p}/form HTTP/1.1\\r\\nHost: 127.0.0.1:{p}\\r\\nContent-Length: 5\\r\\n\\r\\nhello".encode())
+    s.sendall(f"POST http://127.0.0.1:{p}/form HTTP/1.1\\r\\nHost: 127.0.0.1:{p}\\r\\nProxy-Authorization: {auth}\\r\\nContent-Length: 5\\r\\n\\r\\nhello".encode())
     posted = read_response(s)[1]
 print(json.dumps({"head": head, "body": body, "after": after, "posted": posted}))`;
 	const result = await runPython(python as string, ["-I", "-B", "-c", code, dirname(HELPER), String(first.port), String(second.port), String(posterPort)]);
@@ -257,10 +264,14 @@ print(json.dumps({"mixed": helper.other_scheme_urls(info), "fragment": helper.ot
 test("guard proxy: an ftp:// request sent through it is refused", { skip: python ? false : "python3 not available" }, async (t) => {
 	const ftp = await rawListener();
 	t.after(ftp.close);
-	const code = `import sys, socket; sys.path.insert(0, sys.argv[1]); import net_guard
+	const code = `import base64, sys, socket
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1]); import net_guard
 proxy = net_guard.start([f"127.0.0.1:{sys.argv[2]}"])
-with socket.create_connection(("127.0.0.1", int(proxy.rsplit(":", 1)[1])), timeout=10) as s:
-    s.sendall(f"GET ftp://127.0.0.1:{sys.argv[2]}/v.mp4 HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n".encode())
+parts = urlsplit(proxy)
+auth = "Basic " + base64.b64encode(f"{parts.username}:{parts.password or ''}".encode()).decode()
+with socket.create_connection(("127.0.0.1", parts.port), timeout=10) as s:
+    s.sendall(f"GET ftp://127.0.0.1:{sys.argv[2]}/v.mp4 HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nProxy-Authorization: {auth}\\r\\n\\r\\n".encode())
     print(s.recv(200).decode().split("\\r\\n")[0])`;
 	const result = await runPython(python as string, ["-I", "-B", "-c", code, dirname(HELPER), String(ftp.port)]);
 	assert.equal(result.code, 0, result.stderr);
@@ -335,14 +346,18 @@ test("guard proxy: a bad Content-Length is a 400, a closed client frees its thre
 		await hostile.close();
 		await bulk.close();
 	});
-	const code = `import sys, json, socket, threading, time; sys.path.insert(0, sys.argv[1]); import net_guard
+	const code = `import base64, sys, json, socket, threading, time
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1]); import net_guard
 net_guard.HEAD_TIMEOUT = 0.5
 h, b = sys.argv[2], sys.argv[3]
 proxy = net_guard.start([f"127.0.0.1:{h}", f"127.0.0.1:{b}"])
-port = int(proxy.rsplit(":", 1)[1])
+parts = urlsplit(proxy)
+port = parts.port
+auth = "Basic " + base64.b64encode(f"{parts.username}:{parts.password or ''}".encode()).decode()
 def status(extra):
     with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
-        s.sendall(f"POST http://127.0.0.1:{h}/p HTTP/1.1\\r\\nHost: x\\r\\n{extra}\\r\\nabcde".encode("latin-1"))
+        s.sendall(f"POST http://127.0.0.1:{h}/p HTTP/1.1\\r\\nHost: x\\r\\nProxy-Authorization: {auth}\\r\\n{extra}\\r\\nabcde".encode("latin-1"))
         return s.recv(100).decode().split("\\r\\n")[0]
 # Byte 0xB2 reads as "²", which str.isdigit() accepts and int() refuses.
 out = {"duplicate": status("Content-Length: 5\\r\\nContent-Length: 50\\r\\n"), "negative": status("Content-Length: -5\\r\\n"), "superscript": status("Content-Length: \\xb2\\r\\n")}
@@ -350,12 +365,12 @@ time.sleep(0.3)
 before = threading.active_count()
 for _ in range(5):
     with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
-        s.sendall(f"GET http://127.0.0.1:{h}/k HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n".encode())
+        s.sendall(f"GET http://127.0.0.1:{h}/k HTTP/1.1\\r\\nHost: x\\r\\nProxy-Authorization: {auth}\\r\\n\\r\\n".encode())
         s.recv(4096)
 time.sleep(1)
 out["threads"] = threading.active_count() - before
 with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
-    s.sendall(f"GET http://127.0.0.1:{b}/big HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n".encode())
+    s.sendall(f"GET http://127.0.0.1:{b}/big HTTP/1.1\\r\\nHost: x\\r\\nProxy-Authorization: {auth}\\r\\n\\r\\n".encode())
     time.sleep(1.5)
     got = b""
     while True:
@@ -375,4 +390,179 @@ print(json.dumps(out))`;
 	assert.equal(out.threads, 0, "no guard thread waits on a keep-alive upstream after its client closed");
 	assert.equal(out.body, big.length);
 	assert.equal(hostile.hits.filter((path) => path === "/p").length, 0, "a bad request never goes upstream");
+});
+
+test("PR-1 guard proxy: requires Basic Proxy-Authorization, restricts ports to 80/443, verifies peer process tree, and scrubs tokens", { skip: python ? false : "python3 not available" }, async (t) => {
+	const target = await listen((_path, res) => res.end("secret"));
+	t.after(target.close);
+
+	// 1. Auth, port allowlist, malformed authorities, and peer_check rejection (all before DNS resolution).
+	const unitCode = `import base64, json, socket, sys
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1])
+import net_guard
+dns_calls = []
+real_getaddrinfo = socket.getaddrinfo
+def spy_getaddrinfo(host, *args, **kwargs):
+    dns_calls.append(host)
+    return real_getaddrinfo(host, *args, **kwargs)
+socket.getaddrinfo = spy_getaddrinfo
+
+proxy = net_guard.start()
+parts = urlsplit(proxy)
+auth = None
+if parts.username is not None:
+    auth = "Basic " + base64.b64encode(f"{parts.username}:{parts.password or ''}".encode()).decode()
+
+def raw(port, lines):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(10)
+        s.connect(("127.0.0.1", port))
+        s.sendall(("\\r\\n".join(lines) + "\\r\\n\\r\\n").encode("latin-1"))
+        data = b""
+        while b"\\r\\n\\r\\n" not in data:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        return data.decode("latin-1")
+
+unauth_get = raw(parts.port, ["GET http://example.com/ HTTP/1.1", "Host: example.com"])
+unauth_connect = raw(parts.port, ["CONNECT example.com:443 HTTP/1.1", "Host: example.com:443"])
+wrong_auth = raw(parts.port, ["CONNECT example.com:443 HTTP/1.1", "Host: example.com:443", "Proxy-Authorization: Basic d3Jvbmc6d3Jvbmc="])
+port_22 = raw(parts.port, ["CONNECT example.com:22 HTTP/1.1", "Host: example.com:22", f"Proxy-Authorization: {auth or ''}"])
+port_8080 = raw(parts.port, ["GET http://example.com:8080/ HTTP/1.1", "Host: example.com:8080", f"Proxy-Authorization: {auth or ''}"])
+port_6379 = raw(parts.port, ["CONNECT example.com:6379 HTTP/1.1", "Host: example.com:6379", f"Proxy-Authorization: {auth or ''}"])
+bad_auth_target = raw(parts.port, ["CONNECT user:pass@example.com:443 HTTP/1.1", "Host: example.com:443", f"Proxy-Authorization: {auth or ''}"])
+bad_path_target = raw(parts.port, ["CONNECT example.com:443/path HTTP/1.1", "Host: example.com:443", f"Proxy-Authorization: {auth or ''}"])
+bad_http_userinfo = raw(parts.port, ["GET http://user:pass@example.com/ HTTP/1.1", "Host: example.com", f"Proxy-Authorization: {auth or ''}"])
+bad_http_frag = raw(parts.port, ["GET http://example.com/#frag HTTP/1.1", "Host: example.com", f"Proxy-Authorization: {auth or ''}"])
+
+denied_peer_proxy = net_guard.start(peer_check=lambda sock, port: False)
+dp = urlsplit(denied_peer_proxy)
+dp_auth = "Basic " + base64.b64encode(f"{dp.username}:{dp.password or ''}".encode()).decode() if dp.username is not None else ""
+denied_peer = raw(dp.port, ["CONNECT example.com:443 HTTP/1.1", "Host: example.com:443", f"Proxy-Authorization: {dp_auth}"])
+
+print(json.dumps({
+    "proxy_user": parts.username,
+    "proxy_pass_len": len(parts.password or ""),
+    "unauth_get": unauth_get,
+    "unauth_connect": unauth_connect,
+    "wrong_auth": wrong_auth,
+    "port_22": port_22.split("\\r\\n")[0],
+    "port_8080": port_8080.split("\\r\\n")[0],
+    "port_6379": port_6379.split("\\r\\n")[0],
+    "bad_auth_target": bad_auth_target.split("\\r\\n")[0],
+    "bad_path_target": bad_path_target.split("\\r\\n")[0],
+    "bad_http_userinfo": bad_http_userinfo.split("\\r\\n")[0],
+    "bad_http_frag": bad_http_frag.split("\\r\\n")[0],
+    "denied_peer": denied_peer.split("\\r\\n")[0],
+    "dns_calls": dns_calls,
+}))`;
+	const unitRes = await runPython(python as string, ["-I", "-B", "-c", unitCode, dirname(HELPER)]);
+	assert.equal(unitRes.code, 0, unitRes.stderr);
+	const u = JSON.parse(unitRes.stdout) as Record<string, unknown>;
+	assert.equal(u.proxy_user, "pi-guard");
+	assert.ok(Number(u.proxy_pass_len) >= 32, "per-run token must have at least 128 bits of hex entropy");
+	assert.match(String(u.unauth_get), /^HTTP\/1\.1 407[\s\S]*Proxy-Authenticate: Basic/i);
+	assert.match(String(u.unauth_connect), /^HTTP\/1\.1 407[\s\S]*Proxy-Authenticate: Basic/i);
+	assert.match(String(u.wrong_auth), /^HTTP\/1\.1 407[\s\S]*Proxy-Authenticate: Basic/i);
+	assert.match(String(u.port_22), /^HTTP\/1\.1 403/);
+	assert.match(String(u.port_8080), /^HTTP\/1\.1 403/);
+	assert.match(String(u.port_6379), /^HTTP\/1\.1 403/);
+	assert.match(String(u.bad_auth_target), /^HTTP\/1\.1 403/);
+	assert.match(String(u.bad_path_target), /^HTTP\/1\.1 403/);
+	assert.match(String(u.bad_http_userinfo), /^HTTP\/1\.1 403/);
+	assert.match(String(u.bad_http_frag), /^HTTP\/1\.1 403/);
+	assert.match(String(u.denied_peer), /^HTTP\/1\.1 403/);
+	assert.deepEqual(u.dns_calls, [], "rejected auth, port, malformed authority, and peer checks must trigger zero DNS calls");
+
+	// 2. Real sibling process outside the guard's process tree is refused even with the valid Basic header, while a child inside the tree succeeds.
+	const hostCode = `import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import net_guard
+target_port = int(sys.argv[2])
+proxy = net_guard.start([f"127.0.0.1:{target_port}"])
+print(json.dumps({"proxy": proxy}), flush=True)
+cmd = sys.stdin.readline().strip()
+if cmd == "child":
+    child_code = "import sys, urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler({'http': sys.argv[1]})); print(opener.open(f'http://127.0.0.1:{sys.argv[2]}/from-child', timeout=10).read().decode())"
+    res = subprocess.run([sys.executable, "-I", "-B", "-c", child_code, proxy, str(target_port)], capture_output=True, text=True, check=False)
+    print(json.dumps({"child_code": res.returncode, "child_out": res.stdout.strip(), "child_err": res.stderr.strip()}), flush=True)`;
+	const guardHost = spawn(python as string, ["-I", "-B", "-c", hostCode, dirname(HELPER), String(target.port)], { env: NO_PROXY_ENV, cwd: tmpdir() });
+	t.after(() => {
+		if (guardHost.exitCode === null) guardHost.kill("SIGKILL");
+	});
+	const readLine = (child: ReturnType<typeof spawn>) => new Promise<string>((resolve, reject) => {
+		let buf = "";
+		const onData = (chunk: Buffer) => {
+			buf += chunk.toString("utf8");
+			const nl = buf.indexOf("\n");
+			if (nl >= 0) {
+				child.stdout?.off("data", onData);
+				resolve(buf.slice(0, nl));
+			}
+		};
+		child.stdout?.on("data", onData);
+		child.once("error", reject);
+	});
+	const hostLine = await readLine(guardHost);
+	const { proxy: liveProxyUrl } = JSON.parse(hostLine) as { proxy: string };
+
+	const siblingCode = `import base64, socket, sys
+from urllib.parse import urlsplit
+parts = urlsplit(sys.argv[1])
+target_port = int(sys.argv[2])
+auth = "Basic " + base64.b64encode(f"{parts.username}:{parts.password or ''}".encode()).decode()
+with socket.create_connection(("127.0.0.1", parts.port), timeout=10) as s:
+    s.sendall(f"GET http://127.0.0.1:{target_port}/from-sibling HTTP/1.1\\r\\nHost: 127.0.0.1:{target_port}\\r\\nProxy-Authorization: {auth}\\r\\n\\r\\n".encode())
+    print(s.recv(4096).decode("latin-1").split("\\r\\n")[0])`;
+	const siblingRes = await runPython(python as string, ["-I", "-B", "-c", siblingCode, liveProxyUrl, String(target.port)]);
+	assert.equal(siblingRes.code, 0, siblingRes.stderr);
+	assert.match(siblingRes.stdout.trim(), /^HTTP\/1\.1 403/, "sibling process outside guard tree must be refused with 403");
+	assert.deepEqual(target.hits, [], "sibling request must never reach target server");
+
+	guardHost.stdin.write("child\n");
+	const childLine = await readLine(guardHost);
+	guardHost.stdin.end();
+	const childOut = JSON.parse(childLine) as { child_code: number; child_out: string; child_err: string };
+	assert.equal(childOut.child_code, 0, childOut.child_err);
+	assert.equal(childOut.child_out, "secret", "descendant child in guard tree with valid Basic auth must succeed");
+	assert.deepEqual(target.hits, ["/from-child"]);
+
+	// 3. helper.py scrubs per-run Basic token (both raw hex and base64) from JSON error replies.
+	const scrubCode = `import base64, io, json, sys
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1])
+import helper
+captured_token = {}
+def fake_cmd(req):
+    parts = urlsplit(req["proxy"])
+    token = parts.password or ""
+    b64 = base64.b64encode(f"{parts.username}:{token}".encode()).decode()
+    captured_token["token"] = token
+    captured_token["b64"] = b64
+    raise RuntimeError(f"failed via {req['proxy']} header Basic {b64}")
+helper.restrict_downloaders = lambda: None
+helper.COMMANDS["info"] = fake_cmd
+sys.argv = ["helper.py", "info"]
+sys.stdin = io.StringIO("{}")
+out = io.StringIO()
+orig_stdout = sys.stdout
+sys.stdout = out
+exit_code = None
+try:
+    helper.main()
+except SystemExit as exc:
+    exit_code = exc.code
+finally:
+    sys.stdout = orig_stdout
+print(json.dumps({"code": exit_code, "reply": json.loads(out.getvalue()), "token": captured_token["token"], "b64": captured_token["b64"]}))`;
+	const scrubRes = await runPython(python as string, ["-I", "-B", "-c", scrubCode, dirname(HELPER)]);
+	assert.equal(scrubRes.code, 0, scrubRes.stderr);
+	const scrubbed = JSON.parse(scrubRes.stdout) as { code: number; reply: { error: string }; token: string; b64: string };
+	assert.equal(scrubbed.code, 1);
+	assert.ok(scrubbed.token.length >= 32);
+	assert.equal(scrubbed.reply.error.includes(scrubbed.token), false, "helper.py error JSON must scrub raw proxy token");
+	assert.equal(scrubbed.reply.error.includes(scrubbed.b64), false, "helper.py error JSON must scrub base64 proxy token");
 });

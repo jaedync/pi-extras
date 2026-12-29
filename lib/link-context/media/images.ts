@@ -118,6 +118,7 @@ async function one(url: string, options: FetchImagesOptions, signal: AbortSignal
 		lookup: options.lookup,
 		allowHost: options.allowHost,
 		proxy: options.proxy,
+		maxBytes: MAX_IMAGE_BYTES,
 	});
 	// imgur answers a deleted image with a placeholder instead of an error. The bytes decide the type, not the label.
 	if (!response.ok || /\/removed\.png$/.test(final)) {

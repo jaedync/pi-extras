@@ -2,19 +2,20 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { connect, createServer as createNetServer, type AddressInfo } from "node:net";
+import { connect, createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { pullWeb } from "../lib/link-context/adapters/web.ts";
 import { parseLsofLoopbackPids, parsePsTree, parseWin32NetstatPids, pidInProcessTree, renderPage, type Renderer } from "../lib/link-context/browser.ts";
 import { startGuard } from "../lib/link-context/browser-guard.ts";
 import { parseConfig } from "../lib/link-context/config.ts";
 import { fullTextName, saveFullText } from "../lib/link-context/full-text.ts";
 import { GUARDED_TOOLS, registerHostGuard } from "../lib/link-context/host-guard.ts";
-import { get } from "../lib/link-context/http.ts";
+import { get, HttpError, RefusedError, request } from "../lib/link-context/http.ts";
 import { registerLinkTool } from "../lib/link-context/index.ts";
-import { fetchImages } from "../lib/link-context/media/images.ts";
+import { fetchImages, MAX_IMAGE_BYTES } from "../lib/link-context/media/images.ts";
 import { HELPER, nodePath } from "../lib/link-context/media/provision.ts";
 import { pullDir, pullVideo, thumbnailUrl, type VideoDeps } from "../lib/link-context/media/video.ts";
 import { pull, type PullDeps } from "../lib/link-context/pull.ts";
@@ -709,4 +710,256 @@ test("R1 L-3: pull.ts does not fall back to pullWeb when Mastodon hits RefusedEr
 	const ctx = { ...context(fetcher), allowHost: (host: string) => host === "masto.example" };
 	await assert.rejects(pull("https://masto.example/@user/123456", ctx), /unnamed-exfil\[\.\]example/);
 	assert.equal(calls.length, 1, "RefusedError must not trigger pullWeb fallback");
+});
+
+// --- v0.58 PR-1: Proxy SSRF pinning, decompression caps, and controller safety
+
+function parseClientHelloSni(buf: Buffer): string | undefined {
+	// TLS record header (5 bytes): 0x16 Handshake, version (2), length (2)
+	if (buf.length < 43 || buf[0] !== 0x16 || buf[5] !== 0x01) return undefined;
+	let pos = 5 + 4 + 2 + 32; // handshake header (4) + client_version (2) + random (32)
+	if (pos >= buf.length) return undefined;
+	pos += 1 + buf[pos]!; // session_id
+	if (pos + 2 > buf.length) return undefined;
+	pos += 2 + buf.readUInt16BE(pos); // cipher_suites
+	if (pos >= buf.length) return undefined;
+	pos += 1 + buf[pos]!; // compression_methods
+	if (pos + 2 > buf.length) return undefined;
+	const extEnd = pos + 2 + buf.readUInt16BE(pos);
+	pos += 2;
+	while (pos + 4 <= extEnd && pos + 4 <= buf.length) {
+		const extType = buf.readUInt16BE(pos);
+		const extLen = buf.readUInt16BE(pos + 2);
+		pos += 4;
+		if (extType === 0 && pos + 5 <= buf.length) {
+			const nameType = buf[pos + 2];
+			const nameLen = buf.readUInt16BE(pos + 3);
+			if (nameType === 0 && pos + 5 + nameLen <= buf.length) {
+				return buf.subarray(pos + 5, pos + 5 + nameLen).toString("ascii");
+			}
+		}
+		pos += extLen;
+	}
+	return undefined;
+}
+
+test("PR-1: http.ts resolves public DNS and pins target IP before sending requests through proxy", async (t) => {
+	let proxyConnections = 0;
+	const seenLines: string[] = [];
+	const seenHosts: string[] = [];
+	const seenSni: string[] = [];
+	const sockets = new Set<Socket>();
+	const proxy = createNetServer((sock) => {
+		proxyConnections++;
+		sockets.add(sock);
+		sock.once("close", () => sockets.delete(sock));
+		sock.on("error", () => {});
+		let raw = "";
+		const onData = (chunk: Buffer) => {
+			raw += chunk.toString("latin1");
+			const end = raw.indexOf("\r\n\r\n");
+			if (end < 0) return;
+			sock.off("data", onData);
+			const head = raw.slice(0, end);
+			const [line = "", ...headers] = head.split("\r\n");
+			seenLines.push(line);
+			const hostHeader = headers.find((h) => h.toLowerCase().startsWith("host:"))?.split(":").slice(1).join(":").trim() ?? "";
+			seenHosts.push(hostHeader);
+			if (line.startsWith("CONNECT ")) {
+				sock.write("HTTP/1.1 200 Connection established\r\n\r\n");
+				sock.once("data", (hello) => {
+					const sni = parseClientHelloSni(hello);
+					if (sni) seenSni.push(sni);
+					sock.destroy();
+				});
+				return;
+			}
+			if (line.includes("/hop-start")) {
+				sock.end("HTTP/1.1 302 Found\r\nLocation: http://hop-rebind.example/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+				return;
+			}
+			if (line.includes("/cross-host")) {
+				sock.end("HTTP/1.1 302 Found\r\nLocation: http://unnamed.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+				return;
+			}
+			sock.end("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+		};
+		sock.on("data", onData);
+	});
+	await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+	const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+	t.after(() => {
+		for (const s of sockets) s.destroy();
+		return new Promise<void>((resolve) => proxy.close(() => resolve()));
+	});
+
+	// 1. Public hostnames resolving to loopback, metadata, IPv6 loopback, or mixed private records must be refused BEFORE touching proxy.
+	const blockedLookups: ReadonlyArray<ReadonlyArray<{ address: string; family: number }>> = [
+		[{ address: "127.0.0.1", family: 4 }],
+		[{ address: "169.254.169.254", family: 4 }],
+		[{ address: "::1", family: 6 }],
+		[{ address: "93.184.216.34", family: 4 }, { address: "10.0.0.1", family: 4 }],
+	];
+	for (const records of blockedLookups) {
+		const lookup = async () => records;
+		await assert.rejects(
+			get("http://rebind.example/secret", { proxy: proxyUrl, lookup }),
+			(err: unknown) => err instanceof RefusedError,
+			`http via proxy must reject ${JSON.stringify(records)} with RefusedError`,
+		);
+		await assert.rejects(
+			get("https://rebind.example/secret", { proxy: proxyUrl, lookup }),
+			(err: unknown) => err instanceof RefusedError,
+			`https via proxy must reject ${JSON.stringify(records)} with RefusedError`,
+		);
+	}
+	assert.equal(proxyConnections, 0, "proxy must receive zero connections when DNS resolves to private addresses");
+
+	// 2. Public lookup sends pinned IP to proxy while preserving Host header and TLS SNI.
+	const publicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+	const plain = await get("http://pinned.example/hello?x=1", { proxy: proxyUrl, lookup: publicLookup });
+	assert.equal(plain.body, "ok");
+	assert.equal(seenLines.at(-1), "GET http://93.184.216.34:80/hello?x=1 HTTP/1.1", "plain HTTP via proxy must target pinned IP");
+	assert.equal(seenHosts.at(-1), "pinned.example", "plain HTTP via proxy must preserve original Host header");
+
+	await assert.rejects(get("https://pinned.example/secure", { proxy: proxyUrl, lookup: publicLookup }));
+	assert.equal(seenLines.at(-1), "CONNECT 93.184.216.34:443 HTTP/1.1", "CONNECT via proxy must target pinned IP");
+	assert.equal(seenSni.at(-1), "pinned.example", "TLS inside CONNECT tunnel must preserve original hostname for SNI");
+
+	// 3. Redirect hop resolving to loopback via proxy must be refused before second proxy connection.
+	const beforeHop = proxyConnections;
+	const hopLookup = async (host: string) => (host === "hop-rebind.example" ? [{ address: "127.0.0.1", family: 4 }] : [{ address: "93.184.216.34", family: 4 }]);
+	await assert.rejects(
+		get("http://start.example/hop-start", { proxy: proxyUrl, lookup: hopLookup }),
+		(err: unknown) => err instanceof RefusedError,
+	);
+	assert.equal(proxyConnections, beforeHop + 1, "redirect hop resolving to 127.0.0.1 must never contact proxy");
+
+	// 4. allowHost remains enforced across redirects when proxy is set.
+	const beforeCross = proxyConnections;
+	await assert.rejects(
+		get("http://start.example/cross-host", { proxy: proxyUrl, lookup: publicLookup, allowHost: (host) => host === "start.example" }),
+		(err: unknown) => err instanceof RefusedError,
+	);
+	assert.equal(proxyConnections, beforeCross + 1, "unnamed redirect host must never contact proxy");
+});
+
+test("PR-1: http.ts caps decompressed gzip/deflate/brotli bombs, rejects stacked encodings, and avoids ERR_INVALID_STATE on cancel", async (t) => {
+	const rawBomb = Buffer.alloc(20 * 1024 * 1024, 0);
+	const gzipBomb = gzipSync(rawBomb);
+	const deflateBomb = deflateSync(rawBomb);
+	const brBomb = brotliCompressSync(rawBomb);
+	const imageBomb = gzipSync(Buffer.alloc(MAX_IMAGE_BYTES + 2 * 1024 * 1024, 0));
+	const okGzip = gzipSync(Buffer.from("hello-gzip"));
+	const okDeflate = deflateSync(Buffer.from("hello-deflate"));
+	const okBr = brotliCompressSync(Buffer.from("hello-br"));
+
+	const sockets = new Set<Socket>();
+	const proxy = createNetServer((sock) => {
+		sockets.add(sock);
+		sock.once("close", () => sockets.delete(sock));
+		sock.on("error", () => {});
+		let raw = "";
+		const onData = (chunk: Buffer) => {
+			raw += chunk.toString("latin1");
+			const end = raw.indexOf("\r\n\r\n");
+			if (end < 0) return;
+			sock.off("data", onData);
+			const line = raw.slice(0, end).split("\r\n")[0] ?? "";
+			const target = line.split(" ")[1] ?? "";
+			const respond = (status: string, headers: string[], body: Buffer) => {
+				sock.write(`HTTP/1.1 ${status}\r\n${headers.join("\r\n")}\r\nConnection: close\r\n\r\n`);
+				if (body.length) sock.end(body);
+				else sock.end();
+			};
+			if (target.endsWith("/bomb-gzip")) respond("200 OK", ["Content-Type: text/plain", "Content-Encoding: gzip"], gzipBomb);
+			else if (target.endsWith("/bomb-deflate")) respond("200 OK", ["Content-Type: text/plain", "Content-Encoding: deflate"], deflateBomb);
+			else if (target.endsWith("/bomb-br")) respond("200 OK", ["Content-Type: text/plain", "Content-Encoding: br"], brBomb);
+			else if (target.endsWith("/bomb-stacked")) respond("200 OK", ["Content-Type: text/plain", "Content-Encoding: gzip, gzip"], gzipBomb);
+			else if (target.endsWith("/redirect-stacked")) respond("302 Found", ["Location: http://bomb.example/ok-gzip", "Content-Encoding: gzip, gzip"], Buffer.alloc(0));
+			else if (target.endsWith("/bomb-image.png")) respond("200 OK", ["Content-Type: image/png", "Content-Encoding: gzip"], imageBomb);
+			else if (target.endsWith("/ok-gzip")) respond("200 OK", ["Content-Type: text/plain", "Content-Encoding: gzip"], okGzip);
+			else if (target.endsWith("/ok-deflate")) respond("200 OK", ["Content-Type: text/plain", "Content-Encoding: deflate"], okDeflate);
+			else if (target.endsWith("/ok-br")) respond("200 OK", ["Content-Type: text/plain", "Content-Encoding: br"], okBr);
+			else if (target.endsWith("/empty")) respond("200 OK", ["Content-Type: text/plain", "Content-Length: 0"], Buffer.alloc(0));
+			else respond("404 Not Found", ["Content-Length: 0"], Buffer.alloc(0));
+		};
+		sock.on("data", onData);
+	});
+	await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+	const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+	const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
+
+	const uncaught: unknown[] = [];
+	const unhandled: unknown[] = [];
+	const onUncaught = (err: unknown) => uncaught.push(err);
+	const onUnhandled = (err: unknown) => unhandled.push(err);
+	process.on("uncaughtException", onUncaught);
+	process.on("unhandledRejection", onUnhandled);
+	t.after(async () => {
+		process.off("uncaughtException", onUncaught);
+		process.off("unhandledRejection", onUnhandled);
+		for (const s of sockets) s.destroy();
+		await new Promise<void>((resolve) => proxy.close(() => resolve()));
+	});
+
+	const cap = 64_000;
+	for (const path of ["/bomb-gzip", "/bomb-deflate", "/bomb-br"]) {
+		await assert.rejects(
+			get(`http://bomb.example${path}`, { proxy: proxyUrl, lookup, maxBytes: cap }),
+			(err: unknown) => err instanceof HttpError && /larger than/i.test(err.message),
+			`${path} must reject with HttpError`,
+		);
+	}
+
+	// Verify peak decompressed bytes emitted by stream stays bounded <= maxBytes + 64 KiB.
+	const checked = await request("http://bomb.example/bomb-gzip", { agent: "test", signal: AbortSignal.timeout(10_000), proxy: proxyUrl, lookup, maxBytes: cap });
+	const reader = checked.response.body?.getReader();
+	assert.ok(reader);
+	let readSoFar = 0;
+	let streamError: unknown;
+	try {
+		while (true) {
+			const part = await reader.read();
+			if (part.done) break;
+			readSoFar += part.value.byteLength;
+		}
+	} catch (error) {
+		streamError = error;
+	} finally {
+		await reader.cancel().catch((err) => { streamError ??= err; });
+	}
+	assert.ok(streamError instanceof HttpError, `expected HttpError from capped stream, got ${String(streamError)}`);
+	assert.ok(readSoFar <= cap + 64 * 1024, `stream emitted ${readSoFar} bytes, exceeding bound ${cap + 64 * 1024}`);
+
+	// Cancelling mid-stream after reading one chunk must never throw ERR_INVALID_STATE.
+	const mid = await request("http://bomb.example/bomb-gzip", { agent: "test", signal: AbortSignal.timeout(10_000), proxy: proxyUrl, lookup, maxBytes: cap });
+	const midReader = mid.response.body?.getReader();
+	assert.ok(midReader);
+	const firstPart = await midReader.read();
+	assert.equal(firstPart.done, false);
+	await midReader.cancel();
+
+	// Stacked Content-Encoding must be rejected with HttpError, and a redirect with stacked encoding must cancel cleanly.
+	await assert.rejects(
+		get("http://bomb.example/bomb-stacked", { proxy: proxyUrl, lookup, maxBytes: cap }),
+		(err: unknown) => err instanceof HttpError && /stacked/i.test(err.message),
+	);
+	const redirected = await get("http://bomb.example/redirect-stacked", { proxy: proxyUrl, lookup, maxBytes: cap });
+	assert.equal(redirected.body, "hello-gzip");
+
+	// images.ts passes MAX_IMAGE_BYTES so compressed image bombs are dropped safely without crashing.
+	const imgs = await fetchImages(["http://bomb.example/bomb-image.png"], { proxy: proxyUrl, lookup });
+	assert.deepEqual(imgs, []);
+
+	// Valid gzip, deflate, brotli, and empty 200 responses still decode normally.
+	assert.equal((await get("http://bomb.example/ok-gzip", { proxy: proxyUrl, lookup })).body, "hello-gzip");
+	assert.equal((await get("http://bomb.example/ok-deflate", { proxy: proxyUrl, lookup })).body, "hello-deflate");
+	assert.equal((await get("http://bomb.example/ok-br", { proxy: proxyUrl, lookup })).body, "hello-br");
+	assert.equal((await get("http://bomb.example/empty", { proxy: proxyUrl, lookup })).body, "");
+
+	// Flush pending I/O/timer ticks so any late stream events would surface before asserting zero crashes.
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.deepEqual(uncaught, [], `unexpected uncaughtException: ${String(uncaught[0])}`);
+	assert.deepEqual(unhandled, [], `unexpected unhandledRejection: ${String(unhandled[0])}`);
 });
