@@ -436,7 +436,7 @@
 			}
 		},
 		"ts-non-null-assertion": {
-			"count": 386,
+			"count": 371,
 			"files": {
 				"extensions/cache-compaction.ts": 5,
 				"extensions/phase-spinner.ts": 2,
@@ -446,9 +446,7 @@
 				"formal/shell-jobs-delivery/repro-f1.mts": 1,
 				"formal/subagents-lifecycle/repro-f1.mts": 6,
 				"formal/subagents-lifecycle/repro-f2.mts": 5,
-				"formal/subagents-lifecycle/repro-f3.mts": 3,
-				"formal/subagents-lifecycle/repro-f4-byparent.mts": 6,
-				"formal/subagents-lifecycle/repro-f4.mts": 7,
+				"formal/subagents-lifecycle/repro-f4-byparent.mts": 1,
 				"formal/subagents-lifecycle/repro-f5.mts": 16,
 				"formal/subagents-lifecycle/repro-support.mts": 3,
 				"formal/subagents-mail/repro-f1.mts": 1,
@@ -571,7 +569,7 @@
 			}
 		},
 		"ts-promise-catch-noop": {
-			"count": 88,
+			"count": 87,
 			"files": {
 				"extensions/status-plus.ts": 1,
 				"extensions/subagents.ts": 2,
@@ -580,7 +578,7 @@
 				"formal/shell-jobs-delivery/repro-gap.mts": 1,
 				"formal/subagents-lifecycle/repro-f1.mts": 1,
 				"formal/subagents-lifecycle/repro-f2.mts": 1,
-				"formal/subagents-lifecycle/repro-f3.mts": 2,
+				"formal/subagents-lifecycle/repro-f3.mts": 1,
 				"formal/subagents-lifecycle/repro-f5.mts": 1,
 				"formal/subagents-mail/repro-f1.mts": 1,
 				"formal/subagents-mail/repro-f2.mts": 1,
