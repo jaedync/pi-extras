@@ -41,6 +41,45 @@ test("a provider whose requests cannot be replayed costs no walk through the ses
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("capturing a request with many pruned custom messages does not rescan the request hashes for each one", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "capture-pruned-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const handlers = new Map<string, Function>();
+	const model = { provider: "fixture", id: "model", api: "anthropic-messages", contextWindow: 100000 };
+	const text = (value: string) => [{ type: "text", text: value }];
+	const requestSystem = { role: "system", content: "prompt", timestamp: 0 };
+	const projection: unknown[] = [{ role: "system", content: text("prompt"), timestamp: 0 }];
+	const request: unknown[] = [requestSystem];
+	for (let i = 0; i < 30; i++) {
+		projection.push({ role: "custom", customType: "notice", content: `notice ${i}`, display: true, timestamp: i + 1 });
+		projection.push({ role: "user", content: text(`task ${i}`), timestamp: i + 100 });
+		request.push({ role: "user", content: text(`task ${i}`), timestamp: i + 100 });
+		projection.push({ role: "assistant", content: text(`answer ${i}`), timestamp: i + 101, stopReason: "stop" });
+		request.push({ role: "assistant", content: text(`answer ${i}`), timestamp: i + 101, stopReason: "stop" });
+	}
+	const ctx = { model, mode: "print", sessionManager: { getSessionId: () => "fixture", getBranch: () => [], buildSessionProjection: () => ({ messages: projection }) } };
+	cacheCompaction({ on: (name: string, handler: Function) => handlers.set(name, handler), events: { emit() {} } } as never, { configFile: join(dir, "pi-extras.json") });
+	const requestLength = request.length;
+	const originalLast = Array.prototype.lastIndexOf;
+	const originalIncludes = Array.prototype.includes;
+	let comparisons = 0;
+	Array.prototype.lastIndexOf = function (this: unknown[], value: unknown, ...rest: unknown[]) {
+		if (this.length === requestLength && typeof value === "string" && value.length === 64) comparisons += this.length;
+		return originalLast.apply(this, [value, ...rest] as Parameters<typeof originalLast>);
+	};
+	Array.prototype.includes = function (this: unknown[], value: unknown, ...rest: unknown[]) {
+		if (this.length === requestLength && typeof value === "string" && value.length === 64) comparisons += this.length;
+		return originalIncludes.apply(this, [value, ...rest] as Parameters<typeof originalIncludes>);
+	};
+	try {
+		await handlers.get("context_with_system")!({ messages: request }, ctx);
+	} finally {
+		Array.prototype.lastIndexOf = originalLast;
+		Array.prototype.includes = originalIncludes;
+	}
+	assert.ok(comparisons < requestLength * 4, `${comparisons} comparisons for ${requestLength} request messages`);
+});
+
 /** Three turns, each with the whole conversation in new objects that change after the hook, as Pi and later extensions may do. */
 async function afterThreeTurns(t: TestContext, edit: (session: Array<{ content: Array<{ text: string }> }>) => void) {
 	const dir = mkdtempSync(join(tmpdir(), "capture-turns-"));

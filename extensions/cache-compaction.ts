@@ -37,11 +37,19 @@ function identity(ctx: ExtensionContext, at: number): RequestIdentity | undefine
 /** Only custom notices may be omitted; missing conversation messages could be rewritten retained content. */
 function positionsFor(messages: readonly Message[], hashes: readonly string[], requestHashes: readonly string[]): number[] | undefined {
 	const positions = new Array<number>(hashes.length);
+	const occurrences = new Map<string, number[]>();
+	requestHashes.forEach((hash, index) => {
+		const list = occurrences.get(hash);
+		if (list) list.push(index);
+		else occurrences.set(hash, [index]);
+	});
 	let next = requestHashes.length;
 	let matched = 0;
 	for (let i = hashes.length - 1; i >= 0; i--) {
-		const position = next > 0 ? requestHashes.lastIndexOf(hashes[i], next - 1) : -1;
-		if (position < 0 && (messages[i].role !== "custom" || requestHashes.includes(hashes[i]))) return undefined;
+		const list = occurrences.get(hashes[i]);
+		while (list && (list.at(-1) ?? -1) >= next) list.pop();
+		const position = list?.at(-1) ?? -1;
+		if (position < 0 && (messages[i].role !== "custom" || list !== undefined)) return undefined;
 		if (position >= 0) { next = position; matched++; }
 		positions[i] = next;
 	}
