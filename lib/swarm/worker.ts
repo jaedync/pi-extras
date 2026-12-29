@@ -7,6 +7,7 @@ import type { HostTeam } from "../subagents/contract.ts";
 import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
 import { NOTE_PREFIX } from "../subagents/sessions.ts";
+import type { BoardSeat } from "./board.ts";
 import { type AgentPlan, type Checked, correction, resultOf, workerTask } from "./calls.ts";
 import { ownCopy } from "../own-copy.ts";
 import { oneLine } from "./text.ts";
@@ -38,8 +39,8 @@ export interface WorkerRun {
 	/** Why a person stopped agent `seq`, when stopped; guards against async stop races. */
 	readonly agentStopped?: (seq: number) => string | undefined;
 	readonly live: () => void;
-	/** Its message board, when its call names one (board.ts): the id, and what hands the agent's worker the posts it did not get; a `fresh` worker gets them all. */
-	readonly board?: { readonly id: string; hand(fresh: boolean): void } | undefined;
+	/** Its message board, when its call names one. */
+	readonly board?: BoardSeat | undefined;
 }
 
 export interface WorkerEnd {

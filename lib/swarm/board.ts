@@ -11,12 +11,17 @@
  * agent has an empty chat, so it starts at the top. A member that ended reads
  * no more, and nothing wakes it.
  *
+ * A worker posts until its first final reply. A later post still lets it
+ * reply again, so could it answer with a post, two workers would keep each
+ * other at work with no end.
+ *
  * A post gives its reader nothing but text: the tools, the folders and the
  * model of a worker come from its call.
  */
 import { randomUUID } from "node:crypto";
 import type { HostTeam } from "../subagents/contract.ts";
-import { MAX_POST_CHARS, type Post, postText, type Seat, type SentPost } from "./posts.ts";
+import { cleanPost, dataEnd, MAX_POST_CHARS, type Post, postText, type Seat, type SentPost } from "./posts.ts";
+import type { Replay } from "./replay.ts";
 import type { AgentEntry } from "./report.ts";
 import { oneLine } from "./text.ts";
 
@@ -31,6 +36,8 @@ interface Member {
 	readonly task: string;
 	/** How many posts of the board went to its worker, or were not for it. */
 	read: number;
+	/** The number of each post that its worker got, by the line that ends it there: no other text has that line. */
+	readonly handed: Map<string, number>;
 	/** What the worker `worker` was told of its board: a relaunch says the same, so that its prompt cache holds. */
 	told?: { readonly worker: string; readonly intro: BoardIntro };
 }
@@ -47,13 +54,23 @@ export interface BoardIntro {
 export interface BoardDeps {
 	readonly team: () => HostTeam | null;
 	readonly now: () => number;
-	/** The largest `n` of the posts in the journal that a resume reads. */
-	readonly after?: number;
-	/** Whether an agent of that journal, which may still take its place again, has this name on this board. */
-	readonly reserved?: (board: string, name: string) => boolean;
-	/** A post joined a board. */
-	readonly posted: (board: string, post: SentPost) => void;
+	/** What the journal of the run that this one resumes says of its boards. */
+	readonly replay?: Pick<Replay, "lastPost" | "nameOf" | "hadName"> | undefined;
+	/** Whether a person stopped agent `seq`: its entry says so only once its worker ended. */
+	readonly stopped: (seq: number) => boolean;
+	/** A post joined the list of a board, at place `at`. */
+	readonly posted: (board: string, post: SentPost, at: number) => void;
 	readonly log: (text: string) => void;
+}
+
+/** An agent's place on its board, as the run of its worker needs it (worker.ts). */
+export interface BoardSeat {
+	/** The board's id. */
+	readonly id: string;
+	/** Hands its worker the posts that it did not get; a `fresh` one gets them all. */
+	hand(fresh: boolean): void;
+	/** Its reply counts: notes the posts that its worker had no turn left to read. */
+	noteUnread(): void;
 }
 
 const isOpen = ({ state }: AgentEntry): boolean => state === "live" || state === "queued";
@@ -62,7 +79,10 @@ const quoted = (names: readonly string[]): string => `${names.slice(0, MAX_NAMED
 export class Board {
 	readonly id = randomUUID();
 	readonly name: string;
-	readonly members: Member[] = [];
+	private readonly members: Member[] = [];
+	private readonly names = new Set<string>();
+	/** The number that the next agent with a label tries first. */
+	private readonly tries = new Map<string, number>();
 	private readonly log: SentPost[] = [];
 	private readonly deps: BoardDeps & { readonly next: () => number };
 
@@ -73,9 +93,11 @@ export class Board {
 
 	/** One post of the team's worker `worker`; returns who gets it, or throws why it was refused and what to do. */
 	post(worker: string, { text, to }: { readonly text: string; readonly to?: string | undefined }): string {
-		const member = this.members.find(({ entry }) => entry.name === worker && isOpen(entry));
-		if (!member || !OPEN.has(this.id)) throw new Error("Your swarm run has ended your task, so this board takes no more posts from you. Put it in your reply.");
-		const body = text.trim(), name = to?.trim() || undefined;
+		const member = this.members.find(({ entry }) => entry.name === worker);
+		const record = this.deps.team()?.get(worker);
+		if (!member || !this.reads(member) || record?.state !== "running" || !OPEN.has(this.id)) throw new Error("Your swarm run has ended your task, so this board takes no more posts from you. Put it in your reply.");
+		if (record.replied) throw new Error("You gave your final reply, and after it a worker posts no more. If this changes your result, reply again with the whole result.");
+		const body = cleanPost(text), name = to?.trim();
 		if (!body) throw new Error("A post needs text: what you found, and where to look.");
 		if (body.length > MAX_POST_CHARS) throw new Error(`This post has ${body.length} characters, and the most is ${MAX_POST_CHARS}. Post the finding and where to look, such as file:line; the rest goes in your reply.`);
 		if (name !== undefined) this.checkReader(member, name);
@@ -83,8 +105,13 @@ export class Board {
 		member.seat.posts.push(post);
 		this.add(member.seat, post);
 		if (name !== undefined) return `Posted to ${JSON.stringify(name)}.`;
-		const readers = this.members.filter((mate) => mate !== member && isOpen(mate.entry)).length;
-		return readers === 0 ? "Posted to the whole board. No teammate is at work now; those that join later read it." : `Posted to the whole board: ${readers} ${readers === 1 ? "teammate reads" : "teammates read"} it.`;
+		const readers = this.members.filter((mate) => mate !== member && this.reads(mate)).length;
+		return readers === 0 ? "Posted to the whole board. No teammate is at work now; those that join later read it." : `Posted to the whole board, for ${readers} ${readers === 1 ? "teammate" : "teammates"} at work.`;
+	}
+
+	/** Whether an agent is at work, or will be. */
+	private reads({ entry }: Member): boolean {
+		return isOpen(entry) && !this.deps.stopped(entry.seq);
 	}
 
 	/** Refuses a post to one teammate that no one would read. */
@@ -92,15 +119,32 @@ export class Board {
 		const mates = this.members.filter((mate) => mate !== member);
 		if (to === member.seat.name) throw new Error("That is your own name. Leave out to, and the post goes to the whole board.");
 		const reader = mates.find(({ seat }) => seat.name === to);
-		if (reader && isOpen(reader.entry)) return;
-		const open = mates.filter(({ entry }) => isOpen(entry)).map(({ seat }) => seat.name);
+		if (reader && this.reads(reader)) return;
+		const open = mates.filter((mate) => this.reads(mate)).map(({ seat }) => seat.name);
 		const others = open.length > 0 ? `Teammates who read posts now: ${quoted(open)}.` : "No teammate reads posts now.";
-		throw new Error(`${reader ? `${JSON.stringify(to)} has ended and reads no more posts` : `This board has no teammate ${JSON.stringify(to)}`}. ${others} Leave out to, and the post goes to the whole board, also to those that join later.`);
+		throw new Error(`${reader ? `${JSON.stringify(to)} has ended and reads no more posts` : to ? `This board has no teammate ${JSON.stringify(to)}` : "to is blank"}. ${others} Leave out to, and the post goes to the whole board, also to those that join later.`);
 	}
 
-	join(member: Member): void {
+	/** An agent's place; `posts` are those that the journal of an earlier run has of it. */
+	join(entry: AgentEntry, task: string, posts: readonly Post[]): Member {
+		const own = this.deps.replay?.nameOf(entry.key, this.name, entry.label);
+		const name = own !== undefined && !this.names.has(own) ? own : this.freeName(entry.label);
+		this.names.add(name);
+		const member: Member = { entry, seat: { board: this.name, name, posts: [...posts] }, task, read: 0, handed: new Map() };
+		entry.board = member.seat;
 		this.members.push(member);
-		for (const post of member.seat.posts) this.add(member.seat, post);
+		for (const post of posts) this.add(member.seat, post);
+		return member;
+	}
+
+	/** The label, or the label with the first number that no agent has, here or in the run that this one resumes: a saved post may name that one. */
+	private freeName(label: string): string {
+		for (let at = this.tries.get(label) ?? 1; ; at++) {
+			const name = at === 1 ? label : `${label}-${at}`;
+			if (this.names.has(name) || this.deps.replay?.hadName(this.name, name)) continue;
+			this.tries.set(label, at + 1);
+			return name;
+		}
 	}
 
 	private add(seat: Seat, post: Post): void {
@@ -110,7 +154,7 @@ export class Board {
 		let at = this.log.length;
 		while (at > read && (this.log[at - 1]?.n ?? 0) > post.n) at--;
 		this.log.splice(at, 0, sent);
-		this.deps.posted(this.name, sent);
+		this.deps.posted(this.name, sent, at);
 		for (const member of this.members) this.hand(member);
 	}
 
@@ -125,8 +169,21 @@ export class Board {
 		member.read = this.log.length;
 		if (posts.length === 0) return;
 		// The team steers or stores it before its first await, so what this step sends stays in order.
-		void team.send(SENDER, entry.name, posts.map(postText).join("\n\n"), { swarmRuntime: true })
+		void team.send(SENDER, entry.name, posts.map((post) => this.textFor(member, post)).join("\n\n"), { swarmRuntime: true })
 			.then((sent) => { if (!sent.ok) this.deps.log(`posts did not reach ${seat.name}: ${sent.error}`); });
+	}
+
+	private textFor({ handed }: Member, post: SentPost): string {
+		const end = dataEnd();
+		handed.set(end, post.n);
+		return postText(post, end);
+	}
+
+	/** Notes the posts that a member's worker did not read: when it ended, the team kept them as its mail. */
+	noteUnread({ entry, seat, handed }: Member): void {
+		const mail = this.deps.team()?.get(entry.name ?? "")?.inbox?.join("\n") ?? "";
+		const unread = [...handed].filter(([end]) => mail.includes(end)).map(([, n]) => n);
+		if (unread.length > 0) seat.unread = unread;
 	}
 
 	/** What the team's worker `worker` is told of its board as it starts. */
@@ -150,20 +207,26 @@ export const boardOf = (id: string | undefined): Board | undefined => (id === un
 /** One run's boards. */
 export class Boards {
 	private readonly boards = new Map<string, Board>();
+	private readonly seats = new Map<AgentEntry, BoardSeat>();
 	private readonly deps: BoardDeps;
 	private last: number;
 
 	constructor(deps: BoardDeps) {
 		this.deps = deps;
-		this.last = deps.after ?? 0;
+		this.last = deps.replay?.lastPost() ?? 0;
 	}
 
-	/** Gives an agent its place on the board `name`; `saved` is the one it had in the run that this one resumes, with the posts to bring back. */
-	join(entry: AgentEntry, name: string, prompt: string, saved?: Seat): void {
+	/** Gives an agent its place on the board `name`, with the posts to bring back when a resumed run reuses its result. */
+	join(entry: AgentEntry, name: string, prompt: string, posts: readonly Post[] = []): void {
 		const board = this.boards.get(name) ?? this.open(name);
-		const seat = { board: name, name: saved?.name ?? this.freeName(board, entry.label), posts: [...(saved?.posts ?? [])] };
-		entry.board = seat;
-		board.join({ entry, seat, task: oneLine(prompt.slice(0, 4 * TASK_CHARS)).slice(0, TASK_CHARS), read: 0 });
+		const member = board.join(entry, oneLine(prompt.slice(0, 4 * TASK_CHARS)).slice(0, TASK_CHARS), posts);
+		this.seats.set(entry, {
+			id: board.id, noteUnread: () => board.noteUnread(member),
+			hand: (fresh) => {
+				if (fresh) { member.read = 0; member.handed.clear(); }
+				board.hand(member);
+			},
+		});
 	}
 
 	private open(name: string): Board {
@@ -173,19 +236,8 @@ export class Boards {
 		return board;
 	}
 
-	/** The label, or the label with the first number that no teammate has. */
-	private freeName(board: Board, label: string): string {
-		const taken = (name: string): boolean => board.members.some(({ seat }) => seat.name === name) || this.deps.reserved?.(board.name, name) === true;
-		if (!taken(label)) return label;
-		for (let at = 2; ; at++) if (!taken(`${label}-${at}`)) return `${label}-${at}`;
-	}
-
-	/** The agent's board, as its worker needs it (worker.ts). */
-	of(entry: AgentEntry): { readonly id: string; hand(fresh: boolean): void } | undefined {
-		const board = entry.board && this.boards.get(entry.board.board);
-		const member = board?.members.find((each) => each.entry === entry);
-		if (!board || !member) return undefined;
-		return { id: board.id, hand: (fresh) => { if (fresh) member.read = 0; board.hand(member); } };
+	of(entry: AgentEntry): BoardSeat | undefined {
+		return this.seats.get(entry);
 	}
 
 	/** The run ended: its boards take no more posts. */

@@ -22,6 +22,36 @@ return posts("team");`;
 const POSTS = ["one", "two https://posted.example.net", "three"];
 const textOf = (message: any): string => (typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text ?? "").join(""));
 
+test("a post that comes with a worker's final reply lets it reply again, and its post tool then refuses", { timeout: 90_000 }, async () => {
+	const requests = { early: 0, late: 0 };
+	const refusals: string[] = [];
+	const p = await parent(packageRoot, { answer: async ({ context }) => {
+		const task = textOf(context.messages.find((message: any) => message.role === "user")).includes("task-early") ? "early" : "late";
+		const at = ++requests[task];
+		if (task === "late") {
+			// Its post is steered in while the other one's first reply is under way; it ends only once that one is done.
+			if (at === 1) { await until("the other's reply is under way", () => requests.early === 1); return ai.fauxAssistantMessage(ai.fauxToolCall("post", { text: "news" })); }
+			await until("the other's last reply", () => requests.early === 3);
+			return ai.fauxAssistantMessage("Done.");
+		}
+		if (at === 1) { await until("the post is out", () => requests.late === 2); return ai.fauxAssistantMessage("First result."); }
+		if (at === 2) return ai.fauxAssistantMessage(ai.fauxToolCall("post", { text: "thanks" }));
+		refusals.push(textOf(context.messages.at(-1)));
+		return ai.fauxAssistantMessage("Second result, with the news.");
+	} });
+	try {
+		const swarm = p.session.agent.state.tools.find((each: any) => each.name === "swarm");
+		const script = 'export const meta = { name: "pair", web: false }\nreturn { replies: await parallel(["early", "late"].map((label) => () => agent("task-" + label, { label, board: "pair" }))), posts: posts("pair") }';
+		const { details: { id } } = await swarm.execute("swarm-2", { script }, undefined);
+		const file = join(scratch, "parents", `${p.session.sessionFile.split("/").at(-1).replace(/\.jsonl$/, "")}.swarm-${id}.json`);
+		const journal = () => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined);
+		await until("the run ends", () => journal()?.report !== undefined, 60_000);
+		assert.match(refusals.join(), /gave your final reply, and after it a worker posts no more/);
+		assert.deepEqual(journal().result.posts, [{ from: "late", to: null, text: "news" }]);
+		assert.match(journal().result.replies[0], /Second result, with the news\./);
+	} finally { await p.close(); }
+});
+
 test("posts that come while a tool runs reach the model together, in order, right after the tool's result; no board, no tool", { timeout: 90_000, skip: readOnlyShellProblem() }, async () => {
 	const seen = new Map<string, any>();
 	const flag = join(scratch, "posted");

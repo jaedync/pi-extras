@@ -110,13 +110,12 @@ const PRELUDE = String.raw`"use strict";
 		if (!isArray(items)) throw new TypeError(name + "() takes a list.");
 		if (items.length > MAX_ITEMS) throw new RangeError(name + "() takes at most " + MAX_ITEMS + " items; this list has " + items.length + ".");
 	};
-	// Each board's posts so far, as Pi sends them: a resumed run can bring an older post after a newer one.
+	// Each board's posts so far. Pi says where each goes: a resumed run can bring an older one after a newer one.
 	const boards = new mapCtor();
 	const posted = (item) => {
 		const all = mapGet(boards, item.board) ?? [];
-		let at = all.length;
-		for (; at > 0 && all[at - 1].n > item.n; at--) all[at] = all[at - 1];
-		all[at] = item;
+		for (let last = all.length; last > item.at; last--) all[last] = all[last - 1];
+		all[item.at] = item;
 		mapSet(boards, item.board, all);
 	};
 	const api = {

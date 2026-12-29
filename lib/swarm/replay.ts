@@ -17,7 +17,7 @@
  */
 import { isAbsolute } from "node:path";
 import { type CallKey, MAX_SEQ_CHARS } from "./keys.ts";
-import { MAX_POST_CHARS, type Post, type Seat } from "./posts.ts";
+import { cleanPost, MAX_POST_CHARS, type Post, type Seat } from "./posts.ts";
 import { oneLine, plainText } from "./text.ts";
 import type { AgentEntry, AgentState, RunState } from "./report.ts";
 
@@ -36,15 +36,16 @@ export interface SavedCall extends SavedFacts {
 	readonly wrapped?: boolean;
 	/** Existing places that it asked for and could not read. */
 	readonly outside?: readonly string[];
+	readonly label?: string;
 	/** Its place on its board, with its posts. */
 	readonly board?: Seat;
 }
 
-/** `board`: its place on its board there, so that teammates' posts still name it; with its posts only when its result is reused, since one that runs again posts again. */
-export type Decision = { readonly board?: Seat } & (
-	| ({ readonly reuse: true; readonly value: unknown } & SavedFacts)
+export type Decision =
+	/** `posts`: what it posted on its board. One that runs again posts again. */
+	| ({ readonly reuse: true; readonly value: unknown; readonly posts?: readonly Post[] } & SavedFacts)
 	/** rerun: it failed, stopped or never ended there; changed: its key differs; after-change: an earlier key differed; new: the earlier run has no call there. */
-	| { readonly reuse: false; readonly why: "rerun" | "changed" | "after-change" | "new" });
+	| { readonly reuse: false; readonly why: "rerun" | "changed" | "after-change" | "new" };
 
 export interface ReplayCounts {
 	reused: number;
@@ -63,11 +64,14 @@ export class Replay {
 	changedAt: string | undefined;
 	private readonly saved = new Map<string, SavedCall>();
 	private readonly used = new Set<string>();
+	/** Each board and name of a saved call, as JSON. */
+	private readonly names: ReadonlySet<string>;
 	private readonly tally: ReplayCounts = { reused: 0, rerun: 0, changed: 0, fresh: 0 };
 
 	constructor(from: string, calls: readonly SavedCall[]) {
 		this.from = from;
 		for (const call of calls) if (!this.saved.has(call.key.seq)) this.saved.set(call.key.seq, call);
+		this.names = new Set(calls.flatMap(({ board }) => (board ? [JSON.stringify([board.board, board.name])] : [])));
 	}
 
 	/** Done calls the journal can answer, when the resumed run asks for them in the same way. */
@@ -84,9 +88,17 @@ export class Replay {
 		return { ...this.tally };
 	}
 
-	/** Whether a call that may still come again had `name` on `board`: no other agent takes it. */
-	reserved(board: string, name: string): boolean {
-		return this.changedAt === undefined && [...this.saved.values()].some((call) => call.board?.board === board && call.board.name === name && !this.used.has(call.key.seq));
+	/**
+	 * The name on `board` of the call with `key`, which it keeps when it is as it was, or has the same label at its place. Saved posts name their
+	 * reader so, also after an edit: no other call gets a name that `hadName`, though the call that had it may never come again.
+	 */
+	nameOf(key: CallKey | undefined, board: string, label: string): string | undefined {
+		const saved = key && this.saved.get(key.seq);
+		return saved?.board?.board === board && (saved.key.hash === key?.hash || saved.label === label) ? saved.board.name : undefined;
+	}
+
+	hadName(board: string, name: string): boolean {
+		return this.names.has(JSON.stringify([board, name]));
 	}
 
 	/** The largest number of a saved post, so that new ones come after all of them. */
@@ -104,10 +116,9 @@ export class Replay {
 			this.changedAt = key.seq;
 			return this.live("changed");
 		}
-		const { board } = saved;
-		if (!complete(saved)) return { ...this.live("rerun"), ...(board ? { board: { ...board, posts: [] } } : {}) };
+		if (!complete(saved)) return this.live("rerun");
 		this.tally.reused++;
-		return { reuse: true, ...(board ? { board } : {}), value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}), ...(saved.atTurnLimit !== undefined ? { atTurnLimit: saved.atTurnLimit } : {}) };
+		return { reuse: true, ...(saved.board ? { posts: saved.board.posts } : {}), value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}), ...(saved.atTurnLimit !== undefined ? { atTurnLimit: saved.atTurnLimit } : {}) };
 	}
 
 	private live(why: "rerun" | "changed" | "after-change" | "new"): Decision {
@@ -163,7 +174,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => !!value &
 /** A post as the journal has it. */
 function savedPost(value: unknown): Post | undefined {
 	if (!isRecord(value) || !Number.isSafeInteger(value.n) || typeof value.at !== "number" || typeof value.text !== "string" || value.text.length > MAX_POST_CHARS) return undefined;
-	return { n: value.n as number, at: value.at, text: value.text, ...(typeof value.to === "string" ? { to: oneLine(value.to) } : {}) };
+	return { n: value.n as number, at: value.at, text: cleanPost(value.text), ...(typeof value.to === "string" ? { to: oneLine(value.to) } : {}) };
 }
 
 function savedSeat(value: unknown): Seat | undefined {
@@ -181,7 +192,7 @@ function savedCall(value: unknown): SavedCall | undefined {
 	const worktree = path !== undefined && isAbsolute(path) && !/[\r\n]/.test(path) ? path : undefined;
 	const apply = worktree === undefined ? undefined : text(value.apply);
 	const board = savedSeat(value.board);
-	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(board ? { board } : {}), ...(value.wrapped === true ? { wrapped: true } : {}), ...(Array.isArray(value.outside) ? { outside: value.outside.filter((place): place is string => typeof place === "string" && isAbsolute(place)) } : {}), ...(Number.isInteger(value.atTurnLimit) && (value.atTurnLimit as number) > 0 ? { atTurnLimit: value.atTurnLimit as number } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
+	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(typeof value.label === "string" ? { label: value.label } : {}), ...(board ? { board } : {}), ...(value.wrapped === true ? { wrapped: true } : {}), ...(Array.isArray(value.outside) ? { outside: value.outside.filter((place): place is string => typeof place === "string" && isAbsolute(place)) } : {}), ...(Number.isInteger(value.atTurnLimit) && (value.atTurnLimit as number) > 0 ? { atTurnLimit: value.atTurnLimit as number } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
 }
 
 export type ReadResult = { ok: true; journal: ResumeJournal } | { ok: false; error: string };

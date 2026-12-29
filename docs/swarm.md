@@ -246,22 +246,31 @@ When a board helps, and when it does not:
 How a board works:
 
 - A worker's name there is its `label`. A second worker with the same label is
-  `label-2`. Its instructions name the teammates known so far, up to 30, with
-  the start of each one's task, and say what to post and what not.
+  `label-2`. A resume keeps these names, also with an edited script: a call at
+  the same place with the same label has its old name, and no other call gets it.
+- Its instructions name the teammates known so far, up to 30, with the start of
+  each one's task, and say what to post and what not.
 - The worker gets one more tool, `post({ text, to })`. `to` is one teammate's
   name; without it the post is for the whole board.
 - Posts reach a teammate at work by themselves, together, after its current tool
   call, as a message reaches a running subagent. All teammates read the posts
   in the same order, each post once.
 - An agent that starts later, or runs again after a restart, first reads its
-  teammates' posts so far. One that waits for its provider reads them when it goes on. One
-  that ended is not woken: a post to it is refused, and the refusal names who
-  still reads posts.
+  teammates' posts so far. One that waits for its provider reads them when it
+  goes on. One that ended or was stopped is not woken: a post to it is refused,
+  and the refusal names who still reads posts.
 - A post that comes while a worker writes its last reply gives it one more turn.
   It is told to reply again with its whole result. With a `schema`, the last
   reply that passes counts.
+- After its first final reply a worker posts no more, and its `post` tool says
+  so. So two workers can't keep each other at work, and a drain ends.
+- An agent at its [turn limit](#turn-limit), or one that a limit on the run ends,
+  has no turn left for later posts. Its reply still counts. The report names such
+  agents and who wrote to them, and the journal has the numbers of these posts
+  (`unread`).
 - A post has at most 4,000 characters, so it holds a finding and where to look,
-  not a file. There is no limit on their number.
+  not a file. There is no limit on their number. Control codes are taken out
+  before it goes on the board.
 - A post is text and nothing else: it can't change a teammate's tools, folders,
   sandbox or model, and it is marked as worker output, as a reply is in the
   report ([security.md](security.md#swarm)).

@@ -29,8 +29,8 @@ export interface ScriptRun {
 	readonly done: Promise<ScriptOutcome>;
 	/** The script's process. */
 	readonly pid: number | undefined;
-	/** Gives the script a post of one of its boards (board.ts), for its posts(). */
-	post(post: { board: string; n: number; from: string; to: string | null; text: string }): void;
+	/** Gives the script a post of one of its boards (board.ts), for its posts(); `at` is its place there. */
+	post(post: { board: string; at: number; from: string; to: string | null; text: string }): void;
 	/** Ends the process now; `done` resolves with `why` as the error, unless the script already ended. */
 	stop(why: string): Promise<void>;
 }

@@ -29,7 +29,7 @@ const textOf = (entry: ReplyLike): string => {
 };
 
 /** A reply that ended its turn with text and no tool call, so it can be a report. */
-const finalReply = (entry: ReplyLike): boolean => entry.role === "assistant"
+export const finalReply = (entry: ReplyLike): boolean => entry.role === "assistant"
 	&& !["aborted", "error", "length"].includes(String(entry.stopReason ?? ""))
 	&& !(Array.isArray(entry.content) && entry.content.some((part) => (part as { type?: unknown }).type === "toolCall"));
 
