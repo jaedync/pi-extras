@@ -40,6 +40,8 @@ export interface SessionOptions {
 	/** Whether `name` is still idle when its quiet spell is over. */
 	readonly idle: (name: string) => boolean;
 	readonly warn: (message: string) => void;
+	/** Called when the last in-flight release disposal settles. */
+	readonly onReleaseDrained?: () => void;
 }
 
 export class OpenSessions {
@@ -173,6 +175,7 @@ export class OpenSessions {
 		const task = run().finally(() => {
 			if (this.releasing.get(name) === task) this.releasing.delete(name);
 			this.pendingDisposals.delete(task);
+			if (this.pendingDisposals.size === 0) this.options.onReleaseDrained?.();
 		});
 		this.releasing.set(name, task);
 		this.pendingDisposals.add(task);

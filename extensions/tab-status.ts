@@ -143,7 +143,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 				idleRepeat.unref();
 			}
 		} else if (keepalive && (shown.progress !== 0 || env.TMUX)) write(env.TMUX ? status : "", bar);
-		if ((progress && shown.progress !== 0) || (sessionStatus && shown.status !== "idle")) {
+		if ((progress && shown.progress !== 0) || (sessionStatus && shown.status !== "idle") || (programAllowed && state.compacting)) {
 			timer ??= setInterval(() => refresh(true), KEEPALIVE_MS);
 			timer.unref();
 		} else stopTimer();
@@ -216,7 +216,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		apply({ type: "phase", text: update.type.startsWith("toolcall") && block?.type === "toolCall" ? callPhrase(block.name, block.arguments) : update.type.startsWith("text") ? "writing" : "thinking" });
 	});
 	pi.on("input", (event, context) => {
-		if (state.compacting && (!event.streamingBehavior || context.isIdle())) {
+		if (state.compacting && !event.streamingBehavior && context.isIdle()) {
 			clearCompactingMeta();
 			apply({ type: "compactEnd", retry: false });
 		}

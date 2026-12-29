@@ -379,3 +379,70 @@ test("stopping a refused agent inside backInLine's changed() callback never rela
 		await done;
 	} finally { await s.cleanup(); }
 });
+
+test("stopping a live agent during the Team.fail -> settleEntry microtask window never resurrects it", async () => {
+	const s = clocked("return await agent('task', { label: 'one' })");
+	try {
+		const done = s.run.start();
+		await until(() => s.running().length === 1, "the first worker");
+		const first = s.running()[0]?.name ?? "";
+		let stopTriggered = false;
+		let stopPromise: Promise<string | undefined> | undefined;
+		// Hook Team.fail's record update: Team already transitioned the child to "failed", while entry.state is still "live" before settleEntry runs.
+		const unwatch = s.h.team.onChange((record) => {
+			if (!stopTriggered && record?.name === first && record.state === "failed") {
+				stopTriggered = true;
+				assert.equal(s.run.agents[0]?.state, "live", "entry is still live during Team.fail -> settleEntry window");
+				stopPromise = s.run.controls.stopAgent(1, "user cancel");
+			}
+		});
+		s.call(first).fail(new Error("503 service unavailable"));
+		await s.settled();
+		unwatch();
+		assert.equal(stopTriggered, true, "stopAgent(1) fired in the Team.fail -> settleEntry microtask window");
+		assert.equal(await stopPromise, undefined);
+		s.pass(60_000);
+		await s.settled();
+		assert.equal(s.workers().length, 1, "agent stopped during Team.fail -> settleEntry window must never relaunch");
+		assert.equal(s.run.agents[0]?.state, "stopped");
+		assert.equal(s.run.agents[0]?.turnedAway, undefined);
+		await done;
+	} finally { await s.cleanup(); }
+});
+
+test("stopping an agent while runWorker awaits goesOn() neither spawns nor leaves it live", async () => {
+	for (const resumeOk of [true, false]) {
+		const s = clocked("return await agent('task', { label: 'one' })");
+		try {
+			const done = s.run.start();
+			await until(() => s.running().length === 1, "the first worker");
+			const first = s.running()[0]?.name ?? "";
+			s.call(first).fail(new Error("503 service unavailable"));
+			await s.settled();
+			assert.equal(s.run.agents[0]?.state, "queued");
+			const origSend = s.h.team.send.bind(s.h.team);
+			let sendEntered!: () => void;
+			let releaseSend!: () => void;
+			const inSend = new Promise<void>((resolve) => { sendEntered = resolve; });
+			const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
+			s.h.team.send = async (...args) => {
+				sendEntered();
+				await sendGate;
+				if (!resumeOk) return { ok: false, error: "simulated send failure" };
+				return origSend(...args);
+			};
+			s.pass(60_000);
+			await inSend;
+			assert.equal(s.run.agents[0]?.state, "queued", "entry is still queued while goesOn() awaits send()");
+			const err = await s.run.controls.stopAgent(1, "stopped during goesOn");
+			assert.equal(err, undefined);
+			assert.equal(s.run.agents[0]?.state, "stopped");
+			releaseSend();
+			await s.settled();
+			assert.equal(s.run.agents[0]?.state, "stopped", `resumeOk=${resumeOk}: entry must stay stopped after goesOn() resolves`);
+			assert.equal(s.workers().length, 1, `resumeOk=${resumeOk}: no replacement worker may spawn`);
+			assert.notEqual(s.h.team.get(first)?.state, "running", `resumeOk=${resumeOk}: team child must not remain running`);
+			await done;
+		} finally { await s.cleanup(); }
+	}
+});

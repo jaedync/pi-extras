@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const INCOMPLETE_GRACE_MS = 5_000;
@@ -74,7 +74,12 @@ function stale(owner: Owner, birthOf: (pid: number) => string | undefined = birt
 	return !!started && started !== owner.started;
 }
 
-export function acquireParent(dir: string): () => void {
+export interface AcquireOptions {
+	/** Test seam called after writing the temporary owner file and before renaming it into place. */
+	readonly beforeRename?: (tmp: string) => void;
+}
+
+export function acquireParent(dir: string, options: AcquireOptions = {}): () => void {
 	mkdirSync(dir, { recursive: true });
 	const lock = join(dir, ".owner");
 	const file = join(lock, "owner.json");
@@ -91,14 +96,32 @@ export function acquireParent(dir: string): () => void {
 			throw error;
 		}
 	};
+	const started = birth(process.pid);
+	const unlinkFile = (target: string): void => {
+		try {
+			rmSync(target, { force: true });
+		} catch (error) {
+			if (errorCode(error) !== "ENOENT") throw error;
+		}
+	};
+	const removeEmptyDir = (target: string): void => {
+		try {
+			rmdirSync(target);
+		} catch (error) {
+			const code = errorCode(error);
+			if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EBUSY") throw error;
+		}
+	};
 	const claim = () => {
 		mkdirSync(lock);
 		const tmp = `${file}.${token}.tmp`;
 		try {
-			writeFileSync(tmp, JSON.stringify({ pid: process.pid, token, host: hostname(), started: birth(process.pid), birthFormat: "utc-c" }), { mode: 0o600 });
+			writeFileSync(tmp, JSON.stringify({ pid: process.pid, token, host: hostname(), started, birthFormat: "utc-c" }), { mode: 0o600 });
+			options.beforeRename?.(tmp);
 			renameSync(tmp, file);
 		} catch (error) {
-			removeDir(lock);
+			unlinkFile(tmp);
+			removeEmptyDir(lock);
 			throw error;
 		}
 	};

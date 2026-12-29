@@ -378,3 +378,57 @@ test("open waits for in-flight session disposal across fallback, swap, stop, qui
 	await closing;
 	assert.equal(closed, true);
 });
+
+test("team.onChange notifies listeners when deferred release disposal drains so quiet() transitions wake renewers", async () => {
+	const disposeGates: Array<{ started: boolean; finish: () => void }> = [];
+	const calls: Array<{ finish: (text: string) => void }> = [];
+	const team = new Team({
+		maxConcurrent: 2,
+		maxDepth: 2,
+		replyTimeoutMs: 500,
+		idleReleaseMs: 1_000_000,
+		deliverToMain: () => undefined,
+		launcher: {
+			async launch() {
+				let finishDispose!: () => void;
+				const gate = { started: false, finish: () => finishDispose() };
+				const disposed = new Promise<void>((resolve) => { finishDispose = resolve; });
+				disposeGates.push(gate);
+				return {
+					sessionFile: undefined,
+					messages: () => [],
+					lastText: () => undefined,
+					steer: () => undefined,
+					takeQueued: () => [],
+					abort: async () => undefined,
+					dispose: async () => {
+						gate.started = true;
+						await disposed;
+					},
+					prompt: () => new Promise<void>((resolve) => {
+						calls.push({ finish: () => resolve() });
+					}),
+				};
+			},
+		},
+	});
+	const spawned = team.spawn({ name: "kid", task: "Work.", parent: "main", model: "a/1", readOnly: false, fork: false, blocking: false });
+	assert.equal(spawned.ok, true);
+	await tick();
+	await team.stop("kid", { by: "main" });
+	assert.equal(disposeGates[0]?.started, true);
+	assert.equal(team.quiet(), false, "quiet() stays false until disposal finishes");
+
+	let notifies = 0;
+	let sawQuiet = false;
+	team.onChange(() => {
+		notifies += 1;
+		if (team.quiet()) sawQuiet = true;
+	});
+	disposeGates[0]?.finish();
+	await tick();
+	await tick();
+	assert.equal(team.quiet(), true, "quiet() is true once disposal drains");
+	assert.ok(notifies >= 1, "onChange must fire when pending disposals drain");
+	assert.equal(sawQuiet, true, "onChange listener must observe team.quiet() === true");
+});

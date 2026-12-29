@@ -334,3 +334,49 @@ test("cancelled compaction recovers on idle transition, signal abort, input, age
 	t.mock.timers.tick(1500);
 	assert.match(f.writes.at(-1) ?? "", /status=idle/);
 });
+
+test("input without streamingBehavior while busy (isIdle() === false) keeps active compaction", async (t) => {
+	let idle = true;
+	const f = harness(t);
+	f.ctx.isIdle = () => idle;
+	await f.fire("session_start");
+	t.mock.timers.tick(1500);
+	assert.match(f.writes.at(-1) ?? "", /status=idle/);
+	idle = false;
+	await f.fire("session_before_compact", { signal: new AbortController().signal });
+	assert.match(f.writes.at(-1) ?? "", /detail=compacting/);
+	const afterCompact = f.writes.length;
+	await f.fire("input", { text: "/usage", source: "interactive" });
+	t.mock.timers.tick(1500);
+	assert.ok(f.writes.slice(afterCompact).every((w) => !w.includes("status=idle")), "busy input without streamingBehavior must not clear active compaction");
+	await f.fire("session_compact");
+	t.mock.timers.tick(1500);
+	assert.match(f.writes.at(-1) ?? "", /status=idle/);
+});
+
+test("cancelled compaction recovers on keepalive tick in Rex (OSC 7501 programAllowed only)", async (t) => {
+	const COMPACT_MAX_MS = 10 * 60_000;
+	t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1_800_000_000_000 });
+	let idle = true;
+	const f = harness(t, { env: { TERM_PROGRAM: "rex" } }, undefined, true);
+	f.ctx.isIdle = () => idle;
+	await f.fire("session_start");
+
+	// 1) isIdle() false -> true clears OSC 7501 turn record on the next keepalive tick.
+	idle = false;
+	await f.fire("session_before_compact", { signal: new AbortController().signal });
+	assert.ok(f.writes.some((w) => w.includes("7501;state=working:id=turn:")), "Rex emits OSC 7501 working turn record");
+	const beforeIdle = f.writes.length;
+	idle = true;
+	t.mock.timers.tick(1000);
+	assert.ok(f.writes.slice(beforeIdle).some((w) => w.includes("7501;state=clear:id=turn")), "Rex clears OSC 7501 turn record when cancelled compaction goes idle");
+	t.mock.timers.tick(1500);
+
+	// 2) Watchdog clears stuck OSC 7501 turn record when isIdle() stayed true.
+	idle = true;
+	await f.fire("session_before_compact", { signal: new AbortController().signal });
+	const beforeWatchdog = f.writes.length;
+	t.mock.timers.tick(COMPACT_MAX_MS);
+	assert.ok(f.writes.slice(beforeWatchdog).some((w) => w.includes("7501;state=clear:id=turn")), "Rex watchdog clears stuck OSC 7501 turn record");
+	t.mock.timers.tick(1500);
+});

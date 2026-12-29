@@ -1357,3 +1357,41 @@ test("cancelled compaction without session_compact clears on session_start, idle
 		assert.equal(h.renders, after, "frame timer stopped after watchdog");
 	}
 });
+
+test("input without streamingBehavior while busy (isIdle() === false) keeps active compaction", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+	h.render();
+	h.setIdle(false);
+	h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+	assert.ok(h.queue(1500).length > 0);
+	h.emit("input", { text: "/usage", source: "interactive" }, 1600);
+	assert.ok(h.queue(1700).length > 0, "busy input without streamingBehavior must keep active compaction");
+});
+
+test("agent_settled and already-aborted session_before_compact clear active compaction and request render", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	{
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		h.emit("agent_settled", {}, 2000);
+		assert.deepEqual(h.queue(2100), [], "agent_settled clears stale compaction");
+		const after = h.renders;
+		h.advance(4000, 1900);
+		assert.equal(h.renders, after, "frame timer stopped after agent_settled");
+	}
+	{
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		const before = h.renders;
+		const aborted = new AbortController();
+		aborted.abort();
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: aborted.signal }, 1600);
+		assert.ok(h.renders > before, "already-aborted session_before_compact requests a render");
+		assert.deepEqual(h.queue(1700), [], "already-aborted session_before_compact clears active compaction");
+	}
+});

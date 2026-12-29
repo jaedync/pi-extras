@@ -295,3 +295,36 @@ test("cancelled compaction without session_compact clears via idle transition, s
 		t.mock.timers.reset();
 	}
 });
+
+test("non-queued input while busy (isIdle() === false) keeps active compaction", (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_800_000_000_000 });
+	const m = machine(t);
+	mkdirSync(m.paths.root, { recursive: true });
+	const store = storePaths(realpathSync(m.paths.root));
+	const dir = store.releaseDir("npm-pi-extras", "99.0.0");
+	const entry = join(dir, "node_modules", "pi-extras");
+	const current = { pi: { version: VERSION, dir: realpathSync(getPackageDir()) }, packages: { "npm-pi-extras": { origin: "npm:pi-extras", id: "99.0.0", dir, entry, label: "pi-extras 99.0.0" } } };
+	mkdirSync(entry, { recursive: true });
+	flipPiCurrent(store, current.pi.dir);
+	writeState(store.state, { ...emptyState(), current, lastCheck: Date.now() });
+	writeConfig(m.agentDir, { enabled: true, intervalMinutes: 24 * 60 });
+	const settings = join(m.agentDir, "settings.json");
+	writeFileSync(settings, JSON.stringify({ packages: [] }));
+	let idle = true;
+	const fake = fakePi();
+	fake.ctx.isIdle = () => idle;
+	const commands: string[] = [];
+	autoUpdate({ ...fake.pi, sendUserMessage: (text: string) => commands.push(text) } as never);
+	fake.emit("session_start", { reason: "startup" });
+	writeFileSync(settings, JSON.stringify({ packages: [entry] }));
+	fake.emit("session_before_compact", { reason: "manual", signal: new AbortController().signal });
+	idle = false;
+	fake.emit("input", { text: "/usage", source: "interactive" });
+	idle = true;
+	t.mock.timers.tick(QUIET_MS + 20_000);
+	assert.deepEqual(commands, [], "busy input without streamingBehavior must keep active compaction");
+	fake.emit("session_compact", {});
+	t.mock.timers.tick(QUIET_MS + 20_000);
+	assert.equal(commands[0], `/${APPLY_COMMAND}`);
+	fake.emit("session_shutdown", { reason: "quit" });
+});

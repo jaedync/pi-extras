@@ -22,11 +22,12 @@ await sleep(200);
 // 2. Main stops it. The abort ends the bash call; agent_end handlers still run, so the abort waits.
 const first = team.stop("kid");
 await sleep(200);
-// 3. Main messages it during the abort: routing relaunches it in a new session.
+// 3. Main messages it during the abort: routing relaunches it, waiting in "starting" while session 1 disposes.
 if (message) await team.send("main", "kid", "Go on with the task.");
-await until("the new run calls bash", () => !message || launches[1]?.modelCalls === 1).catch(() => undefined);
-const stateBeforeSecondStop = team.get("kid")!.state;
-// 4. Main stops it again. A stop that goes on waits for the abort, as the first did; a refused one returns undefined at once.
+await until("the relaunch waits in starting", () => !message || team.get("kid")?.state === "starting");
+const serializedUntilRelease = !message || launches.length === 1;
+const stateBeforeSecondStop = team.get("kid")?.state ?? "";
+// 4. Main stops it again. A stop that goes on stops the relaunch cleanly; a refused one returns undefined at once.
 let secondResult = "waits";
 const second = team.stop("kid").then((record) => { secondResult = record === undefined ? "refused" : "stopped"; });
 await sleep(300);
@@ -36,10 +37,10 @@ open("agent_end");
 open("bash");
 await first;
 await second;
-await until("the team settles", () => !["queued", "starting", "running"].includes(team.get("kid")!.state), 15_000).catch(() => undefined);
+await until("the team settles", () => !["queued", "starting", "running"].includes(team.get("kid")?.state ?? ""), 15_000).catch(() => undefined);
 await sleep(500);
 const result = {
-	message, stateBeforeSecondStop, secondStopRefused: refused, finalState: team.get("kid")!.state,
+	message, serializedUntilRelease, stateBeforeSecondStop, secondStopRefused: refused, finalState: team.get("kid")?.state,
 	newSessionBashRuns: launches[1]?.toolRuns ?? 0, reports,
 };
 console.log(JSON.stringify(result));

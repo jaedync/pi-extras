@@ -328,7 +328,7 @@ export class SwarmRun {
 		let result = await this.job(entry, prompt, plan);
 		for (let back = this.turnedAway.get(entry.seq); back; back = this.turnedAway.get(entry.seq)) {
 			this.turnedAway.delete(entry.seq);
-			if (entry.state === "stopped") break;
+			if (entry.state === "stopped" || this.controls.isStopped(entry.seq)) break;
 			result = await this.job(entry, prompt, plan, { again: true, ...back });
 		}
 		this.caps.holds.left(entry.model, entry.seq);
@@ -395,13 +395,25 @@ export class SwarmRun {
 	private async work(entry: AgentEntry, prompt: string, plan: AgentPlan, job: number): Promise<unknown> {
 		const run = {
 			runId: this.id, runName: this.name, maxMinutes: this.deps.config.workerMaxMinutes, web: this.deps.script.web, read: this.deps.read, now: this.deps.now,
-			stopped: () => this.caps.stopped !== undefined && !this.draining, live: () => this.changed(),
+			stopped: () => this.caps.stopped !== undefined && !this.draining, agentStopped: (seq: number) => this.controls.stopReasonOf(seq), live: () => this.changed(),
 		};
 		// A restart takes the same task in the same slot (M2).
 		const end = await runWithRestarts(() => this.liveTeam(), entry, prompt, plan, run, {
 			take: (seq) => this.controls.takeRestart(seq), refuse: () => this.controls.restartRefusal(entry) ?? this.caps.restart(this.deps.now()), log: (text) => this.log(text), ended: (record) => this.workerChanged(record),
 		});
+		const userStop = this.controls.stopReasonOf(entry.seq);
+		const stoppedBefore = entry.state === "stopped";
+		const keptReason = entry.reason;
 		settleEntry(entry, end, this.deps.now());
+		if (stoppedBefore) {
+			entry.state = "stopped";
+			entry.reason = keptReason ?? `stopped: ${userStop ?? "the user stopped it"}`;
+			delete entry.turnedAway;
+		} else if (userStop !== undefined && entry.state !== "done") {
+			entry.state = "stopped";
+			entry.reason = `stopped: ${userStop}`;
+			delete entry.turnedAway;
+		}
 		if (entry.state === "done") this.answered(entry);
 		else if (entry.state === "failed") this.backInLine(entry, end.record, job);
 		// The last words of a worker that failed or was stopped are no reply.
@@ -422,7 +434,7 @@ export class SwarmRun {
 		const { goesOn, last = false, turned } = this.caps.holds.refused(entry.model, { job, agent: entry.seq }, refusal, now);
 		if (turned === "held") this.log(`${entry.model} turns every agent away: ${refusal.why}; one at a time tries it again now and then`);
 		if (turned === "out") this.log(`${entry.model} kept turning agents away; no more of its agents start`);
-		if (this.caps.stopsAgain(now) !== undefined || this.closing || this.halting || entry.state === "stopped") return;
+		if (this.caps.stopsAgain(now) !== undefined || this.closing || this.halting || entry.state === "stopped" || this.controls.isStopped(entry.seq)) return;
 		if (goesOn) {
 			this.turnedAway.set(entry.seq, { last });
 			entry.state = "queued";

@@ -165,8 +165,16 @@ export class Team implements HostTeam {
 		// A note steered during the check would come back as a prompt of its own once the check ends; the run goes without it.
 		this.budgets = new RunBudgets({ now: this.now, over: (name, reason) => this.wrapUps.begin(name, reason), notes: options.budgetTimes ?? {},
 			near: (name, text) => { if (!this.checks.busy(name)) this.sessions.get(name)?.steer(text); } });
-		this.sessions = new OpenSessions({ launcher: options.launcher, idle: (name) => this.records.get(name)?.state === "idle", warn: options.warn ?? console.warn,
-			...(options.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}) });
+		this.sessions = new OpenSessions({
+			launcher: options.launcher,
+			idle: (name) => this.records.get(name)?.state === "idle",
+			warn: options.warn ?? console.warn,
+			onReleaseDrained: () => {
+				if (this.closed) return;
+				for (const listener of this.listeners) listener(null);
+			},
+			...(options.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}),
+		});
 		this.planWaits = new PlanWaits(options.planTimer ?? REAL_TIMER, (name) => this.endPlanWait(name));
 		this.routing = this.router();
 		this.handUpHost = { questions: this.questions, routing: this.routing, list: () => this.list(), get: this.lookup, deliverToMain: (delivery) => options.deliverToMain(delivery), now: () => this.now(),

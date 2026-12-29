@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireParent, LeaseHeld, takeOverParent } from "../lib/subagents/ownership.ts";
@@ -278,4 +278,56 @@ test("acquireParent writes owner.json atomically with mode 0600 and survives sta
 			assert.equal(o.structured, true, `unexpected unstructured error: ${JSON.stringify(o)}`);
 		}
 	}
+});
+
+test("acquireParent computes birth time before creating .owner so a racing live owner is never overwritten", posixOnly, (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "lease-birth-order-"));
+	const binDir = mkdtempSync(join(tmpdir(), "lease-ps-shim-"));
+	const live = spawn("sleep", ["60"], { stdio: "ignore" });
+	const origPath = process.env.PATH ?? "";
+	t.after(() => {
+		process.env.PATH = origPath;
+		live.kill("SIGKILL");
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(binDir, { recursive: true, force: true });
+	});
+	const lock = join(dir, ".owner");
+	const marker = join(dir, "lock-existed-during-birth");
+	const shim = join(binDir, "ps");
+	writeFileSync(shim, [
+		"#!/bin/sh",
+		`if [ "$1" = "-o" ] && [ "$2" = "lstart=" ] && [ "$4" = "${process.pid}" ]; then`,
+		`  if [ -d ${JSON.stringify(lock)} ]; then`,
+		`    printf '1' > ${JSON.stringify(marker)}`,
+		`    printf '%s' ${JSON.stringify(JSON.stringify({ pid: live.pid, token: "live-owner", host: hostname() }))} > ${JSON.stringify(join(lock, "owner.json"))}`,
+		`  fi`,
+		`fi`,
+		`exec /usr/bin/ps "$@"`,
+	].join("\n"));
+	chmodSync(shim, 0o755);
+	process.env.PATH = `${binDir}:${origPath}`;
+	const release = acquireParent(dir);
+	t.after(release);
+	assert.equal(existsSync(marker), false, "birth(process.pid) must run before mkdirSync(.owner)");
+});
+
+test("acquireParent claim() ENOENT on renameSync never deletes a concurrent live owner's .owner/owner.json", posixOnly, (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "lease-claim-enoent-"));
+	const live = spawn("sleep", ["60"], { stdio: "ignore" });
+	t.after(() => { live.kill("SIGKILL"); rmSync(dir, { recursive: true, force: true }); });
+	const ownerFile = join(dir, ".owner", "owner.json");
+	const liveOwner = { pid: live.pid, token: "concurrent-live-owner", host: hostname() };
+	assert.throws(() => acquireParent(dir, {
+		beforeRename: (tmp) => {
+			// Simulate a concurrent owner replacing the incomplete lock directory and writing its live owner.json before renameSync runs.
+			rmSync(tmp, { force: true });
+			writeFileSync(ownerFile, JSON.stringify(liveOwner), { mode: 0o600 });
+		},
+	}), (error: unknown) => {
+		assert.ok(error instanceof LeaseHeld, `expected LeaseHeld, got: ${String(error)}`);
+		assert.equal(error.pid, live.pid);
+		return true;
+	});
+	assert.equal(existsSync(ownerFile), true, "concurrent owner.json must survive claim() cleanup");
+	assert.deepEqual(JSON.parse(readFileSync(ownerFile, "utf8")), liveOwner);
 });

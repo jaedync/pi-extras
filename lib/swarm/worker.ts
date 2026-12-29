@@ -34,6 +34,8 @@ export interface WorkerRun {
 	readonly now: () => number;
 	/** Whether the run stopped starting agents: no correction then. */
 	readonly stopped: () => boolean;
+	/** Why a person stopped agent `seq`, when stopped; guards against async stop races. */
+	readonly agentStopped?: (seq: number) => string | undefined;
 	readonly live: () => void;
 }
 
@@ -79,10 +81,46 @@ function spawnWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: Ag
 	return spawned.record.name;
 }
 
+function stopReasonFor(entry: AgentEntry, run: WorkerRun): string | undefined {
+	const why = run.agentStopped?.(entry.seq);
+	if (why !== undefined) return why;
+	return entry.state === "stopped" ? (entry.reason ?? "the user stopped it") : undefined;
+}
+
+function stoppedRecord(team: HostTeam, entry: AgentEntry, reason: string, now: number): AgentRecord {
+	const existing = entry.name ? team.get(entry.name) : undefined;
+	if (existing) return { ...existing, state: "stopped", stopReason: reason, endedAt: existing.endedAt ?? now };
+	return {
+		name: entry.name ?? "",
+		parent: MAIN,
+		depth: 1,
+		task: "",
+		model: entry.model,
+		readOnly: true,
+		fork: false,
+		blocking: false,
+		state: "stopped",
+		createdAt: now,
+		endedAt: now,
+		activity: null,
+		stopReason: reason,
+		usage: entry.usage,
+		toolCalls: entry.toolCalls,
+		runs: 0,
+	};
+}
+
 /** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. */
 export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
+	const preStop = stopReasonFor(entry, run);
+	if (preStop !== undefined) return { record: stoppedRecord(team, entry, preStop, run.now()), value: null };
 	const calls = entry.name ? team.get(entry.name)?.toolCalls ?? 0 : 0;
 	const again = await goesOn(team, entry);
+	const postStop = stopReasonFor(entry, run);
+	if (postStop !== undefined) {
+		if (again && entry.name) await team.stop(entry.name, { by: MAIN, reason: postStop });
+		return { record: stoppedRecord(team, entry, postStop, run.now()), value: null };
+	}
 	// A new worker for the same agent counts on from what the earlier ones used.
 	if (!again && entry.name) entry.prior = usedSoFar(entry);
 	const name = again && entry.name ? entry.name : spawnWorker(team, entry, prompt, plan, run);
@@ -95,7 +133,7 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 	let checked = resultOf(record.report, plan);
 	let first: { firstEnd?: string } = {};
 	let atTurnLimit = usedAllTurns(record, again ? calls : 0);
-	if (!checked.ok && plan.schema && record.state === "idle" && !run.stopped()) {
+	if (!checked.ok && plan.schema && record.state === "idle" && !run.stopped() && run.agentStopped?.(entry.seq) === undefined) {
 		const sent = await team.send(MAIN, name, correction(checked.error), { swarmRuntime: true });
 		if (sent.ok) {
 			first = record.budgetEnd ? { firstEnd: record.budgetEnd } : {};
@@ -127,6 +165,7 @@ export async function runWithRestarts(team: () => HostTeam, entry: AgentEntry, p
 	let end = await runWorker(team(), entry, prompt, plan, run);
 	restarts.ended(end.record);
 	while (restarts.take(entry.seq)) {
+		if (run.agentStopped?.(entry.seq) !== undefined) break;
 		// A worker that ended on its own before the restart's stop reached it keeps its result (review M2 round 1, L2).
 		if (end.record.state !== "stopped") { restarts.log(`agent ${entry.seq} ended before its restart reached it; its result stays`); break; }
 		const refused = restarts.refuse();

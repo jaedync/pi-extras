@@ -335,7 +335,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 	// User or agent activity: a move waits 30 s after the last one.
 	const active = () => session?.activity();
 	pi.on("input", (event, context) => {
-		if (!event.streamingBehavior || context.isIdle()) clearCompacting();
+		if (!event.streamingBehavior && context.isIdle()) clearCompacting();
 		active();
 	});
 	pi.on("user_bash", (event) => {

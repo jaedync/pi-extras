@@ -30,6 +30,8 @@ export class RunControls {
 	private readonly jobs = new Map<number, number>();
 	/** Live agents a person asked to restart. */
 	private readonly restarting = new Set<number>();
+	/** Agents a person asked to stop, with the stop reason. */
+	private readonly stoppedAgents = new Map<number, string>();
 	/** Each vote() call's verdict, by the phase it was asked in. */
 	private readonly verdicts: Array<{ phase: string | undefined; verdict: boolean | null }> = [];
 
@@ -67,6 +69,7 @@ export class RunControls {
 		const entry = this.deps.agents[seq - 1];
 		if (!entry || (entry.state !== "queued" && entry.state !== "live")) return `agent ${seq} is not queued or live`;
 		if (entry.state === "queued") {
+			this.stoppedAgents.set(seq, why);
 			entry.state = "stopped";
 			delete entry.turnedAway;
 			this.deps.clearTurnedAway?.(seq);
@@ -75,11 +78,22 @@ export class RunControls {
 			this.deps.changed();
 			return undefined;
 		}
+		this.stoppedAgents.set(seq, why);
 		this.restarting.delete(seq);
 		delete entry.turnedAway;
 		this.deps.clearTurnedAway?.(seq);
 		await this.deps.team()?.stop(entry.name ?? "", { by: MAIN, reason: why });
 		return undefined;
+	}
+
+	/** Whether a person asked to stop agent `seq`. */
+	isStopped(seq: number): boolean {
+		return this.stoppedAgents.has(seq);
+	}
+
+	/** Why a person stopped agent `seq`, when stopped. */
+	stopReasonOf(seq: number): string | undefined {
+		return this.stoppedAgents.get(seq);
 	}
 
 	/** Stops a live agent so that its run starts it again; returns why it can't, if so. The run checks the caps again before the new start. */

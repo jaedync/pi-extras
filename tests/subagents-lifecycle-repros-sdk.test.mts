@@ -55,15 +55,22 @@ test("F2: when the hook waits past GATE_WAIT_MS, the stop and the dispose go on,
 
 test("F3: a second stop of a child that a message relaunched during the first stop is not refused", { timeout: 100_000 }, async () => {
 	const result = await repro("repro-f3.mts");
+	assert.equal(result.serializedUntilRelease, true, "relaunch waits for old session disposal before launching a second session");
 	assert.equal(result.secondStopRefused, false);
 	assert.equal(result.finalState, "stopped");
-	assert.equal(result.newSessionBashRuns, 0, "the relaunched run stopped in its first bash call");
+	assert.equal(result.newSessionBashRuns, 0, "the relaunched run never ran bash before the second stop");
 	await repro("repro-f3.mts", "--no-message");
 });
 
 test("F4: an old stop that ends late leaves the newer stop's mark, and a stop by main stays silent", { timeout: 100_000 }, async () => {
-	assert.equal((await repro("repro-f4.mts")).afterFirstStop.stopping, true);
-	assert.deepEqual((await repro("repro-f4-byparent.mts")).reports, [{ name: "kid", state: "idle" }]);
+	const f4 = await repro("repro-f4.mts");
+	assert.equal(f4.oldDisposedBeforeRelaunch, true, "session 1 disposed before session 2 ran");
+	assert.equal(f4.afterFirstStop.stopping, true);
+	assert.equal(f4.afterFirstStop.quiet, false);
+	assert.equal(f4.afterFirstStop.secondStopInFlight, true);
+	const byParent = await repro("repro-f4-byparent.mts");
+	assert.equal(byParent.oldDisposedBeforeRelaunch, true, "session 1 disposed before session 2 ran");
+	assert.deepEqual(byParent.reports, [{ name: "kid", state: "idle" }]);
 	assert.equal((await repro("repro-f4-byparent.mts", "--alone")).stoppedReports, 0);
 });
 

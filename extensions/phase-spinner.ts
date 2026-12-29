@@ -826,7 +826,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		tick();
 	});
 	pi.on("input", (event, ctx) => {
-		if (compaction && (!event.streamingBehavior || ctx.isIdle())) endCompaction(false);
+		if (compaction && !event.streamingBehavior && ctx.isIdle()) endCompaction(false);
 		if (active && ctx.isIdle()) finishPrompt(ctx, false);
 		else if (active) continuationPending = true;
 		cancelWave();
@@ -842,7 +842,9 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		clearCompactionMeta();
 		if (event.signal?.aborted) {
 			compaction = undefined;
+			lastDrawing = undefined;
 			releaseTimer();
+			activeTui?.requestRender();
 			return;
 		}
 		compaction = startLive(event.reason, tokens, performance.now());
@@ -967,6 +969,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	});
 	pi.on("agent_settled", (_event, ctx) => {
 		debugState("agent_settled", ctx);
+		if (compaction) endCompaction(false);
 		if (ctx.isIdle()) finishPrompt(ctx);
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
