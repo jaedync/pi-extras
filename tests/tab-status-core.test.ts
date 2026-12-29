@@ -43,6 +43,14 @@ test("parallel tools, writing calls, nested dialogs and compaction", () => {
 	assert.equal(shown(s).status, "idle");
 });
 
+test("begin clears stale compacting state", () => {
+	let s = transition(initialState(), { type: "compactStart" });
+	assert.equal(s.compacting, true);
+	s = transition(s, { type: "begin" });
+	assert.equal(s.compacting, false);
+	assert.equal(shown(s).detail, "thinking");
+});
+
 test("background snapshots replace counts, optional busy and rate waits", () => {
 	let s = initialState();
 	s = transition(s, { type: "background", source: "subagents", count: 2 });

@@ -18,6 +18,14 @@ const fontName = (v) => {
 	if (!LOOK_FONT.test(String(v))) throw new Error(`look.font: ${JSON.stringify(v)} is not a font family name of up to 60 letters, digits and spaces`);
 	return String(v);
 };
+/** GSAP's own eases with their options, such as "power3.inOut", "back.out(1.7)" or "steps(12)". */
+const EASE = /^(?:none|linear|(?:power[0-4]|quad|cubic|quart|quint|strong|back|bounce|circ|elastic|expo|sine)(?:\.(?:in|out|inOut))?(?:\(\d+(?:\.\d+)?(?:,\s*\d+(?:\.\d+)?)?\))?|steps\(\d+\))$/;
+/** A camera move's ease. It goes into the page's script, so anything but a name of GSAP's is an error. */
+const easeName = (v) => {
+	if (v === undefined || v === null) return "power3.inOut";
+	if (typeof v !== "string" || !EASE.test(v)) throw new Error(`camera ease: ${JSON.stringify(v)} is not a GSAP ease name, such as "power3.inOut"`);
+	return v;
+};
 const n = (v) => Number(v.toFixed(3));
 
 export function lookOf(shots) {
@@ -51,7 +59,7 @@ export function cameraCss(plan) {
 function cameraTweens(plan) {
 	return plan.camera.slice(1).map((c, i) => {
 		const p = plan.camera[i], dur = Math.min(0.7, c.t - p.t);
-		return `tl.fromTo("#cam", { "--cx": ${p.cx}, "--cy": ${p.cy}, "--z": ${p.zoom} }, { "--cx": ${c.cx}, "--cy": ${c.cy}, "--z": ${c.zoom}, duration: ${n(dur)}, ease: "${c.ease ?? "power3.inOut"}", immediateRender: false }, ${n(c.t - dur)});`;
+		return `tl.fromTo("#cam", { "--cx": ${p.cx}, "--cy": ${p.cy}, "--z": ${p.zoom} }, { "--cx": ${c.cx}, "--cy": ${c.cy}, "--z": ${c.zoom}, duration: ${n(dur)}, ease: "${easeName(c.ease)}", immediateRender: false }, ${n(c.t - dur)});`;
 	});
 }
 

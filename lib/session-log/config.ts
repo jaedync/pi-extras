@@ -50,15 +50,19 @@ export function configProblems(file = CONFIG_FILE, home = homedir()): string[] {
 	return [...unknown.map((key) => `${JSON.stringify(key)} is no setting of ${SECTION}.`), ...excludeEntries(file, home).filter((folder) => !existsSync(folder)).map((folder) => `there is no folder ${folder}.`)];
 }
 
+export interface SessionSourceOptions {
+	readonly projectTrusted?: boolean;
+}
+
 /** Pi's own choice of another folder for its sessions, by the environment or a setting, but not by `--session-dir`. */
-function ownSessionDir(cwd: string, agentDir: string): string | undefined {
+function ownSessionDir(cwd: string, agentDir: string, projectTrusted: boolean): string | undefined {
 	const named = process.env.PI_CODING_AGENT_SESSION_DIR;
-	const folder = named ? named.replace(/^~(?=\/|$)/, homedir()) : SettingsManager.create(cwd, agentDir).getSessionDir();
+	const folder = named ? named.replace(/^~(?=\/|$)/, homedir()) : SettingsManager.create(cwd, agentDir, { projectTrusted }).getSessionDir();
 	return folder ? realTarget(resolve(cwd, folder)) : undefined;
 }
 
 /** Where Pi keeps the sessions, and which of them stay out. Read at each call. */
-export function sessionSource(cwd: string, agentDir = getAgentDir(), file = CONFIG_FILE): Source {
-	const sessionDir = ownSessionDir(cwd, agentDir);
+export function sessionSource(cwd: string, agentDir = getAgentDir(), file = CONFIG_FILE, options: SessionSourceOptions = {}): Source {
+	const sessionDir = ownSessionDir(cwd, agentDir, options.projectTrusted === true);
 	return { root: realTarget(join(agentDir, "sessions")), ...(sessionDir ? { sessionDir } : {}), exclude: excludedFolders(file) };
 }

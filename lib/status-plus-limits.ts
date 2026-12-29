@@ -29,6 +29,7 @@ import {
 	windowLabel,
 	type LimitEntry,
 } from "./status-plus-logic.ts";
+import { readJson } from "./bounded-response.ts";
 import { dateMs, resetTimeMs } from "./date-format.ts";
 import { providerFamily } from "./provider-family.ts";
 import { noteAnthropicApiKey, planBilled } from "./plan-billing.ts";
@@ -312,9 +313,9 @@ export async function pollAnthropicUsage(ctx: PollerContext, fetchImpl: FetchLik
 	const quotaUrl = proxyQuotaUrl(providerBaseUrl(ctx));
 	if (!quotaUrl) return undefined;
 	noteAnthropicApiKey(false);
-	const response = await fetchImpl(quotaUrl, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
+	const response = await fetchImpl(quotaUrl, { redirect: "error", signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
 	if (!response.ok) throw refused(response);
-	const entries = parseProxyQuota(await response.json());
+	const entries = parseProxyQuota(await readJson(response));
 	return entries.length > 0 ? entries : undefined;
 }
 
@@ -339,10 +340,11 @@ export async function pollOpenRouterCredits(ctx: PollerContext): Promise<LimitEn
 	if (!apiKey) return undefined;
 	const response = await fetch("https://openrouter.ai/api/v1/credits", {
 		headers: { authorization: `Bearer ${apiKey}` },
+		redirect: "error",
 		signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
 	});
 	if (!response.ok) throw refused(response);
-	const body = (await response.json()) as { data?: { total_credits?: unknown; total_usage?: unknown } };
+	const body = (await readJson(response)) as { data?: { total_credits?: unknown; total_usage?: unknown } };
 	const total = body.data?.total_credits;
 	const used = body.data?.total_usage;
 	if (typeof total !== "number" || typeof used !== "number") return undefined;

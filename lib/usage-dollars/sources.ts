@@ -4,9 +4,10 @@
  * account), OpenRouter's key endpoint, and the daily anchor that turns a
  * monthly meter into "spent today". Every input is untrusted and validated.
  */
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readJson, ResponseTooLarge } from "../bounded-response.ts";
 import { localDateKey } from "./calendar.ts";
 import type { OpenRouterBudget, OpenRouterKeyInfo, TokenfoldSnapshot, TokenfoldWindow } from "./core.ts";
 import { isOpenCodeGoPlan, type OpenCodeGoPlan } from "./opencode-go.ts";
@@ -32,6 +33,7 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 // Printable ASCII with no spaces: API keys, never a sentence or a pasted config.
 const KEY_PATTERN = /^[\x21-\x7e]{16,256}$/;
+const KEY_FILE_MAX_BYTES = 4096;
 
 function expandHome(path: string): string {
 	return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
@@ -63,12 +65,23 @@ export function normalizeDollarsConfig(raw: unknown): DollarsConfig {
 	};
 }
 
+/**
+ * The key in `path`, which must be a regular file and no link. This read is
+ * synchronous, so an open that waits for a pipe's writer would stop Pi:
+ * O_NONBLOCK returns at once, and then the file's type is checked.
+ */
 export function readKeyFile(path: string): string | undefined {
+	let fd: number | undefined;
 	try {
-		const key = readFileSync(path, "utf8").trim();
+		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size > KEY_FILE_MAX_BYTES) return undefined;
+		const key = readFileSync(fd, "utf8").trim();
 		return KEY_PATTERN.test(key) ? key : undefined;
 	} catch {
 		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
 }
 
@@ -115,9 +128,10 @@ export async function fetchTokenfold(config: TokenfoldConfig, key: string, now: 
 			signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
 		});
 		if (!response.ok) return { error: `Tokenfold refused the request (HTTP ${response.status}).` };
-		const snapshot = parseTokenfoldHa(await response.json(), now);
+		const snapshot = parseTokenfoldHa(await readJson(response), now);
 		return snapshot ? { snapshot } : { error: "Tokenfold sent a response this version cannot read." };
 	} catch (error) {
+		if (error instanceof ResponseTooLarge) return { error: "Tokenfold sent a response this version cannot read." };
 		const name = (error as Error)?.name === "TimeoutError" ? "timed out" : "could not be reached";
 		return { error: `Tokenfold ${name}.` };
 	}
@@ -152,7 +166,7 @@ export async function fetchOpenRouterKey(apiKey: string, fetchImpl: FetchLike = 
 			redirect: "error",
 			signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
 		});
-		return response.ok ? parseOpenRouterKey(await response.json()) : undefined;
+		return response.ok ? parseOpenRouterKey(await readJson(response)) : undefined;
 	} catch {
 		return undefined;
 	}

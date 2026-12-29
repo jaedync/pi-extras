@@ -529,6 +529,24 @@ test("L6: launcher falls back to CSPRNG when od fails, and fails closed when all
 	assert.equal(out2, "run token=unset\n", `expected fail-closed unset token, got: ${out2}`);
 });
 
+test("the launcher's python3 fallback runs isolated: no module of the working folder or PYTHONPATH", async (t) => {
+	const r = launcherRig(t, { node: join(scratch(t, "au-py-no-node-"), "missing-node") });
+	const bin = join(r.root, "only-python");
+	mkdirSync(bin);
+	for (const cmd of ["od", "openssl", "node"]) {
+		writeFileSync(join(bin, cmd), "#!/bin/sh\nexit 1\n");
+		chmodSync(join(bin, cmd), 0o755);
+	}
+	const seen = join(r.root, "python-args");
+	const made = "0123456789abcdef";
+	writeFileSync(join(bin, "python3"), `#!/bin/sh\nprintf '%s\\n' "$1" "$2" > '${seen}'\nprintf ${made}\n`);
+	chmodSync(join(bin, "python3"), 0o755);
+	const res = await runLauncher(r.launcher, { PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_LOG: r.log, FAKE_STORE: r.store, FAKE_MODE: "plain" });
+	assert.equal(res.code, 0, res.stderr);
+	assert.equal(readFileSync(r.log, "utf8"), `run token=${made}\n`);
+	assert.equal(readFileSync(seen, "utf8"), "-I\n-c\n");
+});
+
 test("L6: launcher refuses symlinked $REQUEST, symlinked $REQUEST_DIR, and symlinked $LEASE_DIR", async (t) => {
 	// 1. Symlinked $REQUEST file
 	const r1 = launcherRig(t);

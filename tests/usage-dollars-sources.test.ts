@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -101,6 +102,28 @@ test("OpenRouter's key endpoint gives today's spend, the key limit and the bindi
 	});
 	assert.equal(fetched?.usageDailyUsd, 3.2);
 	assert.equal(await fetchOpenRouterKey("or-key", async () => new Response("", { status: 500 })), undefined);
+});
+
+test("the key file is a regular file of a key's size: no pipe, link or long file", { skip: process.platform === "win32" }, (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "usage-dollars-key-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const key = "k".repeat(32);
+	const at = (name: string) => join(dir, name);
+	writeFileSync(at("key"), `${key}\n`, { mode: 0o600 });
+	assert.equal(readKeyFile(at("key")), key);
+	writeFileSync(at("long"), `${key}${"\n".repeat(100_000)}`);
+	assert.equal(readKeyFile(at("long")), undefined);
+	symlinkSync(at("key"), at("link"));
+	assert.equal(readKeyFile(at("link")), undefined);
+	assert.equal(readKeyFile(dir), undefined);
+	assert.equal(readKeyFile(at("missing")), undefined);
+	assert.equal(spawnSync("mkfifo", [at("pipe")]).status, 0);
+	// In a process of its own: a synchronous open that waits for a writer stops the whole process.
+	const script = `const { readKeyFile } = await import(${JSON.stringify(new URL("../lib/usage-dollars/sources.ts", import.meta.url).href)});
+console.log(String(readKeyFile(process.argv[1])));`;
+	const child = spawnSync(process.execPath, ["--input-type=module", "-e", script, at("pipe")], { encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" });
+	assert.equal(child.signal, null, "it waited for a writer");
+	assert.equal(child.stdout, "undefined\n");
 });
 
 test("the meter anchor starts each local day at the first reading", () => {

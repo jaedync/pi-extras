@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { readJson } from "./bounded-response.ts";
 
 export type UsageWindowKey = "primary" | "secondary" | "rolling" | "weekly" | "monthly";
 
@@ -132,9 +133,10 @@ export function retryAfterMs(value: string | null | undefined, now = Date.now())
 export const refused = (response: Response): PollRefused => new PollRefused(response.status, retryAfterMs(response.headers.get("retry-after")));
 
 async function fetchJson(fetchImpl: FetchLike, url: string, headers: Record<string, string>): Promise<unknown> {
-	const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(USAGE_REQUEST_TIMEOUT_MS) });
+	// The usage endpoint has no reason to redirect, and a request with the user's key follows none.
+	const response = await fetchImpl(url, { headers, redirect: "error", signal: AbortSignal.timeout(USAGE_REQUEST_TIMEOUT_MS) });
 	if (!response.ok) throw refused(response);
-	return response.json();
+	return readJson(response);
 }
 
 /** OpenCode Go rolling, weekly, and monthly windows. */
@@ -206,7 +208,7 @@ async function developerId(get: FireworksGet, account: string, email: string): P
 	for (let page = 0; page < MAX_USER_PAGES; page++) {
 		const response = await get(`/v1/accounts/${encodeURIComponent(account)}/users?${query}`);
 		if (!response.ok) throw refused(response);
-		const body: unknown = await response.json();
+		const body = await readJson(response);
 		if (!record(body) || !Array.isArray(body.users)) return undefined;
 		for (const user of body.users) {
 			if (!record(user) || typeof user.email !== "string" || user.email.toLowerCase() !== email.toLowerCase()) continue;
@@ -250,7 +252,7 @@ async function pollFireworksUsage(registry: RegistryLike, fingerprint: string, g
 	const cached = seats.get(registry);
 	if (cached?.fingerprint === fingerprint && cached.until > Date.now()) {
 		const response = await get(cached.path);
-		if (response.ok) return parseFireworksUsage(await response.json());
+		if (response.ok) return parseFireworksUsage(await readJson(response));
 		if ([401, 403, 404].includes(response.status)) seats.delete(registry);
 		// A seat can move. Only a freshly verified path can confirm that this key has no plan.
 		if (response.status !== 404) throw refused(response);
@@ -261,5 +263,5 @@ async function pollFireworksUsage(registry: RegistryLike, fingerprint: string, g
 	if (response.status === 404) return { provider: "fireworks", windows: [] };
 	if (!response.ok) throw refused(response);
 	seats.set(registry, { fingerprint, path, until: Date.now() + IDENTITY_TTL_MS });
-	return parseFireworksUsage(await response.json());
+	return parseFireworksUsage(await readJson(response));
 }

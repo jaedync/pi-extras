@@ -20,6 +20,7 @@ const KEEPALIVE_MS = 1000;
 const REWRITE_POLL_MS = 100;
 const REWRITE_TRIES = 50;
 const IDLE_DELAY_MS = 1500;
+const COMPACT_MAX_MS = 10 * 60_000;
 const WIDGET = "tab-status-terminal";
 const CLEAR_STATUS = statusSequence();
 
@@ -44,6 +45,15 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	// Pi's terminal.stop() (ctrl+z, the external editor) writes a clear with no id, which removes our records too.
 	let answeredBefore = false, bufferBefore: unknown, rewriteTimer: ReturnType<typeof setInterval> | undefined;
 	let tuiTerminal: object | undefined;
+	let compactingSince: number | undefined;
+	let compactingSawBusy = false;
+	let detachCompactSignal: (() => void) | undefined;
+	const clearCompactingMeta = () => {
+		detachCompactSignal?.();
+		detachCompactSignal = undefined;
+		compactingSince = undefined;
+		compactingSawBusy = false;
+	};
 
 	const outputs = (candidate: Settings) => {
 		const supported = terminalSupport(env);
@@ -104,6 +114,13 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	};
 	const publish = (keepalive = false, idleReady = false) => {
 		if (stopped || !ctx || !terminal) return;
+		if (state.compacting && compactingSince !== undefined) {
+			if (!ctx.isIdle()) compactingSawBusy = true;
+			if ((compactingSawBusy && ctx.isIdle()) || Date.now() - compactingSince >= COMPACT_MAX_MS) {
+				clearCompactingMeta();
+				state = transition(state, { type: "compactEnd", retry: false });
+			}
+		}
 		const c = ctx.ui.theme.colors;
 		const colors = { accent: colorToHex(c.accent), warning: colorToHex(c.warning), dim: colorToHex(c.dim), error: colorToHex(c.error) };
 		const shown = view(state, colors, settings.busyWhileBackground, settings.detail);
@@ -126,7 +143,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 				idleRepeat.unref();
 			}
 		} else if (keepalive && (shown.progress !== 0 || env.TMUX)) write(env.TMUX ? status : "", bar);
-		if ((progress && shown.progress !== 0) || (sessionStatus && shown.status !== "idle")) {
+		if ((progress && shown.progress !== 0) || (sessionStatus && shown.status !== "idle") || (programAllowed && state.compacting)) {
 			timer ??= setInterval(() => refresh(true), KEEPALIVE_MS);
 			timer.unref();
 		} else stopTimer();
@@ -162,6 +179,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	};
 	const detach = () => { stopRewriteWait(); ctx?.ui.setWidget(WIDGET, undefined); terminal = undefined; tuiTerminal = undefined; ctx = undefined; };
 	pi.on("session_start", (_event, context) => {
+		clearCompactingMeta();
 		stopTimer(); cancelIdle(); stopped = true; terminal = undefined; ctx = undefined; last = "";
 		ownedStatus = false; ownedProgress = false;
 		programWritten = false; programShown = new Map();
@@ -189,7 +207,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		stopped = false; refresh();
 		pi.events.emit(BACKGROUND_REQUEST_EVENT, { sessionId: context.sessionManager.getSessionId() });
 	});
-	pi.on("agent_start", () => apply({ type: "begin" }));
+	pi.on("agent_start", () => { clearCompactingMeta(); apply({ type: "begin" }); });
 	pi.on("context", () => apply({ type: "phase", text: "thinking" }));
 	pi.on("message_update", (event) => {
 		if (event.message.role !== "assistant") return;
@@ -197,7 +215,13 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 		const block = "contentIndex" in update ? event.message.content[update.contentIndex] : undefined;
 		apply({ type: "phase", text: update.type.startsWith("toolcall") && block?.type === "toolCall" ? callPhrase(block.name, block.arguments) : update.type.startsWith("text") ? "writing" : "thinking" });
 	});
-	pi.on("input", (event) => { if (isOwnerInput(event)) apply({ type: "ownerSeen" }); });
+	pi.on("input", (event, context) => {
+		if (state.compacting && !event.streamingBehavior && context.isIdle()) {
+			clearCompactingMeta();
+			apply({ type: "compactEnd", retry: false });
+		}
+		if (isOwnerInput(event)) apply({ type: "ownerSeen" });
+	});
 	pi.on("message_end", (event) => {
 		if (isOwnerAnswer(event.message)) apply({ type: "ownerSeen" });
 		if (event.message.role !== "assistant") return;
@@ -211,14 +235,37 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	});
 	pi.on("ui_prompt_start", (event) => apply({ type: "dialogStart", title: event.title }));
 	pi.on("ui_prompt_end", () => apply({ type: "dialogEnd" }));
-	pi.on("session_before_compact", () => apply({ type: "compactStart" }));
-	pi.on("session_compact", (event) => apply({ type: "compactEnd", retry: event.willRetry }));
+	pi.on("session_before_compact", (event, context) => {
+		clearCompactingMeta();
+		if (event?.signal?.aborted) return;
+		compactingSince = Date.now();
+		compactingSawBusy = !context.isIdle();
+		const signal = event?.signal;
+		if (signal) {
+			const onAbort = () => {
+				clearCompactingMeta();
+				if (state.compacting) apply({ type: "compactEnd", retry: false });
+			};
+			signal.addEventListener("abort", onAbort, { once: true });
+			detachCompactSignal = () => signal.removeEventListener("abort", onAbort);
+		}
+		apply({ type: "compactStart" });
+	});
+	pi.on("session_compact", (event) => {
+		clearCompactingMeta();
+		apply({ type: "compactEnd", retry: event.willRetry });
+	});
 	pi.on("session_compact_failed", (event) => {
+		clearCompactingMeta();
 		if (event.reason !== "manual" && !event.aborted && event.errorMessage) apply({ type: "message", text: "", error: event.errorMessage });
 		apply({ type: "compactEnd", retry: false });
 	});
-	pi.on("agent_settled", () => apply({ type: "settled" }));
+	pi.on("agent_settled", () => {
+		clearCompactingMeta();
+		apply({ type: "settled" });
+	});
 	pi.on("session_shutdown", (event) => {
+		clearCompactingMeta();
 		if (event.reason !== "reload" && sessionKey) forget(sessionKey, sessionId);
 		if (!ctx || !terminal) return;
 		stopped = true; stopTimer(); cancelIdle(); stopRewriteWait();

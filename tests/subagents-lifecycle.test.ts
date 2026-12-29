@@ -240,3 +240,195 @@ test("the team says a stop is under way until the stopped child's report is hand
 	assert.equal(h.main.filter((delivery) => delivery.kind === "report").length, 1);
 	await h.team.close();
 });
+
+function deferred() {
+	let resolve: () => void = () => {};
+	const promise = new Promise<void>((res) => { resolve = res; });
+	return { promise, resolve };
+}
+
+test("open waits for in-flight session disposal across fallback, swap, stop, quiet, and close", async () => {
+	const calls = new Map<string, Call[]>();
+	const hooksByHandle = new Map<ChildHandle, ChildHooks>();
+	const launches = new Map<string, number>();
+	const staleHandles = new WeakSet<ChildHandle>();
+	const disposeGates = new Map<string, Array<{ started: boolean; finish: () => void }>>();
+	const team = new Team({
+		maxConcurrent: 4,
+		maxDepth: 2,
+		replyTimeoutMs: 60_000,
+		fallbackModels: ["openai-codex/gpt-6-fallback"],
+		deliverToMain: () => undefined,
+		warn: () => undefined,
+		launcher: {
+			current: (handle) => !staleHandles.has(handle),
+			async launch(record: AgentRecord, hooks: ChildHooks): Promise<ChildHandle> {
+				launches.set(record.name, (launches.get(record.name) ?? 0) + 1);
+				const transcript: unknown[] = [];
+				const gate = deferred();
+				const slot = { started: false, finish: gate.resolve };
+				disposeGates.set(record.name, [...(disposeGates.get(record.name) ?? []), slot]);
+				const handle: ChildHandle = {
+					sessionFile: `/sessions/${record.name}.jsonl`,
+					prompt: (text) => new Promise<void>((resolve, reject) => {
+						calls.set(record.name, [...(calls.get(record.name) ?? []), {
+							text,
+							finish: (result) => {
+								if (result === "__tool__") {
+									transcript.push({ role: "assistant", content: [{ type: "toolCall", name: "read" }] });
+								} else {
+									transcript.push({ role: "assistant", content: [{ type: "text", text: result }] });
+								}
+								resolve();
+							},
+							fail: reject,
+						}]);
+					}),
+					steer: () => undefined,
+					abort: async () => undefined,
+					lastText: () => undefined,
+					messages: () => transcript,
+					takeQueued: () => [],
+					dispose: () => {
+						slot.started = true;
+						return gate.promise;
+					},
+				};
+				hooksByHandle.set(handle, hooks);
+				return handle;
+			},
+		},
+	});
+	const spawn = (name: string) => {
+		const res = team.spawn({ name, task: `Work for ${name}`, parent: "main", model: "openai-codex/gpt-6-luna", readOnly: false, fork: false, blocking: false });
+		assert.ok(res.ok, !res.ok ? res.error : "");
+	};
+	const lastCall = (name: string) => {
+		const list = calls.get(name);
+		assert.ok(list && list.length > 0, `expected call for ${name}`);
+		return list[list.length - 1];
+	};
+	const gateAt = (name: string, index: number) => {
+		const list = disposeGates.get(name);
+		assert.ok(list && list[index], `expected dispose gate ${index} for ${name}`);
+		return list[index];
+	};
+
+	// 1) Fallback waits for old handle.dispose() to finish before launcher.launch() runs again.
+	spawn("fb");
+	await tick();
+	assert.equal(launches.get("fb"), 1);
+	lastCall("fb").fail(new Error("503 service unavailable"));
+	await tick(); await tick();
+	assert.equal(gateAt("fb", 0).started, true, "fallback started disposing the old handle");
+	assert.equal(launches.get("fb"), 1, "fallback must not launch a second session while dispose() is still in flight");
+	assert.equal(team.quiet(), false);
+	gateAt("fb", 0).finish();
+	await tick(); await tick();
+	assert.equal(launches.get("fb"), 2, "fallback launches once the old handle finished disposing");
+	lastCall("fb").finish("Recovered.");
+	await team.whenDone("fb");
+	gateAt("fb", 1).finish();
+
+	// 2) Turn-boundary swap waits for old handle.dispose() before launching the replacement session.
+	spawn("sw");
+	await tick();
+	const swHandles = [...hooksByHandle.keys()];
+	const swFirst = swHandles[swHandles.length - 1];
+	assert.ok(swFirst);
+	staleHandles.add(swFirst);
+	assert.equal(hooksByHandle.get(swFirst)?.turnEnded?.(), true, "stale handle requests a turn-boundary swap");
+	lastCall("sw").finish("__tool__");
+	await tick(); await tick();
+	assert.equal(gateAt("sw", 0).started, true, "swap started disposing the stale handle");
+	assert.equal(launches.get("sw"), 1, "swap must not launch the replacement while dispose() is in flight");
+	gateAt("sw", 0).finish();
+	await tick(); await tick();
+	assert.equal(launches.get("sw"), 2, "swap launches after old handle disposal resolves");
+	lastCall("sw").finish("Swapped cleanly.");
+	await team.whenDone("sw");
+	gateAt("sw", 1).finish();
+
+	// 3) Stopping a child while relaunch waits in waitReleased() aborts launch cleanly without calling launcher.launch(), and quiet() stays false until disposal settles.
+	spawn("re");
+	await tick();
+	await team.stop("re", { by: "main" });
+	assert.equal(gateAt("re", 0).started, true, "stop released the session");
+	assert.equal(team.quiet(), false, "quiet() stays false while a disposal is still pending");
+	const sent = await team.send("main", "re", "Try again.");
+	assert.ok(sent.ok && sent.delivered === "resumed");
+	await tick(); await tick();
+	assert.equal(launches.get("re"), 1, "relaunch waits for old disposal before launching");
+	await team.stop("re", { by: "main" });
+	gateAt("re", 0).finish();
+	await tick(); await tick();
+	assert.equal(launches.get("re"), 1, "stop during waitReleased() cancels launch before launcher.launch() runs");
+	assert.equal(team.quiet(), true, "quiet() becomes true once all disposals settle");
+
+	// 4) Team.close() waits for in-flight sessions.release() disposals to settle.
+	spawn("cl");
+	await tick();
+	await team.stop("cl", { by: "main" });
+	assert.equal(gateAt("cl", 0).started, true);
+	let closed = false;
+	const closing = team.close().then(() => { closed = true; });
+	await tick(); await tick();
+	assert.equal(closed, false, "Team.close() must not resolve while an in-flight release disposal is pending");
+	gateAt("cl", 0).finish();
+	await closing;
+	assert.equal(closed, true);
+});
+
+test("team.onChange notifies listeners when deferred release disposal drains so quiet() transitions wake renewers", async () => {
+	const disposeGates: Array<{ started: boolean; finish: () => void }> = [];
+	const calls: Array<{ finish: (text: string) => void }> = [];
+	const team = new Team({
+		maxConcurrent: 2,
+		maxDepth: 2,
+		replyTimeoutMs: 500,
+		idleReleaseMs: 1_000_000,
+		deliverToMain: () => undefined,
+		launcher: {
+			async launch() {
+				let finishDispose!: () => void;
+				const gate = { started: false, finish: () => finishDispose() };
+				const disposed = new Promise<void>((resolve) => { finishDispose = resolve; });
+				disposeGates.push(gate);
+				return {
+					sessionFile: undefined,
+					messages: () => [],
+					lastText: () => undefined,
+					steer: () => undefined,
+					takeQueued: () => [],
+					abort: async () => undefined,
+					dispose: async () => {
+						gate.started = true;
+						await disposed;
+					},
+					prompt: () => new Promise<void>((resolve) => {
+						calls.push({ finish: () => resolve() });
+					}),
+				};
+			},
+		},
+	});
+	const spawned = team.spawn({ name: "kid", task: "Work.", parent: "main", model: "a/1", readOnly: false, fork: false, blocking: false });
+	assert.equal(spawned.ok, true);
+	await tick();
+	await team.stop("kid", { by: "main" });
+	assert.equal(disposeGates[0]?.started, true);
+	assert.equal(team.quiet(), false, "quiet() stays false until disposal finishes");
+
+	let notifies = 0;
+	let sawQuiet = false;
+	team.onChange(() => {
+		notifies += 1;
+		if (team.quiet()) sawQuiet = true;
+	});
+	disposeGates[0]?.finish();
+	await tick();
+	await tick();
+	assert.equal(team.quiet(), true, "quiet() is true once disposal drains");
+	assert.ok(notifies >= 1, "onChange must fire when pending disposals drain");
+	assert.equal(sawQuiet, true, "onChange listener must observe team.quiet() === true");
+});

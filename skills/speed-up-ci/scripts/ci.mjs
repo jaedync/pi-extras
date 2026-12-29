@@ -8,8 +8,8 @@
  *   ci select [--base ref] [--triggers file] [--github-output]
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { formatReport, summarize } from "./lib/audit.mjs";
 import { fetchRuns, REPO } from "./lib/github.mjs";
@@ -178,40 +178,147 @@ function git(gitArgs) {
 /**
  * --no-renames lists both sides of a rename, so a moved lockfile still counts. -z and core.quotePath=false give raw
  * paths: git would quote a non-ASCII path, and a quoted path matches no glob.
- * @param {string} base
+ * @param {string} range @param {string | null} [top]
  */
-function changedFiles(base) {
-	const fields = git(["-c", "core.quotePath=false", "diff", "-z", "--name-status", "--no-renames", "--end-of-options", `${base}...HEAD`])
+function changedFiles(range, top = null) {
+	const prefix = top !== null ? ["-C", top] : [];
+	const fields = git([...prefix, "-c", "core.quotePath=false", "diff", "-z", "--name-status", "--no-renames", "--end-of-options", range])
 		.split("\0").filter(Boolean);
 	const out = [];
 	for (let i = 0; i + 1 < fields.length; i += 2) out.push({ status: fields[i], path: fields[i + 1] });
 	return out;
 }
 
+/** @param {string} target */
+function canonicalPath(target) {
+	const abs = resolve(target);
+	const tail = [];
+	let cur = abs;
+	while (!existsSync(cur)) {
+		const parent = dirname(cur);
+		if (parent === cur) break;
+		tail.unshift(basename(cur));
+		cur = parent;
+	}
+	const base = existsSync(cur) ? realpathSync(cur) : cur;
+	return tail.length > 0 ? join(base, ...tail) : base;
+}
+
+/** @param {string} top @param {string} filePath @returns {string | null} */
+function repoRelativePath(top, filePath) {
+	const realTop = realpathSync(top);
+	// Walk ancestors before resolving leaf symlinks so a PR symlink pointing outside the repo stays repo-local.
+	const tail = [];
+	let cur = resolve(filePath);
+	for (;;) {
+		if (existsSync(cur) && realpathSync(cur) === realTop) {
+			return tail.length > 0 ? tail.join("/") : null;
+		}
+		const parent = dirname(cur);
+		if (parent === cur) break;
+		tail.unshift(basename(cur));
+		cur = parent;
+	}
+	const rel = relative(realTop, canonicalPath(filePath));
+	if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)) return rel.split(sep).join("/");
+	return null;
+}
+
+/** @param {string} top @param {string} base */
+function resolveMergeBase(top, base) {
+	const mergeBase = git(["-C", top, "merge-base", "--end-of-options", base, "HEAD"]).trim();
+	if (!/^[0-9a-f]{40,64}$/.test(mergeBase)) throw new Error(`unexpected merge-base for ${base}`);
+	return mergeBase;
+}
+
+/**
+ * Read a repository-local trigger file from the merge base, refusing symlinks and non-regular entries.
+ * @param {string} top @param {string} mergeBase @param {string} base @param {string} relPosix
+ * @returns {{ status: "missing" } | { status: "found", text: string }}
+ */
+function readBaseTriggerFile(top, mergeBase, base, relPosix) {
+	const tree = git(["-C", top, "ls-tree", "-z", "--full-tree", mergeBase, "--", relPosix]);
+	if (!tree) return { status: "missing" };
+	const entry = tree.split("\0")[0];
+	const mode = entry.split(" ")[0];
+	if (mode !== "100644" && mode !== "100755") {
+		throw new Error(`${relPosix} on ${base} must be a regular file`);
+	}
+	return { status: "found", text: git(["-C", top, "show", `${mergeBase}:${relPosix}`]) };
+}
+
+/** @param {unknown} error */
+function gitErrorDetail(error) {
+	return error && typeof error === "object" && "stderr" in error ? String(error.stderr).trim() : String(error);
+}
+
+/**
+ * Decide full vs affected using a repository-local trigger file loaded only from merge-base.
+ * @param {string} top @param {string} base @param {string} relPath @param {string | undefined} explicitTriggers
+ */
+function selectFromBase(top, base, relPath, explicitTriggers) {
+	let mergeBase;
+	try {
+		mergeBase = resolveMergeBase(top, base);
+	} catch (error) {
+		return { mode: "full", reasons: [{ file: `no diff against ${base}: ${gitErrorDetail(error)}`, glob: "(error)" }] };
+	}
+	let baseFile;
+	try {
+		baseFile = readBaseTriggerFile(top, mergeBase, base, relPath);
+	} catch (error) {
+		return fail(`${relPath}: ${error instanceof Error ? error.message : error}`);
+	}
+	if (baseFile.status === "missing" && explicitTriggers) {
+		if (!existsSync(explicitTriggers)) fail(`${explicitTriggers}: file does not exist`);
+		return { mode: "full", reasons: [{ file: relPath, glob: "(trigger file not on base)" }] };
+	}
+	let parsed;
+	try {
+		parsed = baseFile.status === "found" ? parseTriggerFile(baseFile.text) : { globs: [], defaults: true };
+	} catch (error) {
+		return fail(`${relPath}: ${error instanceof Error ? error.message : error}`);
+	}
+	const globs = [...(parsed.defaults ? DEFAULT_TRIGGERS : []), ...parsed.globs];
+	try {
+		const changed = changedFiles(`${mergeBase}..HEAD`, top);
+		const decision = decide(changed, globs);
+		if (changed.some((c) => c.path === relPath)) {
+			return { mode: "full", reasons: [...decision.reasons, { file: relPath, glob: "(trigger file)" }] };
+		}
+		return decision;
+	} catch (error) {
+		return { mode: "full", reasons: [{ file: `no diff against ${base}: ${gitErrorDetail(error)}`, glob: "(error)" }] };
+	}
+}
+
 /** @param {string[]} argv */
 function select(argv) {
 	const { values } = args(argv, { base: { type: "string" }, triggers: { type: "string" }, "github-output": { type: "boolean" } });
-	if (values.help) return console.log(HELP.select);
+	if (values.help) { console.log(HELP.select); return; }
 	const base = values.base ?? (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "origin/main");
 	if (base.startsWith("-")) fail(`--base must be a git revision, not ${JSON.stringify(base)}`);
 	// Outside a work tree rev-parse fails; the diff below then fails too, and that gives a full run.
 	const topLevel = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
-	const top = topLevel.status === 0 ? topLevel.stdout.trim() : process.cwd();
-	const own = join(top, ".ci", "full-run.txt");
-	const extra = values.triggers ?? (existsSync(own) ? own : undefined);
-	let parsed;
-	try {
-		parsed = extra ? parseTriggerFile(readFileSync(extra, "utf8")) : { globs: [], defaults: true };
-	} catch (error) {
-		fail(`${extra}: ${error instanceof Error ? error.message : error}`);
-	}
-	const globs = [...(parsed.defaults ? DEFAULT_TRIGGERS : []), ...parsed.globs];
+	const top = topLevel.status === 0 ? topLevel.stdout.trim() : null;
+	const relPath = top !== null ? (values.triggers ? repoRelativePath(top, values.triggers) : ".ci/full-run.txt") : null;
 	let decision;
-	try {
-		decision = decide(changedFiles(base), globs);
-	} catch (error) {
-		const detail = error && typeof error === "object" && "stderr" in error ? String(error.stderr).trim() : String(error);
-		decision = { mode: "full", reasons: [{ file: `no diff against ${base}: ${detail}`, glob: "(error)" }] };
+	if (top !== null && relPath !== null) {
+		decision = selectFromBase(top, base, relPath, values.triggers);
+	} else {
+		let parsed;
+		try {
+			parsed = values.triggers ? parseTriggerFile(readFileSync(values.triggers, "utf8")) : { globs: [], defaults: true };
+		} catch (error) {
+			fail(`${values.triggers}: ${error instanceof Error ? error.message : error}`);
+		}
+		const globs = [...(parsed.defaults ? DEFAULT_TRIGGERS : []), ...parsed.globs];
+		try {
+			const changed = top !== null ? changedFiles(`${resolveMergeBase(top, base)}..HEAD`, top) : changedFiles(`${base}...HEAD`);
+			decision = decide(changed, globs);
+		} catch (error) {
+			decision = { mode: "full", reasons: [{ file: `no diff against ${base}: ${gitErrorDetail(error)}`, glob: "(error)" }] };
+		}
 	}
 	for (const reason of decision.reasons) {
 		console.error(`full run: ${reason.file} ${reason.glob.startsWith("(") ? reason.glob : `(${reason.glob})`}`);

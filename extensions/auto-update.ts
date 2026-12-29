@@ -56,6 +56,7 @@ function loadedPaths(pi: ExtensionAPI): string[] {
 }
 
 const FOCUS_WIDGET = "pi-extras-auto-update-focus";
+const COMPACT_MAX_MS = 10 * 60_000;
 
 /**
  * What the in-place check walks: the code this process loaded outside the
@@ -121,8 +122,27 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 	const errorLog = join(agentDir, "pi-extras.log");
 	let session: UpdateSession | undefined;
 	let ctx: ExtensionContext | undefined;
-	let compacting = false;
+	let compactingSince: number | undefined;
+	let compactingSawBusy = false;
+	let detachCompactSignal: (() => void) | undefined;
 	let removeSubcommand: (() => void) | undefined;
+
+	const clearCompacting = (): void => {
+		detachCompactSignal?.();
+		detachCompactSignal = undefined;
+		compactingSince = undefined;
+		compactingSawBusy = false;
+	};
+
+	const isCompacting = (context: ExtensionContext): boolean => {
+		if (compactingSince === undefined) return false;
+		if (!context.isIdle()) compactingSawBusy = true;
+		if ((compactingSawBusy && context.isIdle()) || Date.now() - compactingSince >= COMPACT_MAX_MS) {
+			clearCompacting();
+			return false;
+		}
+		return true;
+	};
 	let prompts = 0;
 	let bashStarts: BashStart[] = [];
 	let tui: FocusView | undefined;
@@ -174,7 +194,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 		session = undefined;
 		paths = storeRoot();
 		ctx = context;
-		compacting = false;
+		clearCompacting();
 		prompts = 0;
 		bashStarts = [];
 		background.clear();
@@ -221,7 +241,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 				signals: () => ({
 					agentIdle: context.isIdle(),
 					pendingMessages: context.hasPendingMessages(),
-					compacting,
+					compacting: isCompacting(context),
 					promptOpen: prompts > 0 || selectorOpen(tui),
 					subagentRun: processBusy(),
 					background: backgroundBlocksRestart(background),
@@ -287,14 +307,23 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 	pi.events?.on(UPDATE_HOLD_EVENT, (payload) => {
 		if (holds.note(payload, ctx?.sessionManager.getSessionId())) active();
 	});
-	pi.on("session_before_compact", () => {
-		compacting = true;
+	pi.on("session_before_compact", (event, context) => {
+		clearCompacting();
+		if (event?.signal?.aborted) return;
+		compactingSince = Date.now();
+		compactingSawBusy = !context.isIdle();
+		const signal = event?.signal;
+		if (signal) {
+			const onAbort = () => clearCompacting();
+			signal.addEventListener("abort", onAbort, { once: true });
+			detachCompactSignal = () => signal.removeEventListener("abort", onAbort);
+		}
 	});
 	pi.on("session_compact", () => {
-		compacting = false;
+		clearCompacting();
 	});
 	pi.on("session_compact_failed", () => {
-		compacting = false;
+		clearCompacting();
 	});
 	pi.on("ui_prompt_start", () => {
 		prompts++;
@@ -305,14 +334,21 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 	});
 	// User or agent activity: a move waits 30 s after the last one.
 	const active = () => session?.activity();
-	pi.on("input", () => {
+	pi.on("input", (event, context) => {
+		if (!event.streamingBehavior && context.isIdle()) clearCompacting();
 		active();
 	});
 	pi.on("user_bash", (event) => {
 		active();
 		bashStarts.push({ command: event.command, at: Date.now() });
 	});
-	pi.on("agent_start", active);
+	pi.on("agent_start", () => {
+		clearCompacting();
+		active();
+	});
+	pi.on("agent_settled", () => {
+		clearCompacting();
+	});
 	pi.on("turn_start", active);
 	pi.on("tool_execution_start", active);
 	pi.on("model_select", active);
@@ -326,6 +362,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 		}
 	});
 	pi.on("session_shutdown", (event) => {
+		clearCompacting();
 		clearFocusWidget(ctx);
 		session?.stop(event.reason);
 		session = undefined;

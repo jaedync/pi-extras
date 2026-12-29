@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CPU_PACKAGES, LARGE_MODEL, SMALL_MODEL, VAD_MODEL } from "../lib/voice/assets.ts";
@@ -78,6 +78,71 @@ test("a digest mismatch leaves nothing behind", async () => {
 		} finally {
 			server.close();
 		}
+	});
+});
+
+test("a download longer than its pinned size stops there and leaves nothing behind", async () => {
+	await withTemp(async (dir) => {
+		const chunk = Buffer.alloc(64 * 1024, 7);
+		// No length and no end: only the reader can stop it.
+		const server = createServer((_req, res) => {
+			const more = () => { while (!res.destroyed && res.write(chunk)); };
+			res.on("drain", more);
+			more();
+		});
+		await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+		const { port } = server.address() as { port: number };
+		try {
+			const dest = join(dir, "model.bin");
+			// The deadline ends the test where nothing else stops the download.
+			await assert.rejects(downloadVerified({ url: `http://127.0.0.1:${port}/x`, sha256: sha(chunk), bytes: chunk.length }, dest, () => {}, AbortSignal.timeout(2_000)), /more than the 65536 bytes/);
+			assert.deepEqual(readdirSync(dir), []);
+		} finally {
+			server.closeAllConnections();
+			server.close();
+		}
+	});
+});
+
+test("a download whose connection breaks leaves nothing behind", async () => {
+	await withTemp(async (dir) => {
+		const server = createServer((_req, res) => {
+			res.writeHead(200, { "content-length": 1_000_000 });
+			res.write(Buffer.alloc(100_000, 7), () => res.destroy());
+		});
+		await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+		const { port } = server.address() as { port: number };
+		try {
+			await assert.rejects(downloadVerified({ url: `http://127.0.0.1:${port}/x`, sha256: "0".repeat(64), bytes: 1_000_000 }, join(dir, "model.bin"), () => {}));
+			assert.deepEqual(readdirSync(dir), []);
+		} finally {
+			server.close();
+		}
+	});
+});
+
+test("a download writes through no file that was there before, and removes what a stopped one left", { skip: process.platform === "win32" }, async () => {
+	await withTemp(async (root) => {
+		const dir = join(root, "models");
+		mkdirSync(dir);
+		const other = join(root, "other");
+		writeFileSync(other, "not ours");
+		const dest = join(dir, "model.bin");
+		symlinkSync(other, `${dest}.part`);
+		writeFileSync(`${dest}.0123456789abcdef.part`, "a download that stopped");
+		writeFileSync(join(dir, "model.bin.notes"), "kept");
+		writeFileSync(join(dir, "other.bin.0123456789abcdef.part"), "kept");
+		const body = Buffer.from("a model");
+		const server = await serve(body);
+		try {
+			await downloadVerified({ url: server.url, sha256: sha(body), bytes: body.length }, dest, () => {});
+		} finally {
+			server.close();
+		}
+		assert.equal(readFileSync(other, "utf8"), "not ours");
+		assert.deepEqual(readFileSync(dest), body);
+		assert.equal(statSync(dest).mode & 0o777, 0o600);
+		assert.deepEqual(readdirSync(dir).sort(), ["model.bin", "model.bin.notes", "other.bin.0123456789abcdef.part"]);
 	});
 });
 

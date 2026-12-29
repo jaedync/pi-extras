@@ -108,6 +108,19 @@ test("decide: a long name agrees with its shortened label", () => {
 	assert.deepEqual(decide(undefined, name, tab(labelFor(name))), { kind: "none" });
 });
 
+// The herdr CLI reads --session and --remote wherever they stand, also after the tab's id, and takes a "--" before
+// the label for a part of the label (Herdr 0.9.5): only a label with another first character is safe.
+test("labelFor: no label starts with a dash, so the herdr CLI can't read one as an option", () => {
+	for (const name of ["--session=other", "--remote=host", "--session", "-x", "---", "\u0007--session=other", "  --session=other"]) {
+		const label = labelFor(name);
+		assert.doesNotMatch(label, /^-/, name);
+		assert.equal(label.replace("\u2011", "-"), name.replace(/^[\u0007 ]+/, ""), "it still reads like the name");
+		assert.equal(labelFor(label), label);
+		assert.deepEqual(decide(undefined, name, tab(label)), { kind: "none" }, "the name agrees with its label");
+	}
+	assert.equal(labelFor("a --session=other"), "a --session=other");
+});
+
 test("decide: a tab with more than one pane is left alone", () => {
 	assert.deepEqual(decide(undefined, "build", tab("x", { paneCount: 2 })), { kind: "none" });
 	assert.deepEqual(decide(undefined, "", tab("x", { paneCount: 2 })), { kind: "none" });
@@ -331,8 +344,8 @@ function prng(seed: number): () => number {
 }
 
 test("property: in every order of renames, pane changes and failures, the two names settle and agree", async () => {
-	const names = ["", "build", "deploy", "  spaced  name ", "n".repeat(80), "7"];
-	const labels = ["", "1", "7", "build", "ship", "  padded  label ", "l".repeat(80)];
+	const names = ["", "build", "deploy", "  spaced  name ", "n".repeat(80), "7", "--session=other"];
+	const labels = ["", "1", "7", "build", "ship", "  padded  label ", "l".repeat(80), "-x"];
 	for (let seed = 1; seed <= 300; seed++) {
 		const random = prng(seed);
 		const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
@@ -359,7 +372,7 @@ test("property: in every order of renames, pane changes and failures, the two na
 				}
 			}
 			for (const name of calls.setName) assert.ok(name.trim() !== "" && !/^\d+$/.test(name.trim()), `seed ${seed}: the session got a default label as its name: "${name}"`);
-			for (const label of calls.rename) assert.ok(label !== "" && [...label].length <= LABEL_MAX, `seed ${seed}: bad tab label "${label}"`);
+			for (const label of calls.rename) assert.ok(label !== "" && [...label].length <= LABEL_MAX && !label.startsWith("-"), `seed ${seed}: bad tab label "${label}"`);
 		}
 		// The outside changes stop and Herdr works: the two settle.
 		state.failRename = false;
@@ -447,6 +460,27 @@ test("extension: in the TUI it syncs at session start, on a rename and after eac
 	emit("agent_end");
 	await handle?.idle();
 	assert.equal(calls.length, count);
+});
+
+test("extension: a session name that looks like an option reaches herdr as a label", async () => {
+	const env = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "/run/herdr.sock", HERDR_PANE_ID: "w1:p1" };
+	const renames: string[][] = [];
+	const run = async (args: readonly string[]): Promise<string> => {
+		if (args[0] === "api") {
+			return JSON.stringify(snapshotOf([{ tab_id: "w1:t1", label: renames.at(-1)?.[3] ?? "old", number: 1, pane_count: 1 }],
+				[{ pane_id: "w1:p1", tab_id: "w1:t1", agent_session: { kind: "path", value: SESSION_FILE } }]));
+		}
+		renames.push([...args]);
+		return JSON.stringify({ id: "cli:tab:rename", result: { type: "tab_info" } });
+	};
+	const { pi, state, emit } = fakePi("--session=other");
+	const handle = herdrTabNameExtension(pi as never, { env, settings: {}, run, later: () => () => {}, onError: (error) => { throw error; } });
+	emit("session_start", { mode: "tui", sessionManager: { getSessionFile: () => SESSION_FILE, getSessionId: () => "abc" } });
+	await handle?.idle();
+	emit("agent_end");
+	await handle?.idle();
+	assert.deepEqual(renames, [["tab", "rename", "w1:t1", "\u2011-session=other"]], "once, and never as an option");
+	assert.equal(state.name, "--session=other", "the session keeps its name");
 });
 
 test("extension: a refusal from Herdr is a failure: the label is not taken as written", async () => {

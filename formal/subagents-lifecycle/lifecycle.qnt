@@ -72,6 +72,11 @@ module lifecycle {
   // microtasks later, so a message main sends meanwhile is steered into a run
   // that has ended (mutant-late-settle-gap).
   pure val SETTLE_GAP = false
+  // Team.open waits for any in-flight OpenSessions.release(name) disposal
+  // before calling launcher.launch (sessions.ts waitReleased, team.ts open).
+  // False: the code before PR-2, where a relaunch or fallback opened a second
+  // session while the old handle's dispose() still waited on gate.shut().
+  pure val OPEN_WAITS_RELEASE = true
 
   pure val LIVE = Set("queued", "starting", "running")   // LIVE_STATES without asking and waiting (left out)
   pure val ACTIVE = Set("starting", "running")            // ACTIVE_STATES, types.ts:14
@@ -95,6 +100,8 @@ module lifecycle {
     line: List[str],              // Slots.line (slots.ts:32)
     goingOn: Set[str],            // Slots.goingOn keys (slots.ts:33): runWhenFree waits
     opening: Set[(str, int)],     // Team.opening: launcher.launch in flight, by launch number
+    waitingRelease: Set[(str, int)], // Team.open awaiting sessions.waitReleased(name) before launcher.launch
+    releasing: Set[(str, int)],   // OpenSessions.releasing: (child, session) whose dispose() is still in flight
     held: str -> int,             // OpenSessions.handles: launch number of the held session, 0 for none
     inbox: str -> int,            // AgentRecord.inbox, as a count of messages
     resume: str -> int,           // ResumePrompts: -1 for none, else the messages its `message` carries
@@ -177,7 +184,14 @@ module lifecycle {
   pure def abortOne(p: Prompt): Prompt =
     if (p.phase == "steers" or (p.phase == "pre" and not(GATE_REABORTS))) p else { ...p, abortReq: true }
 
-  // OpenSessions.release (sessions.ts:160-167) and handle.dispose
+  // Whether the handle's abort of session (c, s) resolves now: Pi's
+  // waitForIdle finds no active run (a prompt in its pre window has not set
+  // _isAgentRunActive, agent-session.js:1072-1074), and with GATE_ABORT_WAITS
+  // no prompt is in flight there either.
+  pure def abortDone(x: World, c: str, s: int): bool =
+    x.prompts.forall(p => not(p.c == c and p.s == s and (p.phase == "prep" or p.phase == "active" or (p.phase == "pre" and GATE_ABORT_WAITS))))
+
+  // OpenSessions.release (sessions.ts:160-179) and handle.dispose
   // (childDisposer in child.ts, then AgentSession.dispose, agent-session.js:1011-1030).
   // With DISPOSE_WAITS the handle first aborts through the gate and waits for
   // the prompt in flight, so Pi's listener is still there when it reaches
@@ -192,7 +206,7 @@ module lifecycle {
     if (x.held.get(c) == 0) x
     else {
       val s = x.held.get(c)
-      {
+      val x1 = {
         ...x,
         held: x.held.set(c, 0),
         prompts: x.prompts.map(p => if (p.c == c and p.s == s) disposeOne(p) else p),
@@ -201,6 +215,8 @@ module lifecycle {
         sqCopy: x.sqCopy.set(c, 0),
         oq: x.oq.set(c, 0),
       }
+      val pending = (DISPOSE_WAITS and not(abortDone(x1, c, s))) or x.releasing.exists(r => r._1 == c)
+      if (pending) { ...x1, releasing: x1.releasing.union(Set((c, s))) } else x1
     }
 
   // Team.parkResume (team.ts:975-980): the resume prompt's message goes back to the inbox.
@@ -221,10 +237,15 @@ module lifecycle {
     }
   }
 
-  // Team.start up to `await opening` (team.ts:597-607): state "starting", a new launch number, launcher.launch.
+  // Team.start up to `await opening` (team.ts:696-706): state "starting", a new launch number,
+  // waiting for any in-flight release disposal before launcher.launch (team.ts open).
   pure def start(x: World, c: str): World = {
     val l = x.launches.get(c) + 1
-    { ...x, state: x.state.set(c, "starting"), launches: x.launches.set(c, l), opening: x.opening.union(Set((c, l))) }
+    val base = { ...x, state: x.state.set(c, "starting"), launches: x.launches.set(c, l) }
+    if (OPEN_WAITS_RELEASE and x.releasing.exists(r => r._1 == c))
+      { ...base, waitingRelease: base.waitingRelease.union(Set((c, l))) }
+    else
+      { ...base, opening: base.opening.union(Set((c, l))) }
   }
 
   // The `go` of runWhenFree (team.ts:529): run with the inbox as its text.
@@ -329,13 +350,6 @@ module lifecycle {
   // Pi's dispose comes only after the prompt ended.
   pure def prepStops(p: Prompt): bool = p.abortReq and (not(p.disposed) or DISPOSE_STOPS_PREP or DISPOSE_WAITS)
 
-  // Whether the handle's abort of session (c, s) resolves now: Pi's
-  // waitForIdle finds no active run (a prompt in its pre window has not set
-  // _isAgentRunActive, agent-session.js:1072-1074), and with GATE_ABORT_WAITS
-  // no prompt is in flight there either.
-  pure def abortDone(x: World, c: str, s: int): bool =
-    x.prompts.forall(p => not(p.c == c and p.s == s and (p.phase == "prep" or p.phase == "active" or (p.phase == "pre" and GATE_ABORT_WAITS))))
-
   // Team.stop after `await handle.abort()` (team.ts:423-434). A relaunch during
   // the abort: the stop clears only its own marks (`ending`, `stoppedByParent`).
   pure def stopRest(x: World, c: str, l: int): World =
@@ -350,6 +364,24 @@ module lifecycle {
     if (not(abortDone(x, c, s))) x
     else x.stops.filter(t => t._1 == c and t._3 == s).fold(x, (y, t) =>
       stopRest({ ...y, stops: y.stops.exclude(Set(t)) }, t._1, t._2))
+  // In-flight release disposals of session (c, s) complete once gate.shut() resolves,
+  // releasing any Team.open calls waiting on sessions.waitReleased(c).
+  pure def wakeReleases(x: World, c: str, s: int): World =
+    if (not(abortDone(x, c, s))) x
+    else {
+      val nextRel = x.releasing.filter(r => not(r._1 == c and abortDone(x, c, r._2)))
+      val x1 = { ...x, releasing: nextRel }
+      if (nextRel.exists(r => r._1 == c)) x1
+      else {
+        val ready = x1.waitingRelease.filter(t => t._1 == c)
+        val launched = ready.filter(t => not(gone(x1, t._1, t._2)))
+        {
+          ...x1,
+          waitingRelease: x1.waitingRelease.exclude(ready),
+          opening: x1.opening.union(launched),
+        }
+      }
+    }
 
   // ---- Actions ----
 
@@ -364,7 +396,7 @@ module lifecycle {
   action init = {
     val x0: World = {
       state: CH.mapBy(_ => "queued"), launches: CH.mapBy(_ => 0), ending: CH.mapBy(_ => 0), byParent: CH.mapBy(_ => 0),
-      line: ["c1", "c2"], goingOn: Set(), opening: Set(), held: CH.mapBy(_ => 0),
+      line: ["c1", "c2"], goingOn: Set(), opening: Set(), waitingRelease: Set(), releasing: Set(), held: CH.mapBy(_ => 0),
       inbox: CH.mapBy(_ => 0), resume: CH.mapBy(_ => -1), continuing: Set(),
       fallbacksLeft: CH.mapBy(_ => FALLBACKS), prompts: Set(), stops: Set(),
       sq: CH.mapBy(_ => 0), sqCopy: CH.mapBy(_ => 0), sp: Set(), oq: CH.mapBy(_ => 0),
@@ -415,7 +447,7 @@ module lifecycle {
   action piAgentStart(p: Prompt): bool = all {
     w.prompts.contains(p), p.phase == "prep",
     val rest = { ...w, prompts: w.prompts.exclude(Set(p)) }
-    if (prepStops(p)) w' = wakeStops(promptReturns(rest, p, "aborted"), p.c, p.s)
+    if (prepStops(p)) w' = wakeReleases(wakeStops(promptReturns(rest, p, "aborted"), p.c, p.s), p.c, p.s)
     else w' = { ...w, prompts: w.prompts.exclude(Set(p)).union(Set({ ...p, phase: "active", abortReq: false })) },
   }
 
@@ -427,7 +459,7 @@ module lifecycle {
   action piEnds(p: Prompt, outcome: str): bool = all {
     w.prompts.contains(p), p.phase == "active",
     if (p.abortReq) outcome == "aborted" else Set("ok", "error").contains(outcome),
-    w' = wakeStops(promptReturns({ ...w, prompts: w.prompts.exclude(Set(p)) }, p, outcome), p.c, p.s),
+    w' = wakeReleases(wakeStops(promptReturns({ ...w, prompts: w.prompts.exclude(Set(p)) }, p, outcome), p.c, p.s), p.c, p.s),
   }
 
   // Pi reads one steered message at a turn boundary of an active loop
@@ -562,7 +594,7 @@ module lifecycle {
   // A live child always has the work in flight that will move it on: a launch,
   // a prompt of its current launch, or a place in line.
   val noStuck = CH.forall(c => all {
-    w.state.get(c) == "starting" implies w.opening.contains((c, w.launches.get(c))),
+    w.state.get(c) == "starting" implies (w.opening.contains((c, w.launches.get(c))) or w.waitingRelease.contains((c, w.launches.get(c)))),
     w.state.get(c) == "running" implies w.prompts.exists(p => p.c == c and p.r == w.launches.get(c) and p.s == w.held.get(c)),
     w.state.get(c) == "queued" implies w.line.indices().exists(i => w.line[i] == c),
   })
@@ -591,6 +623,13 @@ module lifecycle {
   // One session for each child: a new one is held only after the old one went.
   val oneSession = not(w.leaked)
 
+  // No overlapping session on a child's sessionFile: while an old session
+  // (c, s) is still being disposed, no newer launch (l > s) calls
+  // launcher.launch or holds a session for c.
+  val noOverlapSession = CH.forall(c =>
+    w.releasing.forall(r => r._1 == c implies
+      (w.held.get(c) == 0 and not(w.opening.exists(o => o._1 == c and o._2 > r._2)))))
+
   // A stop of a child that works is not refused (team.ts:397-398: undefined
   // only "when it had already ended").
   val stopHonored = not(w.refusedLive)
@@ -614,13 +653,17 @@ module lifecycle {
   val witnessNoStopInPre = not(w.stops.exists(t => w.prompts.exists(p => p.c == t._1 and p.s == t._3 and p.phase == "pre")))
   // F2's path: a disposed prompt before its agent loop.
   val witnessNoDisposedBeforeRun = not(w.prompts.exists(p => p.disposed and (p.phase == "pre" or p.phase == "prep")))
-  // F3's and F4's path: two stops of one child wait at the same time.
+  // F3's path: a second stop stops a child relaunched while the first stop still waits.
+  val witnessNoStopWhileEnding = not(w.stops.exists(t => w.state.get(t._1) == "stopped" and w.launches.get(t._1) > t._2))
+  // F4's path under OPEN_WAITS_RELEASE: a user stop runs while an earlier parent stop still waits (exercises byParent).
+  val witnessNoParentStopOverEnding = not(w.stops.exists(t => w.parentStops.contains((t._1, t._2)) and w.state.get(t._1) == "stopped" and w.launches.get(t._1) > t._2 and not(w.parentStops.contains((t._1, w.launches.get(t._1))))))
+  // F3's and F4's overlapping-session paths (reachable only when OPEN_WAITS_RELEASE = false).
   val witnessNoTwoStops = not(CH.exists(c => w.stops.filter(t => t._1 == c).size() >= 2))
-  // F4's path with a stop by the parent: two stops wait and the newer one is by the parent.
   val witnessNoParentStopOverStop = not(CH.exists(c => w.stops.filter(t => t._1 == c).size() >= 2 and w.byParent.get(c) != 0))
-  // F4's path to its end: the older stop goes on while the newer one waits, by anyone or by the parent.
   val witnessNoStaleStopOverStop = not(w.staleOverStop)
   val witnessNoStaleStopOverParentStop = not(w.staleOverParentStop)
   // F5's path: the gate's prompt waits for a steer in flight.
   val witnessNoSteerWait = not(w.prompts.exists(p => p.phase == "steers"))
+  // PR-2's path: Team.open waits for an in-flight release disposal before launcher.launch.
+  val witnessNoWaitRelease = w.waitingRelease == Set()
 }

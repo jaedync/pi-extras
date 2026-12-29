@@ -152,7 +152,8 @@ new_token() {
 		fi
 	fi
 	if ! is_hex_token "$token" && command -v python3 >/dev/null 2>&1; then
-		token=$(python3 -c 'import secrets; print(secrets.token_hex(8), end="")' 2>/dev/null | tr -d ' \t\r\n')
+		# Isolated: without -I, python3 looks for "secrets" in the folder that Pi starts in first.
+		token=$(python3 -I -c 'import secrets; print(secrets.token_hex(8), end="")' 2>/dev/null | tr -d ' \t\r\n')
 	fi
 	if is_hex_token "$token"; then
 		PI_EXTRAS_RESTART_TOKEN=$token

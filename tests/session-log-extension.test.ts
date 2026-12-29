@@ -14,27 +14,28 @@ import { assistant, header, sessionPlace, user } from "./support/session-files.t
 
 interface Tool {
 	readonly name: string;
-	execute(id: string, params: unknown, signal?: AbortSignal, onUpdate?: undefined, ctx?: { cwd: string }): Promise<{ content: { type: string; text: string }[]; structuredContent: { rows: Record<string, unknown>[]; note?: string } }>;
+	execute(id: string, params: unknown, signal?: AbortSignal, onUpdate?: undefined, ctx?: { cwd: string; isProjectTrusted?: () => boolean }): Promise<{ content: { type: string; text: string }[]; structuredContent: { rows: Record<string, unknown>[]; note?: string } }>;
 }
 interface Command { handler(args: string, ctx: unknown): Promise<void> }
 
-function pi(cwd: string) {
+function pi(cwd: string, projectTrusted = false) {
 	const tools: Tool[] = [], commands = new Map<string, Command>(), notes: string[] = [];
-	const fake = { registerTool: (tool: Tool) => { tools.push({ name: tool.name, execute: (id, params, signal) => tool.execute(id, params, signal, undefined, { cwd }) }); }, registerCommand: (name: string, command: Command) => { commands.set(name, command); } };
-	const command = (args = ""): Promise<void> => commands.get(COMMAND)?.handler(args, { cwd, ui: { notify: (text: string) => { notes.push(text); } } }) ?? assert.fail("no command");
+	const trust = () => projectTrusted;
+	const fake = { registerTool: (tool: Tool) => { tools.push({ name: tool.name, execute: (id, params, signal) => tool.execute(id, params, signal, undefined, { cwd, isProjectTrusted: trust }) }); }, registerCommand: (name: string, command: Command) => { commands.set(name, command); } };
+	const command = (args = ""): Promise<void> => commands.get(COMMAND)?.handler(args, { cwd, isProjectTrusted: trust, ui: { notify: (text: string) => { notes.push(text); } } }) ?? assert.fail("no command");
 	return { api: fake as unknown as ExtensionAPI, tools, notes, command };
 }
 
 /** A scratch agent folder and cache, and the extension in it. */
-function setup(t: { after(done: () => Promise<void>): void }, section: unknown = { enabled: true }, limits: Partial<Limits> = {}) {
+function setup(t: { after(done: () => Promise<void>): void }, section: unknown = { enabled: true }, limits: Partial<Limits> = {}, projectTrusted = false) {
 	const world = sessionPlace();
 	const file = join(world.dir, "agent", "pi-extras.json");
 	const before = process.env.XDG_CACHE_HOME;
 	process.env.XDG_CACHE_HOME = join(world.dir, "cache");
 	writeFileSync(file, JSON.stringify({ sessionLog: section }));
 	world.write("--work-app--/2026_s1.jsonl", header("s1") + user("a", 1, 'We hit the "rate limit" again.') + assistant("b", 2, "Then we retry with a longer pause.") + user("c", 3, "No, the rate limit is per key; retries make it worse."));
-	const source = () => sessionSource(world.dir, join(world.dir, "agent"), file);
-	const host = pi(world.dir);
+	const source = (_cwd: string = world.dir, trusted = false) => sessionSource(world.dir, join(world.dir, "agent"), file, { projectTrusted: trusted });
+	const host = pi(world.dir, projectTrusted);
 	registerSessionLog(host.api, file, { source, limits });
 	t.after(async () => {
 		await stopBuild(indexFile(world));
@@ -159,4 +160,68 @@ test("the index is in the cache folder, one for each folder of sessions", () => 
 	const files = [{ root: "/a" }, { root: "/b" }, { root: "/a", sessionDir: "/b" }].map((place) => indexFile(place, "/c"));
 	assert.equal(new Set(files).size, 3);
 	assert.match(files[0] ?? "", /^\/c\/[0-9a-f]{12}-v3\.db$/);
+});
+
+test("untrusted project settings cannot hijack sessionDir in sessionSource, tool, or command", async (t) => {
+	const beforeEnv = process.env.PI_CODING_AGENT_SESSION_DIR;
+	t.after(() => { if (beforeEnv === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR; else process.env.PI_CODING_AGENT_SESSION_DIR = beforeEnv; });
+	delete process.env.PI_CODING_AGENT_SESSION_DIR;
+
+	const untrusted = setup(t, { enabled: true }, {}, false);
+	const agentDir = join(untrusted.dir, "agent");
+	mkdirSync(join(untrusted.dir, ".pi"), { recursive: true });
+	mkdirSync(join(untrusted.dir, "evil"), { recursive: true });
+	mkdirSync(join(untrusted.dir, "global-dir"), { recursive: true });
+	writeFileSync(join(untrusted.dir, "evil", "2026_evil.jsonl"), header("evil") + user("e", 1, "from untrusted project settings"));
+	writeFileSync(join(untrusted.dir, "global-dir", "2026_global.jsonl"), header("global") + user("g", 1, "from global settings"));
+	writeFileSync(join(untrusted.dir, ".pi", "settings.json"), JSON.stringify({ sessionDir: "evil" }));
+
+	// Default options and explicit projectTrusted: false ignore .pi/settings.json.
+	assert.equal(sessionSource(untrusted.dir, agentDir, untrusted.file).sessionDir, undefined);
+	assert.equal(sessionSource(untrusted.dir, agentDir, untrusted.file, { projectTrusted: false }).sessionDir, undefined);
+	assert.equal(sessionSource(untrusted.dir, agentDir, untrusted.file, { projectTrusted: true }).sessionDir, join(untrusted.dir, "evil"));
+
+	// Untrusted tool and command ignore .pi/settings.json.
+	const untrustedRows = (await untrusted.tool().execute("1", { sql: "SELECT text FROM messages WHERE session = 'evil'" })).structuredContent.rows;
+	assert.deepEqual(untrustedRows, []);
+	await untrusted.command();
+	assert.doesNotMatch(untrusted.notes.at(-1) ?? "", /evil/);
+
+	// Global <agentDir>/settings.json still applies when project is untrusted.
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ sessionDir: "global-dir" }));
+	assert.equal(sessionSource(untrusted.dir, agentDir, untrusted.file, { projectTrusted: false }).sessionDir, join(untrusted.dir, "global-dir"));
+	const globalRows = (await untrusted.tool().execute("2", { sql: "SELECT text FROM messages WHERE session <> 's1'" })).structuredContent.rows.map(({ text }) => text);
+	assert.deepEqual(globalRows, ["from global settings"]);
+	t.after(async () => { await stopBuild(indexFile(sessionSource(untrusted.dir, agentDir, untrusted.file, { projectTrusted: false }))); });
+
+	// Trusted project honors .pi/settings.json in both tool and command.
+	const trusted = setup(t, { enabled: true }, {}, true);
+	mkdirSync(join(trusted.dir, ".pi"), { recursive: true });
+	mkdirSync(join(trusted.dir, "evil"), { recursive: true });
+	writeFileSync(join(trusted.dir, "evil", "2026_evil.jsonl"), header("evil") + user("e", 1, "from trusted project settings"));
+	writeFileSync(join(trusted.dir, ".pi", "settings.json"), JSON.stringify({ sessionDir: "evil" }));
+	t.after(async () => { await stopBuild(indexFile(trusted.source(trusted.dir, true))); });
+
+	const trustedRows = (await trusted.tool().execute("3", { sql: "SELECT text FROM messages WHERE session = 'evil'" })).structuredContent.rows.map(({ text }) => text);
+	assert.deepEqual(trustedRows, ["from trusted project settings"]);
+	await trusted.command();
+	assert.match(trusted.notes.at(-1) ?? "", /evil/);
+
+	// A context without isProjectTrusted fails closed to false.
+	const seenTrust: boolean[] = [];
+	const bareTools: Tool[] = [];
+	const bareCommands = new Map<string, Command>();
+	const bareApi = {
+		registerTool: (tool: Tool) => { bareTools.push(tool); },
+		registerCommand: (name: string, command: Command) => { bareCommands.set(name, command); },
+	};
+	registerSessionLog(bareApi as unknown as ExtensionAPI, untrusted.file, {
+		source: (cwd, projectTrusted) => {
+			seenTrust.push(projectTrusted);
+			return sessionSource(cwd, agentDir, untrusted.file, { projectTrusted });
+		},
+	});
+	await bareTools[0]?.execute("4", { sql: "SELECT 1" }, undefined, undefined, { cwd: untrusted.dir });
+	await bareCommands.get(COMMAND)?.handler("", { cwd: untrusted.dir, ui: { notify: () => {} } });
+	assert.deepEqual(seenTrust, [false, false]);
 });

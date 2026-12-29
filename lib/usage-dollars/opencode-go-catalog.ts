@@ -13,6 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { readJson, ResponseTooLarge } from "../bounded-response.ts";
 import type { FetchLike } from "./sources.ts";
 
 export const OPENCODE_GO_MODELS_URL = "https://opencode.ai/inference/go/v1/models";
@@ -177,12 +178,13 @@ type Fetched = { catalog: GoCatalog } | { error: string };
 async function fetchCatalog(fetchImpl: FetchLike, nowMs: number): Promise<Fetched> {
 	let response: Response;
 	try {
-		response = await fetchImpl(OPENCODE_GO_MODELS_URL, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+		response = await fetchImpl(OPENCODE_GO_MODELS_URL, { redirect: "error", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 	} catch (error) {
 		return { error: `request failed (${error instanceof Error ? error.name : "error"})` };
 	}
 	if (!response.ok) return { error: `HTTP ${response.status}` };
-	const body: unknown = await response.json().catch((error: unknown) => ({ unreadable: error instanceof Error ? error.name : "error" }));
+	const body = await readJson(response).catch((error: unknown) => ({ unreadable: error }));
+	if (isRecord(body) && body.unreadable instanceof ResponseTooLarge) return { error: body.unreadable.message };
 	const catalog = parseGoCatalog(body, nowMs);
 	return catalog ? { catalog } : { error: "no paid models in the answer" };
 }

@@ -75,6 +75,14 @@ export function collectPageFacts() {
 	const keyframes = [];
 	const literals = [];
 	const fontFaces = [];
+	const MAX_FONT_FACES = 32;
+	const safeFontUrl = (raw, base) => {
+		if (!URL.canParse(raw, base)) return null;
+		const parsed = new URL(raw, base);
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+		if (parsed.username || parsed.password) return null;
+		return parsed.href;
+	};
 	const skipped = [];
 	const css = [];
 	const EASE = /cubic-bezier\([^)]*\)|steps\([^)]*\)|\b(?:ease-in-out|ease-in|ease-out|linear)\b/g;
@@ -88,11 +96,12 @@ export function collectPageFacts() {
 				continue;
 			}
 			if (rule instanceof CSSFontFaceRule) {
+				if (fontFaces.length >= MAX_FONT_FACES) continue;
 				const src = rule.style.getPropertyValue("src");
 				const url = src.match(/url\(["']?([^"')]+)["']?\)/);
 				fontFaces.push({
 					family: rule.style.getPropertyValue("font-family").trim().replace(/^["']|["']$/g, ""),
-					src: url ? new URL(url[1], sheetHref || location.href).href : null,
+					src: url ? safeFontUrl(url[1].trim(), sheetHref || location.href) : null,
 					weight: rule.style.getPropertyValue("font-weight") || "normal",
 					style: rule.style.getPropertyValue("font-style") || "normal",
 				});

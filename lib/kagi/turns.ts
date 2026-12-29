@@ -9,6 +9,7 @@
  * `hold.json` beside the turns says that Kagi refused, and until when nobody
  * asks it again. The files hold no query, result or credential.
  */
+import { randomBytes } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -101,11 +102,17 @@ export class FileTurns implements Turns {
 
   setHold(hold: Hold): void {
     this.own.setHold();
+    // A name that nobody can guess, and 'wx': the draft is a new file, never one that a link leads to.
+    const draft = `${this.file}.${randomBytes(8).toString('hex')}`;
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-      const draft = `${this.file}.${process.pid}`;
-      writeFileSync(draft, JSON.stringify(hold), { mode: 0o600 });
-      renameSync(draft, this.file);
+      try {
+        writeFileSync(draft, JSON.stringify(hold), { flag: 'wx', mode: 0o600 });
+        renameSync(draft, this.file);
+      } catch (error) {
+        rmSync(draft, { force: true });
+        throw error;
+      }
     } catch {
       // The other processes find out from Kagi itself.
       this.own.setHold(hold);

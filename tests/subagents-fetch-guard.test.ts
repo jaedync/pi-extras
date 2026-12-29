@@ -250,6 +250,31 @@ test("a local file that became hidden while the call ran does not reach the agen
 	} finally { p.done(); }
 });
 
+test("an agent that goes without the user's logins can't ask a fetch tool for them", async () => {
+	const p = place();
+	try {
+		const ask = (input: unknown, hidden: HiddenPaths = p.secret, publicOnly?: boolean) => TOOLS.map(async (toolName) =>
+			handlersOf(hidden, p.project, async () => undefined, ...(publicOnly === undefined ? [] : [publicOnly])).get("tool_call")!({ toolName, input }) as Promise<{ block: boolean; reason: string } | undefined>);
+		const url = "https://mail.example.com/inbox";
+		// `true` and a profile's name are what pi-web-access takes; the rest is what another version or tool could read as one.
+		for (const auth of [true, "work", " work ", "none", "false", "true", 1, 0, {}, { profile: "work" }, [], ["work"]]) {
+			for (const answer of await Promise.all(ask({ url, auth }))) {
+				assert.equal(answer?.block, true, JSON.stringify(auth));
+				assert.match(answer?.reason ?? "", /without `auth`/);
+			}
+		}
+		for (const answer of await Promise.all([...ask({ url, auth: true }, withReach(p.plain, reachOf({ cwd: p.project }))), ...ask({ urls: [url], auth: "work" }, p.plain, true)])) {
+			assert.equal(answer?.block, true, "narrow reads, and a read-only shell");
+		}
+		for (const input of [{ url }, { url, auth: false }, { url, auth: undefined }, { url, auth: null }, { url, auth: "" }, { url, auth: "  " }]) {
+			assert.deepEqual(await Promise.all(ask(input)), [undefined, undefined, undefined], JSON.stringify(input));
+		}
+		assert.deepEqual(await Promise.all(ask({ url, auth: true }, p.plain)), [undefined, undefined, undefined], "a subagent that keeps the user's logins");
+		const other = await handlersOf(p.secret, p.project, async () => undefined).get("tool_call")!({ toolName: "grep", input: { path: "a.ts", auth: true } });
+		assert.equal(other, undefined, "a tool that fetches nothing");
+	} finally { p.done(); }
+});
+
 test("each agent that goes without the user's logins fetches only what anyone can see on GitHub, narrow reads or not", async () => {
 	const p = place();
 	try {

@@ -18,6 +18,9 @@ export const JRE_BUILDS = {
 	"darwin-x64": { file: "OpenJDK21U-jre_x64_mac_hotspot_21.0.13_9.tar.gz", sha256: "c909674b1c10c261b9a3fb7e9c0efebd303e33f88a4fe84be7135b5e2d711f89" },
 };
 const MIN_JAVA = 17; // Apalache needs Java 17 or later.
+/** Above the largest pinned tarball (linux-x64, 52,181,297 bytes): the whole file is held in memory until its sum is checked. */
+export const JRE_MAX_BYTES = 128 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 
 export function cacheDir(env = process.env) {
 	const base = env.XDG_CACHE_HOME && env.XDG_CACHE_HOME.length > 0 ? env.XDG_CACHE_HOME : join(homedir(), ".cache");
@@ -62,10 +65,25 @@ export function quintBin(dir = cacheDir()) {
 	return join(dir, `quint-${QUINT_VERSION}`, "node_modules", ".bin", "quint");
 }
 
-async function download(url, path, sha256) {
-	const response = await fetch(url, { redirect: "follow" });
-	if (!response.ok) throw new Error(`download failed: ${url} answered ${response.status}`);
-	const bytes = Buffer.from(await response.arrayBuffer());
+/**
+ * Saves `url` at `path` once its checksum is right. A server that sends too
+ * much, or nothing more, ends it. An exported seam for the tests.
+ * @param {string} url
+ * @param {string} path
+ * @param {string} sha256
+ * @param {{ maxBytes?: number, timeoutMs?: number }} [options]
+ */
+export async function download(url, path, sha256, { maxBytes = JRE_MAX_BYTES, timeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
+	const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
+	if (!response.ok || !response.body) throw new Error(`download failed: ${url} answered ${response.status}`);
+	const chunks = [];
+	let received = 0;
+	for await (const chunk of response.body) {
+		received += chunk.length;
+		if (received > maxBytes) throw new Error(`download failed: ${url} is larger than ${maxBytes} bytes`);
+		chunks.push(chunk);
+	}
+	const bytes = Buffer.concat(chunks, received);
 	const actual = createHash("sha256").update(bytes).digest("hex");
 	if (actual !== sha256) throw new Error(`checksum mismatch for ${url}: expected ${sha256}, got ${actual}`);
 	writeFileSync(path, bytes);

@@ -79,6 +79,7 @@ const DISPLAY_REFRESH_MS = 4 * FRAME_MS;
 const STEP_CLOCK_REFRESH_MS = 2 * FRAME_MS;
 /** A call that the row has no words for is named in the status line after this long; a quick one would only flicker there. */
 const UNNAMED_CALL_MS = 1_000;
+const COMPACT_MAX_MS = 10 * 60_000;
 /** What Pi's working loader shows while held still; this row draws over it. */
 const STILL_LOADER_FRAME = REDUCED_FRAME;
 const DEBUG_HEARTBEAT_MS = 5_000;
@@ -204,14 +205,41 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	let compaction: LiveCompaction | undefined;
 	let compactionSession: string | undefined;
 	let compactionTheme: ExtensionContext["ui"]["theme"] | undefined;
+	let compactionContext: ExtensionContext | undefined;
+	let compactionSawBusy = false;
+	let detachCompactionSignal: (() => void) | undefined;
+
+	function clearCompactionMeta(keepTheme = false): void {
+		detachCompactionSignal?.();
+		detachCompactionSignal = undefined;
+		compactionSawBusy = false;
+		compactionContext = undefined;
+		if (!keepTheme) {
+			compactionSession = undefined;
+			compactionTheme = undefined;
+		}
+	}
 
 	function compactionShown(now: number): boolean {
-		if (compaction && !liveShown(compaction, now)) {
+		if (!compaction) return false;
+		if (compaction.cancelledAt === undefined) {
+			if (compactionContext && !compactionContext.isIdle()) compactionSawBusy = true;
+			if ((compactionSawBusy && compactionContext?.isIdle()) || now - compaction.startedAt >= COMPACT_MAX_MS) {
+				compaction = undefined;
+				clearCompactionMeta();
+				lastDrawing = undefined;
+				activeTui?.requestRender();
+				return false;
+			}
+		}
+		if (!liveShown(compaction, now)) {
 			compaction = undefined;
+			clearCompactionMeta();
 			// The clock may stop here, and the band is still on screen.
 			activeTui?.requestRender();
+			return false;
 		}
-		return compaction !== undefined;
+		return true;
 	}
 
 	function compactionTail(width: number): string[] {
@@ -230,8 +258,13 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	};
 
 	function endCompaction(cancelled: boolean): void {
-		compaction = cancelled && compaction ? cancelLive(compaction, performance.now()) : undefined;
+		const next = cancelled && compaction
+			? (compaction.cancelledAt !== undefined ? compaction : cancelLive(compaction, performance.now()))
+			: undefined;
+		compaction = next;
+		clearCompactionMeta(next !== undefined);
 		lastDrawing = undefined;
+		releaseTimer();
 		activeTui?.requestRender();
 	}
 
@@ -490,6 +523,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	}
 
 	function start(ctx: ExtensionContext): void {
+		if (compaction) endCompaction(false);
 		if (active && reachedAgentEnd && !continuationPending) finishPrompt(ctx, false);
 		cancelWave();
 		// The last run's thought goes with it, also when this one starts before the screen was drawn.
@@ -712,6 +746,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		topBorder?.dispose();
 		topBorder = new TopBorderLink(pi.events, "phase-spinner", () => activeTui?.requestRender());
 		resetStatus();
+		compaction = undefined;
+		clearCompactionMeta();
 		stop();
 		foldLive = false;
 		foldRow = false;
@@ -789,7 +825,8 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		ensureTimer();
 		tick();
 	});
-	pi.on("input", (_event, ctx) => {
+	pi.on("input", (event, ctx) => {
+		if (compaction && !event.streamingBehavior && ctx.isIdle()) endCompaction(false);
 		if (active && ctx.isIdle()) finishPrompt(ctx, false);
 		else if (active) continuationPending = true;
 		cancelWave();
@@ -802,9 +839,25 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 		if (event.reason === "overflow") continuationPending = true;
 		const tokens = event.preparation?.tokensBefore;
 		if (ctx.mode !== "tui" || typeof tokens !== "number") return;
+		clearCompactionMeta();
+		if (event.signal?.aborted) {
+			compaction = undefined;
+			lastDrawing = undefined;
+			releaseTimer();
+			activeTui?.requestRender();
+			return;
+		}
 		compaction = startLive(event.reason, tokens, performance.now());
 		compactionSession = sessionIdOf(ctx);
 		compactionTheme = ctx.ui.theme;
+		compactionContext = ctx;
+		compactionSawBusy = !ctx.isIdle();
+		const signal = event.signal;
+		if (signal) {
+			const onAbort = () => endCompaction(true);
+			signal.addEventListener("abort", onAbort, { once: true });
+			detachCompactionSignal = () => signal.removeEventListener("abort", onAbort);
+		}
 		ensureTimer();
 	});
 	pi.on("session_compact", () => endCompaction(false));
@@ -916,12 +969,14 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 	});
 	pi.on("agent_settled", (_event, ctx) => {
 		debugState("agent_settled", ctx);
+		if (compaction) endCompaction(false);
 		if (ctx.isIdle()) finishPrompt(ctx);
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (active) debugState("session_shutdown", ctx);
 		liveSettings = { ...liveSettings, hidesLiveThinking: false };
 		compaction = undefined;
+		clearCompactionMeta();
 		resetStatus();
 		stop();
 		tailRow.detach();

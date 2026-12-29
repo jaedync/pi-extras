@@ -1283,3 +1283,115 @@ test("working-status event replaces Writing reply during background wait, scopes
 	h.settle();
 	assert.doesNotMatch(h.render(7000)[0], /Waiting for 1 background task/);
 });
+
+test("cancelled compaction without session_compact clears on session_start, idle transition, signal abort, agent_start, input, and watchdog", t => {
+	const COMPACT_MAX_MS = 10 * 60_000;
+	t.mock.timers.enable({ apis: ["setInterval"] });
+
+	// 1) session_start (/new, /fork) clears stale compaction and releases its timer.
+	{
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		h.emit("session_start", {}, 2000);
+		assert.deepEqual(h.queue(2100), [], "session_start clears active compaction");
+		const after = h.renders;
+		h.advance(4000, 1900);
+		assert.equal(h.renders, after, "frame timer stopped after session_start");
+	}
+
+	// 2) ctx.isIdle() transitioning false -> true clears cancelled compaction and stops timer.
+	{
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		h.setIdle(false);
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		h.setIdle(true);
+		h.advance(2000, 500);
+		assert.deepEqual(h.queue(2100), [], "idle transition clears cancelled compaction");
+		const after = h.renders;
+		h.advance(4000, 1900);
+		assert.equal(h.renders, after, "frame timer stopped after idle transition");
+	}
+
+	// 3) event.signal abort transitions compaction to cancelled and stops timer after CANCEL_SHOW_MS.
+	{
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		const ac = new AbortController();
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: ac.signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		ac.abort();
+		assert.match(h.queue(1600).join("\n"), /cancelled/);
+		h.advance(4000, 2400);
+		assert.deepEqual(h.queue(4100), [], "aborted compaction clears after brief cancelled display");
+		const after = h.renders;
+		h.advance(6000, 1900);
+		assert.equal(h.renders, after, "frame timer stopped after signal abort");
+	}
+
+	// 4) agent_start and non-queued input both clear stuck compaction.
+	for (const trigger of ["agent_start", "input"]) {
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		h.setIdle(true);
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		h.emit(trigger, trigger === "input" ? { text: "hi", source: "interactive" } : {}, 2000);
+		assert.deepEqual(h.queue(2100), [], `${trigger} clears stuck compaction`);
+	}
+
+	// 5) Watchdog clears stuck compaction after COMPACT_MAX_MS even when ctx.isIdle() stayed true.
+	{
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		h.setIdle(true);
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		h.advance(1000 + COMPACT_MAX_MS, 200);
+		assert.deepEqual(h.queue(1000 + COMPACT_MAX_MS + 100), [], "watchdog clears stuck compaction");
+		const after = h.renders;
+		h.advance(1000 + COMPACT_MAX_MS + 2000, 1900);
+		assert.equal(h.renders, after, "frame timer stopped after watchdog");
+	}
+});
+
+test("input without streamingBehavior while busy (isIdle() === false) keeps active compaction", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+	h.render();
+	h.setIdle(false);
+	h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+	assert.ok(h.queue(1500).length > 0);
+	h.emit("input", { text: "/usage", source: "interactive" }, 1600);
+	assert.ok(h.queue(1700).length > 0, "busy input without streamingBehavior must keep active compaction");
+});
+
+test("agent_settled and already-aborted session_before_compact clear active compaction and request render", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	{
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		h.emit("agent_settled", {}, 2000);
+		assert.deepEqual(h.queue(2100), [], "agent_settled clears stale compaction");
+		const after = h.renders;
+		h.advance(4000, 1900);
+		assert.equal(h.renders, after, "frame timer stopped after agent_settled");
+	}
+	{
+		const h = harness(t, eventBus(), { layout: piLayout(), verbs: null, theme: quietTheme.quiet() });
+		h.render();
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: new AbortController().signal }, 1000);
+		assert.ok(h.queue(1500).length > 0);
+		const before = h.renders;
+		const aborted = new AbortController();
+		aborted.abort();
+		h.emit("session_before_compact", { reason: "threshold", preparation: { tokensBefore: 180_000 }, signal: aborted.signal }, 1600);
+		assert.ok(h.renders > before, "already-aborted session_before_compact requests a render");
+		assert.deepEqual(h.queue(1700), [], "already-aborted session_before_compact clears active compaction");
+	}
+});

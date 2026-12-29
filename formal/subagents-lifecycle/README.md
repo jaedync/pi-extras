@@ -41,6 +41,7 @@ events across awaits, so a model checker that tries every order fits.
 | `mailKept` | Each message from main is read once, or waits in the inbox, the resume prompt or the Pi queue. No message is lost or read twice. |
 | `stopMeansStopped` | Each prompt that will still call the model belongs to the current run of a live child. |
 | `oneSession` | The team holds a new session for a child only after the old one went. |
+| `noOverlapSession` | A child opens a new session only after every earlier session of that child finishes disposing (`OPEN_WAITS_RELEASE`). |
 | `stopHonored` | A stop of a child that works is not refused. |
 | `parentStopSilent` | A stop by the child's parent hands no report up, and every other end does. |
 
@@ -56,7 +57,7 @@ cites its file and line in `lifecycle.qnt`.
   report of a stop by the parent).
 - `lib/subagents/slots.ts`: `enqueue`, `free`, `goOn`, `remove`, `pump`, `used`.
 - `lib/subagents/routing.ts`: `deliver`, `wake`, `relaunch` for messages from main.
-- `lib/subagents/sessions.ts`: `hold`, `release`, `ended` and its quiet-spell timer.
+- `lib/subagents/sessions.ts`: `hold`, `release`, `isReleasing`, `waitReleased`, `ended` and its quiet-spell timer (`OPEN_WAITS_RELEASE = true`).
 - `lib/subagents/resume-prompts.ts`: `set`, `has`, `message`, `take`, `park`.
 - `lib/subagents/mailbox.ts`: `unreadToInbox`, `stillUnread`.
 - `lib/subagents/child-prompt.ts`: `promptGate` (`prompt`, `abort`,
@@ -99,10 +100,10 @@ cites its file and line in `lifecycle.qnt`.
   /reload hand-over, restore, stale sessions, and messages from peers and
   the user. The report text (`runText`) is not modeled.
 - The quiet-spell timer fires at any time while the child is idle.
-- Dispose is one step in the model. In the code, `childDisposer` first
-  aborts the prompt in flight through the gate and waits for it, then awaits
-  the `session_shutdown` handlers, and then calls Pi's dispose. In the model,
-  `disposed` means "the dispose began".
+- In the model, `release` puts the old session in `releasing`, and a separate
+  `releaseDone` step completes disposal after `childDisposer` finishes. With
+  `OPEN_WAITS_RELEASE = true`, `open` waits in `waitingRelease` until the
+  earlier session finishes disposing before launching a new session.
 - An aborted run ends with `stopReason "error"` in Pi, so `child.ts` throws.
   The model ends it as "aborted". In scope this changes nothing, because
   every aborted prompt is already `gone`.
@@ -119,46 +120,47 @@ cites its file and line in `lifecycle.qnt`.
 
 `node skills/formal-verification/scripts/fv.mjs check formal/subagents-lifecycle --workers 2`
 
-| Check | Expected | Result | States | Depth |
-|---|---|---|---|---|
-| `faithful` | pass | pass | 494,863 | 29 |
-| `pi-without-windows` | pass | pass | 273,133 | 23 |
-| `mutant-gate-no-reabort` | violates stopMeansStopped | violation of stopMeansStopped | 94 | 5 |
-| `mutant-dispose-no-wait` | violates stopMeansStopped | violation of stopMeansStopped | 331 | 5 |
-| `survivor-abort-skips-pre` | pass | pass | 678,123 | 29 |
-| `mutant-stop-refuses-ending` | violates stopHonored | violation of stopHonored | 1,155 | 6 |
-| `mutant-old-stop-clears-ending` | violates reportOnEnd | violation of reportOnEnd | 20,184 | 10 |
-| `mutant-old-stop-clears-parent-mark` | violates parentStopSilent | violation of parentStopSilent | 1,347 | 7 |
-| `mutant-prompt-skips-steers` | violates mailKept | violation of mailKept | 11,857 | 9 |
-| `mutant-stop-keeps-launch` | violates oneReport | violation of oneReport | 7,261 | 9 |
-| `mutant-stop-ignores-relaunch` | violates oneReport | violation of oneReport | 5,997 | 9 |
-| `mutant-work-ignores-gone` | violates oneReport | violation of oneReport | 6,364 | 9 |
-| `mutant-open-ignores-gone` | violates oneSession | violation of oneSession | 830 | 6 |
-| `mutant-stop-keeps-resume` | violates mailKept | violation of mailKept | 148 | 5 |
-| `mutant-stop-drops-unread` | violates mailKept | violation of mailKept | 2,947 | 7 |
-| `survivor-pump-starts-any` | pass | pass | 494,863 | 29 |
-| `mutant-resume-ignores-slots` | violates slotsBound | violation of slotsBound | 3,661 | 8 |
-| `mutant-finish-keeps-waiters` | violates waitersSettle | violation of waitersSettle | 2 | 2 |
-| `mutant-release-busy` | violates noStuck | violation of noStuck | 14,664 | 9 |
-| `mutant-resume-failed-drops-message` | violates mailKept | violation of mailKept | 199 | 5 |
-| `mutant-fallback-keeps-session` | violates oneSession | violation of oneSession | 3,416 | 7 |
-| `mutant-late-skips-queue` | violates mailKept | violation of mailKept | 11,394 | 9 |
-| `mutant-stop-no-abort` | violates stopMeansStopped | violation of stopMeansStopped | 80 | 4 |
-| `mutant-settle-skips-finish` | violates reportOnEnd | violation of reportOnEnd | 1,294 | 6 |
-| `mutant-late-settle-gap` | violates mailKept | violation of mailKept | 20,549 | 9 |
-| `mutant-late-settle-gap-no-stop` | violates mailKept | violation of mailKept | 560 | 9 |
+| Check | Expected | Result | Distinct states |
+|---|---|---|---|
+| `faithful` | pass | pass | 288,559 |
+| `pi-without-windows` | pass | pass | 174,753 |
+| `mutant-gate-no-reabort` | violates stopMeansStopped | violation of stopMeansStopped | 51 |
+| `mutant-dispose-no-wait` | violates stopMeansStopped | violation of stopMeansStopped | 240 |
+| `survivor-abort-skips-pre` | pass | pass | 504,939 |
+| `mutant-stop-refuses-ending` | violates stopHonored | violation of stopHonored | 882 |
+| `mutant-open-ignores-releasing` | violates noOverlapSession | violation of noOverlapSession | 368 |
+| `mutant-old-stop-clears-ending` | violates reportOnEnd | violation of reportOnEnd | 18,670 |
+| `mutant-old-stop-clears-parent-mark` | violates parentStopSilent | violation of parentStopSilent | 912 |
+| `mutant-prompt-skips-steers` | violates mailKept | violation of mailKept | 10,100 |
+| `mutant-stop-keeps-launch` | violates oneReport | violation of oneReport | 5,858 |
+| `mutant-stop-ignores-relaunch` | violates oneReport | violation of oneReport | 5,329 |
+| `mutant-work-ignores-gone` | violates oneReport | violation of oneReport | 7,061 |
+| `mutant-open-ignores-gone` | violates oneSession | violation of oneSession | 1,409 |
+| `mutant-stop-keeps-resume` | violates mailKept | violation of mailKept | 287 |
+| `mutant-stop-drops-unread` | violates mailKept | violation of mailKept | 2,508 |
+| `survivor-pump-starts-any` | pass | pass | 288,559 |
+| `mutant-resume-ignores-slots` | violates slotsBound | violation of slotsBound | 2,603 |
+| `mutant-finish-keeps-waiters` | violates waitersSettle | violation of waitersSettle | 2 |
+| `mutant-release-busy` | violates noStuck | violation of noStuck | 11,523 |
+| `mutant-resume-failed-drops-message` | violates mailKept | violation of mailKept | 307 |
+| `mutant-fallback-keeps-session` | violates oneSession | violation of oneSession | 3,356 |
+| `mutant-late-skips-queue` | violates mailKept | violation of mailKept | 9,970 |
+| `mutant-stop-no-abort` | violates stopMeansStopped | violation of stopMeansStopped | 51 |
+| `mutant-settle-skips-finish` | violates reportOnEnd | violation of reportOnEnd | 923 |
+| `mutant-late-settle-gap` | violates mailKept | violation of mailKept | 18,257 |
+| `mutant-late-settle-gap-no-stop` | violates mailKept | violation of mailKept | 560 |
 
-All 26 checks give the expected result. The checks ran with 2 TLC workers on
-a loaded host. Checks that first gave `error` (another process used the
-Apalache port 8822 at the same time) gave the result above in a rerun with
-`--only` and 1 worker. In the last run (task `fix-subagent-mail`), 6 checks
-needed that rerun. With 2 workers, the states and the depth of a violation
-can differ from run to run; the table shows one run.
+All 27 checks give the expected result. `mutant-old-stop-clears-ending` runs
+on base `mutant-open-ignores-releasing` because `OPEN_WAITS_RELEASE = true`
+prevents two overlapping sessions of one child in the flat model; grandchild
+stops still exercise the F4 `ending` guard in real `Team` runs (see F4
+below). Where port 8822 on the host is in use, run TLC on isolated loopback
+ports (`--server-endpoint=localhost:<port>`).
 
 At f194608 the record had 25 checks, and the findings were checks that
 expected a violation (`faithful`, `faithful-mail`, `f2-dispose-in-prep`,
 `f3-second-stop-refused`, `f4-old-stop-clears-ending`, `f5-steer-window`).
-Now `faithful` (Pi 1.4.0 as it is, with the fixed code) passes all ten
+Now `faithful` (Pi 1.4.0 as it is, with the fixed code) passes all 11
 properties at the same bounds. Each finding is a mutant of the fixed model
 that copies the code at f194608.
 
@@ -275,11 +277,11 @@ Path at f194608:
   message relaunched works, and the stop goes on.
 - Mutant: `mutant-stop-refuses-ending` (the code at f194608) breaks
   `stopHonored` (depth 6).
-- Repro `node formal/subagents-lifecycle/repro-f3.mts` (the repro now starts
-  the second stop without an await, because a stop that goes on waits for
-  its abort):
+- Repro `node formal/subagents-lifecycle/repro-f3.mts` (with
+  `OPEN_WAITS_RELEASE`, the relaunch waits in `"starting"` while session 1
+  disposes, and the second stop cancels it cleanly without refusal):
   - Before (exit 1): `{"stateBeforeSecondStop":"running","secondStopRefused":true,"finalState":"idle","newSessionBashRuns":1}`
-  - After (exit 0): `{"stateBeforeSecondStop":"running","secondStopRefused":false,"finalState":"stopped","newSessionBashRuns":0,"reports":[{"name":"kid","state":"stopped"}]}`
+  - After (exit 0): `{"message":true,"serializedUntilRelease":true,"stateBeforeSecondStop":"starting","secondStopRefused":false,"finalState":"stopped","newSessionBashRuns":0,"reports":[{"name":"kid","state":"stopped"}]}`
   - The control `--no-message` gives one stop and a stopped child.
 
 ### F4. An old stop cleared the `ending` and `stoppedByParent` marks of a newer stop
@@ -310,14 +312,18 @@ silenced, because `finish` took any mark as silent.
   relaunch branch deletes a mark only when it is the stop's own
   (`team.ts:426-427`). `finish` is silent only when the mark is the current
   launch number (`team.ts:948-950`).
-- Mutants: `mutant-old-stop-clears-ending` breaks `reportOnEnd` (depth 10),
-  and `mutant-old-stop-clears-parent-mark` breaks `parentStopSilent` (depth 7).
-- Repro `node formal/subagents-lifecycle/repro-f4.mts`:
+- Mutants: `mutant-old-stop-clears-ending` (on base
+  `mutant-open-ignores-releasing`) breaks `reportOnEnd`, and
+  `mutant-old-stop-clears-parent-mark` breaks `parentStopSilent`.
+- Repro `node formal/subagents-lifecycle/repro-f4.mts` (holds a blocking
+  grandchild's `agent_end` during stop 1 so `kid`'s session 1 disposes before
+  session 2 launches under `OPEN_WAITS_RELEASE`):
   - Before (exit 1): `"afterFirstStop":{"stopping":false,"quiet":true,"secondStopInFlight":true}`
-  - After (exit 0): `"afterFirstStop":{"stopping":true,"quiet":false,"secondStopInFlight":true}`
-- Repro `node formal/subagents-lifecycle/repro-f4-byparent.mts`:
+  - After (exit 0): `"oldDisposedBeforeRelaunch":true,"afterFirstStop":{"stopping":true,"quiet":false,"secondStopInFlight":true}`
+- Repro `node formal/subagents-lifecycle/repro-f4-byparent.mts` (same
+  grandchild stop setup, with stop 2 by `main`):
   - Before (exit 1): `"reports":[{"name":"kid","state":"idle"},{"name":"kid","state":"stopped"}],"stoppedReports":1`
-  - After (exit 0): `"reports":[{"name":"kid","state":"idle"}],"stoppedReports":0`
+  - After (exit 0): `"oldDisposedBeforeRelaunch":true,"reports":[{"name":"kid","state":"idle"}],"stoppedReports":0`
   - The control `--alone` (one stop by main) gives no report.
 
 ### F5. A message steered while the child's input handler waited was lost
@@ -520,8 +526,9 @@ least one mutant that breaks it.
 | `mutant-dispose-no-wait` | `child.ts` `childDisposer` without `await gate.shut()` before Pi's dispose (F2) | violation of stopMeansStopped | fails (caught) |
 | `survivor-abort-skips-pre` | `child-prompt.ts` `abort` that does not wait for the prompt in flight | nothing (survivor) | fails (caught) |
 | `mutant-stop-refuses-ending` | `team.ts:405` with `this.ending.has(name)`, as at f194608 (F3) | violation of stopHonored | fails (caught) |
-| `mutant-old-stop-clears-ending` | `team.ts:426` deletes `ending` for any stop, as at f194608 (F4) | violation of reportOnEnd | fails (caught), only by the witness `witnessNoStaleStopOverStop` |
-| `mutant-old-stop-clears-parent-mark` | `team.ts:427` and `:948-950` with `stoppedByParent` as a set, as at f194608 (F4) | violation of parentStopSilent | fails (caught), only by the witness `witnessNoStaleStopOverStop` |
+| `mutant-open-ignores-releasing` | `team.ts` `open()` without `await this.sessions.waitReleased(name)` | violation of noOverlapSession | fails (caught) |
+| `mutant-old-stop-clears-ending` | `team.ts:426` deletes `ending` for any stop, as at f194608 (F4; checked on `mutant-open-ignores-releasing` base) | violation of reportOnEnd | missed in flat traces under `OPEN_WAITS_RELEASE` (`repro-f4.mts` and `tests/subagents-stop-relaunch.test.ts` catch it) |
+| `mutant-old-stop-clears-parent-mark` | `team.ts:427` and `:948-950` with `stoppedByParent` as a set, as at f194608 (F4) | violation of parentStopSilent | fails (caught) by `witnessNoParentStopOverEnding` |
 | `mutant-prompt-skips-steers` | `child-prompt.ts` `prompt` without the wait for steers in flight (F5) | violation of mailKept | fails (caught) |
 | `mutant-stop-keeps-launch` | `team.ts:407` and `:417` without the new launch number | violation of oneReport | fails (caught) |
 | `mutant-stop-ignores-relaunch` | `team.ts:424` without the check: the stop always finishes after the abort | violation of oneReport | fails (caught) |
@@ -550,23 +557,23 @@ The survivors:
   a state other than `queued`. The guard at `slots.ts:89` is defense in
   depth. The replay also misses this code change.
 
-The F4 mutants are caught only by witness traces of the state after the old
-stop went on (`witnessNoStaleStopOverStop`,
-`witnessNoStaleStopOverParentStop`). The random traces do not reach it. The
-ghosts `staleOverStop` and `staleOverParentStop` exist only for these
-witnesses.
+Under `OPEN_WAITS_RELEASE = true`, the flat model has 15 witnesses, including
+`witnessNoWaitRelease`, `witnessNoStopWhileEnding`, and
+`witnessNoParentStopOverEnding`. `witnessNoParentStopOverEnding` catches
+`old-stop-clears-parent-mark` in replay, while `repro-f4.mts` and
+`tests/subagents-stop-relaunch.test.ts` catch `old-stop-clears-ending`.
 
 ## Conformance test
 
 `tests/subagents-lifecycle-conformance.test.mts` replays every trace in
-`traces.itf.jsonl.gz` (216 traces from the `faithful` model: 200 random and
-16 witnesses) against the real `Team`. After each step it compares the state
-of each child, its launch number, place in line, held session, inbox, resume
-prompt, unread steering, steers in flight, the `ending` and
-`stoppedByParent` marks with their launch numbers, the stops that wait, the
-prompts in flight (with their phase and outcome), the reports that main got,
-the waiters, the message counts, and `stray` (sessions that are neither held
-nor disposed).
+`traces.itf.jsonl.gz` (215 traces from the `faithful` model: 200 random and
+15 witnesses) against the real `Team`. After each step it compares the state
+of each child, its launch number, place in line, held session, releasing
+sessions, inbox, resume prompt, unread steering, steers in flight, the
+`ending` and `stoppedByParent` marks with their launch numbers, the stops
+that wait, the prompts in flight (with their phase and outcome), the reports
+that main got, the waiters, the message counts, and `stray` (sessions that
+are neither held nor disposed).
 
 The child's handle in the replay runs the real gate (`promptGate`) and the
 real `childDisposer` over a fake Pi session. The fake follows the rules P1
@@ -577,7 +584,7 @@ takes the listener away, and a steer reaches the queue only at the replay's
 `steerLands`. The replay cannot tell whether these rules are true of Pi: the
 probe and the repro scripts check them in a real `AgentSession`.
 
-Eight tests replay the witness of each finding's path, so a new trace set
+Seven tests replay the witness of each finding's path, so a new trace set
 can't drop a path without a failure.
 
 Code changes that make the replay fail (one at a time, each restored):
@@ -612,8 +619,9 @@ Code changes that make the replay fail (one at a time, each restored):
 | team.ts:424 without the `state !== "stopped"` half (the 4a8fa14 fix) | fails (caught) |
 | team.ts:676 without `await handle.dispose()` for a stale launch | fails (caught) |
 | team.ts `run` settling with no new `late()` (R1, `run-settles-without-late`; missed: the traces have no gap step; tests/subagents-settle-steer.test.ts catches it) | passes (missed) |
+| team.ts `open()` without `await this.sessions.waitReleased(name)` (`open-ignores-releasing`) | fails (caught) |
 
-22 of 28 changes make the replay fail. Each file was restored after its change.
+Of 29 entries in `code-mutants.py`, 20 fail replay (caught), 7 pass replay (covered by unit or SDK regression tests), and 2 pre-existing anchors (`stop-drops-unread`, `settle-skips-finish`) return `PATTERN x0` after earlier `team.ts` changes. Each file was restored after its change.
 
 The script is `code-mutants.py` in this folder.
 

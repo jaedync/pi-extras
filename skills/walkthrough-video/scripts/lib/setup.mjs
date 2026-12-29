@@ -5,10 +5,10 @@
  * step is idempotent, so an interrupted install resumes next time.
  */
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createReadStream, createWriteStream } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { FILM_PY_PACKAGES, SCORE_PY_PACKAGES, GSAP, HYPERFRAMES, KOKORO_PACKAGES, MODEL_FILES, MODEL_RELEASE, PLAYWRIGHT_CORE, TYPESCRIPT, ensureHome, paths, pythonPackageNames, writeState } from "./paths.mjs";
 import { HYPERFRAMES_ENV, findOnPath, pathWithNode, run, sleep } from "./proc.mjs";
 import { browserPaths } from "./runtime.mjs";
@@ -20,27 +20,93 @@ export { pythonPackageNames };
 const LOCK_WAIT_MS = 10 * 60_000;
 // Longer than the worst install (npm 15 + browsers 20 + uv 20 min), so a live install keeps it.
 const LOCK_STALE_MS = 70 * 60_000;
+/** Tries in a row when the lock goes away or is stale; after them it counts as busy, and the caller waits. */
+const LOCK_ATTEMPTS = 5;
+/** Above the largest pinned file (kokoro-v1.0.onnx, 325,532,387 bytes), with room for a later release. */
+export const MODEL_MAX_BYTES = 512 * 1024 * 1024;
 
-function acquireLock(lockPath) {
+/** Creates the lock file with `token` in it, or gives false when a file is there already. */
+function createLock(lockPath, token) {
+	let fd;
 	try {
-		mkdirSync(join(lockPath, ".."), { recursive: true, mode: 0o700 });
-		const fd = openSync(lockPath, "wx", 0o600);
-		writeFileSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-		closeSync(fd);
-		return { release: () => rmSync(lockPath, { force: true }) };
+		fd = openSync(lockPath, "wx", 0o600);
 	} catch (error) {
-		if (error.code !== "EEXIST") throw error;
-		try {
-			const age = Date.now() - statSync(lockPath).mtimeMs;
-			if (age > LOCK_STALE_MS) {
-				rmSync(lockPath, { force: true });
-				return acquireLock(lockPath);
-			}
-		} catch {
-			return acquireLock(lockPath);
-		}
-		return null;
+		if (error.code === "EEXIST") return false;
+		throw error;
 	}
+	try {
+		writeFileSync(fd, token);
+	} finally {
+		closeSync(fd);
+	}
+	return true;
+}
+
+/** Puts a lock back where it was, unless the path has a new one by now. */
+function putLockBack(aside, lockPath) {
+	try {
+		linkSync(aside, lockPath);
+	} catch (linkError) {
+		if (linkError.code === "EEXIST") return;
+		// A file system without hard links.
+		try {
+			copyFileSync(aside, lockPath, constants.COPYFILE_EXCL);
+		} catch (copyError) {
+			if (copyError.code !== "EEXIST") throw copyError;
+		}
+	}
+}
+
+/**
+ * Removes the lock at `lockPath` only if it is the one that `isIt` knows.
+ * Between a look at the path and its removal another setup can put its own
+ * lock there, so the file is first moved to a name of its own and looked at
+ * again; one that is another setup's goes back. Two setups could still run at
+ * once if three find a lock that is over 70 minutes old within the same few
+ * system calls.
+ * @param {string} lockPath
+ * @param {(file: string) => boolean} isIt
+ */
+function removeLock(lockPath, isIt) {
+	const aside = `${lockPath}.${randomBytes(8).toString("hex")}.old`;
+	try {
+		if (!isIt(lockPath)) return;
+		renameSync(lockPath, aside);
+	} catch (error) {
+		if (error.code === "ENOENT") return;
+		throw error;
+	}
+	let found = false;
+	try {
+		found = isIt(aside);
+	} finally {
+		if (!found) putLockBack(aside, lockPath);
+		rmSync(aside, { force: true });
+	}
+}
+
+/**
+ * Takes the setup lock, or gives null while another setup has it. A lock older
+ * than any install is taken over, but only the very file that was seen to be
+ * that old. An exported seam for the tests.
+ * @param {string} lockPath
+ * @returns {{release: () => void} | null}
+ */
+export function acquireLock(lockPath) {
+	mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+	const token = `${process.pid} ${new Date().toISOString()} ${randomUUID()}\n`;
+	for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt++) {
+		if (createLock(lockPath, token)) return { release: () => removeLock(lockPath, (file) => readFileSync(file, "utf8") === token) };
+		const seen = lstatSync(lockPath, { throwIfNoEntry: false });
+		// Released since the try above.
+		if (!seen) continue;
+		if (Date.now() - seen.mtimeMs <= LOCK_STALE_MS) return null;
+		removeLock(lockPath, (file) => {
+			const now = lstatSync(file);
+			return now.dev === seen.dev && now.ino === seen.ino && now.mtimeMs === seen.mtimeMs;
+		});
+	}
+	return null;
 }
 
 async function withLock(lockPath, work) {
@@ -116,19 +182,45 @@ export async function ensurePythonVenv({ python, venv, packages, modules, log = 
 	return python;
 }
 
-/** Downloads to `.part` while hashing, then renames; an exported seam for the tests. */
-export async function downloadModel(url, dest, sha) {
-	const part = `${dest}.part`;
+/** What follows the name of a model in a partial download: nothing random up to v0.56.0, 16 hex digits since. */
+const PART_SUFFIX = /^\.(?:[0-9a-f]{16}\.)?part$/;
+
+/** Removes what a setup that died during a download of `dest` left; the setup lock says that no other one runs. */
+function sweepParts(dest) {
+	const [dir, name] = [dirname(dest), basename(dest)];
+	for (const entry of readdirSync(dir)) {
+		if (entry.startsWith(name) && PART_SUFFIX.test(entry.slice(name.length))) rmSync(join(dir, entry), { force: true });
+	}
+}
+
+/**
+ * Downloads to a new `.part` file with a random name while hashing, then
+ * renames. It ends at the first byte past `maxBytes`. An exported seam for the
+ * tests.
+ * @param {string} url
+ * @param {string} dest
+ * @param {string} sha
+ * @param {{maxBytes?: number}} [options]
+ */
+export async function downloadModel(url, dest, sha, { maxBytes = MODEL_MAX_BYTES } = {}) {
+	sweepParts(dest);
+	const part = `${dest}.${randomBytes(8).toString("hex")}.part`;
 	const digest = createHash("sha256");
-	const out = createWriteStream(part, { mode: 0o600 });
+	const out = createWriteStream(part, { flags: "wx", mode: 0o600 });
+	let received = 0;
 	const finished = new Promise((resolve, reject) => {
 		out.on("error", reject);
 		out.on("finish", () => resolve(undefined));
 	});
+	// The error reaches the caller where the download waits for `finished`; it must not also be an unhandled rejection.
+	finished.catch(() => {});
+	const closed = new Promise((resolve) => out.on("close", () => resolve(undefined)));
 	try {
 		const response = await fetch(url, { signal: AbortSignal.timeout(10 * 60_000) });
 		if (!response.ok || !response.body) throw new Error(`HTTP ${response.status} for ${url}`);
 		for await (const chunk of response.body) {
+			received += chunk.length;
+			if (received > maxBytes) throw new Error(`${url} is larger than ${maxBytes} bytes, so the download was stopped and nothing was installed.`);
 			digest.update(chunk);
 			if (!out.write(chunk)) await Promise.race([new Promise((resolve) => out.once("drain", () => resolve(undefined))), finished]);
 		}
@@ -139,7 +231,8 @@ export async function downloadModel(url, dest, sha) {
 		renameSync(part, dest);
 	} finally {
 		out.destroy();
-		await finished.catch(() => {});
+		// A stream that is destroyed before its end never sends "finish", so a wait for that would not end; "close" always comes.
+		await closed;
 		rmSync(part, { force: true });
 	}
 }

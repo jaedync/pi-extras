@@ -1,7 +1,76 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import fs, { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
 import { CODEX_CANDIDATES, clientPath, locateBinaries, type Signature } from "../lib/computer-use/binaries.ts";
-import { jobPlist, JOB_LABEL_PREFIX, staleLabels } from "../lib/computer-use/gui-job.ts";
+import { jobPlist, JOB_LABEL_PREFIX, spawnGuiJob, staleLabels, sweepStaleJobs } from "../lib/computer-use/gui-job.ts";
+
+const posix = { skip: process.platform === "win32" };
+
+/** A temporary folder that is the system's one until the test ends. */
+function ownTmp(t: TestContext): string {
+	const before = process.env.TMPDIR;
+	const dir = mkdtempSync(join(tmpdir(), "computer-use-"));
+	process.env.TMPDIR = dir;
+	t.after(() => {
+		if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before;
+		rmSync(dir, { recursive: true, force: true });
+	});
+	return dir;
+}
+
+/** Puts `replace` in place of a function of node:fs until the test ends. */
+function replaceFs(t: TestContext, replace: Partial<Record<"lstatSync" | "mkdtempSync", unknown>>): void {
+	const real = { lstatSync: fs.lstatSync, mkdtempSync: fs.mkdtempSync };
+	Object.assign(fs, replace);
+	syncBuiltinESMExports();
+	t.after(() => { Object.assign(fs, real); syncBuiltinESMExports(); });
+}
+
+/** No process has it, so the sweep takes its run folders for left behind; other processes count as live. */
+const GONE_PID = 999_999_999;
+const alive = (pid: number) => pid !== GONE_PID;
+
+test("the sweep removes the run folders of a Pi that is gone, and nothing else with such a name", posix, async (t) => {
+	const tmp = ownTmp(t);
+	const target = join(tmp, "someone's files");
+	mkdirSync(target);
+	writeFileSync(join(target, "keep"), "x");
+	const name = (rest: string) => `pi-extras-computer-use-${rest}`;
+	mkdirSync(join(tmp, name(`${GONE_PID}-gone`)));
+	mkdirSync(join(tmp, name(`${process.pid}-live`)));
+	mkdirSync(join(tmp, name(`${GONE_PID}-another-users`)));
+	symlinkSync(target, join(tmp, name(`${GONE_PID}-link`)));
+	writeFileSync(join(tmp, name(`${GONE_PID}-file`)), "x");
+	const real = fs.lstatSync;
+	replaceFs(t, { lstatSync: (path: string, options?: fs.StatSyncOptions) => {
+		const stat = real(path, options);
+		return String(path).endsWith("another-users") && stat ? Object.assign(stat, { uid: Number(stat.uid) + 1 }) : stat;
+	} });
+	await sweepStaleJobs(alive);
+	assert.deepEqual(readdirSync(tmp).sort(), ["someone's files", name(`${GONE_PID}-another-users`), name(`${GONE_PID}-file`), name(`${GONE_PID}-link`), name(`${process.pid}-live`)].sort());
+	assert.deepEqual(readdirSync(target), ["keep"]);
+});
+
+test("a job does not start in a run folder that is a link or another user's", posix, async (t) => {
+	const tmp = ownTmp(t);
+	const target = join(tmp, "target");
+	const link = join(tmp, "link");
+	mkdirSync(target);
+	symlinkSync(target, link);
+	replaceFs(t, { mkdtempSync: () => link });
+	await assert.rejects(spawnGuiJob("/usr/bin/false", [], {}), /not a private folder/);
+	assert.deepEqual(readdirSync(target), []);
+	const real = fs.lstatSync;
+	replaceFs(t, { mkdtempSync: () => target, lstatSync: (path: string, options?: fs.StatSyncOptions) => {
+		const stat = real(path, options);
+		return stat && Object.assign(stat, { uid: Number(stat.uid) + 1 });
+	} });
+	await assert.rejects(spawnGuiJob("/usr/bin/false", [], {}), /not a private folder/);
+	assert.deepEqual(readdirSync(target), []);
+});
 
 const HOME = "/Users/someone";
 const OPENAI = "2DC432GLL2";

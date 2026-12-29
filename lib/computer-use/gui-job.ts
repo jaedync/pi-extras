@@ -11,7 +11,7 @@
 import { execFile, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, constants, createReadStream, createWriteStream, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, createReadStream, createWriteStream, lstatSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -71,13 +71,24 @@ function processAlive(pid: number): boolean {
 	try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
+/**
+ * Whether `path` is a folder that this user owns, and not a link to one. The
+ * temporary folder can be open to every user (`TMPDIR=/tmp`), so a name with
+ * our prefix does not say who made it.
+ */
+function isOwnFolder(path: string): boolean {
+	const stat = lstatSync(path, { throwIfNoEntry: false });
+	return stat !== undefined && stat.isDirectory() && stat.uid === process.getuid?.();
+}
+
 /** Unloads jobs and run directories left behind by a Pi that died mid-call. */
 export async function sweepStaleJobs(alive: (pid: number) => boolean = processAlive): Promise<void> {
 	const listing = await launchctl(["list"]);
 	await Promise.all(staleLabels(listing.output, alive).map((label) => launchctl(["bootout", `${domain()}/${label}`])));
 	for (const entry of readdirSync(tmpdir())) {
 		const pid = entry.startsWith(RUN_DIR_PREFIX) ? Number(entry.slice(RUN_DIR_PREFIX.length).split("-")[0]) : NaN;
-		if (Number.isInteger(pid) && !alive(pid)) rmSync(join(tmpdir(), entry), { recursive: true, force: true });
+		const path = join(tmpdir(), entry);
+		if (Number.isInteger(pid) && !alive(pid) && isOwnFolder(path)) rmSync(path, { recursive: true, force: true });
 	}
 }
 
@@ -109,6 +120,8 @@ class GuiJob extends EventEmitter implements ClientProcess {
 
 export async function spawnGuiJob(command: string, args: readonly string[], env: Readonly<Record<string, string>>): Promise<ClientProcess> {
 	const runDir = mkdtempSync(join(tmpdir(), `${RUN_DIR_PREFIX}${process.pid}-`));
+	// The pipes and the job file go in by path, so a folder that was swapped for another gets none of them.
+	if (!isOwnFolder(runDir)) throw new Error(`could not start Computer Use: ${runDir} is not a private folder of this user`);
 	const label = `${JOB_LABEL_PREFIX}${process.pid}.${randomBytes(4).toString("hex")}`;
 	const fifos = ["stdin", "stdout", "stderr"].map((name) => join(runDir, name));
 	const made = spawnSync("/usr/bin/mkfifo", ["-m", "600", ...fifos], { encoding: "utf8", timeout: 3_000 });

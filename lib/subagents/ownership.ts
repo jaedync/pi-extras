@@ -2,17 +2,21 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const INCOMPLETE_GRACE_MS = 5_000;
 const REAPER_GRACE_MS = 5 * 60_000;
+const MAX_ACQUIRE_ATTEMPTS = 5;
 /** The owner stops its children and saves the roster before it lets the lease go. */
 const TAKEOVER_WAIT_MS = 10_000;
 const TAKEOVER_POLL_MS = 50;
 /** After the lease is free: how long Pi may take to restore its terminal and exit, or stop on that restore. */
 const TAKEOVER_SETTLE_MS = 3_000;
 interface Owner { pid?: number; token?: string; host?: string; started?: string; birthFormat?: string }
+
+const errorCode = (error: unknown): string | undefined =>
+	error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : undefined;
 
 /** What a live owner is doing; `ps` can't see another host's. */
 export type OwnerState = "running" | "suspended" | "elsewhere";
@@ -53,63 +57,129 @@ function ownerState(owner: Owner): OwnerState {
 
 function alive(pid: number): boolean {
 	try { process.kill(pid, 0); return true; }
-	catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+	catch (error) { return errorCode(error) !== "ESRCH"; }
 }
 function birth(pid: number): string | undefined {
 	if (process.platform === "win32") return undefined;
 	try { return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 1_000, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, TZ: "UTC", LC_ALL: "C" } }).trim() || undefined; }
 	catch { return undefined; }
 }
-function stale(owner: Owner): boolean {
+function stale(owner: Owner, birthOf: (pid: number) => string | undefined = birth): boolean {
 	if (owner.host && owner.host !== hostname()) return false;
 	if (typeof owner.pid !== "number" || !Number.isInteger(owner.pid) || owner.pid <= 0) return true;
 	// A zombie has exited; only its parent has not reaped it yet.
 	if (!alive(owner.pid) || psState(owner.pid).startsWith("Z")) return true;
 	// Older leases used the caller's timezone; a mismatch cannot prove that their process died.
-	const started = owner.started && owner.birthFormat === "utc-c" ? birth(owner.pid) : undefined;
+	const started = owner.started && owner.birthFormat === "utc-c" ? birthOf(owner.pid) : undefined;
 	return !!started && started !== owner.started;
 }
 
-export function acquireParent(dir: string): () => void {
+export interface AcquireOptions {
+	/** Test seam called after writing the temporary owner file and before renaming it into place. */
+	readonly beforeRename?: (tmp: string) => void;
+}
+
+export function acquireParent(dir: string, options: AcquireOptions = {}): () => void {
 	mkdirSync(dir, { recursive: true });
 	const lock = join(dir, ".owner");
 	const file = join(lock, "owner.json");
 	const token = randomUUID();
 	const blocked = (message: string) => new Error(`${message} Lock: ${lock}. If no parent owns it, remove that lock directory and retry.`);
-	const read = (): Owner => JSON.parse(readFileSync(file, "utf8"));
+	const read = (): Owner => JSON.parse(readFileSync(file, "utf8")) as Owner;
+	const removeDir = (target: string): boolean => {
+		try {
+			rmSync(target, { recursive: true, force: true });
+			return true;
+		} catch (error) {
+			const code = errorCode(error);
+			if (code === "ENOENT" || code === "ENOTEMPTY" || code === "EBUSY") return false;
+			throw error;
+		}
+	};
+	const started = birth(process.pid);
+	const unlinkFile = (target: string): void => {
+		try {
+			rmSync(target, { force: true });
+		} catch (error) {
+			if (errorCode(error) !== "ENOENT") throw error;
+		}
+	};
+	const removeEmptyDir = (target: string): void => {
+		try {
+			rmdirSync(target);
+		} catch (error) {
+			const code = errorCode(error);
+			if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EBUSY") throw error;
+		}
+	};
 	const claim = () => {
 		mkdirSync(lock);
-		writeFileSync(file, JSON.stringify({ pid: process.pid, token, host: hostname(), started: birth(process.pid), birthFormat: "utc-c" }), { mode: 0o600 });
+		const tmp = `${file}.${token}.tmp`;
+		try {
+			writeFileSync(tmp, JSON.stringify({ pid: process.pid, token, host: hostname(), started, birthFormat: "utc-c" }), { mode: 0o600 });
+			options.beforeRename?.(tmp);
+			renameSync(tmp, file);
+		} catch (error) {
+			unlinkFile(tmp);
+			removeEmptyDir(lock);
+			throw error;
+		}
 	};
-	try { claim(); }
-	catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	for (let attempt = 0; attempt < MAX_ACQUIRE_ATTEMPTS; attempt++) {
+		try {
+			claim();
+			return () => {
+				let owner: Owner;
+				try { owner = read(); }
+				catch (error) { if (errorCode(error) === "ENOENT") return; throw error; }
+				if (owner.token === token) removeDir(lock);
+			};
+		} catch (error) {
+			const code = errorCode(error);
+			if (code === "ENOENT") continue;
+			if (code !== "EEXIST") throw error;
+		}
 		let owner: Owner = {};
-		try { owner = read(); }
-		catch { if (Date.now() - statSync(lock).mtimeMs < INCOMPLETE_GRACE_MS) throw blocked("Subagents are already opening in another process."); }
+		try {
+			owner = read();
+		} catch {
+			let mtimeMs: number;
+			try { mtimeMs = statSync(lock).mtimeMs; }
+			catch (statError) { if (errorCode(statError) === "ENOENT") continue; throw statError; }
+			if (Date.now() - mtimeMs < INCOMPLETE_GRACE_MS) throw blocked("Subagents are already opening in another process.");
+		}
 		if (!stale(owner)) throw new LeaseHeld(dir, owner, ownerState(owner));
 		const reaping = join(lock, "reaping");
-		try { mkdirSync(reaping); }
-		catch {
-			if (Date.now() - statSync(reaping).mtimeMs < REAPER_GRACE_MS) throw blocked("Another process is recovering this subagent roster.");
-			rmSync(reaping, { recursive: true });
+		try {
 			mkdirSync(reaping);
+		} catch (reapError) {
+			const code = errorCode(reapError);
+			if (code === "ENOENT") continue;
+			if (code !== "EEXIST") throw reapError;
+			let mtimeMs: number;
+			try { mtimeMs = statSync(reaping).mtimeMs; }
+			catch (statError) { if (errorCode(statError) === "ENOENT") continue; throw statError; }
+			if (Date.now() - mtimeMs < REAPER_GRACE_MS) throw blocked("Another process is recovering this subagent roster.");
+			removeDir(reaping);
+			continue;
 		}
 		let current: Owner = {};
-		try { current = read(); } catch { current = {}; }
+		try {
+			current = read();
+		} catch (readError) {
+			if (errorCode(readError) === "ENOENT") {
+				try { statSync(reaping); }
+				catch (statError) { if (errorCode(statError) === "ENOENT") continue; throw statError; }
+			}
+			current = {};
+		}
 		if (!stale(current)) {
-			rmSync(reaping, { recursive: true });
+			removeDir(reaping);
 			throw new LeaseHeld(dir, current, ownerState(current));
 		}
-		rmSync(lock, { recursive: true });
-		claim();
+		removeDir(lock);
 	}
-	return () => {
-		let owner: Owner;
-		try { owner = read(); }
-		catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
-		if (owner.token === token) rmSync(lock, { recursive: true });
-	};
+	throw blocked("Subagents lease contended across concurrent launches.");
 }
 
 export type Takeover = { readonly ok: true; readonly pid?: number; readonly notice?: string } | { readonly ok: false; readonly error: string };
@@ -118,11 +188,13 @@ export interface TakeoverOptions {
 	readonly waitMs?: number;
 	/** Asked before any signal is sent; false cancels. */
 	readonly confirm?: (owner: { readonly pid: number; readonly state: OwnerState }) => Promise<boolean>;
+	/** Process birth lookup override for deterministic tests; defaults to `ps -o lstart=`. */
+	readonly birthOf?: (pid: number) => string | undefined;
 }
 
 function readOwner(file: string): Owner | undefined {
 	try { return JSON.parse(readFileSync(file, "utf8")) as Owner; }
-	catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : {}; }
+	catch (error) { return errorCode(error) === "ENOENT" ? undefined : {}; }
 }
 
 /**
@@ -131,34 +203,46 @@ function readOwner(file: string): Owner | undefined {
  * the lease is free, or reports why it is not.
  */
 export async function takeOverParent(dir: string, options: TakeoverOptions = {}): Promise<Takeover> {
+	const birthOf = options.birthOf ?? birth;
 	const file = join(dir, ".owner", "owner.json");
 	const owner = readOwner(file);
 	if (!owner) return { ok: true };
 	if (owner.host && owner.host !== hostname()) return { ok: false, error: `Process ${owner.pid} on ${owner.host} owns this session's subagents. Quit it there; takeover works only on the same host.` };
-	if (stale(owner)) return { ok: true };
-	const pid = owner.pid!;
+	if (stale(owner, birthOf)) return { ok: true };
+	if (typeof owner.pid !== "number") return { ok: true };
+	const pid = owner.pid;
 	if (pid === process.pid) return { ok: false, error: "Another session in this Pi process owns these subagents. Close that session; takeover never ends this Pi process." };
 	if (process.platform === "win32") return { ok: false, error: `Takeover needs POSIX signals. Close process ${pid} yourself.` };
 	try { process.kill(pid, 0); }
 	catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EPERM") return { ok: false, error: `Process ${pid} belongs to another user, so this Pi can't end it.` };
+		if (errorCode(error) === "EPERM") return { ok: false, error: `Process ${pid} belongs to another user, so this Pi can't end it.` };
 		return { ok: true };
 	}
-	if (options.confirm && !(await options.confirm({ pid, state: ownerState(owner) }))) {
-		return { ok: false, error: `Takeover cancelled. Process ${pid} still owns this session's subagents.` };
+	const expectedBirth = owner.started && owner.birthFormat === "utc-c" ? owner.started : birthOf(pid);
+	if (options.confirm) {
+		if (!(await options.confirm({ pid, state: ownerState(owner) }))) {
+			return { ok: false, error: `Takeover cancelled. Process ${pid} still owns this session's subagents.` };
+		}
+		const latest = readOwner(file);
+		if (!latest || stale(latest, birthOf)) return { ok: true };
+		if (latest.token !== owner.token || latest.pid !== pid || latest.host !== owner.host) {
+			return { ok: false, error: `The subagent lease changed owner while waiting for confirmation (now process ${latest.pid ?? "unknown"}). Run /subagents takeover again.` };
+		}
+		const currentBirth = birthOf(pid);
+		if (expectedBirth !== undefined && currentBirth !== expectedBirth) return { ok: true };
 	}
 	try {
 		process.kill(pid, "SIGTERM");
 		// A stopped process acts on SIGTERM only once it runs again.
 		process.kill(pid, "SIGCONT");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+		if (errorCode(error) !== "ESRCH") throw error;
 	}
 	// Wait for the lease, not the exit: Pi lets it go in session_shutdown, then may stop again on its
 	// terminal restore, as a background process that sets raw mode gets SIGTTOU.
 	const released = () => {
 		const now = readOwner(file);
-		return !now || now.token !== owner.token || stale(now);
+		return !now || now.token !== owner.token || stale(now, birthOf);
 	};
 	const waitMs = options.waitMs ?? TAKEOVER_WAIT_MS;
 	for (const start = Date.now(); !released(); await new Promise((resolve) => setTimeout(resolve, TAKEOVER_POLL_MS))) {

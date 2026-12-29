@@ -300,6 +300,7 @@ function makeWorld() {
 			const places = [...texts(c), ...(record(c).inbox ?? []), resumeOf(c)?.message ?? "", ...(record(c).unread ?? []), ...(heldSession(c)?.queue ?? [])];
 			return !places.some((text) => text.includes(tag));
 		}).length;
+		const internals = team as unknown as { opening: ReadonlySet<unknown>; sessions: { releasing: ReadonlyMap<string, unknown> } };
 		return {
 			state: per((c) => record(c).state),
 			launches: per(launchOf),
@@ -308,6 +309,8 @@ function makeWorld() {
 			line: [...(team as any).slots.line] as string[],
 			goingOn: sorted([...(team as any).slots.goingOn.keys()] as string[]),
 			opening: sorted(pendingLaunches.map((p) => [p.c, p.l])),
+			waitingReleaseCount: internals.opening.size - pendingLaunches.length,
+			releasing: sorted([...internals.sessions.releasing.keys()]),
 			held: per((c) => heldSession(c)?.l ?? 0),
 			inbox: per((c) => ids(record(c).inbox, c).length),
 			resume: per((c) => (resumeOf(c) ? ids(resumeOf(c)!.message ? [resumeOf(c)!.message!] : [], c).length : -1)),
@@ -341,7 +344,7 @@ function modelState(state: Record<string, any>) {
 	const per = (f: (c: string) => any) => Object.fromEntries(CHILDREN.map((c) => [c, f(c)]));
 	return {
 		state: w.state, launches: w.launches, ending: w.ending, byParent: w.byParent, line: w.line, goingOn: sorted(w.goingOn),
-		opening: sorted(w.opening), held: w.held, inbox: w.inbox, resume: w.resume, continuing: sorted(w.continuing),
+		opening: sorted(w.opening), waitingReleaseCount: w.waitingRelease.length, releasing: sorted([...new Set((w.releasing as [string, number][]).map((r) => r[0]))]), held: w.held, inbox: w.inbox, resume: w.resume, continuing: sorted(w.continuing),
 		fallbacksLeft: w.fallbacksLeft, prompts: sorted(w.prompts.map((p: any) => ({ abortReq: p.abortReq, c: p.c, disposed: p.disposed, out: p.out, phase: p.phase, r: p.r, s: p.s }))), stops: sorted(w.stops), sq: w.sq, steersInFlight: per((c) => w.sp.filter((t: any) => t[0] === c).length), sqCopy: w.sqCopy,
 		sent: w.sent, readPlusDup: per((c) => w.read[c] + w.dup[c]), lost: w.lost,
 		reportsTotal: w.reportsTotal, waiters: sorted(w.waiters), refusedLive: w.refusedLive, stray: 0, msgsLeft: w.msgsLeft, stopsLeft: w.stopsLeft,
@@ -380,11 +383,10 @@ test("the team's lifecycle code follows every step of the model traces", async (
 const FINDING_PATHS: Array<[string, string]> = [
 	["F1: a stop waits for a prompt in its pre window", "witnessNoStopInPre"],
 	["F2: a dispose of a prompt before its agent loop", "witnessNoDisposedBeforeRun"],
-	["F3 and F4: two stops of one child wait at the same time", "witnessNoTwoStops"],
-	["F4: the newer of two stops is by the parent", "witnessNoParentStopOverStop"],
-	["F4: the older stop goes on while the newer one waits", "witnessNoStaleStopOverStop"],
-	["F4: the older stop goes on while a newer stop by the parent waits", "witnessNoStaleStopOverParentStop"],
+	["F3: a second stop stops a child relaunched while the first stop still waits", "witnessNoStopWhileEnding"],
+	["F4: a second stop runs while a parent stop still waits", "witnessNoParentStopOverEnding"],
 	["F5: the prompt waits for a steer in flight", "witnessNoSteerWait"],
+	["PR-2: open waits for an in-flight release disposal before launcher.launch", "witnessNoWaitRelease"],
 ];
 for (const [path, witness] of FINDING_PATHS) {
 	test(`the code follows the model on the path of finding ${path}`, async () => {

@@ -37,6 +37,7 @@ M = [
  ("stop-relaunch-ignores-state", "lib/subagents/team.ts", "if (this.launches.get(name) !== launch || this.records.get(name)?.state !== \"stopped\") {", "if (this.launches.get(name) !== launch) {"),
  ("run-settles-without-late", "lib/subagents/team.ts", "\t\t\t\tnext = this.late(name, handle);\n", "\t\t\t\tnext = null;\n"),
  ("open-no-dispose", "lib/subagents/team.ts", "if (this.gone(name, launch)) {\n\t\t\tawait handle.dispose();\n\t\t\treturn null;", "if (this.gone(name, launch)) {\n\t\t\treturn null;"),
+ ("open-ignores-releasing", "lib/subagents/team.ts", "\t\tif (this.sessions.isReleasing(name)) {\n\t\t\tawait this.sessions.waitReleased(name);\n\t\t\tif (this.gone(name, launch)) return null;\n\t\t}\n", ""),
 ]
 only = sys.argv[2:] 
 out = []

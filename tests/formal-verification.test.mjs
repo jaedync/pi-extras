@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { applyReplacements, invariantsFor, manifestProblems, replacementsFor } from "../skills/formal-verification/scripts/lib/manifest.mjs";
 import { formatTrace, parseTlcOutput } from "../skills/formal-verification/scripts/lib/tlc-output.mjs";
-import { cacheDir, envWithJava, javaMajor, jreBuild, JRE_BUILDS } from "../skills/formal-verification/scripts/lib/tools.mjs";
+import * as fvTools from "../skills/formal-verification/scripts/lib/tools.mjs";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/formal-verification/${name}`, import.meta.url), "utf8");
 const CLI = new URL("../skills/formal-verification/scripts/fv.mjs", import.meta.url).pathname;
+const { cacheDir, envWithJava, javaMajor, jreBuild, JRE_BUILDS } = fvTools;
 const temps = [];
 after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
 
@@ -29,6 +32,37 @@ test("manifest: a valid record has no problems", () => {
 function readJson(relative) {
 	return JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
 }
+
+/** A server for one download test: `answer` writes the reply. */
+async function serving(t, answer) {
+	const server = createServer((_request, response) => answer(response));
+	await new Promise((done) => server.listen(0, "127.0.0.1", () => done(undefined)));
+	t.after(() => { server.closeAllConnections(); server.close(); });
+	const address = server.address();
+	return `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/jre.tar.gz`;
+}
+
+test("download: a file longer than the limit is refused, and one within it is checked and saved", async (t) => {
+	const body = Buffer.alloc(300_000, 7);
+	const sum = createHash("sha256").update(body).digest("hex");
+	const url = await serving(t, (response) => response.end(body));
+	const dir = mkdtempSync(join(tmpdir(), "fv-download-"));
+	temps.push(dir);
+	const file = join(dir, "jre.tar.gz");
+	await assert.rejects(fvTools.download(url, file, sum, { maxBytes: 200_000 }), /larger than 200000 bytes/);
+	assert.equal(existsSync(file), false);
+	await assert.rejects(fvTools.download(url, file, "0".repeat(64)), /checksum mismatch/);
+	assert.equal(existsSync(file), false);
+	await fvTools.download(url, file, sum);
+	assert.deepEqual(readFileSync(file), body);
+	// The largest pinned JRE had 52,181,297 bytes on 2026-12-28.
+	assert.ok(fvTools.JRE_MAX_BYTES > 52_181_297);
+});
+
+test("download: a server that stops in the middle ends the download at its deadline", { timeout: 10_000 }, async (t) => {
+	const url = await serving(t, (response) => { response.writeHead(200, { "content-length": 1_000 }).write("part"); });
+	await assert.rejects(fvTools.download(url, join(tmpdir(), "fv-never-written"), "0".repeat(64), { timeoutMs: 200 }), { name: "TimeoutError" });
+});
 
 test("manifest: names each problem", () => {
 	assert.deepEqual(manifestProblems(null), ["fv.json must hold an object"]);
