@@ -15,12 +15,13 @@
  * `childLines`) is written to match the lines, so clicks land on the rows
  * drawn. Any other layout is left alone.
  */
-import { Spacer, stripTerminalSequences, Text, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { FLASH_MS } from "../band/band.ts";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { isBlockingPeer } from "../band/glyph.ts";
-import { childLayout, type ChildLayout } from "./child-layout.ts";
-import { planFold, type FoldGroup, type FoldPlan, type PlanEntry, type PlanItem } from "./plan.ts";
-import { FoldNote, FoldRow, isImage, type FoldRowHost, type FoldTheme } from "./row.ts";
+import { Placement, type ChildLayout } from "./child-layout.ts";
+import { History, isReply, isToolRow, ownerOf, speaks, thought, type Reply, type ToolRow } from "./history.ts";
+import type { FoldGroup, FoldPlan } from "./plan.ts";
+import { activePiTheme, FoldNote, FoldRow, isImage, type FoldRowHost } from "./row.ts";
+import { Flashes, nestedOf, Poll, Settled, type Frame } from "./settled.ts";
 import { foldPhrase, thoughtOnly, type FoldFacts, type FoldPhase, type ToolFact } from "./summary.ts";
 import { CHARS_PER_TOKEN } from "../cc-phase.ts";
 import { isWebSearch } from "../deed/call.ts";
@@ -29,7 +30,7 @@ import { cleanLabel, fileOf } from "../tool-phrase.ts";
 import { swarmSource } from "../tool-row.ts";
 import { isTail } from "../tail-row.ts";
 
-export { commandsIn };
+export { commandsIn, isReply, isToolRow, speaks, thought };
 export { cut, FoldRow, type FoldLook, type FoldTheme } from "./row.ts";
 
 export interface ReplyMessage {
@@ -82,19 +83,6 @@ export interface Box {
 	handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
 }
 
-/** The parts of Pi's tool row this reads. */
-interface ToolRow extends Component {
-	readonly toolName: string;
-	readonly toolCallId: string;
-	readonly isPartial: boolean;
-	readonly args?: unknown;
-	/** Pi's own flags; absent in an older Pi, where a call never reads as written. */
-	readonly argsComplete?: boolean;
-	readonly executionStarted?: boolean;
-	readonly expanded?: boolean;
-	readonly result?: { readonly isError?: boolean; readonly content?: readonly { readonly type?: unknown }[] };
-}
-
 /** Count of image blocks in a tool row's result, so closed fold groups never hide screenshots silently. */
 function imagesIn(result: ToolRow["result"]): number {
 	const content = result?.content;
@@ -106,22 +94,8 @@ function imagesIn(result: ToolRow["result"]): number {
 	return count;
 }
 
-/** The parts of Pi's assistant message this reads. */
-interface Reply extends Component {
-	readonly lastMessage?: ReplyMessage;
-	readonly isStreaming: boolean;
-	readonly contentContainer: unknown;
-}
-
 const isBox = (value: unknown): value is Box =>
 	!!value && typeof value === "object" && Array.isArray((value as Box).children) && typeof (value as Box).render === "function";
-
-export const isToolRow = (child: unknown): child is ToolRow =>
-	!!child && typeof child === "object" && typeof (child as ToolRow).toolCallId === "string"
-	&& typeof (child as ToolRow).toolName === "string" && typeof (child as ToolRow).isPartial === "boolean";
-
-export const isReply = (child: unknown): child is Reply =>
-	!!child && typeof child === "object" && "lastMessage" in child && "contentContainer" in child && typeof (child as Reply).isStreaming === "boolean";
 
 /** Pi's layout: seven containers, the document first; the chat is the document's third child. */
 const LAYOUT_SIZE = 7;
@@ -138,34 +112,6 @@ export function findTranscript(tui: unknown): Box | undefined {
 	if (own.length !== DOCUMENT_SIZE || !own.every(isBox)) return undefined;
 	return own[CHAT_AT] as unknown as Box;
 }
-
-/** Whether a reply thought (and so has thinking to fold). */
-export function thought(message: ReplyMessage | undefined): boolean {
-	return !!message?.content.some((part) => part.type === "thinking" && typeof part.thinking === "string" && part.thinking.trim() !== "");
-}
-
-/** Whether a reply shows anything but thinking: text, or a notice Pi adds for how it ended. */
-export function speaks(message: ReplyMessage | undefined): boolean {
-	if (!message) return false;
-	if (message.content.some((part) => part.type === "text" && typeof part.text === "string" && part.text.trim() !== "")) return true;
-	const calls = message.content.some((part) => part.type === "toolCall");
-	return message.stopReason === "length" || (!calls && (message.stopReason === "aborted" || message.stopReason === "error"));
-}
-
-function kindOf(child: Component): PlanItem["kind"] {
-	if (isToolRow(child)) return "tool";
-	if (isReply(child)) {
-		const message = child.lastMessage;
-		return !speaks(message) ? "work" : thought(message) ? "said" : "visible";
-	}
-	if (child instanceof Spacer) return "spacer";
-	// Pi's status lines and notices (ThemedText extends Text) arrive mid-run and must not split a group.
-	if (child instanceof Text) return "note";
-	return "visible";
-}
-
-/** Kinds whose rows join a group; they are drawn once the plan says how wide. */
-const FOLDING = new Set<PlanItem["kind"]>(["tool", "work", "said"]);
 
 /** Input tokens a reply sent: fresh input and cache reads and writes. */
 export function sentOf(message: ReplyMessage): number {
@@ -286,116 +232,18 @@ export function prefixRow(prefix: string, line: string): string {
 	return marks + prefix + lead.replace(PROMPT_MARK, "") + line.slice(lead.length);
 }
 
-/** A group's rows keep the width they have when it opens, so opening it draws nothing again. */
-function ruleWidths(plan: FoldPlan, groups: readonly Drawn[], width: number, showThinking: boolean): Map<number, number> {
-	const widths = new Map<number, number>();
-	groups.forEach((group, at) => {
-		// A closed thought-only group shown via ctrl+t draws tucked at full width, matching `said` replies.
-		if (!group.open && showThinking && group.facts.tools.length === 0) return;
-		const planGroup = plan.groups[at];
-		if (!planGroup) return;
-		const { members, dropped } = planGroup;
-		for (const index of [...members, ...dropped]) widths.set(index, Math.max(1, width - group.row.ruleWidth()));
-	});
-	return widths;
-}
-
 const NO_THINKING = "no thinking text";
 const NOTHING = "nothing to show";
 const EMPTY_LINES: readonly string[] = [];
-const PI_THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
-const activePiTheme = (): unknown => (globalThis as Record<symbol, unknown>)[PI_THEME];
-
-type Built = "folded" | "visible" | "open" | "plain";
-
-interface SettledMemberSnap {
-	readonly child: Component;
-	readonly kind: "tool" | "reply" | "other";
-	readonly isPartial?: boolean;
-	readonly result?: ToolRow["result"];
-	readonly isError?: boolean;
-	readonly args?: unknown;
-	readonly contentLen?: number;
-	readonly endedAt?: number | undefined;
-	readonly nested?: readonly NestedFact[] | undefined;
-	readonly nestedStatuses?: string;
-	readonly owner?: Reply | undefined;
-	readonly ownerMessage?: ReplyMessage | undefined;
-	readonly ownerStreaming?: boolean;
-	readonly isStreaming?: boolean;
-	readonly lastMessage?: ReplyMessage | undefined;
-}
-
-interface SettledSaidSnap {
-	readonly child: Component;
-	readonly isStreaming: boolean;
-	readonly lastMessage: ReplyMessage | undefined;
-	readonly contentLen: number;
-}
-
-interface SettledFacts {
-	readonly generation: number;
-	readonly firstMemberIndex: number | undefined;
-	readonly members: readonly SettledMemberSnap[];
-	readonly said: readonly SettledSaidSnap[];
-	readonly facts: FoldFacts;
-}
-
-interface SettledChild {
-	readonly generation: number;
-	readonly width: number;
-	readonly showThinking: boolean;
-	readonly expanded: boolean;
-	readonly toolsExpanded: boolean | undefined;
-	readonly reduced: boolean;
-	readonly facts: FoldFacts;
-	readonly theme: FoldTheme | undefined;
-	readonly activeTheme: unknown;
-	readonly groupSize: number;
-	readonly built: Built | undefined;
-	readonly revealed: boolean;
-	readonly hideThinking: unknown;
-}
-
-interface SettledRowLines {
-	readonly generation: number;
-	readonly facts: FoldFacts;
-	readonly width: number;
-	readonly hung: boolean;
-	readonly open: boolean;
-	readonly slim: boolean;
-	readonly theme: FoldTheme | undefined;
-	readonly activeTheme: unknown;
-	readonly lines: readonly string[];
-}
-
-function nestedStatusKey(nested: readonly NestedFact[] | undefined): string {
-	if (!nested || nested.length === 0) return "";
-	let out = "";
-	for (let i = 0; i < nested.length; i++) {
-		const status = nested[i]?.status;
-		out += status && status.length > 0 ? status[0] : "?";
-	}
-	return out;
-}
-
-function nestedStatusesMatch(nested: readonly NestedFact[] | undefined, saved: string): boolean {
-	if (!nested || nested.length === 0) return saved.length === 0;
-	if (nested.length !== saved.length) return false;
-	for (let i = 0; i < nested.length; i++) {
-		const status = nested[i]?.status;
-		const ch = status && status.length > 0 ? status.charCodeAt(0) : 63;
-		if (ch !== saved.charCodeAt(i)) return false;
-	}
-	return true;
-}
 
 /** What the view draws for one group this frame. */
 interface Drawn {
 	readonly row: FoldRow;
+	readonly settled: Settled | undefined;
 	readonly facts: FoldFacts;
 	readonly open: boolean;
 	readonly hung: boolean;
+	readonly shows: boolean;
 }
 
 /** Whether a group has a line: not when nothing in it ran, or it only waits for its first thought, which the phase spinner shows. */
@@ -428,51 +276,35 @@ function phaseOf(runs: readonly Run[], writes: boolean, streaming: Reply | undef
 	return last?.type === "thinking" ? "think" : "wait";
 }
 
-/** The reply each tool row belongs to: Pi adds a reply's rows right after it. */
-function ownerOf(children: readonly Component[], index: number): Reply | undefined {
-	for (let at = index - 1; at >= 0; at--) {
-		const child = children[at];
-		if (isReply(child)) return child;
-	}
-	return undefined;
+/** Active swarm calls stay visible in compact mode. */
+function liveSwarm(child: Component | undefined): boolean {
+	if (!isToolRow(child) || child.toolName !== "swarm") return false;
+	if (child.isPartial) return true;
+	const details = (child as { result?: { details?: { id?: unknown } } }).result?.details;
+	const id = typeof details?.id === "string" ? details.id : undefined;
+	const run = id ? swarmSource()?.runOf(id) : undefined;
+	return run !== undefined && (run.state === "running" || run.state === "stopping");
 }
 
 export class FoldView {
 	private readonly host: FoldHost;
+	private readonly history = new History();
+	private plan?: FoldPlan;
+	private readonly placement = new Placement();
+	private drawn: Drawn[] = [];
+	private poll = new Poll();
 	/** Each group's line, kept by its first row so a click's choice outlasts the frame. */
 	private readonly rows = new WeakMap<Component, FoldRow>();
-	/** Replies in this transcript; the subagent inspector draws Pi's replies too, and keeps their thinking. */
-	private readonly ours = new WeakSet<object>();
-	/** Replies whose group is open, so their live thinking shows inline. */
-	private readonly opened = new WeakSet<object>();
-	/** Replies whose open or ctrl+t-shown group is a line of thinking alone, so their thinking shows in full. */
-	private readonly revealed = new WeakSet<object>();
-	/** What each group's replies were last revealed for. */
 	private readonly revealedAs = new WeakMap<FoldRow, string>();
-	/** What each reply was last built for: folded, visible via ctrl+t, in an open group, or folded mode off. */
-	private readonly built = new WeakMap<object, Built>();
+	private settled = new WeakMap<FoldRow, Settled>();
+	private readonly flashes = new Flashes();
 	/** What Pi's expand key (ctrl+o) said last, and how many times it changed. */
 	private expandKey: { expanded?: boolean; era: number } = { era: 0 };
 	/** The live line of a thought that has no group yet (see `thinksOn`). */
 	private readonly pending: FoldRow;
 	/** The row under the live line, as a child of Pi's container. */
 	private readonly below: Component = { render: (width) => [...this.liveRow(width)], invalidate() {} };
-	/** What liveOpen last said. */
 	private liveShown: boolean | undefined;
-	/** A settled group's facts, kept until one of its rows changes. */
-	private readonly settled = new WeakMap<FoldRow, SettledFacts>();
-	/** Hidden children inside closed settled groups that already rendered once after settling. */
-	private readonly settledChild = new WeakMap<Component, SettledChild>();
-	/** Tools seen while partial, so post-finish flash duration is honored even without toolEndedAt. */
-	private readonly wasLive = new WeakSet<Component>();
-	/** First timestamp a previously live tool was observed finished. */
-	private readonly finishedAt = new WeakMap<Component, number>();
-	/** Cached FoldRow lines for settled groups. */
-	private readonly rowLines = new WeakMap<FoldRow, SettledRowLines>();
-	/** Bumped on invalidate() to drop settled facts, child skip records, and row lines in O(1). */
-	private generation = 0;
-
-	/** The live lines of the last frame. */
 	private moving: readonly FoldRow[] = [];
 
 	constructor(host: FoldHost) {
@@ -486,104 +318,76 @@ export class FoldView {
 	}
 
 	invalidate(): void {
-		this.generation++;
+		this.settled = new WeakMap();
+		this.plan = undefined;
+		this.placement.changed();
+		this.history.invalidate();
 	}
 
-	/** Asked as a reply is built: leave out its thinking? Yes in this transcript, unless its group is open or ctrl+t shows thinking. */
+	/** Asked while Pi builds a reply, including when it rebuilds outside render. */
 	foldsThinking(reply: object): boolean {
-		if (!this.host.enabled() || !this.ours.has(reply)) {
-			this.built.set(reply, "plain");
-			return false;
-		}
-		if (this.opened.has(reply)) {
-			this.built.set(reply, "open");
-			return false;
-		}
-		if (this.thinkingVisibleFor(reply)) {
-			this.built.set(reply, "visible");
-			return false;
-		}
-		this.built.set(reply, "folded");
-		return true;
+		const state = this.history.states.get(reply);
+		if (!state) return false;
+		const built = !this.host.enabled() ? "plain" : state.opened ? "open" : this.thinkingVisibleFor(reply) ? "visible" : "folded";
+		if (built !== state.built) this.history.needsRebuild = true;
+		state.built = built;
+		return state.built === "folded";
 	}
 
-	/** Asked as a reply is built: is its group open, so it shows its live thinking itself? */
 	opensThinking(reply: object): boolean {
-		return this.host.enabled() && this.ours.has(reply) && this.opened.has(reply);
+		return this.host.enabled() && this.history.states.get(reply)?.opened === true;
 	}
 
-	/** Asked as a reply's thinking draws: show it in full? Yes when its open or ctrl+t-shown group is a line of thinking alone. */
 	expandsThinking(reply: object): boolean {
-		return this.host.enabled() && this.revealed.has(reply);
+		return this.host.enabled() && this.history.states.get(reply)?.revealed === true;
 	}
 
 	render(chat: Box, width: number): readonly string[] {
 		const children = chat.children;
-		for (const child of children) if (isReply(child)) this.ours.add(child);
-		const showThinking = this.thinkingVisible(children);
-		const kinds = children.map(kindOf);
-		// Rows that fold are drawn once the plan says how wide; the rest now, since their height can split a group.
-		const drawn: Array<readonly string[] | undefined> = children.map((child, index) => (FOLDING.has(kinds[index]!) ? undefined : child.render(width)));
-		const plan = planFold(kinds.map((kind, index) => ({ kind, height: drawn[index]?.length ?? 0 })));
-		const groups = this.groups(children, plan, drawn);
-		groups.forEach((group, at) => this.reveal(children, plan.groups[at]!, group.row, (group.open || showThinking) && thoughtOnly(group.facts)));
-		const open = plan.groups.flatMap((group, at) => (groups[at]!.open ? [...group.members, ...group.said] : []));
-		for (const index of this.rebuild(children, open, showThinking)) {
-			drawn[index] = undefined;
-			const rebuiltChild = children[index];
-			if (rebuiltChild) this.settledChild.delete(rebuiltChild);
-		}
+		const showThinking = this.history.prepare(children, width, this.host);
+		const groups = this.groups(children, showThinking);
+		const rebuilt = this.history.rebuild(groups, showThinking);
 		this.tellLive(children);
-		const widths = ruleWidths(plan, groups, width, showThinking);
-		const hiddenGroup = new Array<number>(children.length).fill(-1);
-		for (let at = 0; at < plan.groups.length; at++) {
-			const drawnGroup = groups[at];
-			const planGroup = plan.groups[at];
-			if (!drawnGroup || !planGroup) continue;
-			if (drawnGroup.open) {
-				for (const index of planGroup.members) {
-					const member = children[index];
-					if (member) this.settledChild.delete(member);
-				}
-				continue;
-			}
-			for (const index of planGroup.members) {
-				const member = children[index];
-				if (!member) continue;
-				if (showThinking && isReply(member) && thought(member.lastMessage)) {
-					this.settledChild.delete(member);
-				} else {
-					hiddenGroup[index] = at;
-				}
-			}
-		}
-		const now = this.host.now();
-		const reduced = this.host.reduced();
-		const theme = this.host.theme();
-		const activeTheme = activePiTheme();
-		const pi = this.expandKey.expanded;
-		const rows: Array<readonly string[]> = children.map((child, index) => {
-			const already = drawn[index];
-			if (already !== undefined) return already;
-			const targetWidth = widths.get(index) ?? width;
-			const groupAt = hiddenGroup[index];
-			if (groupAt !== undefined && groupAt >= 0) {
-				const drawnGroup = groups[groupAt];
-				const planGroup = plan.groups[groupAt];
-				if (drawnGroup && planGroup) {
-					return this.renderHiddenMember(child, targetWidth, drawnGroup.facts, planGroup.members.length, showThinking, pi, now, reduced, theme, activeTheme);
-				}
-			}
-			return child.render(targetWidth);
-		});
-		const lines: string[] = [];
-		const placed: Component[] = [];
-		const parts: Array<readonly string[]> = [];
-		const put = (component: Component, drawnRows: readonly string[]) => {
-			placed.push(component);
-			parts.push(drawnRows);
-			for (const row of drawnRows) lines.push(row);
+		const frame: Frame = {
+			now: this.host.now(), reduced: this.host.reduced(), theme: this.host.theme(), activeTheme: activePiTheme(),
+			showThinking, expanded: this.expandKey.expanded,
 		};
+		this.drawMembers(children, width, frame, groups, rebuilt);
+		return this.place(chat, width, groups, frame);
+	}
+
+	/** Rows inside a rule draw at the width they will have when opened. A
+	 * closed thought-only group shown via ctrl+t instead tucks at full width. */
+	private drawMembers(children: readonly Component[], width: number, frame: Frame, groups: readonly Drawn[], rebuilt: readonly number[]): void {
+		const { plan, rows } = this.history;
+		let next = 0;
+		const drawRebuiltBefore = (end: number) => {
+			while (next < rebuilt.length && rebuilt[next]! < end) {
+				const index = rebuilt[next++]!;
+				rows[index] = children[index]!.render(width);
+			}
+		};
+		for (let at = 0; at < groups.length; at++) {
+			const group = plan.groups[at]!;
+			const { row, facts, open, settled } = groups[at]!;
+			drawRebuiltBefore(firstOf(group));
+			const tucked = !open && frame.showThinking && facts.tools.length === 0;
+			const target = tucked ? width : Math.max(1, width - row.ruleWidth());
+			if (open || !settled) {
+				settled?.forget();
+				for (const i of group.members) rows[i] = children[i]!.render(target);
+			} else settled.closed(group, target, rows, frame, this.flashes);
+			for (const i of group.said) rows[i] = children[i]!.render(width);
+		}
+		drawRebuiltBefore(children.length);
+	}
+
+	private place(chat: Box, width: number, groups: readonly Drawn[], frame: Frame): readonly string[] {
+		const { showThinking } = frame;
+		const children = chat.children;
+		const { plan, rows, changedAt } = this.history;
+		this.placement.changed(changedAt);
+		const { start, put, save, finish } = this.placement.begin(width, frame);
 		/** Replies right under a line of their thinking alone, which lose their blank line. */
 		const tucked = new Set<number>();
 		let live = false;
@@ -596,9 +400,13 @@ export class FoldView {
 			hasRow = row.length > 0;
 			if (hasRow) put(this.below, row);
 		};
-		for (const entry of plan.entries) {
+		let through = -1;
+		for (let at = start; at < plan.entries.length; at++) {
+			const entry = plan.entries[at]!;
 			if (entry.kind === "item") {
 				const child = children[entry.index]!;
+				if (isReply(child) && child.isStreaming) save(at, through);
+				through = Math.max(through, entry.index);
 				const tight = tucked.has(entry.index) ? withoutLead(rows[entry.index]!) : undefined;
 				if (tight?.dropped) put(new Placed(child, 0, tight.dropped), tight.lines);
 				else put(child, rows[entry.index]!);
@@ -606,14 +414,15 @@ export class FoldView {
 			}
 			const group = plan.groups[entry.group]!;
 			const line = groups[entry.group]!;
+			if (line.open || line.facts.live || group.said.length > 0) save(at, through);
+			through = Math.max(through, firstOf(group));
 			if (!hasLine(line)) continue;
 			const { row, facts, open: shown, hung } = line;
 			// Only a line drawn is live: the phase spinner yields its motion to it.
 			live ||= facts.live;
 			if (facts.live) moving.push(row);
-			const slim = shown && this.isRedundantHeader(group, facts, children, rows);
-			row.update(facts, { hung, open: shown, slim });
-			put(row, this.renderFoldRow(row, facts, width, hung, shown, slim, theme, activeTheme));
+			if (shown) row.update(facts, { hung, open: true, slim: this.isRedundantHeader(group, facts, children, rows) });
+			put(row, row.render(width));
 			// An open group's own rows say what happens.
 			if (entry.group === newest && !shown) putRow();
 			let drewClosedThinking = false;
@@ -631,8 +440,9 @@ export class FoldView {
 				}
 			}
 			const drewMembers = (shown && group.members.length > 0) || drewClosedThinking;
-			if (thoughtOnly(facts) && !drewMembers) for (const index of group.said) tucked.add(index);
+			if (group.said.length && !drewMembers && thoughtOnly(facts)) for (const index of group.said) tucked.add(index);
 		}
+		save(plan.entries.length, through);
 		if (thinksOn) {
 			live = true;
 			this.pending.update({ tools: [], live, tokens: 0, begun: true, phase: this.host.phase?.() ?? "think" });
@@ -641,9 +451,9 @@ export class FoldView {
 			putRow();
 		}
 		this.moving = moving;
-		chat.childLines = childLayout(width, placed, parts, lines);
+		const layout = chat.childLines = finish();
 		this.host.animate(live, hasRow);
-		return lines;
+		return layout.lines;
 	}
 
 	/**
@@ -654,42 +464,57 @@ export class FoldView {
 	private thinksOn(children: readonly Component[], plan: FoldPlan): boolean {
 		if (!this.host.busy() || plan.groups.at(-1)?.last) return false;
 		const reply = children.findLast(isReply);
-		return reply?.isStreaming === true && !this.opened.has(reply) && speaks(reply.lastMessage) && reply.lastMessage?.content.at(-1)?.type === "thinking";
+		return reply?.isStreaming === true && !this.history.states.get(reply)?.opened && speaks(reply.lastMessage) && reply.lastMessage?.content.at(-1)?.type === "thinking";
 	}
 
 	/** Each group's line, facts and look. ctrl+o expands tool groups without hijacking thought-only groups into full thinking. */
-	private groups(children: readonly Component[], plan: FoldPlan, drawn: ReadonlyArray<readonly string[] | undefined>): Drawn[] {
-		const before = new Map<number, PlanEntry | undefined>();
-		plan.entries.forEach((entry, at) => { if (entry.kind === "group") before.set(entry.group, plan.entries[at - 1]); });
+	private groups(children: readonly Component[], showThinking: boolean): Drawn[] {
+		const { plan } = this.history;
+		const previous = plan === this.plan ? this.drawn : undefined;
+		if (!previous) this.placement.changed();
 		const pi = this.toolsExpanded();
 		if (pi !== undefined && pi !== this.expandKey.expanded) {
 			this.expandKey = { expanded: pi, era: this.expandKey.expanded === undefined ? 0 : this.expandKey.era + 1 };
 		}
-		return plan.groups.map((group, at) => {
-			const row = this.rowFor(children[firstOf(group)]!);
-			// Calls right after the reply that made them hang under it, when it shows.
-			const prior = before.get(at);
-			const head = children[group.members[0] ?? -1];
-			const hung = !!head && isToolRow(head) && prior?.kind === "item" && isReply(children[prior.index]) && drawn[prior.index]?.length !== 0;
-			const facts = this.factsFor(row, children, group);
+		const drawn = previous ?? [];
+		let changed = !previous;
+		if (previous) this.poll.check(this.host);
+		const busy = this.host.busy();
+		for (let at = 0; at < plan.groups.length; at++) {
+			const group = plan.groups[at]!;
+			const prev = previous?.[at];
+			const row = prev?.row ?? this.rowFor(children[firstOf(group)]!);
+			const hung = this.history.hung[at]!;
+			let settled = prev ? prev.settled : this.settled.get(row);
+			let facts: FoldFacts;
+			if (settled && !(busy && group.last) && settled.matches(this.host, children, group, busy)) {
+				facts = settled.facts;
+			} else {
+				facts = this.factsFor(row, children, group, busy);
+				settled = this.settled.get(row);
+				if (settled !== prev?.settled) changed = true;
+			}
 			const hasTools = facts.tools.length > 0;
 			if (hasTools) row.follow(this.expandKey.era);
 			// A click on a row's result expands that row alone; only Pi's key opens tool groups.
-			// Active swarm calls stay visible in compact mode so live workflow progress is never hidden.
-			const hasLiveSwarm = hasTools && group.members.some((index) => {
-				const child = children[index];
-				if (!isToolRow(child) || child.toolName !== "swarm") return false;
-				if (child.isPartial) return true;
-				const details = (child as { result?: { details?: { id?: unknown } } }).result?.details;
-				const id = typeof details?.id === "string" ? details.id : undefined;
-				const run = id ? swarmSource()?.runOf(id) : undefined;
-				return run !== undefined && (run.state === "running" || run.state === "stopping");
-			});
+			const hasLiveSwarm = hasTools && settled?.swarm !== false && group.members.some((index) => liveSwarm(children[index]));
 			const expanded = hasTools ? (hasLiveSwarm || (pi ?? group.members.some((index) => (children[index] as Partial<ToolRow>).expanded === true))) : false;
 			const open = row.open !== expanded;
+			const shows = (open || showThinking) && thoughtOnly(facts);
+			if (prev?.facts === facts && prev.open === open && prev.shows === shows) continue;
+			if (prev?.shows !== shows) this.reveal(children, group, row, shows);
+			if (prev?.open !== open) this.history.needsRebuild = true;
+			this.placement.changed(firstOf(group));
 			row.update(facts, { hung, open });
-			return { row, facts, open, hung };
-		});
+			drawn[at] = { row, facts, open, hung, settled, shows };
+		}
+		if (changed) {
+			this.poll = new Poll();
+			for (const group of drawn) if (group.settled) this.poll.add(group.settled);
+		}
+		this.plan = plan;
+		this.drawn = drawn;
+		return drawn;
 	}
 
 	/** True when an open single-tool group's child band already displays the same summary phrase (e.g. a single codemode call). */
@@ -743,16 +568,6 @@ export class FoldView {
 		}
 	}
 
-	private thinkingVisible(children?: readonly Component[]): boolean {
-		if (this.host.thinkingVisible) return this.host.thinkingVisible() === true;
-		if (children) {
-			for (const child of children) {
-				if (isReply(child) && (child as { hideThinkingBlock?: unknown }).hideThinkingBlock === false) return true;
-			}
-		}
-		return false;
-	}
-
 	private thinkingVisibleFor(reply: object): boolean {
 		if (this.host.thinkingVisible) return this.host.thinkingVisible() === true;
 		return (reply as { hideThinkingBlock?: unknown }).hideThinkingBlock === false;
@@ -766,8 +581,7 @@ export class FoldView {
 		for (const index of [...group.members, ...group.said]) {
 			const child = children[index];
 			if (!isReply(child)) continue;
-			if (shows) this.revealed.add(child);
-			else this.revealed.delete(child);
+			this.history.states.get(child)!.revealed = shows;
 		}
 	}
 
@@ -803,7 +617,7 @@ export class FoldView {
 		for (let index = children.length - 1; index >= 0; index--) {
 			const child = children[index]!;
 			if (!isReply(child)) continue;
-			open = child.isStreaming && this.opened.has(child);
+			open = child.isStreaming && this.history.states.get(child)?.opened === true;
 			break;
 		}
 		if (open === this.liveShown) return;
@@ -821,314 +635,21 @@ export class FoldView {
 		return row;
 	}
 
-	/**
-	 * Builds again each reply whose thinking should now show or hide: one in a
-	 * group that opened or closed, one toggled by ctrl+t, or one Pi built before
-	 * it was in the transcript. Returns where they are, to be drawn again.
-	 */
-	private rebuild(children: readonly Component[], open: readonly number[], showThinking: boolean): number[] {
-		const opening = new Set(open.map((index) => children[index]));
-		const rebuilt: number[] = [];
-		children.forEach((child, index) => {
-			if (!isReply(child)) return;
-			if (opening.has(child)) this.opened.add(child);
-			else this.opened.delete(child);
-			// Distinguish an open group (which renders live thinking inline) from a closed group revealed via ctrl+t.
-			const wanted: Built = opening.has(child) ? "open" : showThinking ? "visible" : "folded";
-			if (this.built.get(child) === wanted) return;
-			// Noted first: a reply the thinking patch passes over (an unexpected shape) is then not built again every frame.
-			this.built.set(child, wanted);
-			child.invalidate();
-			rebuilt.push(index);
-		});
-		return rebuilt;
-	}
-
-	/**
-	 * Skips rendering hidden children inside closed, settled groups once they have
-	 * rendered at least once after settling (so animation-stop cleanup has run).
-	 */
-	private renderHiddenMember(
-		child: Component,
-		targetWidth: number,
-		facts: FoldFacts,
-		groupSize: number,
-		showThinking: boolean,
-		toolsExpanded: boolean | undefined,
-		now: number,
-		reduced: boolean,
-		theme: FoldTheme | undefined,
-		activeTheme: unknown,
-	): readonly string[] {
-		if (facts.live) {
-			if (isToolRow(child) && child.isPartial) {
-				this.wasLive.add(child);
-				this.finishedAt.delete(child);
-			}
-			this.settledChild.delete(child);
-			return child.render(targetWidth);
-		}
-		if (isToolRow(child)) {
-			if (child.isPartial) {
-				this.wasLive.add(child);
-				this.finishedAt.delete(child);
-				this.settledChild.delete(child);
-				return child.render(targetWidth);
-			}
-			const hasActiveFrames = () => {
-				const state = (child as { rendererState?: { row?: { stopFrames?: unknown } } }).rendererState;
-				return state?.row?.stopFrames !== undefined;
-			};
-			const expanded = child.expanded === true;
-			const prev = this.settledChild.get(child);
-			// factsFor already verified result, args, error, content length, endedAt and nested calls.
-			if (
-				prev !== undefined
-				&& !hasActiveFrames()
-				&& prev.generation === this.generation
-				&& prev.width === targetWidth
-				&& prev.showThinking === showThinking
-				&& prev.expanded === expanded
-				&& prev.toolsExpanded === toolsExpanded
-				&& prev.reduced === reduced
-				&& prev.facts === facts
-				&& prev.theme === theme
-				&& prev.activeTheme === activeTheme
-				&& prev.groupSize === groupSize
-			) {
-				return EMPTY_LINES;
-			}
-			const endedAt = this.host.toolEndedAt(child.toolCallId);
-			if (this.wasLive.has(child) && !this.finishedAt.has(child)) {
-				this.finishedAt.set(child, endedAt ?? now);
-			}
-			const doneAt = endedAt ?? this.finishedAt.get(child);
-			const flashing = !reduced && doneAt !== undefined && now >= doneAt && now - doneAt < FLASH_MS;
-			if (flashing) {
-				this.settledChild.delete(child);
-				return child.render(targetWidth);
-			}
-			const rendered = child.render(targetWidth);
-			if (hasActiveFrames()) {
-				this.settledChild.delete(child);
-				return rendered;
-			}
-			this.settledChild.set(child, {
-				generation: this.generation,
-				width: targetWidth,
-				showThinking,
-				expanded,
-				toolsExpanded,
-				reduced,
-				facts,
-				theme,
-				activeTheme,
-				groupSize,
-				built: undefined,
-				revealed: false,
-				hideThinking: undefined,
-			});
-			return rendered;
-		}
-		if (isReply(child)) {
-			if (child.isStreaming) {
-				this.settledChild.delete(child);
-				return child.render(targetWidth);
-			}
-			const prev = this.settledChild.get(child);
-			const built = this.built.get(child);
-			const revealed = this.revealed.has(child);
-			const hideThinking = (child as { hideThinkingBlock?: unknown }).hideThinkingBlock;
-			if (
-				prev !== undefined
-				&& prev.generation === this.generation
-				&& prev.width === targetWidth
-				&& prev.showThinking === showThinking
-				&& prev.toolsExpanded === toolsExpanded
-				&& prev.reduced === reduced
-				&& prev.facts === facts
-				&& prev.theme === theme
-				&& prev.activeTheme === activeTheme
-				&& prev.groupSize === groupSize
-				&& prev.built === built
-				&& prev.revealed === revealed
-				&& prev.hideThinking === hideThinking
-			) {
-				return EMPTY_LINES;
-			}
-			const rendered = child.render(targetWidth);
-			this.settledChild.set(child, {
-				generation: this.generation,
-				width: targetWidth,
-				showThinking,
-				expanded: false,
-				toolsExpanded,
-				reduced,
-				facts,
-				theme,
-				activeTheme,
-				groupSize,
-				built,
-				revealed,
-				hideThinking,
-			});
-			return rendered;
-		}
-		return child.render(targetWidth);
-	}
-
-	private renderFoldRow(
-		row: FoldRow,
-		facts: FoldFacts,
-		width: number,
-		hung: boolean,
-		open: boolean,
-		slim: boolean,
-		theme: FoldTheme | undefined,
-		activeTheme: unknown,
-	): readonly string[] {
-		if (facts.live) {
-			this.rowLines.delete(row);
-			return row.render(width);
-		}
-		const cached = this.rowLines.get(row);
-		if (
-			cached !== undefined
-			&& cached.generation === this.generation
-			&& cached.facts === facts
-			&& cached.width === width
-			&& cached.hung === hung
-			&& cached.open === open
-			&& cached.slim === slim
-			&& cached.theme === theme
-			&& cached.activeTheme === activeTheme
-		) {
-			return cached.lines;
-		}
-		if (cached !== undefined && (cached.activeTheme !== activeTheme || cached.generation !== this.generation)) {
-			row.invalidate();
-		}
-		const lines = row.render(width);
-		this.rowLines.set(row, { generation: this.generation, facts, width, hung, open, slim, theme, activeTheme, lines });
-		return lines;
-	}
-
-	/** The facts again only while the group is live or one of its rows changed; a long transcript has many settled groups. */
-	private factsFor(row: FoldRow, children: readonly Component[], group: FoldGroup): FoldFacts {
-		const busy = this.host.busy();
-		if (!(busy && group.last)) {
-			const kept = this.settled.get(row);
-			if (kept !== undefined && kept.generation === this.generation && this.settledMatches(kept, children, group, busy)) {
-				return kept.facts;
-			}
-		}
+	/** Live groups change every frame; old groups can still get late results. */
+	private factsFor(row: FoldRow, children: readonly Component[], group: FoldGroup, busy: boolean): FoldFacts {
 		let changing = false;
 		for (const index of group.members) {
 			const child = children[index];
-			if (isToolRow(child)) {
-				if (child.isPartial) {
-					changing = true;
-					this.wasLive.add(child);
-					this.finishedAt.delete(child);
-				}
-			} else if (isReply(child)) {
-				changing ||= child.isStreaming;
-			}
+			if (isToolRow(child) && child.isPartial) {
+				changing = true;
+				this.flashes.started(child);
+			} else if (isReply(child)) changing ||= child.isStreaming;
 		}
 		const live = busy && (group.last || changing);
 		const facts = this.facts(children, group, live, busy);
 		if (live) this.settled.delete(row);
-		else this.settled.set(row, this.snapshotSettled(children, group, facts));
+		else this.settled.set(row, new Settled(this.host, children, group, facts));
 		return facts;
-	}
-
-	private settledMatches(kept: SettledFacts, children: readonly Component[], group: FoldGroup, busy: boolean): boolean {
-		if (kept.firstMemberIndex !== group.members[0]) return false;
-		if (kept.members.length !== group.members.length || kept.said.length !== group.said.length) return false;
-		for (let i = 0; i < group.members.length; i++) {
-			const snap = kept.members[i];
-			const idx = group.members[i];
-			const child = idx !== undefined ? children[idx] : undefined;
-			if (!snap || child !== snap.child) return false;
-			if (snap.kind === "tool") {
-				if (!isToolRow(child)) return false;
-				if (child.isPartial !== snap.isPartial) return false;
-				if (busy && child.isPartial) return false;
-				if (child.result !== snap.result) return false;
-				if ((child.result?.isError === true) !== snap.isError) return false;
-				if (child.args !== snap.args) return false;
-				if ((child.result?.content?.length ?? 0) !== snap.contentLen) return false;
-				if (this.host.toolEndedAt(child.toolCallId) !== snap.endedAt) return false;
-				const nested = this.nestedOf(child.toolCallId);
-				if (nested !== snap.nested || !nestedStatusesMatch(nested, snap.nestedStatuses ?? "")) return false;
-				if (snap.owner !== undefined && (snap.owner.isStreaming !== snap.ownerStreaming || snap.owner.lastMessage !== snap.ownerMessage)) return false;
-			} else if (snap.kind === "reply") {
-				if (!isReply(child)) return false;
-				if (child.isStreaming !== snap.isStreaming) return false;
-				if (busy && child.isStreaming) return false;
-				if (child.lastMessage !== snap.lastMessage) return false;
-				if ((child.lastMessage?.content.length ?? 0) !== snap.contentLen) return false;
-			}
-		}
-		for (let i = 0; i < group.said.length; i++) {
-			const snap = kept.said[i];
-			const idx = group.said[i];
-			const child = idx !== undefined ? children[idx] : undefined;
-			if (!snap || child !== snap.child || !isReply(child)) return false;
-			if (child.isStreaming !== snap.isStreaming) return false;
-			if (child.lastMessage !== snap.lastMessage) return false;
-			if ((child.lastMessage?.content.length ?? 0) !== snap.contentLen) return false;
-		}
-		return true;
-	}
-
-	private snapshotSettled(children: readonly Component[], group: FoldGroup, facts: FoldFacts): SettledFacts {
-		const members: SettledMemberSnap[] = [];
-		for (const index of group.members) {
-			const child = children[index];
-			if (!child) continue;
-			if (isToolRow(child)) {
-				const nested = this.nestedOf(child.toolCallId);
-				const owner = ownerOf(children, index);
-				members.push({
-					child,
-					kind: "tool",
-					isPartial: child.isPartial,
-					result: child.result,
-					isError: child.result?.isError === true,
-					args: child.args,
-					contentLen: child.result?.content?.length ?? 0,
-					endedAt: this.host.toolEndedAt(child.toolCallId),
-					nested,
-					nestedStatuses: nestedStatusKey(nested),
-					owner,
-					ownerMessage: owner?.lastMessage,
-					ownerStreaming: owner?.isStreaming ?? false,
-				});
-			} else if (isReply(child)) {
-				members.push({
-					child,
-					kind: "reply",
-					isStreaming: child.isStreaming,
-					lastMessage: child.lastMessage,
-					contentLen: child.lastMessage?.content.length ?? 0,
-				});
-			} else {
-				members.push({ child, kind: "other" });
-			}
-		}
-		const said: SettledSaidSnap[] = [];
-		for (const index of group.said) {
-			const child = children[index];
-			if (!isReply(child)) continue;
-			said.push({
-				child,
-				isStreaming: child.isStreaming,
-				lastMessage: child.lastMessage,
-				contentLen: child.lastMessage?.content.length ?? 0,
-			});
-		}
-		return { generation: this.generation, firstMemberIndex: group.members[0], members, said, facts };
 	}
 
 	private liveRow(width: number): readonly string[] {
@@ -1137,10 +658,6 @@ export class FoldView {
 
 	private toolsExpanded(): boolean | undefined {
 		try { return this.host.toolsExpanded?.(); } catch { return undefined; }
-	}
-
-	private nestedOf(toolCallId: string): readonly NestedFact[] | undefined {
-		try { return this.host.nestedOf(toolCallId); } catch { return undefined; }
 	}
 
 	private thoughtOf(message: ReplyMessage, live = false): number | undefined {
@@ -1178,7 +695,7 @@ export class FoldView {
 			if (running && !writing) runs.push({ peer: isBlockingPeer(child.toolName, child.args), started: child.executionStarted !== false });
 			writes ||= writing;
 			imageCount += imagesIn(child.result);
-			tools.push(...factsOfCall(child.toolName, child.args, !child.isPartial && child.result?.isError === true, this.nestedOf(child.toolCallId), running));
+			tools.push(...factsOfCall(child.toolName, child.args, !child.isPartial && child.result?.isError === true, nestedOf(this.host, child.toolCallId), running));
 			const at = this.host.toolEndedAt(child.toolCallId);
 			if (at !== undefined) ended = Math.max(ended ?? at, at);
 		}

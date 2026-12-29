@@ -10,6 +10,10 @@ import { BULLET_GLYPH, MODE_SPINNERS, slotGlyph, THOUGHT_GLYPH, type GlyphAnimat
 import { shimmers, shimmerWords } from "./shimmer.ts";
 import { type FoldFacts, type FoldPhase, foldPhrase, foldStats, imageBadge, livePhrase, nowWord, thoughtOnly } from "./summary.ts";
 
+// Pi's theme proxy can keep its identity across a change of palette.
+const PI_THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
+export const activePiTheme = (): unknown => (globalThis as Record<symbol, unknown>)[PI_THEME];
+
 export interface FoldTheme {
 	fg(key: string, text: string): string;
 	italic?(text: string): string;
@@ -94,7 +98,7 @@ export class FoldRow implements Component {
 	private facts: FoldFacts = { tools: [], live: false, tokens: 0 };
 	private look: FoldLook = { hung: false, open: false };
 	/** The last drawing, and what moves in it (see motionKey). */
-	private drawing?: { key: string; motion: string; facts: FoldFacts; theme: FoldTheme | undefined; lines: string[] };
+	private drawing?: { width: number; look: FoldLook; motion: string; facts: FoldFacts; theme: FoldTheme | undefined; active: unknown; lines: string[] };
 	/** The columns of words the light crosses. */
 	private wordColumns = 0;
 	private readonly host: FoldRowHost;
@@ -170,13 +174,16 @@ export class FoldRow implements Component {
 	/** Kept while the facts (the same object while a group is settled), width, motion, look and theme are unchanged. */
 	render(width: number): string[] {
 		const theme = this.host.theme();
-		const frame = this.frame();
-		const key = `${width}|${this.look.hung}|${this.look.open}|${this.look.slim === true}`;
+		const active = activePiTheme();
+		const frame = this.facts.live ? this.frame() : 0;
 		const kept = this.drawing;
-		if (kept?.key === key && kept.motion === this.motionKey(frame) && kept.facts === this.facts && kept.theme === theme) return kept.lines;
+		const look = this.look;
+		if (kept?.width === width && kept.facts === this.facts && kept.theme === theme && kept.active === active
+			&& kept.look.hung === look.hung && kept.look.open === look.open && !!kept.look.slim === !!look.slim
+			&& (!this.facts.live || kept.motion === this.motionKey(frame))) return kept.lines;
 		const lines = this.draw(width, frame, theme);
 		// Keyed after the drawing, which measures the words that the light crosses.
-		this.drawing = { key, motion: this.motionKey(frame), facts: this.facts, theme, lines };
+		this.drawing = { width, look, motion: this.motionKey(frame), facts: this.facts, theme, active, lines };
 		return lines;
 	}
 
