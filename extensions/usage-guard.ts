@@ -58,6 +58,7 @@ import {
 	type SessionBudget,
 	type Warning,
 } from "../lib/usage-guard-core.ts";
+import { onTurnEnd } from "../lib/turn-end.ts";
 
 const AGENT_DIR = getAgentDir();
 export const CONFIG_FILE = join(AGENT_DIR, "pi-extras.json");
@@ -828,7 +829,7 @@ export default function usageGuard(pi: ExtensionAPI, options: UsageGuardOptions 
 		pi.appendEntry(GUARD_CUSTOM_TYPE, { agy: true } satisfies GuardEntry);
 	});
 
-	pi.on("turn_end", async (_event, ctx) => {
+	onTurnEnd(pi, async (_event, ctx) => {
 		if (closed) return;
 		latestCtx = ctx;
 		flush(ctx);

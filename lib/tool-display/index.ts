@@ -69,6 +69,7 @@ import { linkSpec } from "./link.ts";
 import { watchFold } from "../fold/index.ts";
 import type { FoldPhase } from "../fold/summary.ts";
 import { installThinkingTail, prepareThinkingTail, THINKING_MODES, thinkingRunIndices, thoughtLabel, type ThinkingMode, type ThinkingTheme } from "./thinking.ts";
+import { onTurnEnd } from "../turn-end.ts";
 
 export const TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -494,7 +495,7 @@ export function registerToolDisplay(pi: ExtensionAPI, deps: ToolDisplayDeps): vo
 	pi.on("session_tree", restoreNested);
 	pi.on("session_compact", restoreNested);
 
-	pi.on("turn_end", flush);
+	onTurnEnd(pi, flush);
 	pi.on("agent_end", flush);
 	pi.on("session_shutdown", () => {
 		flush();

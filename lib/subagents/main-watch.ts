@@ -15,6 +15,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { HostMail } from "./contract.ts";
 import type { Route } from "./contract.ts";
 import type { Handover } from "./headless.ts";
+import { onTurnEnd } from "../turn-end.ts";
 
 /**
  * How long mail waits for a prompt the user sent while main looked idle.
@@ -130,7 +131,7 @@ export function watchMain(pi: Pick<ExtensionAPI, "on">, mail: () => HostMail | n
 		inputAt = Number.NEGATIVE_INFINITY;
 		retry();
 	});
-	pi.on("turn_end", async (_event, ctx) => {
+	onTurnEnd(pi, async (_event, ctx) => {
 		try {
 			mail()?.answered(ctx.sessionManager.getBranch());
 		} catch {
