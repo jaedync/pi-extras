@@ -61,7 +61,12 @@ export function teamHarness(options: HarnessOptions = {}) {
 						say(record.name, user(text));
 						calls.set(record.name, [...(calls.get(record.name) ?? []), {
 							text, model: record.model, fail: reject,
-							finish: (result) => { say(record.name, { role: "assistant", content: [{ type: "text", text: result }] }); resolve(); },
+							finish: (result) => {
+								say(record.name, { role: "assistant", content: [{ type: "text", text: result }] });
+								// As child.ts does for a final reply.
+								if (record.swarmBoard !== undefined) hooks.get(record.name)?.update({ replied: true });
+								resolve();
+							},
 							end: (message) => { say(record.name, message); resolve(); },
 						}]);
 					}),

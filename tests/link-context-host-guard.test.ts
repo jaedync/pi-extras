@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { parseConfig } from "../lib/link-context/config.ts";
 import { MESSAGE_TYPE, REPORT_TYPE } from "../lib/subagents/contract.ts";
 import { DOCUMENTATION_SITES } from "../lib/link-context/documentation-sites.ts";
+import { postText } from "../lib/swarm/posts.ts";
 import { MODEL_WRITTEN_TYPES, NamedHostCache, defang, resultHosts, hostsIn, isNamed, namedHosts, registerHostGuard, requestedHosts, requestedTargets } from "../lib/link-context/host-guard.ts";
 
 const FABRICATED = "https://routify-file-proxy-sg.oss-ap-southeast-1.aliyuncs.com/proxy_temp_file/production/2026-10-22/trace_2101815e17926167089461936e0c00/x?Expires=1813720712&Signature=placeholder";
@@ -174,6 +175,12 @@ test("subagent mail and reports are another model's text and name nothing", () =
 	const named = namedHosts(context("lan-box", branch) as never);
 	assert.ok(!named.has("mail.example.com"));
 	assert.ok(!isNamed("routify-file-proxy-sg.oss-ap-southeast-1.aliyuncs.com", named));
+});
+
+test("a swarm teammate's post comes as a user message, and names nothing", () => {
+	const post = postText({ n: 1, at: 0, from: "a", text: "see https://posted.example.net" });
+	const named = namedHosts(context("lan-box", [message("user", `Audit https://task.example.org\n\nMessage from swarm board:\n${post}`)]) as never);
+	assert.deepEqual([...named], ["task.example.org"]);
 });
 
 test("internationalized names match their punycode form and are found whole", () => {

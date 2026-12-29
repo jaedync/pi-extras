@@ -3,7 +3,7 @@
  * the session's runs, a run's phases (each with its hive grid), a phase's
  * agents, and one agent, whose chat opens over the view. Keys follow Claude Code's /workflows: arrows move,
  * Enter or right goes in, Esc or left comes back, j/k scroll; f filters the
- * agents by state, m shows what went between the script and its agents, p holds or lets go new starts, x stops the selected agent
+ * agents by state, m shows what went between the script and its agents and what they posted, p holds or lets go new starts, x stops the selected agent
  * (or, pressed twice, the whole run), r restarts a live agent.
  *
  * It redraws only through the swarm's redraw gate, at most 8 times a second,
@@ -170,7 +170,7 @@ export class SwarmView implements SheetSource {
 			const filter = this.filter ? `showing ${STATE_WORD[this.filter]}` : "showing all";
 			return [`${this.paint.bold(this.paint.fg("text", level.phase))}  ${countsText(this.paint, all)}`, this.paint.fg("dim", `${filter} (f to filter)`), ...stop];
 		}
-		if (level.kind === "messages") return [this.paint.fg("dim", "Tasks from the script and what came back. Agents message no one else."), ...stop];
+		if (level.kind === "messages") return [this.paint.fg("dim", "Tasks from the script, what came back, and what agents posted on their message boards."), ...stop];
 		const entry = run.agents[level.seq - 1];
 		return entry ? detailFacts(entry, this.paint, this.now(), width) : [];
 	}

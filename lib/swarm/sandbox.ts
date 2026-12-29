@@ -29,6 +29,8 @@ export interface ScriptRun {
 	readonly done: Promise<ScriptOutcome>;
 	/** The script's process. */
 	readonly pid: number | undefined;
+	/** Gives the script a post of one of its boards (board.ts), for its posts(); `at` is its place there. */
+	post(post: { board: string; at: number; from: string; to: string | null; text: string }): void;
 	/** Ends the process now; `done` resolves with `why` as the error, unless the script already ended. */
 	stop(why: string): Promise<void>;
 }
@@ -218,6 +220,8 @@ export function runScript(body: string, args: unknown, host: ScriptHost, options
 	return {
 		done,
 		pid: child.pid,
+		// Calls count from 1, so the line of id 0 answers none.
+		post: (post) => write(`0 1 ${JSON.stringify(post)}`),
 		async stop(why) {
 			finish({ ok: false, error: why });
 			await terminate();

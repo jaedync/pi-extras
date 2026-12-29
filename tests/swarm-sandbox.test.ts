@@ -53,7 +53,7 @@ test("the script has no modules, process, timers, eval or way out to the worker'
 		assert.equal(outcome.ok, false, code);
 	}
 	const probe = await runScript("console.log('via console')\nreturn [typeof process, typeof require, typeof setTimeout, typeof fetch, typeof globalThis.Buffer, Object.keys(globalThis).sort().join(',')]", undefined, h.value).done;
-	assert.deepEqual(probe, { ok: true, value: ["undefined", "undefined", "undefined", "undefined", "undefined", "agent,args,log,parallel,phase,pipeline,vote"] });
+	assert.deepEqual(probe, { ok: true, value: ["undefined", "undefined", "undefined", "undefined", "undefined", "agent,args,log,parallel,phase,pipeline,posts,vote"] });
 	assert.deepEqual(h.events, ["log via console"]);
 });
 

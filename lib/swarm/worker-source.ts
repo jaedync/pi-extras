@@ -110,7 +110,21 @@ const PRELUDE = String.raw`"use strict";
 		if (!isArray(items)) throw new TypeError(name + "() takes a list.");
 		if (items.length > MAX_ITEMS) throw new RangeError(name + "() takes at most " + MAX_ITEMS + " items; this list has " + items.length + ".");
 	};
+	// Each board's posts so far. Pi says where each goes: a resumed run can bring an older one after a newer one.
+	const boards = new mapCtor();
+	const posted = (item) => {
+		const all = mapGet(boards, item.board) ?? [];
+		for (let last = all.length; last > item.at; last--) all[last] = all[last - 1];
+		all[item.at] = item;
+		mapSet(boards, item.board, all);
+	};
 	const api = {
+		posts: (board) => {
+			if (typeof board !== "string") throw new TypeError("posts(board): board must be a string, the name that the agent() calls gave.");
+			const all = mapGet(boards, board) ?? [], copies = [];
+			for (let at = 0; at < all.length; at++) copies[at] = { from: all[at].from, to: all[at].to, text: all[at].text };
+			return copies;
+		},
 		agent: (prompt, options) => {
 			if (typeof prompt !== "string" || prompt.trim() === "") return PromiseCtor.reject(new TypeError("agent(prompt, options): prompt must be a non-empty string."));
 			// A payload with no prototype: a toJSON on the script's Object.prototype can't rewrite it after these checks (review M3 round 1, H1).
@@ -158,6 +172,7 @@ const PRELUDE = String.raw`"use strict";
 	g.console = { log: api.log, info: api.log, warn: api.log, error: api.log };
 	g.args = argsJson === undefined ? undefined : parse(argsJson);
 	return function control(kind, id, ok, json) {
+		if (kind === "settle" && id === 0) return posted(parse(json));
 		if (kind === "settle") {
 			const entry = mapGet(pending, id);
 			if (!entry) return;

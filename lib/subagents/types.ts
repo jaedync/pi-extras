@@ -195,6 +195,10 @@ export interface AgentRecord {
 	swarmWeb?: boolean;
 	/** The folders and files that its script names for it to read, absolute, in place of main's repository. */
 	swarmRead?: readonly string[];
+	/** The id of the message board that it shares with other workers of its run (lib/swarm/board.ts). */
+	swarmBoard?: string;
+	/** It is on such a board and gave a final reply: it posts no more. */
+	replied?: boolean;
 	/** Existing places outside those that it asked for, each once, at most MAX_OUTSIDE (child.ts). */
 	outside?: string[];
 	/** Model replies a run may make; at the last one its tools are blocked and it must reply (wrap-up.ts). */
@@ -302,6 +306,8 @@ export interface SpawnRequest {
 	swarmWeb?: boolean;
 	/** What a swarm worker reads in place of main's repository. */
 	swarmRead?: readonly string[];
+	/** The id of a swarm worker's message board. */
+	swarmBoard?: string;
 	/** Model replies a run may make before it must reply. */
 	maxTurns?: number;
 }
@@ -337,7 +343,7 @@ export interface ChildHandle {
 }
 
 export interface ChildHooks {
-	update(patch: Partial<Pick<AgentRecord, "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance" | "turns" | "airtimeMs" | "shares" | "outside">>): void;
+	update(patch: Partial<Pick<AgentRecord, "replied" | "activity" | "work" | "toolCalls" | "usage" | "contextTokens" | "contextWindow" | "compactAt" | "compactions" | "allowance" | "turns" | "airtimeMs" | "shares" | "outside">>): void;
 	/**
 	 * Called where the run's loop would ask the model again, with the turn's
 	 * tool results recorded and no tool running: true ends the run's prompt

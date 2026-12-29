@@ -18,6 +18,8 @@ import type { GoShare } from "./spend.ts";
 import { type AgentPlan, keyOptions, planAgent, runVote, type WorkerDetails } from "./calls.ts";
 import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
 import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
+import type { Seat } from "./posts.ts";
+import { Boards } from "./board.ts";
 import { RunControls } from "./controls.ts";
 import { RunDelays } from "./delays.ts";
 import { machineSlots, type SlotsFor } from "./local-slots.ts";
@@ -148,6 +150,7 @@ export class SwarmRun {
 	private readonly stopSent = new Set<string>();
 	/** The overlay's pause, stop and restart, and the vote tally (M2). */
 	readonly controls: RunControls;
+	private readonly boards: Boards;
 
 	constructor(deps: RunDeps) {
 		this.deps = deps;
@@ -165,6 +168,12 @@ export class SwarmRun {
 		this.refusedCalls = new RefusedCalls(deps.id);
 		this.journal = new JournalWriter(deps.journalFile, this.timers, () => this.journalData(), deps.warn);
 		this.controls = new RunControls({ agents: this.agents, scheduler: this.scheduler, caps: this.caps, team: deps.team, running: () => this.state === "running", changed: () => this.changed(), now: deps.now, clearTurnedAway: (seq) => { this.turnedAway.delete(seq); } });
+		this.boards = new Boards({
+			team: deps.team, now: deps.now, log: (text) => this.log(text), replay: deps.replay, stopped: (seq) => this.controls.isStopped(seq),
+			// Before the reply of the agent that wrote it, so the script that reads the reply has the post too.
+			posted: (board, { from, to, text }, at) => { this.script?.post({ board, at, from, to: to ?? null, text }); this.journal.later(); this.changed(); },
+		});
+		this.cleanups.push(() => this.boards.close());
 	}
 
 	/** Starts the script; `done` resolves once the report went to main. */
@@ -311,7 +320,7 @@ export class SwarmRun {
 		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, keyOptions(options, call.vote === true), plan.model.ref, this.deps.script.webAsked) };
 		const saved = this.deps.replay?.decide(key);
 		if (saved?.reuse) {
-			reusedEntry(this.entry(plan, call.vote === true, prompt, key), saved, this.deps.now());
+			reusedEntry(this.entry(plan, call.vote === true, prompt, key, saved.seat), saved, this.deps.now());
 			this.journal.later();
 			return saved.value;
 		}
@@ -377,9 +386,10 @@ export class SwarmRun {
 		return result;
 	}
 
-	private entry(plan: AgentPlan, vote: boolean, prompt: string, key: CallKey | undefined): AgentEntry {
+	private entry(plan: AgentPlan, vote: boolean, prompt: string, key: CallKey | undefined, seat?: Seat): AgentEntry {
 		const entry = newEntry(this.agents.length + 1, plan, (plan.phase === undefined ? undefined : addPhase(this.phases, plan.phase)) ?? this.phase, vote, prompt, key);
 		this.agents.push(entry);
+		if (plan.board !== undefined) this.boards.join(entry, plan.board, prompt, seat);
 		if (this.growthTimer === undefined && this.growth.news(this.agents.length)) this.growthTimer = this.timers.set(() => this.tellGrowth(), GROWTH_MS);
 		this.changed();
 		return entry;
@@ -395,7 +405,7 @@ export class SwarmRun {
 	private async work(entry: AgentEntry, prompt: string, plan: AgentPlan, job: number): Promise<unknown> {
 		const run = {
 			runId: this.id, runName: this.name, maxMinutes: this.deps.config.workerMaxMinutes, web: this.deps.script.web, read: this.deps.read, now: this.deps.now,
-			stopped: () => this.caps.stopped !== undefined && !this.draining, agentStopped: (seq: number) => this.controls.stopReasonOf(seq), live: () => this.changed(),
+			stopped: () => this.caps.stopped !== undefined && !this.draining, agentStopped: (seq: number) => this.controls.stopReasonOf(seq), live: () => this.changed(), board: this.boards.of(entry),
 		};
 		// A restart takes the same task in the same slot (M2).
 		const end = await runWithRestarts(() => this.liveTeam(), entry, prompt, plan, run, {
@@ -405,6 +415,7 @@ export class SwarmRun {
 		const stoppedBefore = entry.state === "stopped";
 		const keptReason = entry.reason;
 		settleEntry(entry, end, this.deps.now());
+		if (entry.state === "done") run.board?.noteUnread();
 		if (stoppedBefore) {
 			entry.state = "stopped";
 			entry.reason = keptReason ?? `stopped: ${userStop ?? "the user stopped it"}`;

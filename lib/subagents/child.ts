@@ -35,6 +35,7 @@ import { withoutSecrets } from "./secrets.ts";
 import { loginReason, withoutLogins } from "./without-logins.ts";
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
+import { endsTurn } from "./sessions.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
 import { NO_USAGE, WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type ModelShare, type Usage } from "./types.ts";
 import { editTarget, outsideWorktree, realTarget, sourcePlace, toolPlaces, workspaceError } from "./worktree.ts";
@@ -554,6 +555,9 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 				customTools,
 			}).catch((error) => { guard.dispose(); throw error; });
 			alone = () => pendingCalls(session) === 1;
+			// Posts that came during one tool call reach a worker in one turn (swarm/board.ts); Pi's default is a turn for each. On the agent, since
+			// the session's own setter saves the mode, and the loader's reload above drops an override of the settings.
+			if (record.swarmBoard !== undefined) session.agent.steeringMode = "all";
 			await bindChild(session, guard, deps.onExtensionError);
 			const context = childContext(deps, settingsManager, modelRuntime, model, record);
 			const gateError: GateError = (what, error) => operationalError(join(agentDir, "subagents-child.log"), "subagents", `${record.name}: ${what} failed: ${errorText(error)}`);
@@ -822,7 +826,7 @@ function watchChild(session: AgentSession, hooks: ChildHooks, context: ChildCont
 			const compactAt = compactionPoint(contextWindow, context.limits);
 			const { shares, ...spent } = totals;
 			// Any other child's replies are counted from its session file.
-			hooks.update({ ...spent, ...(record.swarm ? { shares } : {}), ...(contextTokens ? { contextTokens } : {}), ...(contextWindow ? { contextWindow } : {}), ...(compactAt ? { compactAt } : {}) });
+			hooks.update({ ...spent, ...(record.swarmBoard !== undefined && endsTurn(e.message) ? { replied: true } : {}), ...(record.swarm ? { shares } : {}), ...(contextTokens ? { contextTokens } : {}), ...(contextWindow ? { contextWindow } : {}), ...(compactAt ? { compactAt } : {}) });
 		}
 	});
 }

@@ -3584,11 +3584,13 @@ phase("Synthesize");
 return await agent("Write one ranked report from: " + JSON.stringify(findings), { model: "synth" });
 ```
 
-The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log` and
-`args`, and no imports, files, shell, network, timers, clock or randomness.
+The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log`, `posts`
+and `args`, and no imports, files, shell, network, timers, clock or randomness.
 Workers have the web tools and read this session's repository; `meta.read`
 names other folders, and `meta.web: false` takes the web away. `vote` can give each voter its own
-angle or model. The report has the whole result, unless that would take more
+angle or model. Agents that name the same `board` post findings to each other
+while they work, best in small teams on work whose parts touch each other
+([docs/swarm.md](docs/swarm.md#message-boards)). The report has the whole result, unless that would take more
 than a third of main's free
 context. Each running swarm has a band
 line above the editor:
@@ -3599,7 +3601,7 @@ swarm audit-routes  opencode-go/deepseek-v4.1-flash  Verify 3/4, 12 of 33  â–•â–
 
 `/swarm` opens the swarm view (runs, phases with a hive grid, agents). Enter on
 an agent opens its whole chat, live while it works, and `m` shows the messages
-between the script and its agents. `p` pauses new starts, `x` stops, `r`
+between the script and its agents, and their posts. `p` pauses new starts, `x` stops, `r`
 restarts, `s` saves the script. `/swarm stop <id>`, `/swarm log <id>` and `/swarm script <id>` work
 without a terminal. `/swarm drain <id>` starts no more agents and lets those at
 work finish. A run that is stopped or drained reports what its finished agents

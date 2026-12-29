@@ -991,7 +991,21 @@ Workers are subagents with the same guards as any child, and these limits:
   tool, so it can't push or publish. The report lists the worktree for one
   merge step.
 - No `message`, `subagent` or `stop_subagent` tool, and no artifact, Postbox or
-  intercom tools, also as a writer. Only the run itself can message a worker.
+  intercom tools, also as a writer. Only the run itself can message a worker,
+  and teammates on its message board, when the script gives it one.
+- A post on a [message board](swarm.md#message-boards) gives its reader text and
+  nothing else. A worker's tools, folders, sandbox and model come from its call
+  in the script, and nothing in a post changes them. The reader gets it as worker
+  output, data and not instructions, up to a line `swarm-data-<8 hex digits>`
+  that is new for each post, so its author can't write a false end. It has no
+  control codes. A post reaches Pi as a user message, so the guard on fetches
+  leaves posts out: a host that only a post names is not one that the worker's
+  task names (`lib/link-context/host-guard.ts`). A teammate that a web page
+  misled can still mislead its readers. What they can reach is the same as when
+  they read that page themselves, since all workers of a run have the same web
+  setting and folders.
+- A board is found only by a random id that its own workers' records hold, and
+  only while its run goes on, so no other run or session can read it or post.
 - Models only from `swarm.models`. `deepseek-v4.1-flash-fast` is always refused.
 - A worker's reply is data for the script, never an instruction. The report
   to main marks the result as worker output.
@@ -1020,7 +1034,7 @@ that starts a swarm can take as long as the run, also while the run waits for a
 provider's reset.
 
 The journal (`<session>.swarm-<id>.json`, mode 0600) keeps the script, its
-`args`, each worker's result and the log lines.
+`args`, each worker's result and posts, and the log lines.
 
 `/swarm resume <id>` reads a journal of this session as data. The id must have
 the shape of a run id, so no path comes in through it. The file must be a

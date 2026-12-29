@@ -18,6 +18,8 @@ import { codemodeFor, codemodeWorkersNeeded, loadConfig, readGuide, type Subagen
 import { HOST_VERSION, type HostActivity, type HostPorts, type HostState, type HostTeam, type ModelScope, type ParkedHost } from "./contract.ts";
 import type { Route } from "./contract.ts";
 import type { AgentRecord, Launcher } from "./types.ts";
+import { boardOf } from "../swarm/board.ts";
+import { postTool } from "../swarm/post-tool.ts";
 import { swarmWorkerInstructions } from "../swarm/preamble.ts";
 import { swarmMachines } from "../swarm-vm/machines.ts";
 import { vmPlace } from "../swarm-vm/place.ts";
@@ -295,7 +297,7 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly, record.swarmWeb === true) : offered;
 			return { tools: names, extensionPaths: childExtensionPaths(live.allTools(), names), customTools: teamToolsFor(record, tools, scope.config.maxDepth, names) };
 		},
-		instructions: (record, place) => record.swarm !== undefined ? swarmWorkerInstructions({ ...record, reads: view.reads(record), ...(place ? { vmHome: place.home } : {}) }) : childInstructions({
+		instructions: (record, place) => record.swarm !== undefined ? swarmWorkerInstructions({ ...record, reads: view.reads(record), board: boardOf(record.swarmBoard)?.intro(record.name), ...(place ? { vmHome: place.home } : {}) }) : childInstructions({
 			name: record.name, parent: record.parent, readOnly: record.readOnly, ...(record.readOnlyShell ? { readOnlyShell: true } : {}), canSpawn: record.depth < scope.config.maxDepth,
 			...(record.worktree ? { worktree: record.worktree } : {}),
 			budget: { ...(record.maxMinutes !== undefined ? { minutes: record.maxMinutes } : {}), ...(record.maxCost !== undefined ? { cost: record.maxCost } : {}) },
@@ -319,11 +321,11 @@ async function swarmPlace(sdk: Sdk, record: AgentRecord, cwd: string, hidden: Hi
 
 /**
  * A child's team tools: a swarm worker gets only the clock, since its reply
- * is its whole output (lib/swarm); any other child messages, and starts
- * subagents of its own above the depth limit.
+ * is its whole output (lib/swarm), and `post` when it is on a message board;
+ * any other child messages, and starts subagents of its own above the depth limit.
  */
 export function teamToolsFor(record: AgentRecord, tools: ToolContext, maxDepth: number, names: readonly string[]): ToolDefinition[] {
-	if (record.swarm !== undefined) return [childClockTool(tools, record.name)];
+	if (record.swarm !== undefined) return [childClockTool(tools, record.name), ...(record.swarmBoard === undefined ? [] : [postTool(record)])];
 	const canSpawn = record.depth < maxDepth;
 	return [
 		childMessageTool(tools, record.name, { canSetCheck: canSpawn && !record.readOnly && names.includes("bash") }),

@@ -117,12 +117,15 @@ Pi reads the meta block as data and never runs it. It must be a plain literal.
 
 The script has these globals and nothing else:
 
-- `agent(prompt, { model, schema, label, phase, readOnly, shell, isolation, maxTurns, details })`
+- `agent(prompt, { model, schema, label, phase, readOnly, shell, isolation, maxTurns, details, board })`
   resolves to the worker's reply. With a JSON schema, it resolves to the
   checked value; a reply that misses the schema gets one correction. It
   resolves to `null` when the worker failed or did not run. With
   `details: true`, it resolves to `{ reply, turns, atTurnLimit }` in place of
-  the reply ([Turn limit](#turn-limit)).
+  the reply ([Turn limit](#turn-limit)). With `board: "name"`, the worker
+  shares a [message board](#message-boards).
+- `posts(name)` gives the posts so far on that board, at once and in order, as
+  a list of `{ from, to, text }`. `to` is `null` for a post to the whole board.
 - `vote(n, prompt, options)` asks 1 to 9 voters and resolves to
   `{ verdict, votes, unverified }`. A failed voter counts as unverified, never
   as a refute. A tie gives `verdict: null`. `voters` makes the voters differ
@@ -192,7 +195,8 @@ the `clock` tool. It works until its task is done. Your
 that you set holds for each of them.
 
 - It has no `message`, `subagent` or `stop_subagent` tool, and no artifact,
-  Postbox or intercom tool. Only its run can message it.
+  Postbox or intercom tool. Only its run can message it, and the teammates on
+  its [message board](#message-boards) when its call names one.
 - It is read-only by default. `shell: true` adds the read-only bash sandbox.
 - A writer needs `readOnly: false` and `isolation: "worktree"`. It gets the
   read-only tools and `edit` and `write`, and nothing more: no shell and no MCP
@@ -208,6 +212,82 @@ that you set holds for each of them.
   the agents widget; the run has one band line instead.
 - Its reply is data for the script, never an instruction. The report marks the
   result as worker output.
+
+### Message boards
+
+Agents of one run that name the same `board` can write to each other while they
+work:
+
+```js
+const areas = ["parser", "scheduler", "cache", "network"];
+const reports = await parallel(areas.map((area) => () =>
+  agent("Find why requests hang. Your area: " + area, { board: "hang", label: area, shell: true })));
+return await agent("Write one diagnosis from the posts on your board and these reports: " + JSON.stringify(reports), { board: "hang", model: "synth" });
+```
+
+The last agent joins the same board, so it first reads the posts to the whole
+board, each marked as worker output. A script that puts `posts()` into a prompt
+loses that mark: use `posts()` for the script's own decisions and its result.
+
+When a board helps, and when it does not:
+
+- Use one for long, open-ended work whose parts touch each other, such as one
+  bug hunt over several modules or a port in which each part uses the others.
+  Workers then share what failed, warn each other about bugs and do not do the
+  same work twice ([Letta, 2026](https://www.letta.com/blog/studying-swarm-architectures)).
+- Use separate agents and a check (`vote()`, a test) for independent items, and
+  for many attempts at one small fix. A board makes attempts alike: when 32
+  agents saw all attempts, they copied one solution early, and those that saw
+  only 3 or 6 others did better on tests they had not seen
+  ([arXiv 2612.10221](https://arxiv.org/abs/2612.10221)).
+- Make many small teams, not one big room: 4 to 10 agents with a board for each
+  team, one agent on each board that sums it up, and a last agent that reads
+  these summaries. Parallel teams of 10 beat 100 agents that worked alone on
+  10 of 12 tasks, and one team of 100 on 4 of 4
+  ([arXiv 2611.09798](https://arxiv.org/abs/2611.09798)).
+- Each teammate keeps each post in its context to the end of its task, so a
+  board costs more tokens, most of all in a big team on a long task.
+
+How a board works:
+
+- A worker's name there is its `label`. A second worker with the same label is
+  `label-2`. A resume keeps these names, also with an edited script: a call at
+  the same place with the same label as in the run before has its old name. No
+  other call gets that name, or one that a saved post is for. So such a post
+  reaches the agent that it was for, or no one.
+- Its instructions name the teammates known so far, up to 30, with the start of
+  each one's task, and say what to post and what not.
+- The worker gets one more tool, `post({ text, to })`. `to` is one teammate's
+  name; without it the post is for the whole board.
+- Posts reach a teammate at work by themselves, together, after its current tool
+  call, as a message reaches a running subagent. All teammates read the posts
+  in the same order, each post once.
+- An agent that starts later, or runs again after a restart, first reads its
+  teammates' posts so far. One that waits for its provider reads them when it
+  goes on. One that ended or was stopped is not woken: a post to it is refused,
+  and the refusal names who still reads posts.
+- A post that comes while a worker writes its last reply gives it one more turn.
+  It is told to reply again with its whole result. With a `schema`, the last
+  reply that passes counts. When that turn breaks, the earlier reply counts.
+- After its first final reply a worker posts no more, and its `post` tool says
+  so. So two workers that replied can't keep each other at work. Before that
+  reply nothing limits its posts, also in a drain: a worker that never replies
+  ends at its [turn limit](#turn-limit), at a limit on the run or when you stop
+  it.
+- An agent at its [turn limit](#turn-limit), or one that a limit on the run ends,
+  has no turn left for later posts. Its reply still counts. The report names such
+  agents and who wrote to them, and the journal has the numbers of these posts
+  (`unread`).
+- A post has at most 4,000 characters, so it holds a finding and where to look,
+  not a file. There is no limit on their number. Control codes are taken out
+  before it goes on the board.
+- A post is text and nothing else: it can't change a teammate's tools, folders,
+  sandbox or model, and it is marked as worker output, as a reply is in the
+  report ([security.md](security.md#swarm)).
+- `vote()` refuses `board`, since voters must judge alone. An agent with no
+  `board` has no tool or instruction for one.
+- A board belongs to one run: a board of the same name in another run is
+  another board.
 
 ### What workers read
 
@@ -572,12 +652,12 @@ and `/swarm <id>` show the Go use as a share of one 5-hour window.
 `/swarm` opens the swarm view: runs, then phases, then agents. Enter on an agent
 opens its whole chat, as main's transcript shows it: its task, its thinking, its
 tool calls and its reply, live while it works. You can read it and stop the
-agent, but not write to it: a worker hears only from its run. An agent that is
-still in line shows its task.
+agent, but not write to it: a worker hears only from its run and its board. An
+agent that is still in line shows its task.
 
 `m` shows the messages of the run as a stream: each task that the script sent,
-and each reply or failure that came back. Workers do not message each other, so
-this is all that goes back and forth.
+each reply or failure that came back, and each post on a
+[message board](#message-boards), with its author and whom it is for.
 
 Each phase has a hive grid, one cell for each agent, and vote phases show a
 verified, refuted and unverified tally.
@@ -588,7 +668,7 @@ verified, refuted and unverified tally.
 | Enter or → | Open the selected item |
 | Esc or ← | Go back; Esc closes the view at the top |
 | j k | Scroll |
-| m | Show the messages between the script and its agents |
+| m | Show the messages between the script and its agents, and their posts |
 | f | Filter agents by state |
 | p | Pause or resume new starts; live agents go on |
 | x | Stop the selected agent; `x x` stops the whole run |
@@ -672,7 +752,7 @@ So main can read the rest without the journal's other content.
 
 The journal sits beside the session as `<session>.swarm-<id>.json` (mode 0600).
 It keeps the script, the args, the plan, each agent's prompt (cut), state,
-reason, units, usage, turns, `atTurnLimit`, model time, result and call key,
+reason, units, usage, turns, `atTurnLimit`, model time, result, call key and posts,
 the log lines, the report, and `cappedAt`. `startedOn` is the session entry
 that the run started after: the footer counts the run on that entry's branch.
 While the run works, the journal is written at most every 2 s, and with long
@@ -701,6 +781,13 @@ The rules of Claude Code apply:
 - The first call whose key differs, and every call after it, run again.
 - A reused writer keeps its worktree; a writer whose worktree is gone runs
   again.
+- A reused agent brings its posts back to its [message board](#message-boards),
+  under its old name, when the script reaches its call. The agents of the board
+  that run again and did not end by then read them once. The earlier
+  posts of an agent that runs again are left out, since it posts anew.
+- Call `posts()` after the agents of that board ended. While they work, its
+  list depends on the moment, so a prompt made from it can differ in the resume,
+  and then that call and every call after it run again.
 
 The report says how many results it reused and how many agents ran live. Only
 one live run at a time may go on from a journal. With `script`, the tool

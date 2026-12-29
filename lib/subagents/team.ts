@@ -301,6 +301,7 @@ export class Team implements HostTeam {
 			...(request.swarm !== undefined ? { swarm: request.swarm } : {}),
 			...(request.swarm !== undefined && request.swarmWeb === true ? { swarmWeb: true } : {}),
 			...(request.swarm !== undefined && request.swarmRead ? { swarmRead: [...request.swarmRead] } : {}),
+			...(request.swarm !== undefined && request.swarmBoard !== undefined ? { swarmBoard: request.swarmBoard } : {}),
 			...(request.maxTurns !== undefined ? { maxTurns: request.maxTurns } : {}),
 		};
 		this.put(record);
@@ -419,7 +420,7 @@ export class Team implements HostTeam {
 	/**
 	 * A swarm worker's result is untrusted data for its run (lib/swarm), so it
 	 * talks to no one: only its run may send it a message, such as a request
-	 * to reply again with valid JSON.
+	 * to reply again with valid JSON, or the posts of its board (swarm/board.ts).
 	 */
 	private swarmRefusal(from: string, to: string, options: SendOptions): string | undefined {
 		const sender = this.records.get(from)?.swarm;
