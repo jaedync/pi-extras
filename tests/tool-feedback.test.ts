@@ -139,6 +139,26 @@ test(`a session records at most ${MAX_PER_SESSION} items`, () => {
 	}
 });
 
+test("a session's earlier records count after a reload whatever the log size", () => {
+	const dir = scratch();
+	try {
+		const file = join(dir, "tool-feedback.jsonl");
+		const log = createFeedbackLog(file);
+		for (let n = 0; n < MAX_PER_SESSION; n++) {
+			assert.equal(log.record({ ...base, what_happened: `Problem number ${n}.` }, meta(), {}).status, "recorded");
+		}
+		const filler = JSON.stringify({ v: 1, time: "2026-01-01T00:00:00.000Z", session: "other", cwd: "/", tool: "bash", kind: "other", severity: "low", what_happened: "x".repeat(900), expected: "e", redacted: 0 });
+		writeFileSync(file, readFileSync(file, "utf8") + `${filler}\n`.repeat(5000));
+		const before = lines(file).length;
+		const reloaded = createFeedbackLog(file);
+		assert.equal(reloaded.record({ ...base, what_happened: "Problem number 0." }, meta(), {}).status, "duplicate");
+		assert.equal(reloaded.record({ ...base, what_happened: "One more problem." }, meta(), {}).status, "limit");
+		assert.equal(lines(file).length, before);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("the guideline says when to call, when not to call, once per problem, and to continue", () => {
 	const text = GUIDELINES.join(" ");
 	assert.match(text, /once/i);

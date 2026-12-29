@@ -6,7 +6,7 @@
  * per problem and at most MAX_PER_SESSION records.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Type } from "typebox";
@@ -21,8 +21,6 @@ export const MAX_TOOL = 80;
 export const MAX_TEXT = 1000;
 export const MAX_PER_SESSION = 10;
 export const LAST_ERROR_CHARS = 400;
-/** The part of the file read again for a session's earlier records, after a reload or a resume. */
-const SEED_BYTES = 4 * 1024 * 1024;
 
 export const PARAMETERS = Type.Object({
 	tool: Type.String({ minLength: 1, maxLength: MAX_TOOL, description: "The tool name as you called it, for example artifact_publish or bash. For a program run through bash, bash and the program: bash:systemctl." }),
@@ -134,20 +132,9 @@ export function feedbackKey(record: Pick<FeedbackRecord, "tool" | "kind" | "what
 	return createHash("sha256").update(`${words(record.tool)}\n${record.kind}\n${words(record.what_happened)}`).digest("hex").slice(0, 32);
 }
 
-/** The end of the file, from a line start. Empty when the file is missing; other read errors go to the caller. */
-function readTail(file: string, bytes: number): string {
-	if (!existsSync(file)) return "";
-	const fd = openSync(file, "r");
-	try {
-		const size = fstatSync(fd).size;
-		const start = Math.max(0, size - bytes);
-		const buffer = Buffer.alloc(size - start);
-		readSync(fd, buffer, 0, buffer.length, start);
-		const text = buffer.toString("utf8");
-		return start === 0 ? text : text.slice(text.indexOf("\n") + 1);
-	} finally {
-		closeSync(fd);
-	}
+/** The whole file: a session's records can be older than any fixed tail. Empty when the file is missing. */
+function readLog(file: string): string {
+	return existsSync(file) ? readFileSync(file, "utf8") : "";
 }
 
 /** A line of the file, or undefined when it is not a JSON object: such a line belongs to no session. */
@@ -180,7 +167,7 @@ export function createFeedbackLog(file: string): FeedbackLog {
 		let keys = seen.get(session);
 		if (keys) return keys;
 		keys = new Set();
-		for (const line of readTail(file, SEED_BYTES).split("\n")) {
+		for (const line of readLog(file).split("\n")) {
 			if (!line.includes(session)) continue;
 			const row = parseRow(line);
 			if (row?.session === session && typeof row.tool === "string" && typeof row.what_happened === "string" && typeof row.kind === "string") {
