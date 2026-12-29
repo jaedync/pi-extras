@@ -342,4 +342,5 @@ test("a session start that fails leaves no timer polling its context", (t) => {
 	t.mock.timers.tick(POLL_MS);
 	assert.deepEqual(fake.statuses, [], "no orphaned poll writes the status");
 	assert.equal(readdirSync(m.paths.leases).length, 1, "Pi still runs this code, so cleanup must keep it");
+	assert.deepEqual(fake.notices, []);
 });
