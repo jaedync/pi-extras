@@ -24,13 +24,14 @@ const SEEDS = Number(process.env.PI_EXTRAS_FUZZ_SEEDS ?? 20), STEPS = 90;
 const TEAMS = ["red", "blue"];
 /**
  * Two teams of four, then one agent of each that joins once its first round ended. Two agents of a team share a label, and each joins behind a
- * gate of its own, so either can be the first. `edited` names the team whose check has another prompt: what comes after it runs again in a resume.
+ * gate of its own, so either can be the first. `edited` names the team whose check has another prompt in version `version` of the script: what comes
+ * after it runs again in a resume. There its twins have the label `label`.
  */
-const script = (edited = ""): string => `const twin = async (board, who) => { await agent(board + " gate " + who); return agent(board + " twin " + who, { label: "twin", board }); };
+const script = (edited = "", version = 0, label = "twin"): string => `const twin = async (board, who) => { await agent(board + " gate " + who); return agent(board + " twin " + who, { label: board === "${edited}" ? "${label}" : "twin", board }); };
 const round = async (board) => {
 	await parallel([
 		...["a", "b"].map((label) => () => agent(board + " does " + label, { label, board })),
-		async () => { await agent(board + (board === "${edited}" ? " checks again" : " checks")); await parallel([1, 2].map((who) => () => twin(board, who))); },
+		async () => { await agent(board + " checks" + (board === "${edited}" ? " again".repeat(${version}) : "")); await parallel([1, 2].map((who) => () => twin(board, who))); },
 	]);
 	return agent(board + " joins late", { label: "late", board });
 };
@@ -107,10 +108,16 @@ class Play {
 		this.said.push({ id, board: entry?.board?.board ?? "", from: entry?.board?.name ?? "", author: entry?.prompt ?? "", to, reader: mate?.prompt });
 	}
 
-	/** A team in which an agent that is done wrote to a twin that is not. */
+	/** A team in which an agent that is done, and that an edit of the script leaves as it is, wrote to a twin that is not. */
 	owed(): string | undefined {
 		const done = (prompt: string | undefined) => this.s.run.agents.some((agent) => agent.prompt === prompt && agent.state === "done");
-		return this.said.find(({ author, reader }) => reader?.includes("twin") && done(author) && !done(reader))?.board;
+		return this.said.find(({ author, reader }) => author.includes(" does ") && reader?.includes("twin") && done(author) && !done(reader))?.board;
+	}
+
+	/** The other twins at work on this worker's board. */
+	private twinsOf(name: string) {
+		const entry = this.entry(name);
+		return this.s.run.agents.filter((agent) => agent !== entry && agent.label === "twin" && agent.board?.board === entry?.board?.board && ["live", "queued"].includes(agent.state) && !this.halted.has(agent.seq));
 	}
 
 	/** A worker that ended, was stopped or was replaced tries to post; one whose model just broke has no model that could. */
@@ -138,8 +145,9 @@ class Play {
 		this.s.call(name).finish("done");
 	}
 
-	/** A run that breaks loses its session's queue, as Pi's does; the team's record has what was unread. */
+	/** A run that breaks loses its session's queue, as Pi's does; the team's record has what was unread. Pi keeps what the model had written. */
 	async fail(name: string, error: Error): Promise<void> {
+		this.s.h.transcripts.set(name, [...(this.s.h.transcripts.get(name) ?? []), { role: "assistant", content: [{ type: "text", text: "a draft that broke off" }], stopReason: "error" }]);
 		this.s.call(name).fail(error);
 		this.s.h.steered.delete(name);
 		if (this.next() < 0.5) await tick();
@@ -156,7 +164,12 @@ class Play {
 		else if (roll < 0.05) this.postOfEnded();
 		else if (roll < 0.55) this.post(name);
 		else if (roll < 0.72) this.read(name, 1 + Math.floor(next() * 3));
-		else if (roll < 0.84) this.finish(name, next() < 0.5);
+		else if (roll < 0.84) {
+			// What a run that is resumed later needs: an agent that ends and had written to a twin.
+			const twin = this.tag === "old" ? this.pick(this.twinsOf(name)) : undefined;
+			if (twin) this.post(name, twin.seq);
+			this.finish(name, next() < 0.5);
+		}
 		else if (roll < 0.87) await this.fail(name, new Error("the model broke"));
 		else if (roll < 0.93) await this.fail(name, LIMIT);
 		else {
@@ -184,6 +197,7 @@ class Play {
 
 	/** What must hold of each worker's chat. */
 	check(): void {
+		for (const { prompt, state, result: reply } of this.s.run.agents) if (state === "done") assert.equal(reply, "done", `${prompt} has a result that is not its reply`);
 		const all = [...this.brought(), ...this.said];
 		const seen = result(this.s);
 		const chats: string[][] = [];
@@ -199,7 +213,9 @@ class Play {
 			}
 			chats.push(got);
 			if (this.s.h.team.get(name)?.swarmBoard === undefined) continue;
-			const due = (this.closed.get(name) ?? []).filter(mine).map((post) => post.id);
+			// The agent that a post is for can have lost its name in an edited resume: then no one reads it.
+			const known = this.s.run.agents.find((agent) => agent.prompt === task)?.board?.name;
+			const due = (this.closed.get(name) ?? []).filter((post) => mine(post) && (post.to === undefined || post.to === known)).map((post) => post.id);
 			assert.deepEqual(due.filter((id) => !got.includes(id)), [], `${name} (${task}) ended without posts that were for it`);
 		}
 		if (!seen) return;
@@ -220,7 +236,7 @@ async function play(s: Run, next: () => number, tag: string, end: "finish" | "dr
 	for (let step = 0; step < STEPS && s.run.endedAt === undefined; step++) {
 		if (step === cut && end === "drain") s.run.drain("enough");
 		// A run that is resumed later stops where that is hard: an agent that is done wrote to a twin that is not.
-		if (end === "stop" && (tag === "old" ? step === STEPS - 1 || (game.owed() !== undefined && next() < 0.3) : step === cut)) void s.run.stop("the user stopped it");
+		if (end === "stop" && (tag === "old" ? step === STEPS - 1 || (game.owed() !== undefined && next() < 0.6) : step === cut)) void s.run.stop("the user stopped it");
 		await game.step();
 		// Often no turn of the event loop between two events, so that they cross inside the team's own steps.
 		for (let turns = Math.floor(next() * 4) - 1; turns > 0; turns--) await tick();
@@ -246,34 +262,42 @@ for (const end of ["finish", "drain", "stop"] as const) {
 	});
 }
 
-test("a resumed run, also of an edited script, brings the posts of finished agents once and to the same readers, and drops those of agents that run again", async () => {
-	let brought = 0, direct = 0;
+test("resumed runs, also of edited scripts, bring the posts of finished agents once and to the same readers, and drop those of agents that run again", async () => {
+	let brought = 0, direct = 0, lost = 0;
 	for (let seed = 1; seed <= SEEDS; seed++) {
 		const next = random(seed * 104_729);
-		const first = clocked(script(), { config: { maxConcurrent: 4 + (seed % 4) } });
-		let calls: Calls, before: Said[], done: string[], edited: string;
-		try {
-			const game = await play(first, next, "old", "stop");
-			const read = readJournal(readFileSync(join(first.dir, "swarm-test.json"), "utf8"));
-			assert.ok(read.ok);
-			calls = read.journal.calls;
-			before = game.said;
-			edited = next() < 0.25 ? "" : game.owed() ?? "red";
-			done = first.run.agents.filter((agent) => agent.state === "done").map((agent) => agent.prompt ?? "");
-		} finally { await first.cleanup(); }
-		const s = clocked(script(edited), { config: { maxConcurrent: 4 + (seed % 4) }, deps: { replay: new Replay("swarm-old", calls) } });
-		try {
-			const game = await play(s, next, "new", "finish", before);
-			game.check();
-			const reused = s.run.agents.filter((agent) => agent.replay === "reused").map((agent) => agent.prompt ?? "");
-			assert.deepEqual(reused.filter((prompt) => !done.includes(prompt)), [], "only what was done is reused");
-			if (edited === "") assert.deepEqual(new Set(reused), new Set(done.filter((prompt) => s.run.agents.some((agent) => agent.prompt === prompt))), "all that was done is reused");
-			assert.deepEqual(new Set(game.brought().map(({ id }) => id)), new Set(before.filter(({ author }) => reused.includes(author)).map(({ id }) => id)), "the posts that the journal brought");
-			brought += game.brought().length;
-			direct += game.brought().filter(({ reader }) => reader?.includes("twin") && !reused.includes(reader)).length;
-		} catch (error) {
-			throw new Error(`seed ${seed}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-		} finally { await s.cleanup(); }
+		const config = { maxConcurrent: 4 + (seed % 4) };
+		let calls: Calls = [], before: Said[] = [], edited = "";
+		// The run, its resume that is stopped too, and the resume of that one.
+		for (const [version, tag] of ["old", "mid", "new"].entries()) {
+			// The names of the twins leave the journal in the middle run, or stay in it.
+			const s = clocked(script(edited, version, version === 1 && seed % 2 === 0 ? "other" : "twin"), { config, ...(version > 0 ? { deps: { replay: new Replay("swarm-old", calls) } } : {}) });
+			try {
+				const game = await play(s, next, tag, version === 2 ? "finish" : "stop", before);
+				game.check();
+				const agents = s.run.agents, reused = agents.filter((agent) => agent.replay === "reused").map((agent) => agent.prompt ?? "");
+				const done = calls.filter((call) => call.state === "done").map((call) => call.key.hash);
+				assert.ok(agents.every((agent) => agent.replay !== "reused" || done.includes(agent.key?.hash ?? "")), "only what was done is reused");
+				if (edited === "") assert.ok(agents.every((agent) => agent.replay === "reused" || !done.includes(agent.key?.hash ?? "")), "all that was done is reused");
+				assert.deepEqual(new Set(game.brought().map(({ id }) => id)), new Set(before.filter(({ author }) => reused.includes(author)).map(({ id }) => id)), "the posts that the journal brought");
+				for (const { key, label, board } of agents) {
+					const old = calls.find((call) => call.key.seq === key?.seq);
+					if (old?.board && old.label === label) assert.equal(board?.name, old.board.name, "an agent keeps its name");
+				}
+				const names = new Set(calls.map((call) => call.board && `${call.board.board} ${call.board.name}`));
+				brought += game.brought().length;
+				direct += game.brought().filter(({ reader }) => reader?.includes("twin") && !reused.includes(reader)).length;
+				lost += game.brought().filter(({ board, to }) => to !== undefined && !names.has(`${board} ${to}`)).length;
+				if (version === 2) break;
+				before = [...game.brought(), ...game.said];
+				if (version === 0) edited = seed % 4 === 1 ? "" : game.owed() ?? "red";
+				const read = readJournal(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
+				assert.ok(read.ok);
+				calls = read.journal.calls;
+			} catch (error) {
+				throw new Error(`seed ${seed}, run ${tag}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+			} finally { await s.cleanup(); }
+		}
 	}
-	assert.ok(brought > SEEDS && direct > SEEDS / 10, `the seeds brought only ${brought} posts, ${direct} of them to one twin that ran again`);
+	assert.ok(brought > SEEDS && direct > SEEDS / 10 && lost > 0, `the seeds brought only ${brought} posts, ${direct} of them to one twin that ran again, ${lost} to a name that the journal has no agent for`);
 });

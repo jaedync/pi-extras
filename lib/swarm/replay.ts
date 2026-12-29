@@ -42,8 +42,8 @@ export interface SavedCall extends SavedFacts {
 }
 
 export type Decision =
-	/** `posts`: what it posted on its board. One that runs again posts again. */
-	| ({ readonly reuse: true; readonly value: unknown; readonly posts?: readonly Post[] } & SavedFacts)
+	/** `seat`: its place on its board, with its posts. One that runs again posts again. */
+	| ({ readonly reuse: true; readonly value: unknown; readonly seat?: Seat } & SavedFacts)
 	/** rerun: it failed, stopped or never ended there; changed: its key differs; after-change: an earlier key differed; new: the earlier run has no call there. */
 	| { readonly reuse: false; readonly why: "rerun" | "changed" | "after-change" | "new" };
 
@@ -64,14 +64,14 @@ export class Replay {
 	changedAt: string | undefined;
 	private readonly saved = new Map<string, SavedCall>();
 	private readonly used = new Set<string>();
-	/** Each board and name of a saved call, as JSON. */
+	/** Each board with a name that a saved call had there, or that a saved post is for, as JSON. */
 	private readonly names: ReadonlySet<string>;
 	private readonly tally: ReplayCounts = { reused: 0, rerun: 0, changed: 0, fresh: 0 };
 
 	constructor(from: string, calls: readonly SavedCall[]) {
 		this.from = from;
 		for (const call of calls) if (!this.saved.has(call.key.seq)) this.saved.set(call.key.seq, call);
-		this.names = new Set(calls.flatMap(({ board }) => (board ? [JSON.stringify([board.board, board.name])] : [])));
+		this.names = new Set(calls.flatMap(({ board }) => (board ? [board.name, ...board.posts.flatMap(({ to }) => to ?? [])].map((name) => JSON.stringify([board.board, name])) : [])));
 	}
 
 	/** Done calls the journal can answer, when the resumed run asks for them in the same way. */
@@ -90,7 +90,8 @@ export class Replay {
 
 	/**
 	 * The name on `board` of the call with `key`, which it keeps when it is as it was, or has the same label at its place. Saved posts name their
-	 * reader so, also after an edit: no other call gets a name that `hadName`, though the call that had it may never come again.
+	 * reader so, also after an edit, so no other call gets a name that `hadName`: the call that had it may never come again, or have left the journal
+	 * in a resume before this one.
 	 */
 	nameOf(key: CallKey | undefined, board: string, label: string): string | undefined {
 		const saved = key && this.saved.get(key.seq);
@@ -101,9 +102,9 @@ export class Replay {
 		return this.names.has(JSON.stringify([board, name]));
 	}
 
-	/** The largest number of a saved post, so that new ones come after all of them. */
+	/** The largest number of a post that a saved call wrote or did not read, so that new ones come after all of them. */
 	lastPost(): number {
-		return [...this.saved.values()].flatMap((call) => call.board?.posts ?? []).reduce((last, { n }) => Math.max(last, n), 0);
+		return [...this.saved.values()].flatMap(({ board }) => [...(board?.posts ?? []).map(({ n }) => n), ...(board?.unread ?? [])]).reduce((last, n) => Math.max(last, n), 0);
 	}
 
 	/** Whether the call with `key` gets a saved result; a call with no key never does. */
@@ -118,7 +119,7 @@ export class Replay {
 		}
 		if (!complete(saved)) return this.live("rerun");
 		this.tally.reused++;
-		return { reuse: true, ...(saved.board ? { posts: saved.board.posts } : {}), value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}), ...(saved.atTurnLimit !== undefined ? { atTurnLimit: saved.atTurnLimit } : {}) };
+		return { reuse: true, ...(saved.board ? { seat: saved.board } : {}), value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}), ...(saved.atTurnLimit !== undefined ? { atTurnLimit: saved.atTurnLimit } : {}) };
 	}
 
 	private live(why: "rerun" | "changed" | "after-change" | "new"): Decision {
@@ -179,7 +180,8 @@ function savedPost(value: unknown): Post | undefined {
 
 function savedSeat(value: unknown): Seat | undefined {
 	if (!isRecord(value) || typeof value.board !== "string" || typeof value.name !== "string" || !Array.isArray(value.posts)) return undefined;
-	return { board: value.board, name: oneLine(value.name), posts: value.posts.map(savedPost).filter((post): post is Post => post !== undefined) };
+	const unread = Array.isArray(value.unread) ? value.unread.filter((n): n is number => Number.isSafeInteger(n)) : [];
+	return { board: value.board, name: oneLine(value.name), posts: value.posts.map(savedPost).filter((post): post is Post => post !== undefined), ...(unread.length > 0 ? { unread } : {}) };
 }
 
 function savedCall(value: unknown): SavedCall | undefined {

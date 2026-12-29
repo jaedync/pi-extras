@@ -125,15 +125,15 @@ export class Board {
 		throw new Error(`${reader ? `${JSON.stringify(to)} has ended and reads no more posts` : to ? `This board has no teammate ${JSON.stringify(to)}` : "to is blank"}. ${others} Leave out to, and the post goes to the whole board, also to those that join later.`);
 	}
 
-	/** An agent's place; `posts` are those that the journal of an earlier run has of it. */
-	join(entry: AgentEntry, task: string, posts: readonly Post[]): Member {
+	/** An agent's place; `saved` is the one that the journal of an earlier run has of it, when its result is reused. */
+	join(entry: AgentEntry, task: string, saved?: Seat): Member {
 		const own = this.deps.replay?.nameOf(entry.key, this.name, entry.label);
 		const name = own !== undefined && !this.names.has(own) ? own : this.freeName(entry.label);
 		this.names.add(name);
-		const member: Member = { entry, seat: { board: this.name, name, posts: [...posts] }, task, read: 0, handed: new Map() };
+		const member: Member = { entry, seat: { ...saved, board: this.name, name, posts: [...(saved?.posts ?? [])] }, task, read: 0, handed: new Map() };
 		entry.board = member.seat;
 		this.members.push(member);
-		for (const post of posts) this.add(member.seat, post);
+		for (const post of member.seat.posts) this.add(member.seat, post);
 		return member;
 	}
 
@@ -216,10 +216,10 @@ export class Boards {
 		this.last = deps.replay?.lastPost() ?? 0;
 	}
 
-	/** Gives an agent its place on the board `name`, with the posts to bring back when a resumed run reuses its result. */
-	join(entry: AgentEntry, name: string, prompt: string, posts: readonly Post[] = []): void {
+	/** Gives an agent its place on the board `name`, as `saved` has it when a resumed run reuses its result. */
+	join(entry: AgentEntry, name: string, prompt: string, saved?: Seat): void {
 		const board = this.boards.get(name) ?? this.open(name);
-		const member = board.join(entry, oneLine(prompt.slice(0, 4 * TASK_CHARS)).slice(0, TASK_CHARS), posts);
+		const member = board.join(entry, oneLine(prompt.slice(0, 4 * TASK_CHARS)).slice(0, TASK_CHARS), saved);
 		this.seats.set(entry, {
 			id: board.id, noteUnread: () => board.noteUnread(member),
 			hand: (fresh) => {

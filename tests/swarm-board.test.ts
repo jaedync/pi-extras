@@ -46,6 +46,13 @@ function breaks(s: Setup, name: string, draft: string, error = "the model broke"
 	s.h.lastCall(name).fail(new Error(error));
 }
 
+/** The calls that a resume of this run would read. */
+function journalCalls(s: Pick<Setup, "dir">): readonly SavedCall[] {
+	const read = readJournal(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
+	assert.ok(read.ok);
+	return read.journal.calls;
+}
+
 async function withRun(source: string, options: Parameters<typeof setup>[1], use: (s: Setup, done: Promise<void>) => Promise<void>): Promise<void> {
 	const s = setup(source, options);
 	try { await use(s, s.run.start()); } finally { await s.cleanup(); }
@@ -172,7 +179,10 @@ test("the text of a turn that broke is no result: a correction that breaks fails
 });
 
 test("a reply at the turn limit counts, and the run says which posts its agent did not read", async () => {
-	const s = clocked('return parallel(["a", "b"].map((label) => () => agent("Audit " + label, { label, board: "audit", ...(label === "b" ? { maxTurns: 1 } : {}) })))');
+	const UNREAD = /\nPosts that came after their reader's last turn, so its reply does not know of them: "b" \(1 from "a"\)\n/;
+	const script = 'return parallel(["a", "b"].map((label) => () => agent("Audit " + label, { label, board: "audit", ...(label === "b" ? { maxTurns: 1 } : {}) })))';
+	const s = clocked(script);
+	let calls: readonly SavedCall[] = [];
 	try {
 		const done = s.run.start();
 		await until(() => s.live().length === 2, "the team");
@@ -186,8 +196,21 @@ test("a reply at the turn limit counts, and the run says which posts its agent d
 		a.finish();
 		await done;
 		assert.deepEqual(s.run.agents.map((agent) => [agent.result, agent.board?.unread]), [["fine", undefined], ["mine", [2]]]);
-		assert.match(s.delivered[0]?.text ?? "", /\nPosts that came after their reader's last turn, so its reply does not know of them: "b" \(1 from "a"\)\n/);
+		assert.match(s.delivered[0]?.text ?? "", UNREAD);
+		calls = journalCalls(s);
 	} finally { await s.cleanup(); }
+	// A resume that reuses the reply says so again, as long as it brings the post too.
+	for (const [state, said] of [["done", true], ["stopped", false]] as const) {
+		const again = clocked(script, { deps: { replay: new Replay("old", calls.map((call, at) => (at === 0 ? { ...call, state } : call))) } });
+		try {
+			const done = again.run.start();
+			await until(() => again.live().length === 1 || again.run.endedAt !== undefined, "the agent that runs again, or the end");
+			if (!said) worker(again, "a").finish();
+			await done;
+			assert.deepEqual(again.run.agents.map((agent) => [agent.replay, agent.board?.unread]), [[said ? "reused" : "rerun", undefined], ["reused", [2]]]);
+			assert.equal(UNREAD.test(again.delivered[0]?.text ?? ""), said);
+		} finally { await again.cleanup(); }
+	}
 });
 
 test("an agent with no board has no post tool, no board on its record and the preamble as it was", async () => {
@@ -345,6 +368,11 @@ test("in a resumed run a name on a board stays with the call that had it: at its
 	assert.equal(replay.lastPost(), 4);
 });
 
+test("a name that a saved direct post is for stays taken, and no new post gets a number that a saved agent did not read", () => {
+	const replay = new Replay("old", [saved("1", { board: { board: "audit", name: "a", posts: [{ n: 4, at: 1, to: "gone", text: "x" }] } }), saved("2", { board: { board: "audit", name: "b", posts: [], unread: [4, 7] } })]);
+	assert.deepEqual([replay.hadName("audit", "gone"), replay.hadName("other", "gone"), replay.lastPost()], [true, false, 7]);
+});
+
 /** Two agents that share a label and join in the order in which their gates open, beside one that posts to the second. */
 const TWINS = (check: string) => `return parallel([() => agent("author", { label: "author", board: "t" }), async () => {
 	await agent("${check}");
@@ -368,9 +396,7 @@ test("after a resume of an edited script a direct post still reaches the agent t
 		await until(() => s.run.agents[0]?.state === "done", "the author's end");
 		await s.run.stop("enough");
 		await done;
-		const read = readJournal(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
-		assert.ok(read.ok);
-		calls = read.journal.calls;
+		calls = journalCalls(s);
 	});
 	const got = (s: Setup, prompt: string) => s.h.calls.get(byPrompt(s, prompt)?.name ?? "")?.[0]?.text.includes("for the parser");
 	await withRun(TWINS("check again"), { args: "twin", deps: { replay: new Replay("old", calls) } }, async (s) => {
@@ -379,11 +405,21 @@ test("after a resume of an edited script a direct post still reaches the agent t
 		assert.deepEqual([byPrompt(s, "cache")?.board?.name, byPrompt(s, "parser")?.board?.name], ["twin", "twin-2"]);
 		assert.deepEqual([got(s, "cache"), got(s, "parser")], [false, true]);
 	});
-	await withRun(TWINS("check again"), { args: "other", deps: { replay: new Replay("old", calls) } }, async (s) => {
+	await withRun(TWINS("check again"), { args: "other", deps: { replay: new Replay("old", calls) } }, async (s, done) => {
 		await until(() => s.running().length === 1, "the check");
 		await joined(s, ["parser", "cache"]);
 		assert.deepEqual([byPrompt(s, "cache")?.board?.name, byPrompt(s, "parser")?.board?.name], ["other-2", "other"]);
 		assert.deepEqual([got(s, "cache"), got(s, "parser")], [false, false], "no one has its name now");
+		await s.run.stop("enough");
+		await done;
+		calls = journalCalls(s);
+	});
+	// That journal has the post, and no agent with the name that it is for.
+	await withRun(TWINS("check once more"), { args: "twin", deps: { replay: new Replay("old", calls) } }, async (s) => {
+		await until(() => s.running().length === 1, "the check");
+		await joined(s, ["parser", "cache"]);
+		assert.deepEqual([byPrompt(s, "cache")?.board?.name, byPrompt(s, "parser")?.board?.name], ["twin-3", "twin"]);
+		assert.deepEqual([got(s, "cache"), got(s, "parser")], [false, false]);
 	});
 });
 
@@ -400,9 +436,7 @@ test("a post that a resume brings after a newer one was read has the same place 
 		await until(() => s.running().length === 1, "two ends");
 		await s.run.stop("enough");
 		await done;
-		const read = readJournal(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
-		assert.ok(read.ok);
-		calls = read.journal.calls;
+		calls = journalCalls(s);
 	});
 	await withRun(script, { deps: { replay: new Replay("old", calls) } }, async (s, done) => {
 		await until(() => s.running().length === 1 && s.run.agents.length === 4, "the reader and the others' places");
@@ -432,10 +466,8 @@ test("a new call that joins before a saved agent leaves it its name", async () =
 		await worker(s, "judge-2").post("seen");
 		for (const { name } of s.running()) s.h.lastCall(name).finish("fine");
 		await done;
-		const read = readJournal(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
-		assert.ok(read.ok);
 		// As if the first run never made the first call, and the last one had its name.
-		calls = read.journal.calls.filter((call) => call.key.seq !== "1.0/1").map((call) => (call.board ? { ...call, board: { ...call.board, name: "judge" } } : call));
+		calls = journalCalls(s).filter((call) => call.key.seq !== "1.0/1").map((call) => (call.board ? { ...call, board: { ...call.board, name: "judge" } } : call));
 	});
 	await withRun(script, { deps: { replay: new Replay("old", calls) } }, async (s, done) => {
 		await until(() => s.run.agents.length === 3 && s.running().length === 1, "the new worker");
@@ -457,9 +489,7 @@ test("a resumed run gives the posts of finished agents in the order in which the
 		await until(() => s.running().length === 1, "two ends");
 		await s.run.stop("enough");
 		await until(() => s.run.endedAt !== undefined, "the first run's end");
-		const read = readJournal(readFileSync(join(s.dir, "swarm-test.json"), "utf8"));
-		assert.ok(read.ok);
-		calls = read.journal.calls;
+		calls = journalCalls(s);
 	});
 	await withRun(TEAM, { args: ["a", "b", "c"], deps: { replay: new Replay("old", calls) } }, async (s) => {
 		await until(() => s.running().length === 1, "the one that runs again");
@@ -470,12 +500,12 @@ test("a resumed run gives the posts of finished agents in the order in which the
 test("a journal's posts are read as data: only well-formed ones count, and names lose control codes", () => {
 	const post = { n: 1, at: 5, text: "found" };
 	const journal = { id: "a-1", name: "a", state: "stopped", script: "return 1", agents: [
-		{ state: "done", result: "r", key: { seq: "1", hash: HASH }, board: { board: "audit", name: "a\u001b[2J", posts: [{ ...post, text: " found\r" }, { ...post, n: 2, to: "b\u001b[2J" }, { ...post, n: "3" }, { ...post, text: 4 }, { ...post, text: "x".repeat(MAX_POST_CHARS + 1) }, null] } },
+		{ state: "done", result: "r", key: { seq: "1", hash: HASH }, board: { board: "audit", name: "a\u001b[2J", posts: [{ ...post, text: " found\r" }, { ...post, n: 2, to: "b\u001b[2J" }, { ...post, n: "3" }, { ...post, text: 4 }, { ...post, text: "x".repeat(MAX_POST_CHARS + 1) }, null], unread: [3, "4", 5.5, null] } },
 		{ state: "done", result: "r", key: { seq: "2", hash: HASH }, board: { board: "audit", name: 3, posts: [] } },
 	] };
 	const read = readJournal(JSON.stringify(journal));
 	assert.ok(read.ok);
-	assert.deepEqual(read.journal.calls.map((call) => call.board), [{ board: "audit", name: "a", posts: [post, { ...post, n: 2, to: "b" }] }, undefined]);
+	assert.deepEqual(read.journal.calls.map((call) => call.board), [{ board: "audit", name: "a", posts: [post, { ...post, n: 2, to: "b" }], unread: [3] }, undefined]);
 });
 
 test("the messages of a run show its posts in time order, also those that the journal brought, and name an agent as its board does", () => {

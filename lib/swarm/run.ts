@@ -18,7 +18,7 @@ import type { GoShare } from "./spend.ts";
 import { type AgentPlan, keyOptions, planAgent, runVote, type WorkerDetails } from "./calls.ts";
 import { type CallKey, callHash, scriptSeq, voterSeq } from "./keys.ts";
 import { type Replay, replayedEntry, reusedEntry } from "./replay.ts";
-import type { Post } from "./posts.ts";
+import type { Seat } from "./posts.ts";
 import { Boards } from "./board.ts";
 import { RunControls } from "./controls.ts";
 import { RunDelays } from "./delays.ts";
@@ -320,7 +320,7 @@ export class SwarmRun {
 		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, keyOptions(options, call.vote === true), plan.model.ref, this.deps.script.webAsked) };
 		const saved = this.deps.replay?.decide(key);
 		if (saved?.reuse) {
-			reusedEntry(this.entry(plan, call.vote === true, prompt, key, saved.posts), saved, this.deps.now());
+			reusedEntry(this.entry(plan, call.vote === true, prompt, key, saved.seat), saved, this.deps.now());
 			this.journal.later();
 			return saved.value;
 		}
@@ -386,10 +386,10 @@ export class SwarmRun {
 		return result;
 	}
 
-	private entry(plan: AgentPlan, vote: boolean, prompt: string, key: CallKey | undefined, posts?: readonly Post[]): AgentEntry {
+	private entry(plan: AgentPlan, vote: boolean, prompt: string, key: CallKey | undefined, seat?: Seat): AgentEntry {
 		const entry = newEntry(this.agents.length + 1, plan, (plan.phase === undefined ? undefined : addPhase(this.phases, plan.phase)) ?? this.phase, vote, prompt, key);
 		this.agents.push(entry);
-		if (plan.board !== undefined) this.boards.join(entry, plan.board, prompt, posts);
+		if (plan.board !== undefined) this.boards.join(entry, plan.board, prompt, seat);
 		if (this.growthTimer === undefined && this.growth.news(this.agents.length)) this.growthTimer = this.timers.set(() => this.tellGrowth(), GROWTH_MS);
 		this.changed();
 		return entry;

@@ -252,7 +252,9 @@ How a board works:
 
 - A worker's name there is its `label`. A second worker with the same label is
   `label-2`. A resume keeps these names, also with an edited script: a call at
-  the same place with the same label has its old name, and no other call gets it.
+  the same place with the same label as in the run before has its old name. No
+  other call gets that name, or one that a saved post is for. So such a post
+  reaches the agent that it was for, or no one.
 - Its instructions name the teammates known so far, up to 30, with the start of
   each one's task, and say what to post and what not.
 - The worker gets one more tool, `post({ text, to })`. `to` is one teammate's

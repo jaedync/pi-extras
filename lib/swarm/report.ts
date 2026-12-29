@@ -223,10 +223,14 @@ function turnLimitLine(summary: RunSummary): string | undefined {
 
 /** Agents whose reply counts, though posts of their board came when they had no turn left to read them. */
 function unreadLine(summary: RunSummary): string | undefined {
-	const late = summary.agents.filter((agent) => agent.state === "done" && agent.board?.unread?.length);
-	if (late.length === 0) return undefined;
 	const authors = new Map(summary.agents.flatMap(({ board }) => (board?.posts ?? []).map(({ n }) => [n, JSON.stringify(board?.name)] as const)));
-	const shown = late.slice(0, MAX_FAILED_LINES).map(({ board }) => `${JSON.stringify(board?.name)} (${board?.unread?.length} from ${[...new Set(board?.unread?.map((n) => authors.get(n)))].join(", ")})`).join(", ");
+	const late = summary.agents.flatMap(({ state, board }) => {
+		// A resumed run does not have the posts of an agent that runs again.
+		const from = state === "done" ? (board?.unread ?? []).flatMap((n) => authors.get(n) ?? []) : [];
+		return from.length > 0 ? [`${JSON.stringify(board?.name)} (${from.length} from ${[...new Set(from)].join(", ")})`] : [];
+	});
+	if (late.length === 0) return undefined;
+	const shown = late.slice(0, MAX_FAILED_LINES).join(", ");
 	const more = late.length - MAX_FAILED_LINES;
 	return `Posts that came after their reader's last turn, so its reply does not know of them: ${shown}${more > 0 ? `, and ${more} more` : ""}`;
 }
