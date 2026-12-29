@@ -5,13 +5,35 @@
  * pinned without a browser.
  */
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { createServer } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import vm from "node:vm";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { assignRoles, easeKind, parseColor, scrubMarkup, stripTransitions, toHex } from "../skills/walkthrough-video/scripts/film/tokens.mjs";
 import { collectPageFacts } from "../skills/walkthrough-video/scripts/film/lift-page.mjs";
 import * as liftMod from "../skills/walkthrough-video/scripts/film/lift.mjs";
 
 const { brandCss, crashRetrySize, fontFile, fontFormat } = liftMod;
+
+function listenLocal(handler) {
+	const server = createServer(handler);
+	return new Promise((resolve) => {
+		server.listen(0, "127.0.0.1", () => {
+			const addr = server.address();
+			const port = typeof addr === "object" && addr ? addr.port : 0;
+			resolve({
+				server,
+				port,
+				origin: `http://127.0.0.1:${port}`,
+				close: () => new Promise((done) => server.close(() => done())),
+			});
+		});
+	});
+}
 
 test("colours normalise to lower-case hex, with alpha only when it is not 1", () => {
 	assert.deepEqual(parseColor("rgb(46, 35, 32)"), { r: 46, g: 35, b: 32, a: 1 });
@@ -225,13 +247,29 @@ test("collectPageFacts rejects unsafe @font-face URLs and caps collected font fa
 	assert.equal(facts.fontFaces[4].src, "https://cdn.example/ok.woff2");
 });
 
-test("validateFontUrl and fetchValidatedFont block SSRF, unsafe schemes, private DNS, bad redirects, and oversize bodies", async () => {
+test("validateFontUrl and fetchValidatedFont block SSRF, non-canonical IPv4, private DNS, bad redirects, and oversize bodies", async () => {
 	const { isPrivateHost, validateFontUrl, fetchValidatedFont } = liftMod;
 	assert.equal(typeof isPrivateHost, "function");
 	assert.equal(typeof validateFontUrl, "function");
 	assert.equal(typeof fetchValidatedFont, "function");
 
+	// M1: Non-canonical IPv4 literals (octal, hex, shorthand, leading zeros) must be rejected.
+	for (const nonCanonical of ["0177.0.0.1", "0x7f.0.0.1", "127.1", "012.0.0.1", "10.1", "172.16.1", "0177.0.0.1.", "2130706433", "0x7f000001", "127.000.0.1"]) {
+		assert.equal(isPrivateHost(nonCanonical), true, `isPrivateHost must block non-canonical IPv4 ${nonCanonical}`);
+	}
+
+	assert.equal(isPrivateHost("fonts.gstatic.com"), false);
+	assert.equal(isPrivateHost("93.184.216.34"), false);
+	assert.equal(isPrivateHost("2606:2800:220:1:248:1893:25c8:1946"), false);
+	for (const priv of ["", "metadata", "a.local", "a.localhost", "a.home.arpa", "0.0.0.0", "172.16.0.1", "192.168.1.1", "224.0.0.1", "::", "::1", "2002:7f00:1::1", "2001::1", "2001:2::1", "2001:10::1", "2001:20::1", "2001:db8::1", "3fff::1", "fe80::1%eth0"]) {
+		assert.equal(isPrivateHost(priv), true, `isPrivateHost must block ${priv}`);
+	}
+
 	const publicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+	const valid = await validateFontUrl("https://cdn.example/f.woff2", { lookup: publicLookup });
+	assert.equal(valid.ok, true);
+	assert.deepEqual(valid.addresses, [{ address: "93.184.216.34", family: 4 }]);
+
 	const blockedUrls = [
 		"file:///etc/passwd",
 		"data:font/woff2;base64,AAAA",
@@ -245,153 +283,28 @@ test("validateFontUrl and fetchValidatedFont block SSRF, unsafe schemes, private
 		"http://localhost/f.woff2",
 		"http://service.internal/f.woff2",
 	];
-	let calls = 0;
-	const requestContext = {
-		get: async () => {
-			calls += 1;
-			return { status: () => 200, ok: () => true, headers: () => ({}), body: async () => Buffer.from("font") };
-		},
+	let connectCalls = 0;
+	const neverConnect = () => {
+		connectCalls += 1;
+		throw new Error("must not open socket for blocked URL");
 	};
 	for (const bad of blockedUrls) {
 		const checked = await validateFontUrl(bad, { lookup: publicLookup });
 		assert.equal(checked.ok, false, `validateFontUrl must reject ${bad}`);
-		const fetched = await fetchValidatedFont(requestContext, bad, { lookup: publicLookup });
+		const fetched = await fetchValidatedFont(bad, { lookup: publicLookup, request: neverConnect });
 		assert.equal(fetched.ok, false, `fetchValidatedFont must reject ${bad}`);
 	}
-	assert.equal(calls, 0, "requestContext.get must never run for blocked URLs");
+	assert.equal(connectCalls, 0, "blocked URLs must never initiate a socket connection");
 
 	// Public hostnames whose DNS returns private IPv4 or IPv6 are blocked before connecting.
 	for (const privIp of ["127.0.0.1", "169.254.169.254", "10.0.0.1", "::1", "::ffff:127.0.0.1", "fe80::1", "fc00::1"]) {
-		const res = await fetchValidatedFont(requestContext, "https://rebind.example/font.woff2", {
+		const res = await fetchValidatedFont("https://rebind.example/font.woff2", {
 			lookup: async () => [{ address: privIp }],
+			request: neverConnect,
 		});
 		assert.equal(res.ok, false, `DNS answer ${privIp} must be blocked`);
 	}
-	assert.equal(calls, 0, "requestContext.get must never run when DNS returns a private IP");
-
-	// Redirect from public host to metadata/loopback is blocked with maxRedirects: 0.
-	for (const target of ["http://169.254.169.254/latest/meta-data/", "http://127.0.0.1/secret.woff2"]) {
-		const seenOpts = [];
-		let disposed = 0;
-		const redirCtx = {
-			get: async (u, opts) => {
-				seenOpts.push({ u, opts });
-				return {
-					status: () => 302,
-					ok: () => false,
-					headers: () => ({ location: target }),
-					body: async () => Buffer.alloc(0),
-					dispose: async () => { disposed += 1; },
-				};
-			},
-		};
-		const res = await fetchValidatedFont(redirCtx, "https://cdn.example/f.woff2", { lookup: publicLookup });
-		assert.equal(res.ok, false, `redirect to ${target} must be blocked`);
-		assert.equal(seenOpts.length, 1, "must not connect to private redirect target");
-		assert.equal(seenOpts[0].opts.maxRedirects, 0);
-		assert.equal(disposed, 1);
-	}
-
-	// Redirect chain exceeding 3 hops is blocked.
-	let hops = 0;
-	const loopCtx = {
-		get: async (u) => {
-			hops += 1;
-			return {
-				status: () => 302,
-				ok: () => false,
-				headers: () => ({ location: `https://cdn.example/hop-${hops}.woff2` }),
-				body: async () => Buffer.alloc(0),
-				dispose: async () => {},
-			};
-		},
-	};
-	const tooMany = await fetchValidatedFont(loopCtx, "https://cdn.example/hop-0.woff2", { lookup: publicLookup });
-	assert.equal(tooMany.ok, false);
-	assert.equal(hops, 4);
-
-	// Oversized content-length header is rejected before reading body.
-	let bodyReads = 0;
-	const bigHeaderCtx = {
-		get: async () => ({
-			status: () => 200,
-			ok: () => true,
-			headers: () => ({ "content-length": "99999999" }),
-			body: async () => { bodyReads += 1; return Buffer.alloc(10); },
-			dispose: async () => {},
-		}),
-	};
-	const bigHeader = await fetchValidatedFont(bigHeaderCtx, "https://cdn.example/big.woff2", { lookup: publicLookup, maxBytes: 1024 });
-	assert.equal(bigHeader.ok, false);
-	assert.equal(bodyReads, 0);
-
-	// Oversized response body (> maxBytes) is rejected.
-	const bigBodyCtx = {
-		get: async () => ({
-			status: () => 200,
-			ok: () => true,
-			headers: () => ({}),
-			body: async () => Buffer.alloc(2048),
-			dispose: async () => {},
-		}),
-	};
-	const bigBody = await fetchValidatedFont(bigBodyCtx, "https://cdn.example/big-body.woff2", { lookup: publicLookup, maxBytes: 1024 });
-	assert.equal(bigBody.ok, false);
-
-	// Request timeout / transport error rejects cleanly.
-	const timeoutCtx = {
-		get: async () => { throw new Error("Request timed out"); },
-	};
-	const timedOut = await fetchValidatedFont(timeoutCtx, "https://cdn.example/slow.woff2", { lookup: publicLookup, timeoutMs: 250 });
-	assert.equal(timedOut.ok, false);
-	assert.match(timedOut.reason, /timed out/i);
-
-	// Local dev server allowedLocalOrigin allows same-origin fonts only.
-	const localOrigin = "http://127.0.0.1:47811";
-	let localHits = 0;
-	const localCtx = {
-		get: async (u) => {
-			localHits += 1;
-			if (u.endsWith("/redir-private")) {
-				return {
-					status: () => 302,
-					ok: () => false,
-					headers: () => ({ location: "http://127.0.0.1:9999/secret" }),
-					body: async () => Buffer.alloc(0),
-					dispose: async () => {},
-				};
-			}
-			return {
-				status: () => 200,
-				ok: () => true,
-				headers: () => ({ "content-length": "4" }),
-				body: async () => Buffer.from("woff"),
-				dispose: async () => {},
-			};
-		},
-	};
-	const sameOrigin = await fetchValidatedFont(localCtx, "http://127.0.0.1:47811/fonts/a.woff2", { allowedLocalOrigin: localOrigin });
-	assert.equal(sameOrigin.ok, true);
-	assert.equal(sameOrigin.body.toString(), "woff");
-	assert.equal(localHits, 1);
-
-	const otherPort = await fetchValidatedFont(localCtx, "http://127.0.0.1:9999/fonts/a.woff2", { allowedLocalOrigin: localOrigin });
-	assert.equal(otherPort.ok, false);
-	const metadata = await fetchValidatedFont(localCtx, "http://169.254.169.254/a.woff2", { allowedLocalOrigin: localOrigin });
-	assert.equal(metadata.ok, false);
-	assert.equal(localHits, 1, "cross-port and metadata targets must never be fetched");
-
-	const redirOffOrigin = await fetchValidatedFont(localCtx, "http://127.0.0.1:47811/redir-private", { allowedLocalOrigin: localOrigin });
-	assert.equal(redirOffOrigin.ok, false);
-	assert.equal(localHits, 2, "redirect off allowedLocalOrigin must stop before second hop");
-
-	// Public host classification, public redirect success, DNS failure, and HTTP error paths.
-	assert.equal(isPrivateHost("fonts.gstatic.com"), false);
-	assert.equal(isPrivateHost("93.184.216.34"), false);
-	assert.equal(isPrivateHost("2606:2800:220:1:248:1893:25c8:1946"), false);
-	for (const priv of ["", "metadata", "a.local", "a.localhost", "a.home.arpa", "0.0.0.0", "172.16.0.1", "192.168.1.1", "224.0.0.1", "::", "::1", "2002:7f00:1::1", "2001::1", "2001:2::1", "2001:10::1", "2001:20::1", "2001:db8::1", "3fff::1", "fe80::1%eth0"]) {
-		assert.equal(isPrivateHost(priv), true, `isPrivateHost must block ${priv}`);
-	}
+	assert.equal(connectCalls, 0);
 
 	const dnsFail = await validateFontUrl("https://cdn.example/f.woff2", {
 		lookup: async () => { throw new Error("ENOTFOUND"); },
@@ -402,35 +315,271 @@ test("validateFontUrl and fetchValidatedFont block SSRF, unsafe schemes, private
 	});
 	assert.equal(dnsEmpty.ok, false);
 
-	const pubRedirCtx = {
-		get: async (u) => {
-			if (u.endsWith("/old.woff2")) {
-				return {
-					status: () => 301,
-					ok: () => false,
-					headers: () => ({ location: "/new.woff2" }),
-					body: async () => Buffer.alloc(0),
-					dispose: async () => {},
-				};
-			}
-			return {
-				status: () => 200,
-				ok: () => true,
-				headers: () => ({ "content-length": "5" }),
-				body: async () => Buffer.from("woff2"),
-				dispose: async () => {},
-			};
-		},
+	// H1: DNS rebinding TOCTOU prevention — request receives pinned lookup callback with validated IP, agent:false, Host, SNI.
+	let dnsCalls = 0;
+	const rebindingLookup = async () => {
+		dnsCalls += 1;
+		return dnsCalls === 1 ? [{ address: "93.184.216.34", family: 4 }] : [{ address: "127.0.0.1", family: 4 }];
 	};
-	const pubRedir = await fetchValidatedFont(pubRedirCtx, "https://cdn.example/old.woff2", { lookup: publicLookup });
-	assert.equal(pubRedir.ok, true);
-	assert.equal(pubRedir.url, "https://cdn.example/new.woff2");
-	assert.equal(pubRedir.body.toString(), "woff2");
+	let capturedOpts = null;
+	const spyRequest = (opts, cb) => {
+		capturedOpts = opts;
+		const req = new EventEmitter();
+		req.destroy = () => {};
+		req.end = () => {
+			queueMicrotask(() => {
+				const res = new EventEmitter();
+				res.statusCode = 200;
+				res.headers = { "content-length": "4" };
+				res.complete = true;
+				res.destroy = () => {};
+				res.resume = () => {};
+				cb(res);
+				res.emit("data", Buffer.from("woff"));
+				res.emit("end");
+			});
+		};
+		return req;
+	};
+	const pinnedRes = await fetchValidatedFont("https://rebind.example/font.woff2", {
+		lookup: rebindingLookup,
+		request: spyRequest,
+	});
+	assert.equal(pinnedRes.ok, true);
+	assert.equal(dnsCalls, 1, "DNS lookup must run only once per hop");
+	assert.equal(capturedOpts.agent, false);
+	assert.equal(capturedOpts.servername, "rebind.example");
+	assert.equal(capturedOpts.headers.Host, "rebind.example");
+	assert.equal(capturedOpts.headers["Accept-Encoding"], "identity");
+	assert.equal(capturedOpts.headers.Cookie, undefined);
+	const resolvedViaPinned = await new Promise((resolve, reject) => {
+		capturedOpts.lookup("rebind.example", {}, (err, address, family) => {
+			if (err) reject(err);
+			else resolve({ address, family });
+		});
+	});
+	assert.deepEqual(resolvedViaPinned, { address: "93.184.216.34", family: 4 });
+	assert.equal(dnsCalls, 1, "pinned socket lookup must never invoke DNS again");
+});
 
-	const notFoundCtx = {
-		get: async () => ({ status: () => 404, ok: () => false, headers: () => ({}), body: async () => Buffer.alloc(0), dispose: async () => {} }),
-	};
-	const notFound = await fetchValidatedFont(notFoundCtx, "https://cdn.example/missing.woff2", { lookup: publicLookup });
+test("fetchValidatedFont enforces pinned local requests, streaming byte caps, gzip/brotli bombs, redirects, and shared deadline on a real HTTP server", async (t) => {
+	const { fetchValidatedFont, downloadLiftedFonts, MAX_FONT_ATTEMPTS } = liftMod;
+	assert.equal(typeof downloadLiftedFonts, "function");
+	assert.equal(typeof MAX_FONT_ATTEMPTS, "number");
+
+	let chunkedWrites = 0;
+	let lastHeaders = null;
+	const gzipBomb = gzipSync(Buffer.alloc(5 * 1024 * 1024));
+	const brotliBomb = brotliCompressSync(Buffer.alloc(5 * 1024 * 1024));
+	const gzipOk = gzipSync(Buffer.from("small-valid-font"));
+
+	const srv = await listenLocal((req, res) => {
+		lastHeaders = req.headers;
+		if (req.url === "/fonts/a.woff2") {
+			res.writeHead(200, { "content-type": "font/woff2", "content-length": "4" });
+			res.end(Buffer.from("woff"));
+			return;
+		}
+		if (req.url === "/fonts/redir-ok") {
+			res.writeHead(301, { location: "/fonts/a.woff2" });
+			res.end();
+			return;
+		}
+		if (req.url === "/fonts/redir-private") {
+			res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+			res.end();
+			return;
+		}
+		if (req.url === "/fonts/redir-other-port") {
+			res.writeHead(302, { location: "http://127.0.0.1:9999/secret.woff2" });
+			res.end();
+			return;
+		}
+		if (req.url?.startsWith("/fonts/loop-")) {
+			const hop = Number(req.url.slice("/fonts/loop-".length));
+			res.writeHead(302, { location: `/fonts/loop-${hop + 1}` });
+			res.end();
+			return;
+		}
+		if (req.url === "/fonts/404") {
+			res.writeHead(404);
+			res.end("missing");
+			return;
+		}
+		if (req.url === "/fonts/big-header") {
+			res.writeHead(200, { "content-length": "99999999" });
+			res.end();
+			return;
+		}
+		if (req.url === "/fonts/chunked-bomb") {
+			res.writeHead(200, { "content-type": "font/woff2" });
+			const chunk = Buffer.alloc(4096, 0x41);
+			const pump = () => {
+				if (res.destroyed || chunkedWrites >= 1000) {
+					if (!res.destroyed) res.end();
+					return;
+				}
+				chunkedWrites += 1;
+				res.write(chunk, () => setImmediate(pump));
+			};
+			pump();
+			return;
+		}
+		if (req.url === "/fonts/gzip-bomb") {
+			res.writeHead(200, { "content-encoding": "gzip", "content-length": String(gzipBomb.byteLength) });
+			res.end(gzipBomb);
+			return;
+		}
+		if (req.url === "/fonts/br-bomb") {
+			res.writeHead(200, { "content-encoding": "br", "content-length": String(brotliBomb.byteLength) });
+			res.end(brotliBomb);
+			return;
+		}
+		if (req.url === "/fonts/gzip-ok") {
+			res.writeHead(200, { "content-encoding": "gzip" });
+			res.end(gzipOk);
+			return;
+		}
+		res.writeHead(404);
+		res.end();
+	});
+	t.after(() => srv.close());
+
+	// H1 live socket rebinding proof: localhost allowedLocalOrigin pins call #1 IP; call #2 would fail.
+	let localDnsCalls = 0;
+	const localOrigin = `http://localhost:${srv.port}`;
+	const ok = await fetchValidatedFont(`${localOrigin}/fonts/a.woff2`, {
+		allowedLocalOrigin: localOrigin,
+		lookup: async () => {
+			localDnsCalls += 1;
+			if (localDnsCalls > 1) throw new Error("unexpected second DNS lookup");
+			return [{ address: "127.0.0.1", family: 4 }];
+		},
+	});
+	assert.equal(ok.ok, true);
+	assert.equal(ok.body.toString(), "woff");
+	assert.equal(localDnsCalls, 1);
+	assert.equal(lastHeaders.host, `localhost:${srv.port}`);
+	assert.equal(lastHeaders["accept-encoding"], "identity");
+	assert.equal(lastHeaders.cookie, undefined);
+
+	// Same-origin redirect succeeds; redirects to metadata or other port are blocked.
+	const redirOk = await fetchValidatedFont(`${srv.origin}/fonts/redir-ok`, { allowedLocalOrigin: srv.origin });
+	assert.equal(redirOk.ok, true);
+	assert.equal(redirOk.url, `${srv.origin}/fonts/a.woff2`);
+
+	const redirMeta = await fetchValidatedFont(`${srv.origin}/fonts/redir-private`, { allowedLocalOrigin: srv.origin });
+	assert.equal(redirMeta.ok, false);
+	const redirPort = await fetchValidatedFont(`${srv.origin}/fonts/redir-other-port`, { allowedLocalOrigin: srv.origin });
+	assert.equal(redirPort.ok, false);
+
+	const otherPort = await fetchValidatedFont("http://127.0.0.1:9999/fonts/a.woff2", { allowedLocalOrigin: srv.origin });
+	assert.equal(otherPort.ok, false);
+	const metaDirect = await fetchValidatedFont("http://169.254.169.254/a.woff2", { allowedLocalOrigin: srv.origin });
+	assert.equal(metaDirect.ok, false);
+
+	// Redirect chain exceeding 3 hops is blocked.
+	const loopRes = await fetchValidatedFont(`${srv.origin}/fonts/loop-0`, { allowedLocalOrigin: srv.origin });
+	assert.equal(loopRes.ok, false);
+	assert.match(loopRes.reason, /redirect/i);
+
+	// HTTP 404 and oversized content-length reject cleanly.
+	const notFound = await fetchValidatedFont(`${srv.origin}/fonts/404`, { allowedLocalOrigin: srv.origin });
 	assert.equal(notFound.ok, false);
 	assert.match(notFound.reason, /HTTP 404/);
+
+	const bigHeader = await fetchValidatedFont(`${srv.origin}/fonts/big-header`, { allowedLocalOrigin: srv.origin, maxBytes: 1024 });
+	assert.equal(bigHeader.ok, false);
+	assert.match(bigHeader.reason, /max size/i);
+
+	// H2: Real chunked stream aborts mid-stream without buffering the 4 MiB payload.
+	const chunkedRes = await fetchValidatedFont(`${srv.origin}/fonts/chunked-bomb`, { allowedLocalOrigin: srv.origin, maxBytes: 8 * 1024 });
+	assert.equal(chunkedRes.ok, false);
+	assert.match(chunkedRes.reason, /max size/i);
+	assert.ok(chunkedWrites < 100, `expected early mid-stream abort, saw ${chunkedWrites} writes`);
+
+	// H2: Real gzip bomb (5 MiB uncompressed, ~5 KiB wire) and brotli bomb reject without buffering 5 MiB.
+	const gzipBombRes = await fetchValidatedFont(`${srv.origin}/fonts/gzip-bomb`, { allowedLocalOrigin: srv.origin, maxBytes: 16 * 1024 });
+	assert.equal(gzipBombRes.ok, false);
+	assert.match(gzipBombRes.reason, /max size/i);
+
+	const brBombRes = await fetchValidatedFont(`${srv.origin}/fonts/br-bomb`, { allowedLocalOrigin: srv.origin, maxBytes: 16 * 1024 });
+	assert.equal(brBombRes.ok, false);
+	assert.match(brBombRes.reason, /max size/i);
+
+	const gzipSmall = await fetchValidatedFont(`${srv.origin}/fonts/gzip-ok`, { allowedLocalOrigin: srv.origin, maxBytes: 16 * 1024 });
+	assert.equal(gzipSmall.ok, true);
+	assert.equal(gzipSmall.body.toString(), "small-valid-font");
+
+	// L1: Shared per-font deadline across redirect hops stops second hop when budget is spent.
+	let clockMs = 1_000;
+	let hopFetches = 0;
+	const timedOutRedir = await fetchValidatedFont(`${srv.origin}/fonts/redir-ok`, {
+		allowedLocalOrigin: srv.origin,
+		timeoutMs: 500,
+		now: () => clockMs,
+		request: (opts, cb) => {
+			hopFetches += 1;
+			clockMs += 600;
+			const req = new EventEmitter();
+			req.destroy = () => {};
+			req.end = () => {
+				queueMicrotask(() => {
+					const res = new EventEmitter();
+					res.statusCode = 302;
+					res.headers = { location: "/fonts/a.woff2" };
+					res.destroy = () => {};
+					res.resume = () => {};
+					cb(res);
+				});
+			};
+			return req;
+		},
+	});
+	assert.equal(timedOutRedir.ok, false);
+	assert.match(timedOutRedir.reason, /timed out/i);
+	assert.equal(hopFetches, 1, "shared per-font deadline must stop redirect loop after budget expires");
+
+	// L1: downloadLiftedFonts caches failed URLs in seen and enforces MAX_FONT_ATTEMPTS.
+	const outDir = mkdtempSync(join(tmpdir(), "wv-fonts-"));
+	t.after(() => rmSync(outDir, { recursive: true, force: true }));
+	const dupAttempts = [];
+	const dupFaces = [
+		...Array.from({ length: 5 }, (_, i) => ({ family: `Bad${i}`, src: "https://cdn.example/missing.woff2", weight: "400", style: "normal" })),
+		{ family: "Good1", src: "https://cdn.example/ok.woff2", weight: "400", style: "normal" },
+		{ family: "Good2", src: "https://cdn.example/ok.woff2", weight: "700", style: "normal" },
+	];
+	const lifted = await downloadLiftedFonts(dupFaces, {
+		out: outDir,
+		url: "https://app.example/",
+		log: () => {},
+		fetchFont: async (src) => {
+			dupAttempts.push(src);
+			if (src.endsWith("ok.woff2")) return { ok: true, url: src, body: Buffer.from("woff2") };
+			return { ok: false, reason: "HTTP 404" };
+		},
+	});
+	assert.deepEqual(dupAttempts, ["https://cdn.example/missing.woff2", "https://cdn.example/ok.woff2"]);
+	assert.equal(lifted.length, 2);
+	assert.ok(existsSync(join(outDir, "fonts", "ok.woff2")));
+	assert.equal(readFileSync(join(outDir, "fonts", "ok.woff2"), "utf8"), "woff2");
+
+	// Hard total attempt cap stops failing fetches at MAX_FONT_ATTEMPTS.
+	let failAttempts = 0;
+	const manyBad = Array.from({ length: MAX_FONT_ATTEMPTS + 10 }, (_, i) => ({
+		family: `Fail${i}`,
+		src: `https://cdn.example/fail-${i}.woff2`,
+		weight: "400",
+		style: "normal",
+	}));
+	await downloadLiftedFonts(manyBad, {
+		out: outDir,
+		url: "https://app.example/",
+		log: () => {},
+		fetchFont: async () => {
+			failAttempts += 1;
+			return { ok: false, reason: "HTTP 500" };
+		},
+	});
+	assert.equal(failAttempts, MAX_FONT_ATTEMPTS);
 });

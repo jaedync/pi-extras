@@ -178,10 +178,11 @@ function git(gitArgs) {
 /**
  * --no-renames lists both sides of a rename, so a moved lockfile still counts. -z and core.quotePath=false give raw
  * paths: git would quote a non-ASCII path, and a quoted path matches no glob.
- * @param {string} base
+ * @param {string} range @param {string | null} [top]
  */
-function changedFiles(base) {
-	const fields = git(["-c", "core.quotePath=false", "diff", "-z", "--name-status", "--no-renames", "--end-of-options", `${base}...HEAD`])
+function changedFiles(range, top = null) {
+	const prefix = top !== null ? ["-C", top] : [];
+	const fields = git([...prefix, "-c", "core.quotePath=false", "diff", "-z", "--name-status", "--no-renames", "--end-of-options", range])
 		.split("\0").filter(Boolean);
 	const out = [];
 	for (let i = 0; i + 1 < fields.length; i += 2) out.push({ status: fields[i], path: fields[i + 1] });
@@ -280,7 +281,7 @@ function selectFromBase(top, base, relPath, explicitTriggers) {
 	}
 	const globs = [...(parsed.defaults ? DEFAULT_TRIGGERS : []), ...parsed.globs];
 	try {
-		const changed = changedFiles(base);
+		const changed = changedFiles(`${mergeBase}..HEAD`, top);
 		const decision = decide(changed, globs);
 		if (changed.some((c) => c.path === relPath)) {
 			return { mode: "full", reasons: [...decision.reasons, { file: relPath, glob: "(trigger file)" }] };
@@ -313,7 +314,8 @@ function select(argv) {
 		}
 		const globs = [...(parsed.defaults ? DEFAULT_TRIGGERS : []), ...parsed.globs];
 		try {
-			decision = decide(changedFiles(base), globs);
+			const changed = top !== null ? changedFiles(`${resolveMergeBase(top, base)}..HEAD`, top) : changedFiles(`${base}...HEAD`);
+			decision = decide(changed, globs);
 		} catch (error) {
 			decision = { mode: "full", reasons: [{ file: `no diff against ${base}: ${gitErrorDetail(error)}`, glob: "(error)" }] };
 		}

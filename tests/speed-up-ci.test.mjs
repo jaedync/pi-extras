@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -391,7 +391,13 @@ test("globToRegExp and parseTriggerFile reject ReDoS and oversized inputs while 
 		"**/a/**/a/**/a/b",
 		"*a*a*a*a*b",
 		"**/**/**/x",
+		"**/**",
 		"src/***/*.ts",
+		"**a**a*a*b",
+		`{${Array(20).fill("a").join(",")}}**{${Array(20).fill("a").join(",")}}**{${Array(20).fill("a").join(",")}}*{${Array(20).fill("a").join(",")}}*b`,
+		"{a,aa,aaa,aaaa,aaaaa,aaaaaa,aaaaaaa,aaaaaaaa,aaaaaaaaa,aaaaaaaaaa}**{a,aa,aaa,aaaa,aaaaa,aaaaaa,aaaaaaa,aaaaaaaa,aaaaaaaaa,aaaaaaaaaa}**{a,aa,aaa,aaaa,aaaaa,aaaaaa,aaaaaaa,aaaaaaaa,aaaaaaaaa,aaaaaaaaaa}*{a,aa,aaa,aaaa,aaaaa,aaaaaa,aaaaaaa,aaaaaaaa,aaaaaaaaa,aaaaaaaaaa}*b",
+		"{a,aa,aaa,aaaa,aaaaa,aaaaaa,aaaaaaa,aaaaaaaa,aaaaaaaaa,aaaaaaaaaa}/{a,aa,aaa,aaaa,aaaaa,aaaaaa,aaaaaaa,aaaaaaaa,aaaaaaaaa,aaaaaaaaaa}/{a,aa,aaa,aaaa,aaaaa,aaaaaa,aaaaaaa,aaaaaaaa,aaaaaaaaa,aaaaaaaaaa}/{a,aa,aaa,aaaa,aaaaa,aaaaaa,aaaaaaa,aaaaaaaa,aaaaaaaaa,aaaaaaaaaa}",
+		"{a,aa}*a*b",
 		"{a*,b*}",
 		"{a?,b}",
 		"a".repeat(513),
@@ -401,7 +407,18 @@ test("globToRegExp and parseTriggerFile reject ReDoS and oversized inputs while 
 	];
 	for (const glob of badGlobs) {
 		assert.throws(() => globToRegExp(glob), `expected rejection for ${glob.slice(0, 40)}`);
+		assert.throws(() => parseTriggerFile(`${glob}\n`), `parseTriggerFile must reject ${glob.slice(0, 40)}`);
 	}
+
+	// Accepted globs match consistently in both decide() (NFA) and globToRegExp(), including long inputs.
+	const longInput = "a".repeat(250);
+	for (const glob of ["**/*a*b", "**/{a,aa,aaa,aaaa}*.{a,aa}"]) {
+		assert.equal(globToRegExp(glob).test(longInput), false, glob);
+		assert.equal(decide([{ status: "M", path: longInput }], [glob]).mode, "affected", glob);
+	}
+	assert.equal(decide([{ status: "M", path: "dir/xaab" }], ["**/*a*b"]).mode, "full");
+	assert.equal(decide([{ status: "M", path: "xaab" }], ["**/*a*b"]).mode, "full");
+	assert.equal(decide([{ status: "M", path: "apps/web/docker-compose.prod.yaml" }], DEFAULT_TRIGGERS).mode, "full");
 
 	assert.throws(() => parseTriggerFile("a.txt\n".repeat(501)));
 	assert.throws(() => parseTriggerFile(`${"#".repeat(64 * 1024 + 1)}\n`));
@@ -503,4 +520,52 @@ test("ci.mjs select reads repo-local triggers from merge-base only and blocks PR
 		assert.equal(result.status, 2, "symlink trigger file on base must exit 2");
 		assert.match(result.stderr, /regular file/);
 	}
+});
+
+test("ci.mjs select diffs mergeBase..HEAD under -C top atomically with base trigger lookup", { skip: process.platform === "win32" }, () => {
+	const dir = temp();
+	git(dir, "init", "-q", "-b", "main");
+	git(dir, "config", "user.email", "test@example.invalid");
+	git(dir, "config", "user.name", "Test");
+	git(dir, "config", "commit.gpgsign", "false");
+	mkdirSync(join(dir, "src"), { recursive: true });
+	mkdirSync(join(dir, ".ci"), { recursive: true });
+	writeFileSync(join(dir, "src", "a.ts"), "export const a = 1;\n");
+	writeFileSync(join(dir, ".ci", "full-run.txt"), "--no-defaults\ncustom.cfg\n");
+	git(dir, "add", ".");
+	git(dir, "commit", "-q", "-m", "base");
+	const mergeBaseSha = git(dir, "rev-parse", "HEAD").trim();
+
+	git(dir, "checkout", "-q", "-b", "pr", "main");
+	writeFileSync(join(dir, "src", "a.ts"), "export const a = 2;\n");
+	git(dir, "commit", "-q", "-am", "change");
+
+	const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+	const binDir = temp();
+	const logFile = join(binDir, "git-argv.jsonl");
+	const wrapper = join(binDir, "git");
+	writeFileSync(wrapper, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+const res = spawnSync(${JSON.stringify(realGit)}, process.argv.slice(2), { stdio: "inherit" });
+process.exit(res.status ?? 1);
+`);
+	chmodSync(wrapper, 0o755);
+
+	const result = spawnSync(process.execPath, [CLI, "select", "--base", "main"], {
+		cwd: join(dir, "src"),
+		encoding: "utf8",
+		env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "affected");
+
+	const calls = readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+	const diffCall = calls.find((argv) => argv.includes("diff"));
+	assert.ok(diffCall, "expected git diff call");
+	const cIdx = diffCall.indexOf("-C");
+	assert.ok(cIdx >= 0, `expected -C <top> in git diff args: ${JSON.stringify(diffCall)}`);
+	assert.equal(realpathSync(diffCall[cIdx + 1]), realpathSync(dir));
+	assert.equal(diffCall.at(-1), `${mergeBaseSha}..HEAD`, `expected pinned mergeBase..HEAD, got ${JSON.stringify(diffCall)}`);
 });

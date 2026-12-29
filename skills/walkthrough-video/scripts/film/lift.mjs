@@ -18,17 +18,23 @@
  */
 import { lookup as dnsLookup } from "node:dns/promises";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import { basename, extname, join, resolve } from "node:path";
+import { Transform } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { UsageError } from "../lib/args.mjs";
 import { launchBrowser, trackBrowser } from "../lib/browser.mjs";
 import { loadPlaywright } from "../lib/runtime.mjs";
 import { collectPageFacts } from "./lift-page.mjs";
-import { pathToFileURL } from "node:url";
 import { assignRoles, inksByGround, scrubMarkup, stripTransitions } from "./tokens.mjs";
 import { privateFindings } from "./page-check.mjs";
 
 export const MAX_FONT_COUNT = 20;
+export const MAX_FONT_ATTEMPTS = 32;
 export const MAX_FONT_BYTES = 5 * 1024 * 1024;
 export const MAX_FONT_TOTAL_BYTES = 20 * 1024 * 1024;
 export const FONT_TIMEOUT_MS = 10_000;
@@ -102,28 +108,44 @@ function privateV6(words) {
 }
 
 /**
- * Return true when a host or IP literal is local, private, loopback, link-local, multicast, or reserved.
+ * Return true when a host or IP literal is local, private, loopback, link-local, multicast, reserved, or non-canonical.
  * @param {string} host
  */
 export function isPrivateHost(host) {
-	const name = String(host ?? "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+	const raw = String(host ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+	if (!raw) return true;
+	if (raw.includes(":")) {
+		const words = parseIPv6(raw);
+		return !words || privateV6(words);
+	}
+	const urlCandidate = `http://${raw}`;
+	if (!URL.canParse(urlCandidate)) return true;
+	const parsed = new URL(urlCandidate);
+	if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "" || parsed.username !== "" || parsed.password !== "" || parsed.port !== "") {
+		return true;
+	}
+	const name = parsed.hostname.replace(/\.+$/, "").toLowerCase();
 	if (!name || name === "localhost" || LOCAL_SUFFIXES.some((suffix) => name.endsWith(suffix)) || (!name.includes(".") && !name.includes(":"))) return true;
 	const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
-	if (v4) return privateV4(Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4]));
-	if (!name.includes(":")) return false;
-	const words = parseIPv6(name);
-	return !words || privateV6(words);
+	if (v4) {
+		if (name !== raw) return true;
+		return privateV4(Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4]));
+	}
+	return false;
 }
 
 /** @param {string} host */
 const defaultLookup = (host) => dnsLookup(host, { all: true, verbatim: true });
 
+/** @typedef {{ address: string, family: 4 | 6 }} ValidatedAddress */
+
 /**
  * Validate a font URL before requesting it: http(s) only, no embedded credentials,
  * and no private literal or DNS-resolved host outside allowedLocalOrigin.
+ * Returns validated resolved IP addresses for socket pinning.
  * @param {unknown} raw
- * @param {{ lookup?: (host: string) => Promise<Array<{ address: string }>>, allowedLocalOrigin?: string | null }} [options]
- * @returns {Promise<{ ok: true, url: string } | { ok: false, reason: string }>}
+ * @param {{ lookup?: (host: string) => Promise<Array<{ address: string, family?: number }>>, allowedLocalOrigin?: string | null }} [options]
+ * @returns {Promise<{ ok: true, url: string, hostname: string, addresses: ValidatedAddress[] } | { ok: false, reason: string }>}
  */
 export async function validateFontUrl(raw, { lookup = defaultLookup, allowedLocalOrigin = null } = {}) {
 	if (typeof raw !== "string" || raw.trim() === "" || !URL.canParse(raw)) {
@@ -138,11 +160,13 @@ export async function validateFontUrl(raw, { lookup = defaultLookup, allowedLoca
 	}
 	const host = parsed.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
 	if (!host) return { ok: false, reason: "empty host" };
-	if (allowedLocalOrigin !== null && parsed.origin === allowedLocalOrigin) {
-		return { ok: true, url: parsed.href };
-	}
-	if (isPrivateHost(host)) {
+	const isAllowedLocal = allowedLocalOrigin !== null && parsed.origin === allowedLocalOrigin;
+	if (!isAllowedLocal && isPrivateHost(host)) {
 		return { ok: false, reason: `private or local host ${host}` };
+	}
+	const literalFamily = isIP(host);
+	if (literalFamily === 4 || literalFamily === 6) {
+		return { ok: true, url: parsed.href, hostname: host, addresses: [{ address: host, family: literalFamily }] };
 	}
 	let records;
 	try {
@@ -153,81 +177,314 @@ export async function validateFontUrl(raw, { lookup = defaultLookup, allowedLoca
 	if (!Array.isArray(records) || records.length === 0) {
 		return { ok: false, reason: `DNS lookup returned no addresses for ${host}` };
 	}
+	/** @type {ValidatedAddress[]} */
+	const addresses = [];
 	for (const entry of records) {
-		if (!entry?.address || isPrivateHost(entry.address)) {
-			return { ok: false, reason: `host ${host} resolved to private address ${entry?.address ?? "(empty)"}` };
+		const addr = typeof entry?.address === "string" ? entry.address : "";
+		const family = isIP(addr);
+		if (family !== 4 && family !== 6) {
+			return { ok: false, reason: `host ${host} resolved to invalid address ${addr || "(empty)"}` };
 		}
+		if (!isAllowedLocal && isPrivateHost(addr)) {
+			return { ok: false, reason: `host ${host} resolved to private address ${addr}` };
+		}
+		addresses.push({ address: addr, family });
 	}
-	return { ok: true, url: parsed.href };
+	return { ok: true, url: parsed.href, hostname: host, addresses };
+}
+
+/** @param {readonly ValidatedAddress[]} addresses */
+function pinnedLookup(addresses) {
+	/** @type {import("node:net").LookupFunction} */
+	return (_hostname, opts, cb) => {
+		const callback = typeof opts === "function" ? opts : cb;
+		const wantAll = typeof opts === "object" && opts !== null && opts.all === true;
+		if (wantAll) {
+			callback(null, addresses.map((entry) => ({ address: entry.address, family: entry.family })));
+			return;
+		}
+		const first = addresses[0];
+		if (!first) callback(new Error("no validated address"), "", 4);
+		else callback(null, first.address, first.family);
+	};
+}
+
+/** @param {string} encoding */
+function createDecoder(encoding) {
+	const opts = { chunkSize: 16 * 1024 };
+	if (encoding === "gzip" || encoding === "x-gzip") return createGunzip(opts);
+	if (encoding === "deflate") return createInflate(opts);
+	if (encoding === "br") return createBrotliDecompress(opts);
+	return null;
 }
 
 /**
- * @typedef {{ status: () => number, ok: () => boolean, headers?: () => Record<string, string>, body: () => Promise<Buffer>, dispose?: () => Promise<void> }} FontResponse
- * @typedef {{ get: (url: string, options: { maxRedirects: number, timeout: number }) => Promise<FontResponse> }} FontRequestContext
+ * Execute one pinned HTTP/HTTPS GET hop with streaming wire and decompressed byte caps.
+ * @param {URL} parsed
+ * @param {string} hostname
+ * @param {readonly ValidatedAddress[]} addresses
+ * @param {{ maxBytes: number, remainingMs: number, timeoutMs: number, request?: typeof httpRequest }} options
+ * @returns {Promise<{ ok: true, redirect: true, status: number, location: string } | { ok: true, redirect: false, body: Buffer } | { ok: false, reason: string }>}
  */
+function fetchFontHop(parsed, hostname, addresses, { maxBytes, remainingMs, timeoutMs, request }) {
+	const send = request ?? (parsed.protocol === "https:" ? httpsRequest : httpRequest);
+	const port = parsed.port ? Number(parsed.port) : (parsed.protocol === "https:" ? 443 : 80);
+	const reqOptions = {
+		protocol: parsed.protocol,
+		hostname,
+		port,
+		path: `${parsed.pathname}${parsed.search}`,
+		method: "GET",
+		agent: false,
+		lookup: pinnedLookup(addresses),
+		headers: {
+			Host: parsed.host,
+			"Accept-Encoding": "identity",
+		},
+		...(parsed.protocol === "https:" && isIP(hostname) === 0 ? { servername: hostname } : {}),
+	};
+	return new Promise((resolvePromise) => {
+		let settled = false;
+		/** @type {import("node:stream").Transform | null} */
+		let wireGuard = null;
+		/** @type {import("node:stream").Transform | null} */
+		let decoder = null;
+		/** @type {import("node:http").IncomingMessage | null} */
+		let activeRes = null;
+		let req;
+		const finish = (result) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			if (!result.ok || ("redirect" in result && result.redirect)) {
+				if (decoder) decoder.destroy();
+				if (wireGuard) wireGuard.destroy();
+				if (activeRes) activeRes.destroy();
+				if (req) req.destroy();
+			}
+			resolvePromise(result);
+		};
+		const timer = setTimeout(() => {
+			finish({ ok: false, reason: `font download timed out after ${timeoutMs} ms` });
+		}, Math.max(1, remainingMs));
+		try {
+			req = send(reqOptions, (res) => {
+				activeRes = res;
+				res.on("error", (error) => {
+					finish({ ok: false, reason: error instanceof Error ? error.message : String(error) });
+				});
+				res.on("aborted", () => {
+					finish({ ok: false, reason: "font response aborted" });
+				});
+				const status = res.statusCode ?? 0;
+				if (status >= 300 && status < 400) {
+					const locHeader = res.headers?.location;
+					const location = Array.isArray(locHeader) ? (locHeader[0] ?? "") : String(locHeader ?? "");
+					finish({ ok: true, redirect: true, status, location });
+					return;
+				}
+				if (status < 200 || status >= 300) {
+					finish({ ok: false, reason: `HTTP ${status}` });
+					return;
+				}
+				const lengthHeader = res.headers?.["content-length"];
+				if (lengthHeader !== undefined) {
+					const declared = Number(Array.isArray(lengthHeader) ? lengthHeader[0] : lengthHeader);
+					if (Number.isFinite(declared) && declared > maxBytes) {
+						finish({ ok: false, reason: `font exceeds max size (${declared} > ${maxBytes} bytes)` });
+						return;
+					}
+				}
+				const rawEnc = String(res.headers?.["content-encoding"] ?? "").trim().toLowerCase();
+				const encodings = rawEnc ? rawEnc.split(",").map((part) => part.trim()).filter((part) => part && part !== "identity") : [];
+				if (encodings.length > 1) {
+					finish({ ok: false, reason: `unsupported stacked content-encoding ${rawEnc}` });
+					return;
+				}
+				const encoding = encodings[0] ?? "";
+				/** @type {Buffer[]} */
+				const chunks = [];
+				let wireBytes = 0;
+				if (!encoding) {
+					res.on("data", (chunk) => {
+						if (settled) return;
+						const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+						wireBytes += buf.byteLength;
+						if (wireBytes > maxBytes) {
+							finish({ ok: false, reason: `font exceeds max size (> ${maxBytes} bytes)` });
+							return;
+						}
+						chunks.push(buf);
+					});
+					res.on("end", () => {
+						if (!res.complete) {
+							finish({ ok: false, reason: "truncated font response" });
+							return;
+						}
+						finish({ ok: true, redirect: false, body: Buffer.concat(chunks) });
+					});
+					res.on("close", () => {
+						if (!settled && !res.complete) finish({ ok: false, reason: "font response closed early" });
+					});
+					return;
+				}
+				decoder = createDecoder(encoding);
+				if (!decoder) {
+					finish({ ok: false, reason: `unsupported content-encoding ${encoding}` });
+					return;
+				}
+				wireGuard = new Transform({
+					transform(chunk, _enc, cb) {
+						const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+						wireBytes += buf.byteLength;
+						if (wireBytes > maxBytes) {
+							cb(new Error(`font wire stream exceeds max size (> ${maxBytes} bytes)`));
+							return;
+						}
+						cb(null, buf);
+					},
+				});
+				let decodedBytes = 0;
+				wireGuard.on("error", (error) => {
+					finish({ ok: false, reason: error instanceof Error ? error.message : String(error) });
+				});
+				decoder.on("error", (error) => {
+					finish({ ok: false, reason: error instanceof Error ? error.message : String(error) });
+				});
+				decoder.on("data", (chunk) => {
+					if (settled) return;
+					const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+					decodedBytes += buf.byteLength;
+					if (decodedBytes > maxBytes) {
+						finish({ ok: false, reason: `decompressed font exceeds max size (> ${maxBytes} bytes)` });
+						return;
+					}
+					chunks.push(buf);
+				});
+				decoder.on("end", () => {
+					if (!res.complete) {
+						finish({ ok: false, reason: "truncated font response" });
+						return;
+					}
+					finish({ ok: true, redirect: false, body: Buffer.concat(chunks) });
+				});
+				res.pipe(wireGuard).pipe(decoder);
+			});
+			req.on("error", (error) => {
+				finish({ ok: false, reason: error instanceof Error ? error.message : String(error) });
+			});
+			req.end();
+		} catch (error) {
+			finish({ ok: false, reason: error instanceof Error ? error.message : String(error) });
+		}
+	});
+}
 
 /**
- * Fetch a font with per-hop URL and DNS validation, bounded redirects, timeout, and size limits.
- * @param {FontRequestContext} requestContext
+ * Fetch a font via direct pinned HTTP/HTTPS with per-hop URL and DNS validation,
+ * one shared per-font deadline, bounded redirects, and streaming wire/decompressed byte caps.
  * @param {string} rawUrl
- * @param {{ lookup?: (host: string) => Promise<Array<{ address: string }>>, allowedLocalOrigin?: string | null, maxBytes?: number, timeoutMs?: number, maxRedirects?: number }} [options]
+ * @param {{ lookup?: (host: string) => Promise<Array<{ address: string, family?: number }>>, allowedLocalOrigin?: string | null, maxBytes?: number, timeoutMs?: number, maxRedirects?: number, now?: () => number, request?: typeof httpRequest }} [options]
  * @returns {Promise<{ ok: true, url: string, body: Buffer } | { ok: false, reason: string }>}
  */
 export async function fetchValidatedFont(
-	requestContext,
 	rawUrl,
-	{ lookup = defaultLookup, allowedLocalOrigin = null, maxBytes = MAX_FONT_BYTES, timeoutMs = FONT_TIMEOUT_MS, maxRedirects = MAX_FONT_REDIRECTS } = {},
+	{ lookup = defaultLookup, allowedLocalOrigin = null, maxBytes = MAX_FONT_BYTES, timeoutMs = FONT_TIMEOUT_MS, maxRedirects = MAX_FONT_REDIRECTS, now = Date.now, request } = {},
 ) {
+	const deadlineAt = now() + timeoutMs;
 	let currentUrl = rawUrl;
 	for (let hop = 0; hop <= maxRedirects; hop++) {
-		const check = await validateFontUrl(currentUrl, { lookup, allowedLocalOrigin });
-		if (!("url" in check)) return { ok: false, reason: check.reason };
-		let response;
-		try {
-			response = await requestContext.get(check.url, { maxRedirects: 0, timeout: timeoutMs });
-		} catch (error) {
-			return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+		if (deadlineAt - now() <= 0) {
+			return { ok: false, reason: `font download timed out after ${timeoutMs} ms` };
 		}
-		const dispose = async () => {
-			if (typeof response?.dispose === "function") await response.dispose();
-		};
-		const status = typeof response.status === "function" ? response.status() : 0;
-		if (status >= 300 && status < 400) {
-			const headers = typeof response.headers === "function" ? response.headers() : {};
-			const location = headers?.location ?? headers?.Location;
-			await dispose();
-			if (!location) return { ok: false, reason: `HTTP ${status} redirect without location` };
+		const check = await validateFontUrl(currentUrl, { lookup, allowedLocalOrigin });
+		if (!("addresses" in check)) return { ok: false, reason: check.reason };
+		const remainingMs = deadlineAt - now();
+		if (remainingMs <= 0) {
+			return { ok: false, reason: `font download timed out after ${timeoutMs} ms` };
+		}
+		const parsed = new URL(check.url);
+		const hopRes = await fetchFontHop(parsed, check.hostname, check.addresses, { maxBytes, remainingMs, timeoutMs, request });
+		if (!hopRes.ok) return { ok: false, reason: "reason" in hopRes ? hopRes.reason : "font download failed" };
+		if ("redirect" in hopRes && hopRes.redirect) {
+			if (!hopRes.location) return { ok: false, reason: `HTTP ${hopRes.status} redirect without location` };
 			if (hop === maxRedirects) return { ok: false, reason: `too many redirects (max ${maxRedirects})` };
-			if (!URL.canParse(location, check.url)) return { ok: false, reason: "invalid redirect URL" };
-			currentUrl = new URL(location, check.url).href;
+			if (!URL.canParse(hopRes.location, check.url)) return { ok: false, reason: "invalid redirect URL" };
+			currentUrl = new URL(hopRes.location, check.url).href;
 			continue;
 		}
-		if (!response.ok()) {
-			await dispose();
-			return { ok: false, reason: `HTTP ${status}` };
-		}
-		const headers = typeof response.headers === "function" ? response.headers() : {};
-		const lengthHeader = headers?.["content-length"] ?? headers?.["Content-Length"];
-		if (lengthHeader !== undefined) {
-			const declared = Number(lengthHeader);
-			if (Number.isFinite(declared) && declared > maxBytes) {
-				await dispose();
-				return { ok: false, reason: `font exceeds max size (${declared} > ${maxBytes} bytes)` };
-			}
-		}
-		let body;
-		try {
-			body = await response.body();
-		} catch (error) {
-			await dispose();
-			return { ok: false, reason: error instanceof Error ? error.message : String(error) };
-		}
-		if (body.byteLength > maxBytes) {
-			return { ok: false, reason: `font exceeds max size (${body.byteLength} > ${maxBytes} bytes)` };
-		}
-		return { ok: true, url: check.url, body };
+		return { ok: true, url: check.url, body: "body" in hopRes ? hopRes.body : Buffer.alloc(0) };
 	}
 	return { ok: false, reason: `too many redirects (max ${maxRedirects})` };
+}
+
+/**
+ * Download lifted font files with deduplication, negative caching for failures,
+ * and hard caps on total attempts, downloaded files, and total bytes.
+ * @param {Array<{ family: string, src: string | null, weight: string, style: string }>} fontFaces
+ * @param {{ out: string, url: string, log: (line: string) => void, fetchFont?: typeof fetchValidatedFont, maxCount?: number, maxAttempts?: number, maxBytes?: number, maxTotalBytes?: number }} options
+ */
+export async function downloadLiftedFonts(
+	fontFaces,
+	{
+		out,
+		url,
+		log,
+		fetchFont = fetchValidatedFont,
+		maxCount = MAX_FONT_COUNT,
+		maxAttempts = MAX_FONT_ATTEMPTS,
+		maxBytes = MAX_FONT_BYTES,
+		maxTotalBytes = MAX_FONT_TOTAL_BYTES,
+	},
+) {
+	mkdirSync(join(out, "fonts"), { recursive: true });
+	const pageUrl = URL.canParse(url) ? new URL(url) : null;
+	const allowedLocalOrigin = pageUrl && (pageUrl.protocol === "http:" || pageUrl.protocol === "https:") && isPrivateHost(pageUrl.hostname) ? pageUrl.origin : null;
+	/** @type {Array<{ family: string, src: string, weight: string, style: string, file: string }>} */
+	const faces = [];
+	/** @type {Map<string, string | null>} */
+	const seen = new Map();
+	let attempts = 0;
+	let downloaded = 0;
+	let totalBytes = 0;
+	for (const face of fontFaces) {
+		if (!face.src) continue;
+		if (seen.has(face.src)) {
+			const cachedFile = seen.get(face.src);
+			if (cachedFile) faces.push({ ...face, src: face.src, file: cachedFile });
+			continue;
+		}
+		if (attempts >= maxAttempts) {
+			log(`lift: skipping font ${face.src} (max ${maxAttempts} font fetch attempts reached)`);
+			continue;
+		}
+		if (downloaded >= maxCount) {
+			log(`lift: skipping font ${face.src} (max ${maxCount} font files reached)`);
+			continue;
+		}
+		const remaining = maxTotalBytes - totalBytes;
+		if (remaining <= 0) {
+			log(`lift: skipping font ${face.src} (max ${maxTotalBytes} total font bytes reached)`);
+			continue;
+		}
+		attempts += 1;
+		const fetched = await fetchFont(face.src, {
+			allowedLocalOrigin,
+			maxBytes: Math.min(maxBytes, remaining),
+		});
+		if (!("body" in fetched)) {
+			seen.set(face.src, null);
+			log(`lift: font ${face.src} did not download (${fetched.reason})`);
+			continue;
+		}
+		const file = fontFile(fetched.url, new Set(faces.map((taken) => taken.file)));
+		writeFileSync(join(out, "fonts", file), fetched.body);
+		seen.set(face.src, file);
+		downloaded += 1;
+		totalBytes += fetched.body.byteLength;
+		faces.push({ ...face, src: face.src, file });
+	}
+	return faces;
 }
 
 const USAGE = `wv lift <url> [--flow <states.mjs>] [--out <dir>] [--width 1920] [--height 1080] [--wait <ms>] [--json]
@@ -371,43 +628,7 @@ export async function lift({ url, out, flow = null, width = 1920, height = 1080,
 		// The stylesheet facts can grow as the app opens views; take them from the last state.
 		const last = states.at(-1).facts;
 		Object.assign(facts, { vars: last.vars, fontFaces: last.fontFaces, easings: last.easings, keyframes: last.keyframes, literals: last.literals, css: last.css, skippedSheets: last.skippedSheets });
-		const pageUrl = URL.canParse(url) ? new URL(url) : null;
-		const allowedLocalOrigin = pageUrl && (pageUrl.protocol === "http:" || pageUrl.protocol === "https:") && isPrivateHost(pageUrl.hostname) ? pageUrl.origin : null;
-		const faces = [];
-		const seen = new Map();
-		let downloaded = 0;
-		let totalBytes = 0;
-		for (const face of facts.fontFaces) {
-			if (!face.src) continue;
-			const existingFile = seen.get(face.src);
-			if (existingFile) {
-				faces.push({ ...face, file: existingFile });
-				continue;
-			}
-			if (downloaded >= MAX_FONT_COUNT) {
-				log(`lift: skipping font ${face.src} (max ${MAX_FONT_COUNT} font files reached)`);
-				continue;
-			}
-			const remaining = MAX_FONT_TOTAL_BYTES - totalBytes;
-			if (remaining <= 0) {
-				log(`lift: skipping font ${face.src} (max ${MAX_FONT_TOTAL_BYTES} total font bytes reached)`);
-				continue;
-			}
-			const fetched = await fetchValidatedFont(context.request, face.src, {
-				allowedLocalOrigin,
-				maxBytes: Math.min(MAX_FONT_BYTES, remaining),
-			});
-			if (!("body" in fetched)) {
-				log(`lift: font ${face.src} did not download (${fetched.reason})`);
-				continue;
-			}
-			const file = fontFile(fetched.url, new Set(faces.map((taken) => taken.file)));
-			writeFileSync(join(out, "fonts", file), fetched.body);
-			seen.set(face.src, file);
-			downloaded += 1;
-			totalBytes += fetched.body.byteLength;
-			faces.push({ ...face, file });
-		}
+		const faces = await downloadLiftedFonts(facts.fontFaces, { out, url, log });
 		const tokens = assignRoles(facts);
 		// The shortest variable name wins, as in assignRoles: --accent before --accent-hover.
 		const varOf = Object.fromEntries(Object.entries(tokens.palette).sort((a, b) => b[0].length - a[0].length).map(([name, hex]) => [hex, name]));
