@@ -44,7 +44,6 @@ function app({ screen = new AltScreen(), statuses = new Map([["artifact", ARTIFA
 		} },
 	};
 	statusPlus({ on: (name, handler) => handlers.set(name, handler), events: { on() {}, emit: (name, data) => emitted.push([name, data]) } });
-	emitted.length = 0; // It asked for the shared turn_end handler as it loaded.
 	const lines = () => component.render(120).map(stripAnsi);
 	const click = (y, x = 0, button = "left", type = "click") => component.handleMouse({ type, button, x, y, width: 120, height: lines().length });
 	return {
