@@ -6,16 +6,19 @@
  * also gets the paths hidden from subagents (hidden.ts) covered: an empty
  * tmpfs over each folder and /dev/null over each file on Linux, denied reads
  * on macOS. A `readOnlyShell` child's bash runs (on Linux only) with every
- * file read-only, a private /tmp, no network and no view of other processes.
+ * file read-only, a private /tmp, no network and no view of other processes. A
+ * program that runs its own tools for a read-only child (antigravity.ts) runs
+ * in that sandbox too, with its own folders and the network.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
 import type { BashSpawnContext } from "@earendil-works/pi-coding-agent";
 import type { Worktree } from "./types.ts";
-import { bwrapReach, inReach, type Reach } from "./reach.ts";
+import { bwrapReach, inReach, placeOf, type Reach } from "./reach.ts";
 import { unixSocketFilter } from "./seccomp.ts";
-import { commonGitDir, sourceCheckout, within, worktreeGitDir } from "./worktree.ts";
+import { commonGitDir, realTarget, sourceCheckout, within, worktreeGitDir } from "./worktree.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const BWRAP = "bwrap";
@@ -70,7 +73,7 @@ export const NO_HIDING: Hiding = { dirs: [], files: [] };
 
 /** The same all the time, or as it is when a command starts. */
 export type HidingSource = Hiding | (() => Hiding);
-const hidingNow = (hiding: HidingSource): Hiding => (typeof hiding === "function" ? hiding() : hiding);
+export const hidingNow = (hiding: HidingSource): Hiding => (typeof hiding === "function" ? hiding() : hiding);
 
 /** Seatbelt rules that deny reads of the hidden paths; last, since the last matching rule wins. */
 export function seatbeltHiding(hiding: Hiding): string[] {
@@ -171,6 +174,56 @@ const READ_ONLY_BWRAP = ["--dev", "/dev", "--unshare-pid", "--unshare-ipc", "--p
 	"--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0",
 	// Main's TMPDIR, if it has one, is read-only here; the fresh /tmp is the only place that takes writes.
 	"--setenv", "TMPDIR", "/tmp"];
+/** A program keeps the network: it talks to its own model. */
+const readOnlyBwrap = (program?: ProgramNeeds): readonly string[] => (program ? READ_ONLY_BWRAP.filter((arg) => arg !== "--unshare-net") : READ_ONLY_BWRAP);
+
+/** What a program needs that runs in the read-only view as a whole, beside its command's needs. The folders are real paths that exist. */
+export interface ProgramNeeds {
+	/** Files and folders that it must see. */
+	readonly read: readonly string[];
+	/** Its own folders: it can write there, but its changes stay in memory and end with it. */
+	readonly scratch: readonly string[];
+	/** The folders whose changes stay. */
+	readonly kept: readonly string[];
+}
+
+/** With more entries than this, a folder gets covers over its hidden files in place of one bind for each other entry. */
+const MAX_BINDS = 1_000;
+
+/**
+ * Hides paths from a program that runs for long. A cover (bwrapHiding) goes
+ * away when another program replaces the file under it by a rename, as each
+ * renewal of a login does. So each folder that holds a hidden path is made
+ * again without it, from the other entries that it has now.
+ */
+function lastingHiding({ dirs, files }: Hiding): { readonly mounts: string[]; readonly readOnly: string[] } {
+	const hidden = new Set([...dirs, ...files]);
+	const listed = (folder: string) => {
+		if (folder === "/" || folder === "/tmp" || dirs.some((dir) => within(dir, folder)) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return [];
+		const entries = readdirSync(folder, { withFileTypes: true });
+		return entries.length > MAX_BINDS ? [] : [{ folder, entries }];
+	};
+	// The outer folder first: its new mount would cover those in it.
+	const made = [...new Set([...hidden].map((path) => dirname(path)))].sort().flatMap(listed);
+	const mounts = made.flatMap(({ folder, entries }) => ["--tmpfs", folder, ...entries.flatMap((entry) => {
+		const path = join(folder, entry.name);
+		if (hidden.has(path)) return [];
+		if (entry.isSymbolicLink()) return ["--symlink", readlinkSync(path), path];
+		// An entry can go away before bwrap comes to it.
+		return entry.isDirectory() || entry.isFile() ? ["--ro-bind-try", path, path] : [];
+	})]);
+	const left = (paths: readonly string[]) => paths.filter((path) => !made.some(({ folder }) => folder === dirname(path)));
+	return { mounts: [...mounts, ...bwrapHiding({ dirs: left(dirs), files: left(files) })], readOnly: made.flatMap(({ folder }) => ["--remount-ro", folder]) };
+}
+
+/** The mounts of a program in its view: what it may not see, then its own folders, and in those again what it may not see. */
+function programView({ scratch, kept }: ProgramNeeds, hiding: Hiding, seen: Hiding = hiding): string[] {
+	const own = (path: string): boolean => scratch.some((folder) => within(folder, path));
+	const { mounts, readOnly } = lastingHiding({ dirs: seen.dirs.filter((dir) => !own(dir)), files: seen.files.filter((file) => !own(file)) });
+	return [...mounts, ...scratch.flatMap((folder) => ["--overlay-src", folder, "--tmp-overlay", folder]), ...kept.flatMap((folder) => ["--bind", folder, folder]),
+		// A cover on an overlay stays when the file below it is replaced.
+		...bwrapHiding({ dirs: hiding.dirs.filter(own), files: hiding.files.filter(own) }), ...readOnly];
+}
 
 /**
  * The fresh /tmp would hide a working folder under /tmp, so the top folder
@@ -191,21 +244,23 @@ const printfBytes = (bytes: Buffer): string => [...bytes].map((byte) => `\\${byt
  * keeps its own stdin for the command. macOS has none yet: sandbox-exec with
  * `(allow default)` leaves Mach and XPC services, which can write for it.
  */
-export function readOnlyShellPrefix(hiding: Hiding, platform: NodeJS.Platform = process.platform, cwd?: string, arch: string = process.arch): string[] | undefined {
+export function readOnlyShellPrefix(hiding: Hiding, platform: NodeJS.Platform = process.platform, cwd?: string, arch: string = process.arch, program?: ProgramNeeds): string[] | undefined {
 	if (platform !== "linux" || !onPath(BWRAP)) return undefined;
 	const filter = unixSocketFilter(arch);
 	if (!filter) return undefined;
-	const view = hiding.only ? onlyView(hiding, hiding.only) : ["--ro-bind", "/", "/", ...READ_ONLY_BWRAP, ...keptUnderTmp(cwd), ...bwrapHiding(hiding)];
+	const view = hiding.only ? onlyView(hiding, hiding.only, program)
+		: ["--ro-bind", "/", "/", ...readOnlyBwrap(program), ...[cwd, ...(program?.read ?? [])].flatMap(keptUnderTmp), ...(program ? programView(program, hiding) : bwrapHiding(hiding))];
 	return ["/bin/sh", "-c", `exec 4<&0; printf '${printfBytes(filter)}' | { exec "$0" "$@" 3<&0 0<&4 4<&-; }`, BWRAP, "--seccomp", "3", ...view];
 }
 
 /** A shell that sees some places alone: the root is empty but for them, and read-only once they are there. */
-function onlyView({ dirs, files }: Hiding, only: Reach): string[] {
+function onlyView({ dirs, files }: Hiding, only: Reach, program?: ProgramNeeds): string[] {
 	// A place in a hidden folder is hidden with it, as for the read tools.
-	const places = only.now().filter(({ real }) => !files.includes(real) && !dirs.some((dir) => within(dir, real)));
+	const places = [...only.now(), ...(program?.read ?? []).map(placeOf)].filter(({ real }) => !files.includes(real) && !dirs.some((dir) => within(dir, real)));
 	const seen = (paths: readonly string[]) => paths.filter((path) => inReach(places, path));
 	const git = Object.entries(only.git.env).flatMap(([name, value]) => ["--setenv", name, value]);
-	return [...READ_ONLY_BWRAP, ...git, ...bwrapReach(places), ...bwrapHiding({ dirs: seen(dirs), files: seen(files) }), "--remount-ro", "/"];
+	const hiding = { dirs: seen(dirs), files: seen(files) };
+	return [...readOnlyBwrap(program), ...git, ...bwrapReach(places), ...(program ? programView(program, { dirs, files }, hiding) : bwrapHiding(hiding)), "--remount-ro", "/"];
 }
 
 function readOnlyShellMissing(): string {
@@ -294,6 +349,25 @@ export function readOnlyShellProblem(): string | undefined {
 }
 
 const READ_ONLY_KEY = "read-only shell";
+
+/** The command that a program runs under to be read-only; it throws where none does (readOnlyProgramProblem). */
+export function readOnlyProgramPrefix(program: ProgramNeeds, hiding: Hiding, cwd: string): string[] {
+	const prefix = readOnlyShellPrefix(hiding, process.platform, realTarget(cwd), process.arch, program);
+	if (!prefix) throw new Error(readOnlyShellMissing());
+	return prefix;
+}
+
+/**
+ * Why a program can't run read-only here, or undefined when it can. Its overlays need more of bwrap and the kernel than a shell
+ * does, so one is tried: over agy's folder, the one that needs it, or where that is missing over one that each Linux has.
+ */
+export function readOnlyProgramProblem(): string | undefined {
+	const tried = [join(homedir(), ".gemini"), "/usr"].filter((folder) => existsSync(folder)).slice(0, 1).map(realTarget);
+	const bare = readOnlyShellPrefix(NO_HIDING, process.platform, undefined, process.arch, { read: [], scratch: tried, kept: [] });
+	if (!bare) return readOnlyShellMissing();
+	let why: string | undefined;
+	return works(bare, (reason) => { why = reason; }, "read-only program") ? undefined : why ?? "The sandbox tool failed before.";
+}
 
 /**
  * A spawn hook that runs the command under `prefix`. The prefix and the

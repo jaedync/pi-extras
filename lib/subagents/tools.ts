@@ -9,6 +9,7 @@ import { windowUnavailable, type WindowLookup } from "./windows.ts";
 import { memberName, PANEL_MAX, PANEL_MIN, PANEL_MODES, panelName, type PanelMode } from "./panel.ts";
 import { CHECK_TIMEOUT_MINUTES, MAX_CHECK_CHARS, MAX_CHECK_TIMEOUT_MINUTES, MAX_FIX_ROUNDS, mergeCheck } from "./checks.ts";
 import { allowedTools, checkAllowlist, CLOCK_TOOL } from "./allowlist.ts";
+import { AGY_PROVIDER, agyProblem } from "./antigravity.ts";
 import { MAX_RUN_MINUTES } from "./budget.ts";
 import { childMessageDescription, mainMessageDescription, stopDescription, subagentDescription } from "./describe.ts";
 import { capReport, clockText, reportText, rosterText } from "./format.ts";
@@ -227,6 +228,8 @@ function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, ch
 	const shell = params.readOnlyShell === true;
 	const problem = shell ? tc.shellProblem?.() : undefined;
 	if (problem) throw new Error(`readOnlyShell needs a sandbox (bwrap on Linux, sandbox-exec on macOS), and none runs here. ${problem} Use readOnly without a shell.`);
+	const unconfined = params.readOnly === true || shell ? agyProblem(choice.model, () => tc.allowed.some(({ model }) => model.provider === AGY_PROVIDER)) : undefined;
+	if (unconfined) throw new Error(unconfined);
 	const tools = spawnTools(tc, parent, params.tools, params.readOnly === true || shell, shell);
 	const check = checkInput(tc, parent, params);
 	const group = parent === MAIN && !member.panel ? tc.currentGroup?.() : undefined;

@@ -3210,6 +3210,17 @@ instead of running unconfined. A read-only child without a shell can't start
 one with `readOnlyShell`. Such a child can't set a `check`, as a read-only
 child can't.
 
+**Read-only on Antigravity.** The models of the provider `antigravity`
+(pi-antigravity-thin-client) run in Google's own agent, `agy`, which has its own
+shell and edit tools. So for a `readOnly` or `readOnlyShell` child on such a
+model, the whole `agy` process runs in the sandbox. It has the network, because
+it talks to its model, and it always has its shell. Your logins are hidden from it
+in both cases. This needs Linux with bwrap 0.11 or newer, and a
+pi-antigravity-thin-client that supports it. Without them the spawn is refused:
+choose another model, or leave out `readOnly`.
+[Security and privacy](docs/security.md#read-only-children-on-antigravity-models)
+says what stays open.
+
 **Hidden logins.** A `readOnlyShell` child and a swarm worker can't read your
 logins, keys and shell histories, or the index of
 [Session Log](#session-log): `~/.ssh`, `~/.gnupg`, `~/.aws`,

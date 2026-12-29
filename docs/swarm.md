@@ -199,6 +199,11 @@ that you set holds for each of them.
   Postbox or intercom tool. Only its run can message it, unless its call names a
   [message board](#message-boards) shared with teammates.
 - It is read-only by default. `shell: true` adds the read-only bash sandbox.
+- On an Antigravity model, Google's own agent does the work with its own tools. A
+  read-only worker's agent runs in a sandbox as a whole, and always has a shell
+  and the network
+  ([security](security.md#read-only-children-on-antigravity-models)). A writer's
+  agent is not held to its worktree, so give writers another model.
 - A writer needs `readOnly: false` and `isolation: "worktree"`. It gets the
   read-only tools and `edit` and `write`, and nothing more: no shell and no MCP
   or extension tool, so it can't push or publish. The report lists its

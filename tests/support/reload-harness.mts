@@ -96,6 +96,8 @@ export interface Asked {
 	readonly name: string;
 	readonly build: 1 | 2;
 	readonly flags: string;
+	/** The id of the Pi session that asks. */
+	readonly sessionId: string | undefined;
 }
 
 /** Writes the `subagents` section of pi-extras.json; before the parent starts, since each session start reads it. */
@@ -109,18 +111,18 @@ export function extrasConfig(section: Record<string, unknown>): void {
  * A child first waits in bash for its flag, then reports which build of the
  * instructions it was launched with; main only reads what arrives.
  */
-export async function parent(packageRoot: string, where: { cwd?: string; trusted?: boolean; answer?: (asked: Asked) => unknown } = {}): Promise<Parent> {
+export async function parent(packageRoot: string, where: { cwd?: string; trusted?: boolean; provider?: string; answer?: (asked: Asked) => unknown } = {}): Promise<Parent> {
 	const cwd = where.cwd ?? scratch;
 	const runtime = await sdk.ModelRuntime.create({ allowModelNetwork: false } as never);
-	const faux = ai.fauxProvider({ provider: "faux", models: [{ id: "cheap", contextWindow: 100_000 }] });
+	const faux = ai.fauxProvider({ provider: where.provider ?? "faux", models: [{ id: "cheap", contextWindow: 100_000 }] });
 	runtime.registerNativeProvider(faux.provider);
 	const flags = mkdtempSync(join(scratch, "flags-"));
-	const answer = (context: any) => {
+	const answer = (context: any, options?: { sessionId?: string }) => {
 		const said = JSON.stringify(context);
 		const name = said.match(/You are the subagent \\"([a-z0-9-]+)\\"/)?.[1] ?? (said.includes("# You are a swarm worker") ? "worker" : undefined);
 		if (!name) return ai.fauxAssistantMessage("Main read it.");
 		const build = said.includes(SECOND_BUILD) ? 2 : 1;
-		const own = where.answer?.({ context, said, name, build, flags });
+		const own = where.answer?.({ context, said, name, build, flags, sessionId: options?.sessionId });
 		if (own) return own;
 		if (context.messages.at(-1)?.role !== "toolResult") {
 			return ai.fauxAssistantMessage(ai.fauxToolCall("bash", { command: `echo ${name}-on-build-${build}; until [ -f ${join(flags, name)} ]; do sleep 0.05; done; echo released` }));

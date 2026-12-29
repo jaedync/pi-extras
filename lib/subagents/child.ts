@@ -24,6 +24,7 @@ import { guardBash } from "./bash-guard.ts";
 import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
 import { callId, type HostActivity } from "./contract.ts";
+import { agyProblem, AGY_PROVIDER, confineAgy } from "./antigravity.ts";
 import { type ChildSide, outsideList, skillPlaces } from "./child-view.ts";
 import { FETCH_TOOLS } from "./fetch-address.ts";
 import { inReach, type Place } from "./reach.ts";
@@ -509,6 +510,8 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const begun = Date.now();
 			const settled = stampOf(generation, launchFiles(agentDir, cwd, sdk.CONFIG_DIR_NAME ?? ".pi"));
 			const { modelRuntime, model } = await childModel(deps, record);
+			const unconfined = record.readOnly ? agyProblem(model, () => modelRuntime.getModels(AGY_PROVIDER).length > 0) : undefined;
+			if (unconfined) throw new Error(unconfined);
 			const wanted = new Set(scripted ? [...tools, CODEMODE_TOOL] : tools);
 			const webGuard = [...wanted].some((name) => WEB_TOOLS.has(name)) ? await hostGuard() : undefined;
 			const telemetryOptions: LimitTelemetryOptions = {
@@ -524,7 +527,8 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const settingsManager = childSettings(deps, cwd, record);
 			// An SDK tool wins over a built-in or extension tool of the same name.
 			let skills: readonly Place[] = [];
-			const seen = deps.hidden?.(record, { skills: () => skills, outside: outsideList(record.outside, (outside) => hooks.update({ outside })) });
+			const side: ChildSide = { skills: () => skills, outside: outsideList(record.outside, (outside) => hooks.update({ outside })) };
+			const seen = deps.hidden?.(record, side);
 			const place = await deps.place?.(record, cwd, seen, (path) => toolPlaces(cwd, path).some((each) => inReach(skills, realTarget(each))));
 			const hidden = seen && place ? { ...seen, apart: place.holds } : seen;
 			const shell = wanted.has("bash") ? childBash(sdk, cwd, settingsManager, record, deps, hidden, place) : undefined;
@@ -547,6 +551,9 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 				: deps.sessionDir ? sdk.SessionManager.create(cwd, deps.sessionDir) : sdk.SessionManager.inMemory(cwd);
 			// The task arrives as a typed prompt; this tells extensions such as Pull Link's auto-pull that no user typed it.
 			markChildSession(sessionManager);
+			// Whatever its model: a virtual one can pick an Antigravity model at any request. agy has a shell, so it gets a read-only shell's view.
+			const agyView = record.readOnly ? deps.hidden?.({ ...record, readOnlyShell: true }, side) : undefined;
+			const endAgy = record.readOnly ? confineAgy(sessionManager.getSessionId(), cwd, () => (agyView ? covered(agyView) : NO_HIDING)) : undefined;
 			const { session } = await sdk.createAgentSession({
 				cwd, agentDir, modelRuntime, settingsManager, resourceLoader: loader, sessionManager,
 				model,
@@ -561,7 +568,9 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			await bindChild(session, guard, deps.onExtensionError);
 			const context = childContext(deps, settingsManager, modelRuntime, model, record);
 			const gateError: GateError = (what, error) => operationalError(join(agentDir, "subagents-child.log"), "subagents", `${record.name}: ${what} failed: ${errorText(error)}`);
-			return { ...handleFor(session, hooks, context, guard, record, gateError), stamp, check };
+			const handle = handleFor(session, hooks, context, guard, record, gateError);
+			const dispose = async (): Promise<void> => { try { await handle.dispose(); } finally { await endAgy?.(); } };
+			return { ...handle, dispose, stamp, check };
 		},
 		current: (handle) => !handle.stamp || stampCurrent(handle.stamp, generation),
 		codeCurrent: (handle) => !handle.stamp || handle.stamp.generation === generation,

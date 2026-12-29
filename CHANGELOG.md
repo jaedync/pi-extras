@@ -25,6 +25,16 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ### Fixed
 
+- Security: a read-only subagent or swarm worker on an Antigravity model is now
+  read-only. Google's agent `agy` runs its own shell and edit tools, so
+  `readOnly` did not hold it back. Its whole process now runs in a sandbox:
+  files are read-only, your logins are hidden, and only its own conversation
+  folders keep changes. This needs Linux with bwrap 0.11 or newer and a
+  version of pi-antigravity-thin-client that supports it. Without them, the
+  subagent is refused with a message that says what to do. See
+  [docs/security.md](docs/security.md#read-only-children-on-antigravity-models).
+- Security: read-only shells and swarm workers can no longer read the login file
+  of Antigravity (`~/.gemini/antigravity-cli/antigravity-oauth-token`).
 - Long sessions no longer stop the screen. In folded mode each frame went
   through the whole transcript: 3 ms at 1,000 rows, 115 ms at 40,000. The fold
   plan and the lines before the first change are now kept between frames. In a
