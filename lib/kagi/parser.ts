@@ -6,7 +6,12 @@ import { ORIGIN } from './http.js';
 export const MAX_EXCERPT_CHARS = 600;
 const MAX_TITLE_BYTES = 4096;
 const MAX_RESULTS_PER_PAGE = 20;
-const EMPTY_TEXT = 'There are no results that match all your keywords exactly.';
+/** Kagi's answers to a search with no matches; the last two since December 2026. */
+const EMPTY_TEXTS = new Set([
+  'There are no results that match all your keywords exactly.',
+  'There are no results for the given query.',
+  'Nothing matches all of your keywords exactly. Check your spelling, or try one of these:',
+]);
 const RESULT_SELECTOR = '.search-result .__sri_title_link, .sr-group .__srgi .__srgi-title a';
 const NEXT_SELECTOR = 'a#load_more_results.btn.--secondary.--block';
 const CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
@@ -129,8 +134,8 @@ export function parsePage(html: string, query: string, token?: string, onMarkupD
     results.push({ rank: results.length + 1, title: resultTitle, url, snippet: excerpt.text, excerptClipped: excerpt.clipped });
   }
 
-  const emptyMarkers = root.querySelectorAll('.error-content > div').filter(node => cleanText(node.textContent) === EMPTY_TEXT);
-  const empty = links.length === 0 && emptyMarkers.length === 1;
+  const emptyMarkers = root.querySelectorAll('.error-content > div').filter(node => EMPTY_TEXTS.has(cleanText(node.textContent)));
+  const empty = links.length === 0 && emptyMarkers.length === 1 && !root.querySelector('#load_more_results');
   if (results.length === 0 && !empty) {
     onMarkupDiagnostic?.({
       ts: new Date().toISOString(),
