@@ -19,9 +19,18 @@ export const DEFAULT_TRIGGERS = [
 	"**/migrations/**", "**/*.sql", "**/schema.prisma", "**/openapi.{json,yaml,yml}", "**/*.graphql",
 ];
 
+export const MAX_GLOB_LENGTH = 512;
+export const MAX_DOUBLE_STARS = 2;
+export const MAX_SEGMENT_STARS = 2;
+export const MAX_WILDCARDS = 8;
+export const MAX_BRACE_GROUPS = 4;
+export const MAX_BRACE_ALTERNATIVES = 20;
+export const MAX_TRIGGER_LINES = 500;
+export const MAX_TRIGGER_BYTES = 64 * 1024;
+
 /** @param {string} text */
 function escape(text) {
-	return text.replace(/[.+^$()|[\]\\]/g, "\\$&");
+	return text.replace(/[.+^$()|[\]\\}]/g, "\\$&");
 }
 
 /**
@@ -35,22 +44,47 @@ export function globToRegExp(glob) {
 
 /** @param {string} glob */
 function globSource(glob) {
+	if (glob.length > MAX_GLOB_LENGTH) throw new Error("glob is too long");
 	let out = "";
+	let doubleStars = 0;
+	let segmentStars = 0;
+	let wildcards = 0;
+	let braceGroups = 0;
 	for (let i = 0; i < glob.length; i++) {
 		const char = glob[i];
 		if (char === "*" && glob[i + 1] === "*") {
+			if (glob[i + 2] === "*") throw new Error(`glob has too many wildcards: ${glob}`);
+			if (++doubleStars > MAX_DOUBLE_STARS || ++wildcards > MAX_WILDCARDS) {
+				throw new Error(`glob has too many wildcards: ${glob}`);
+			}
 			const slash = glob[i + 2] === "/";
+			if (slash) segmentStars = 0;
 			out += slash ? "(?:.*/)?" : ".*";
 			i += slash ? 2 : 1;
-		} else if (char === "*") out += "[^/]*";
-		else if (char === "?") out += "[^/]";
-		else if (char === "{") {
+		} else if (char === "*") {
+			if (++segmentStars > MAX_SEGMENT_STARS || ++wildcards > MAX_WILDCARDS) {
+				throw new Error(`glob has too many wildcards: ${glob}`);
+			}
+			out += "[^/]*";
+		} else if (char === "?") {
+			out += "[^/]";
+		} else if (char === "{") {
 			const end = glob.indexOf("}", i);
 			if (end < 0) { out += "\\{"; continue; }
-			if (glob.slice(i + 1, end).includes("{")) throw new Error(`nested braces are not supported: ${glob}`);
-			out += `(?:${glob.slice(i + 1, end).split(",").map(globSource).join("|")})`;
+			if (++braceGroups > MAX_BRACE_GROUPS) throw new Error(`glob has too many brace groups: ${glob}`);
+			const body = glob.slice(i + 1, end);
+			if (body.includes("{")) throw new Error(`nested braces are not supported: ${glob}`);
+			const alts = body.split(",");
+			if (alts.length > MAX_BRACE_ALTERNATIVES) throw new Error(`glob has too many brace alternatives: ${glob}`);
+			if (alts.some((alt) => alt.includes("*") || alt.includes("?"))) {
+				throw new Error(`wildcards inside braces are not supported: ${glob}`);
+			}
+			out += `(?:${alts.map(escape).join("|")})`;
 			i = end;
-		} else out += escape(char);
+		} else {
+			if (char === "/") segmentStars = 0;
+			out += escape(char);
+		}
 	}
 	return out;
 }
@@ -61,7 +95,13 @@ function globSource(glob) {
  * @param {string} text
  */
 export function parseTriggerFile(text) {
+	if (Buffer.byteLength(text, "utf8") > MAX_TRIGGER_BYTES) {
+		throw new Error(`trigger file exceeds ${MAX_TRIGGER_BYTES} bytes`);
+	}
 	const lines = text.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+	if (lines.length > MAX_TRIGGER_LINES) {
+		throw new Error(`trigger file has more than ${MAX_TRIGGER_LINES} lines`);
+	}
 	const globs = lines.filter((line) => line !== "--no-defaults").map((line) => {
 		if (line.startsWith("./")) return line.slice(2);
 		if (line.startsWith("/")) return line.slice(1);

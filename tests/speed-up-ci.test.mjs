@@ -291,9 +291,12 @@ test("ci.mjs select reads the diff against the merge base and names the trigger"
 	assert.equal(result.stdout.trim(), "full");
 	assert.match(result.stderr, /src\/a\.ts \(deleted\)/);
 
-	git(dir, "checkout", "-q", "-b", "own-trigger", "main");
+	git(dir, "checkout", "-q", "main");
 	mkdirSync(join(dir, ".ci"));
 	writeFileSync(join(dir, ".ci", "full-run.txt"), "--no-defaults\nsrc/a.ts\n");
+	git(dir, "add", ".ci/full-run.txt");
+	git(dir, "commit", "-q", "-m", "base trigger");
+	git(dir, "checkout", "-q", "-b", "own-trigger", "main");
 	writeFileSync(join(dir, "src", "a.ts"), "export const a = 3;\n");
 	git(dir, "add", "src/a.ts");
 	git(dir, "commit", "-q", "-m", "own");
@@ -375,4 +378,129 @@ test("ci.mjs audit reads saved runs and refuses a bad repository name", () => {
 	result = ci(dir, "audit", "--repo", "o/r; rm -rf /");
 	assert.equal(result.status, 2);
 	assert.match(result.stderr, /owner\/name/);
+});
+
+test("globToRegExp and parseTriggerFile reject ReDoS and oversized inputs while keeping all defaults", () => {
+	for (const glob of DEFAULT_TRIGGERS) {
+		assert.ok(globToRegExp(glob) instanceof RegExp, glob);
+	}
+	assert.ok(globToRegExp("a}b").test("a}b"));
+	assert.ok(!globToRegExp("a}b").test("ab"));
+
+	const badGlobs = [
+		"**/a/**/a/**/a/b",
+		"*a*a*a*a*b",
+		"**/**/**/x",
+		"src/***/*.ts",
+		"{a*,b*}",
+		"{a?,b}",
+		"a".repeat(513),
+		"{a,b}/{c,d}/{e,f}/{g,h}/{i,j}",
+		`{${Array.from({ length: 21 }, (_, i) => `k${i}`).join(",")}}`,
+		"a*/b*/c*/d*/e*/f*/g*/h*/i*",
+	];
+	for (const glob of badGlobs) {
+		assert.throws(() => globToRegExp(glob), `expected rejection for ${glob.slice(0, 40)}`);
+	}
+
+	assert.throws(() => parseTriggerFile("a.txt\n".repeat(501)));
+	assert.throws(() => parseTriggerFile(`${"#".repeat(64 * 1024 + 1)}\n`));
+});
+
+test("ci.mjs select reads repo-local triggers from merge-base only and blocks PR --no-defaults bypass", () => {
+	const dir = temp();
+	git(dir, "init", "-q", "-b", "main");
+	git(dir, "config", "user.email", "test@example.invalid");
+	git(dir, "config", "user.name", "Test");
+	git(dir, "config", "commit.gpgsign", "false");
+	mkdirSync(join(dir, "src"));
+	writeFileSync(join(dir, "src", "a.ts"), "export const a = 1;\n");
+	writeFileSync(join(dir, "package-lock.json"), "{}\n");
+	git(dir, "add", ".");
+	git(dir, "commit", "-q", "-m", "base");
+
+	// Case 1: PR modifies package-lock.json and adds untracked .ci/full-run.txt with --no-defaults.
+	git(dir, "checkout", "-q", "-b", "pr-untracked-bypass", "main");
+	writeFileSync(join(dir, "package-lock.json"), '{"lockfileVersion":3}\n');
+	git(dir, "commit", "-q", "-am", "bump lockfile");
+	mkdirSync(join(dir, ".ci"), { recursive: true });
+	writeFileSync(join(dir, ".ci", "full-run.txt"), "--no-defaults\nnever-matches.xyz\n");
+	let result = ci(dir, "select", "--base", "main");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "full", "untracked PR .ci/full-run.txt must not disable defaults");
+	assert.match(result.stderr, /package-lock\.json/);
+
+	// Case 2: PR commits .ci/full-run.txt with --no-defaults alongside package-lock.json change.
+	git(dir, "add", ".ci/full-run.txt");
+	git(dir, "commit", "-q", "-m", "add bypass trigger");
+	result = ci(dir, "select", "--base", "main");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "full", "committed PR .ci/full-run.txt must not disable defaults");
+
+	// Case 3: Base branch has .ci/full-run.txt with --no-defaults and custom.cfg.
+	git(dir, "checkout", "-q", "main");
+	mkdirSync(join(dir, ".ci"), { recursive: true });
+	writeFileSync(join(dir, ".ci", "full-run.txt"), "--no-defaults\ncustom.cfg\n");
+	writeFileSync(join(dir, "custom.cfg"), "v=1\n");
+	git(dir, "add", ".ci/full-run.txt", "custom.cfg");
+	git(dir, "commit", "-q", "-m", "add base custom trigger");
+
+	// PR edits custom.cfg and removes custom.cfg from .ci/full-run.txt.
+	git(dir, "checkout", "-q", "-b", "pr-edit-trigger", "main");
+	writeFileSync(join(dir, ".ci", "full-run.txt"), "--no-defaults\nother.cfg\n");
+	writeFileSync(join(dir, "custom.cfg"), "v=2\n");
+	git(dir, "commit", "-q", "-am", "weaken trigger and change custom.cfg");
+	result = ci(dir, "select", "--base", "main");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "full", "base custom.cfg trigger still fires");
+	assert.match(result.stderr, /custom\.cfg/);
+
+	// PR modifies ONLY .ci/full-run.txt when base has --no-defaults.
+	git(dir, "checkout", "-q", "-b", "pr-touch-trigger-only", "main");
+	writeFileSync(join(dir, ".ci", "full-run.txt"), "--no-defaults\nother.cfg\n");
+	git(dir, "commit", "-q", "-am", "edit trigger file only");
+	result = ci(dir, "select", "--base", "main");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "full", "modifying trigger file itself always forces full");
+	assert.match(result.stderr, /\.ci\/full-run\.txt \(trigger file\)/);
+
+	// Case 4: Explicit repo-local --triggers that exists only on PR forces full; missing file exits 2.
+	writeFileSync(join(dir, ".ci", "new-triggers.txt"), "--no-defaults\nnever.txt\n");
+	result = ci(dir, "select", "--base", "main", "--triggers", ".ci/new-triggers.txt");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "full");
+	assert.match(result.stderr, /trigger file not on base/);
+	result = ci(dir, "select", "--base", "main", "--triggers", ".ci/does-not-exist.txt");
+	assert.equal(result.status, 2);
+
+	// Case 5: External operator --triggers file outside the repository is read from disk.
+	const extDir = temp();
+	const extTriggers = join(extDir, "operator-triggers.txt");
+	writeFileSync(extTriggers, "--no-defaults\nsrc/a.ts\n");
+	git(dir, "checkout", "-q", "-b", "pr-src-only", "main");
+	writeFileSync(join(dir, "src", "a.ts"), "export const a = 99;\n");
+	git(dir, "commit", "-q", "-am", "change src/a.ts");
+	result = ci(dir, "select", "--base", "main", "--triggers", extTriggers);
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "full");
+
+	// Case 6: Symlink .ci/full-run.txt on base is refused (exit 2).
+	if (process.platform !== "win32") {
+		const symDir = temp();
+		git(symDir, "init", "-q", "-b", "main");
+		git(symDir, "config", "user.email", "test@example.invalid");
+		git(symDir, "config", "user.name", "Test");
+		git(symDir, "config", "commit.gpgsign", "false");
+		mkdirSync(join(symDir, ".ci"), { recursive: true });
+		writeFileSync(join(symDir, "target.txt"), "src/**\n");
+		symlinkSync("../target.txt", join(symDir, ".ci", "full-run.txt"));
+		git(symDir, "add", ".");
+		git(symDir, "commit", "-q", "-m", "symlink trigger");
+		git(symDir, "checkout", "-q", "-b", "pr", "main");
+		writeFileSync(join(symDir, "target.txt"), "src/**\n# change\n");
+		git(symDir, "commit", "-q", "-am", "edit");
+		result = ci(symDir, "select", "--base", "main");
+		assert.equal(result.status, 2, "symlink trigger file on base must exit 2");
+		assert.match(result.stderr, /regular file/);
+	}
 });
