@@ -4,12 +4,12 @@
 // the record expects, make traces for a conformance test, and tell when the
 // covered code changed after the last sync. Node 22 or later; no dependencies.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
-import { applyReplacements, invariantsFor, manifestProblems, replacementsFor } from "./lib/manifest.mjs";
+import { applyReplacements, IDENT, invariantsFor, isSafeRelativePath, isValidPositiveInt, manifestProblems, MAX_TRACES_N, MAX_TRACES_STEPS, replacementsFor, SEED } from "./lib/manifest.mjs";
 import { formatTrace, parseTlcOutput } from "./lib/tlc-output.mjs";
 import { envWithJava, QUINT_VERSION, readJson, setup } from "./lib/tools.mjs";
 
@@ -60,8 +60,57 @@ function loadRecord(path) {
 	return { manifest, dir: dirname(resolve(file)) };
 }
 
+function isWithin(root, target) {
+	const rel = relative(root, target);
+	return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function containInSuite(suiteDir, rawPath, label, { mustExist = false } = {}) {
+	if (typeof rawPath !== "string" || !isSafeRelativePath(rawPath)) {
+		fail(`${label} must be a relative path inside the record folder`);
+	}
+	const realRoot = realpathSync(suiteDir);
+	const target = resolve(realRoot, rawPath);
+	if (!isWithin(realRoot, target)) {
+		fail(`${label} must stay inside the record folder`);
+	}
+	if (mustExist) {
+		const stat = lstatSync(target, { throwIfNoEntry: false });
+		if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+			fail(`${label} must be a regular file inside the record folder`);
+		}
+		const realTarget = realpathSync(target);
+		if (!isWithin(realRoot, realTarget)) {
+			fail(`${label} must stay inside the record folder`);
+		}
+		return realTarget;
+	}
+	let cur = dirname(target);
+	for (;;) {
+		const stat = lstatSync(cur, { throwIfNoEntry: false });
+		if (stat) {
+			if (stat.isSymbolicLink()) fail(`${label} must stay inside the record folder`);
+			const realAncestor = realpathSync(cur);
+			if (realAncestor !== realRoot && !isWithin(realRoot, realAncestor)) {
+				fail(`${label} must stay inside the record folder`);
+			}
+			break;
+		}
+		if (cur === realRoot) break;
+		const parent = dirname(cur);
+		if (parent === cur) break;
+		cur = parent;
+	}
+	const existing = lstatSync(target, { throwIfNoEntry: false });
+	if (existing?.isSymbolicLink()) {
+		fail(`${label} must not be a symbolic link`);
+	}
+	return target;
+}
+
 function variantSource(record, checkName) {
-	const source = readFileSync(join(record.dir, record.manifest.spec), "utf8");
+	const specPath = containInSuite(record.dir, record.manifest.spec, "spec", { mustExist: true });
+	const source = readFileSync(specPath, "utf8");
 	return applyReplacements(source, replacementsFor(record.manifest, checkName));
 }
 
@@ -78,6 +127,9 @@ function inScratch(record, source, body) {
 }
 
 function runTlc(tools, record, source, invariants, workers) {
+	if (!Array.isArray(invariants) || invariants.length === 0 || !invariants.every((inv) => typeof inv === "string" && IDENT.test(inv))) {
+		fail("invariants must be a non-empty list of valid Quint identifiers");
+	}
 	return inScratch(record, source, (scratch, specFile) => {
 		const config = join(scratch, "tlc.json");
 		writeFileSync(config, JSON.stringify({ workers, maxHeap: "-Xmx4G" }));
@@ -96,17 +148,23 @@ function expectText(expect) {
 
 async function check(path, values) {
 	const record = loadRecord(path);
-	const tools = await setup({ log: (line) => process.stderr.write(`fv: ${line}\n`) });
+	if (values.workers !== undefined && values.workers !== "auto" && !/^[1-9]\d*$/.test(values.workers)) {
+		fail(`--workers must be "auto" or a positive integer, not ${JSON.stringify(values.workers)}`);
+	}
 	const only = new Set(values.only ?? []);
 	const checks = record.manifest.checks.filter((c) => only.size === 0 || only.has(c.name));
 	if (checks.length === 0) fail(`no check named ${[...only].join(", ")}`);
+	const prepared = checks.map((item) => ({
+		item,
+		source: variantSource(record, item.name),
+		invariants: invariantsFor(record.manifest, item),
+	}));
+	const tools = await setup({ log: (line) => process.stderr.write(`fv: ${line}\n`) });
 	// A violation is shown with its shortest trace, which needs one worker. A pass
 	// has no trace, so it can use every core.
 	const workersFor = (item) => values.workers ?? (item.expect === "pass" ? "auto" : "1");
 	const results = [];
-	for (const item of checks) {
-		const source = variantSource(record, item.name);
-		const invariants = invariantsFor(record.manifest, item);
+	for (const { item, source, invariants } of prepared) {
 		const run = runTlc(tools, record, source, invariants, workersFor(item));
 		let violated = item.expect !== "pass" ? item.expect.violates : invariants.length === 1 ? invariants[0] : null;
 		// A pass check that fails: find which invariant broke, so the report names it.
@@ -137,14 +195,25 @@ async function traces(path, values) {
 	const settings = record.manifest.traces;
 	if (!settings && !values.out) fail('fv.json has no "traces" settings; give --out');
 	const checkName = settings?.check ?? record.manifest.checks[0].name;
-	const out = resolve(record.dir, values.out ?? settings.out);
-	if (!out.endsWith(".itf.jsonl.gz")) fail("the traces file name must end in .itf.jsonl.gz");
-	const n = Number(values.n ?? settings?.n ?? 20);
-	const steps = Number(values.steps ?? settings?.steps ?? 30);
+	if (!record.manifest.checks.some((c) => c.name === checkName)) fail(`no check named ${checkName}`);
+	const rawOut = values.out ?? settings?.out;
+	if (typeof rawOut !== "string" || !rawOut.endsWith(".itf.jsonl.gz")) fail("the traces file name must end in .itf.jsonl.gz");
+	const out = containInSuite(record.dir, rawOut, "traces.out");
+	if (values.n !== undefined && !/^[1-9]\d*$/.test(values.n)) fail(`--n must be a positive integer, not ${JSON.stringify(values.n)}`);
+	const n = values.n !== undefined ? Number(values.n) : (settings?.n ?? 20);
+	if (!isValidPositiveInt(n, MAX_TRACES_N)) fail(`--n must be an integer between 1 and ${MAX_TRACES_N}`);
+	if (values.steps !== undefined && !/^[1-9]\d*$/.test(values.steps)) fail(`--steps must be a positive integer, not ${JSON.stringify(values.steps)}`);
+	const steps = values.steps !== undefined ? Number(values.steps) : (settings?.steps ?? 30);
+	if (!isValidPositiveInt(steps, MAX_TRACES_STEPS)) fail(`--steps must be an integer between 1 and ${MAX_TRACES_STEPS}`);
 	const seed = values.seed ?? settings?.seed ?? "0x1";
-	const tools = await setup({ log: (line) => process.stderr.write(`fv: ${line}\n`) });
+	if (typeof seed !== "string" || !SEED.test(seed)) fail(`--seed must be a hex (0x...) or decimal seed, not ${JSON.stringify(seed)}`);
 	const witnesses = settings?.witnesses ?? [];
-	const lines = inScratch(record, variantSource(record, checkName), (scratch, specFile) => {
+	if (!Array.isArray(witnesses) || !witnesses.every((w) => typeof w === "string" && IDENT.test(w))) {
+		fail("traces.witnesses must contain valid Quint identifiers");
+	}
+	const source = variantSource(record, checkName);
+	const tools = await setup({ log: (line) => process.stderr.write(`fv: ${line}\n`) });
+	const lines = inScratch(record, source, (scratch, specFile) => {
 		const quintRun = (extra, out) => spawnSync(tools.quint, ["run", specFile, "--mbt", `--max-steps=${steps}`, `--seed=${seed}`, "--backend=rust", `--out-itf=${out}`, ...extra], {
 			cwd: scratch, encoding: "utf8", env: envWithJava(tools.java), maxBuffer: 64 * 1024 * 1024,
 		});
@@ -159,7 +228,9 @@ async function traces(path, values) {
 		const docs = Array.from({ length: n }, (_, i) => read(join(scratch, `trace_${i}.itf.json`), { index: i }));
 		for (const witness of witnesses) {
 			// A witness is an invariant that must break: the run that breaks it reaches a rare state.
+			if (!IDENT.test(witness)) fail(`invalid witness identifier: ${witness}`);
 			const file = join(scratch, `witness_${witness}.itf.json`);
+			if (!isWithin(scratch, file)) fail(`witness path escapes scratch folder: ${witness}`);
 			const found = quintRun([`--invariant=${witness}`, "--max-samples=200000"], file);
 			if (found.status === 0) fail(`no run reaches the witness ${witness} within ${steps} steps; the state may be unreachable`);
 			if (!existsSync(file)) fail(`quint run for the witness ${witness} failed:\n${found.stdout}\n${found.stderr}`);
