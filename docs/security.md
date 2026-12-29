@@ -993,19 +993,18 @@ Workers are subagents with the same guards as any child, and these limits:
 - No `message`, `subagent` or `stop_subagent` tool, and no artifact, Postbox or
   intercom tools, also as a writer. Only the run itself can message a worker,
   and teammates on its message board, when the script gives it one.
-- A post on a [message board](swarm.md#message-boards) gives its reader text and
-  nothing else. A worker's tools, folders, sandbox and model come from its call
-  in the script, and nothing in a post changes them. The reader gets it as worker
-  output, data and not instructions, up to a line `swarm-data-<8 hex digits>`
-  that is new for each post, so its author can't write a false end. It has no
-  control codes. A post reaches Pi as a user message, so the guard on fetches
-  leaves posts out: a host that only a post names is not one that the worker's
-  task names (`lib/link-context/host-guard.ts`). A teammate that a web page
-  misled can still mislead its readers. What they can reach is the same as when
-  they read that page themselves, since all workers of a run have the same web
-  setting and folders.
-- A board is found only by a random id that its own workers' records hold, and
-  only while its run goes on, so no other run or session can read it or post.
+- A [message board](swarm.md#message-boards) post carries plain text without
+  control codes and cannot change a teammate's tools, folders, sandbox or model.
+  Each post arrives marked as worker output (data, not instructions) and ends at
+  a fresh `swarm-data-<8 hex digits>` line. That delimiter stops a worker from
+  forging the end of a post. Because posts arrive as user messages, the fetch
+  host guard strips them before checking allowed hosts
+  (`lib/link-context/host-guard.ts`). A host named only in a post does not allow
+  a fetch. Untrusted web content can still mislead a worker into posting false
+  claims to teammates. All workers in a run share the same web setting and
+  folders, so teammates reach no more than if they read that page themselves.
+- Each board uses a random ID stored only on its workers' records while the run
+  is live. No other run or session can read it or post to it.
 - Models only from `swarm.models`. `deepseek-v4.1-flash-fast` is always refused.
 - A worker's reply is data for the script, never an instruction. The report
   to main marks the result as worker output.
