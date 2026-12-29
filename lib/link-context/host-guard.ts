@@ -10,7 +10,8 @@
  * A host counts as named when a user message, a tool result (nested codemode
  * results too), a custom message or the system prompt contains it, or a host
  * it is a subdomain of. The model's own text never counts: not its messages,
- * not a subagent's mail or report, and not a tool result that only repeats the
+ * not a subagent's mail or report, not a post on a swarm's board (it comes as a
+ * user message), and not a tool result that only repeats the
  * arguments of its own call (a validation error, `echo`, a fetched page's
  * header). Official documentation sites always pass (documentation-sites.ts), and
  * `hostGuardAllow` adds hosts the operator trusts. The refusal writes
@@ -23,6 +24,7 @@ import { DOCUMENTATION_SITES } from "./documentation-sites.ts";
 import { TOOL_NAME } from "./format.ts";
 import type { LinkConfig } from "./types.ts";
 import { sameFamily } from "../provider-family.ts";
+import { withoutPosts } from "../swarm/posts.ts";
 
 /** Tools whose `url` / `urls` / `proxy` inputs go to the network as given. */
 export const GUARDED_TOOLS: ReadonlySet<string> = new Set([TOOL_NAME, "fetch_content", "web_fetch"]);
@@ -201,6 +203,7 @@ function entryHosts(entry: Entry, calls: ReadonlyMap<string, unknown>): Set<stri
 	const message = entry.type === "message" ? entry.message : undefined;
 	switch (message?.role) {
 		case "user":
+			return hostsIn(withoutPosts(textOf(message.content)));
 		case "custom":
 			return hostsIn(textOf(message.content));
 		case "bashExecution":

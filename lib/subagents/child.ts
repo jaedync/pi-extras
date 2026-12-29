@@ -552,6 +552,9 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 				customTools,
 			}).catch((error) => { guard.dispose(); throw error; });
 			alone = () => pendingCalls(session) === 1;
+			// Posts that came during one tool call reach a worker in one turn (swarm/board.ts); Pi's default is a turn for each. On the agent, since
+			// the session's own setter saves the mode, and the loader's reload above drops an override of the settings.
+			if (record.swarmBoard !== undefined) session.agent.steeringMode = "all";
 			await bindChild(session, guard, deps.onExtensionError);
 			const context = childContext(deps, settingsManager, modelRuntime, model, record);
 			const gateError: GateError = (what, error) => operationalError(join(agentDir, "subagents-child.log"), "subagents", `${record.name}: ${what} failed: ${errorText(error)}`);

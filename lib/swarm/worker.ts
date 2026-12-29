@@ -6,7 +6,8 @@ import { MAIN, NAME_MAX } from "../subagents/names.ts";
 import type { HostTeam } from "../subagents/contract.ts";
 import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
-import { type AgentPlan, correction, resultOf, workerTask } from "./calls.ts";
+import { NOTE_PREFIX } from "../subagents/sessions.ts";
+import { type AgentPlan, type Checked, correction, resultOf, workerTask } from "./calls.ts";
 import { ownCopy } from "../own-copy.ts";
 import { oneLine } from "./text.ts";
 import type { Timers } from "./journal.ts";
@@ -37,6 +38,8 @@ export interface WorkerRun {
 	/** Why a person stopped agent `seq`, when stopped; guards against async stop races. */
 	readonly agentStopped?: (seq: number) => string | undefined;
 	readonly live: () => void;
+	/** Its message board, when its call names one (board.ts): the id, and what hands the agent's worker the posts it did not get; a `fresh` worker gets them all. */
+	readonly board?: { readonly id: string; hand(fresh: boolean): void } | undefined;
 }
 
 export interface WorkerEnd {
@@ -63,9 +66,12 @@ const usedAllTurns = (record: AgentRecord, before: number): boolean =>
 const GO_ON = "Your model's provider had turned you away for a while. Go on with your task from where you were, and reply with its result.";
 
 /** A worker that its provider turned away goes on in its own chat, with all it read so far; false when it can't. */
-async function goesOn(team: HostTeam, entry: AgentEntry): Promise<boolean> {
+async function goesOn(team: HostTeam, entry: AgentEntry, run: WorkerRun): Promise<boolean> {
 	if (!entry.name || team.get(entry.name)?.state !== "failed") return false;
-	return (await team.send(MAIN, entry.name, GO_ON, { swarmRuntime: true })).ok;
+	const sent = team.send(MAIN, entry.name, GO_ON, { swarmRuntime: true });
+	// In the same step, before it works again: what teammates posted while it waited.
+	run.board?.hand(false);
+	return (await sent).ok;
 }
 
 const usedSoFar = (entry: AgentEntry): NonNullable<AgentEntry["prior"]> =>
@@ -75,7 +81,7 @@ function spawnWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: Ag
 	const spawned = team.spawn({
 		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
 		...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: run.runId, ...(plan.maxTurns === undefined ? {} : { maxTurns: plan.maxTurns }),
-		...(run.maxMinutes === undefined ? {} : { maxMinutes: run.maxMinutes }), name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}), ...(run.read ? { swarmRead: run.read } : {}),
+		...(run.maxMinutes === undefined ? {} : { maxMinutes: run.maxMinutes }), name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}), ...(run.read ? { swarmRead: run.read } : {}), ...(run.board ? { swarmBoard: run.board.id } : {}),
 	});
 	if (!spawned.ok) throw new Error(`the team refused the worker: ${spawned.error}`);
 	return spawned.record.name;
@@ -110,12 +116,21 @@ function stoppedRecord(team: HostTeam, entry: AgentEntry, reason: string, now: n
 	};
 }
 
+/**
+ * The result of a worker on a board. A post can come after its reply, and then it replies again: the team's report has the longest reply first
+ * and later ones as notes (subagents/sessions.ts), so with a schema the last reply that passes counts.
+ */
+function lastResult({ name, report }: Pick<AgentRecord, "name" | "report">, plan: AgentPlan): Checked {
+	const replies = plan.schema ? (report ?? "").split(`\n\n${NOTE_PREFIX}${name}:\n`).reverse() : [];
+	return replies.map((reply) => resultOf(reply, plan)).find((checked) => checked.ok) ?? resultOf(report, plan);
+}
+
 /** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. */
 export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
 	const preStop = stopReasonFor(entry, run);
 	if (preStop !== undefined) return { record: stoppedRecord(team, entry, preStop, run.now()), value: null };
 	const calls = entry.name ? team.get(entry.name)?.toolCalls ?? 0 : 0;
-	const again = await goesOn(team, entry);
+	const again = await goesOn(team, entry, run);
 	const postStop = stopReasonFor(entry, run);
 	if (postStop !== undefined) {
 		if (again && entry.name) await team.stop(entry.name, { by: MAIN, reason: postStop });
@@ -128,9 +143,11 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 	entry.state = "live";
 	delete entry.reason;
 	entry.startedAt = run.now();
+	if (!again) run.board?.hand(true);
 	run.live();
+	const result = (ended: AgentRecord) => (run.board ? lastResult(ended, plan) : resultOf(ended.report, plan));
 	let record = await team.whenDone(name);
-	let checked = resultOf(record.report, plan);
+	let checked = result(record);
 	let first: { firstEnd?: string } = {};
 	let atTurnLimit = usedAllTurns(record, again ? calls : 0);
 	if (!checked.ok && plan.schema && record.state === "idle" && !run.stopped() && run.agentStopped?.(entry.seq) === undefined) {
@@ -140,7 +157,7 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 			const before = record.toolCalls;
 			record = await team.whenDone(name);
 			atTurnLimit ||= usedAllTurns(record, before);
-			checked = resultOf(record.report, plan);
+			checked = result(record);
 		}
 	}
 	if (checked.ok) return { record, value: checked.value, atTurnLimit, ...first };

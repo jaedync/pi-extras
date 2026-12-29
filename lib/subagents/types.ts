@@ -195,6 +195,8 @@ export interface AgentRecord {
 	swarmWeb?: boolean;
 	/** The folders and files that its script names for it to read, absolute, in place of main's repository. */
 	swarmRead?: readonly string[];
+	/** The id of the message board that it shares with other workers of its run (lib/swarm/board.ts). */
+	swarmBoard?: string;
 	/** Existing places outside those that it asked for, each once, at most MAX_OUTSIDE (child.ts). */
 	outside?: string[];
 	/** Model replies a run may make; at the last one its tools are blocked and it must reply (wrap-up.ts). */
@@ -302,6 +304,8 @@ export interface SpawnRequest {
 	swarmWeb?: boolean;
 	/** What a swarm worker reads in place of main's repository. */
 	swarmRead?: readonly string[];
+	/** The id of a swarm worker's message board. */
+	swarmBoard?: string;
 	/** Model replies a run may make before it must reply. */
 	maxTurns?: number;
 }

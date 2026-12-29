@@ -33,6 +33,9 @@ test("a writer needs a worktree, and every option is checked", () => {
 		[{ phase: " " }, /phase must be a non-empty string/],
 		[{ isolation: "vm" }, /isolation/],
 		[{ readOnly: "yes" }, /readOnly/],
+		[{ board: "" }, /board must be a name of 1 to 60 characters on one line/],
+		[{ board: "a\nb" }, /board must be a name/],
+		[{ board: 3 }, /board must be a name/],
 	] as const) {
 		const planned = planAgent("x", options, config, MAIN);
 		assert.ok(!planned.ok, JSON.stringify(options));

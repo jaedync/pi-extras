@@ -27,6 +27,8 @@ export interface AgentPlan {
 	readonly maxTurns?: number;
 	/** The call resolves to WorkerDetails in place of the reply. */
 	readonly details: boolean;
+	/** The message board that it shares with the run's other agents that name it (board.ts). */
+	readonly board?: string;
 }
 
 /** What agent() resolves to with details: true; a worker that failed or was not run still gives null. */
@@ -39,8 +41,10 @@ export interface WorkerDetails {
 
 export type PlanResult = { ok: true; plan: AgentPlan } | { ok: false; error: string };
 
-const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "phase", "readOnly", "shell", "isolation", "maxTurns", "details"]);
+const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "phase", "readOnly", "shell", "isolation", "maxTurns", "details", "board"]);
 export const MAX_LABEL_CHARS = 60;
+/** Options of agent() alone: a voter's schema is the verdict's, and it judges by itself, so it reads no teammate's opinion. */
+const AGENT_ONLY: ReadonlySet<string> = new Set(["details", "board"]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -61,7 +65,7 @@ export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig
 type Shape = { ok: true; plan: Omit<AgentPlan, "model" | "schema"> } | { ok: false; error: string };
 
 function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
-	const { label, phase, readOnly, shell, isolation, maxTurns, details } = options;
+	const { label, phase, readOnly, shell, isolation, maxTurns, details, board } = options;
 	if (label !== undefined && (typeof label !== "string" || label.length > MAX_LABEL_CHARS)) return { ok: false, error: `agent(): label must be a string of at most ${MAX_LABEL_CHARS} characters.` };
 	if (phase !== undefined && (typeof phase !== "string" || !oneLine(phase))) return { ok: false, error: "agent(): phase must be a non-empty string: the title of the agent's group." };
 	if (readOnly !== undefined && typeof readOnly !== "boolean") return { ok: false, error: "agent(): readOnly must be true or false." };
@@ -69,12 +73,14 @@ function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
 	if (details !== undefined && typeof details !== "boolean") return { ok: false, error: "agent(): details must be true or false." };
 	if (isolation !== undefined && isolation !== "worktree" && isolation !== "shared") return { ok: false, error: 'agent(): isolation must be "worktree" or "shared".' };
 	if (maxTurns !== undefined && (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1)) return { ok: false, error: "agent(): maxTurns must be a whole number of 1 or more." };
+	// The script asks posts() for it by the same text, so it is refused, never cleaned.
+	if (board !== undefined && (typeof board !== "string" || !board || board.length > MAX_LABEL_CHARS || oneLine(board) !== board)) return { ok: false, error: `agent(): board must be a name of 1 to ${MAX_LABEL_CHARS} characters on one line: the message board that agents of this run share.` };
 	const writer = readOnly === false;
 	if (writer && isolation !== "worktree") return { ok: false, error: 'agent(): a worker that writes needs isolation: "worktree"; workers are read-only by default.' };
 	if (writer && shell === true) return { ok: false, error: "agent(): shell is the read-only sandbox's bash; a writer in its worktree has its own shell." };
 	// The owner's swarm.maxTurns, when set, is a cap that the script can lower, never raise.
 	const turns = Math.min(maxTurns ?? Number.POSITIVE_INFINITY, config.maxTurns ?? Number.POSITIVE_INFINITY);
-	return { ok: true, plan: { ...(label ? { label } : {}), ...(phase === undefined ? {} : { phase }), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", ...(Number.isFinite(turns) ? { maxTurns: turns } : {}), details: details === true } };
+	return { ok: true, plan: { ...(label ? { label } : {}), ...(phase === undefined ? {} : { phase }), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", ...(Number.isFinite(turns) ? { maxTurns: turns } : {}), details: details === true, ...(board === undefined ? {} : { board }) } };
 }
 
 /** The worker's task: the prompt, and with a schema, the reply's required shape. */
@@ -142,7 +148,7 @@ export interface VoteDeps {
 /** What one voter has of its own; the vote's options hold for the rest. */
 export interface Voter { readonly angle?: string; readonly model?: string }
 
-const VOTE_KEYS: readonly string[] = [...[...KEYS].filter((key) => key !== "schema" && key !== "details"), "voters"];
+const VOTE_KEYS: readonly string[] = [...[...KEYS].filter((key) => key !== "schema" && !AGENT_ONLY.has(key)), "voters"];
 const VOTER_KEYS: ReadonlySet<string> = new Set(["angle", "model"]);
 
 /** One entry of voters, checked; `at` counts from 1. */
@@ -164,7 +170,8 @@ function ballotsOf(n: number, prompt: string, options: Record<string, unknown>, 
 	if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 9) throw new Error("vote(): n must be a whole number from 1 to 9.");
 	if (!isRecord(options)) throw new Error("vote(n, prompt, options): options must be an object.");
 	const { label, voters = [{}], ...rest } = options;
-	if ("details" in rest) throw new Error("vote(): details is an option of agent() only.");
+	const alone = Object.keys(rest).find((key) => AGENT_ONLY.has(key));
+	if (alone) throw new Error(`vote(): ${alone} is an option of agent() only.`);
 	const unknown = Object.keys(rest).find((key) => !KEYS.has(key));
 	if (unknown) throw new Error(`vote(): unknown option ${unknown}. Options: ${VOTE_KEYS.join(", ")}.`);
 	if (!Array.isArray(voters) || voters.length < 1 || voters.length > n) throw new Error(`vote(): voters must be a list of 1 to ${n} objects, one for each voter in order.`);
