@@ -371,7 +371,7 @@ test("M3: video.ts cache files have 0o600 permissions; full-text.ts and provisio
 		const pulled: Pulled = { platform: "web", title: "t", url: "https://e.test/m3", markdown: "secret body" };
 		const pidOnlyTmp = join(ftDir, `.${fullTextName(pulled)}.${process.pid}.tmp`);
 		writeFileSync(pidOnlyTmp, "sentinel", { mode: 0o600 });
-		saveFullText(pulled, ftDir);
+		await saveFullText(pulled, ftDir);
 		assert.equal(existsSync(pidOnlyTmp), true, "saveFullText must use a random suffix, not the PID-only temp name");
 		assert.equal(readFileSync(pidOnlyTmp, "utf8"), "sentinel");
 

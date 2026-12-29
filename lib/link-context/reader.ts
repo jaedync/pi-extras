@@ -156,10 +156,10 @@ export function createReader(options: ReaderOptions = {}): LinkReader {
 		return pending;
 	};
 	/** A long result gets a file with its whole text; a write that fails leaves the result as it was. */
-	const keepFull = (pulled: Pulled): Pulled => {
+	const keepFull = async (pulled: Pulled): Promise<Pulled> => {
 		if (pulled.markdown.length <= SAVE_CHARS) return pulled;
 		try {
-			return { ...pulled, saved: saveFullText(pulled, options.saveDir, now()) };
+			return { ...pulled, saved: await saveFullText(pulled, options.saveDir, now()) };
 		} catch {
 			return pulled;
 		}
