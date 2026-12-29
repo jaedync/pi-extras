@@ -35,7 +35,7 @@ import { withoutSecrets } from "./secrets.ts";
 import { loginReason, withoutLogins } from "./without-logins.ts";
 import { freshModels, piModelsCheck } from "./fresh-models.ts";
 import { withChildRetry } from "./retry.ts";
-import { finalReply } from "./sessions.ts";
+import { endsTurn } from "./sessions.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
 import { NO_USAGE, WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type ModelShare, type Usage } from "./types.ts";
 import { editTarget, outsideWorktree, realTarget, sourcePlace, toolPlaces, workspaceError } from "./worktree.ts";
@@ -824,7 +824,7 @@ function watchChild(session: AgentSession, hooks: ChildHooks, context: ChildCont
 			const compactAt = compactionPoint(contextWindow, context.limits);
 			const { shares, ...spent } = totals;
 			// Any other child's replies are counted from its session file.
-			hooks.update({ ...spent, ...(record.swarmBoard !== undefined && finalReply(e.message) ? { replied: true } : {}), ...(record.swarm ? { shares } : {}), ...(contextTokens ? { contextTokens } : {}), ...(contextWindow ? { contextWindow } : {}), ...(compactAt ? { compactAt } : {}) });
+			hooks.update({ ...spent, ...(record.swarmBoard !== undefined && endsTurn(e.message) ? { replied: true } : {}), ...(record.swarm ? { shares } : {}), ...(contextTokens ? { contextTokens } : {}), ...(contextWindow ? { contextWindow } : {}), ...(compactAt ? { compactAt } : {}) });
 		}
 	});
 }

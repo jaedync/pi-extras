@@ -28,13 +28,46 @@ const textOf = (entry: ReplyLike): string => {
 		.map((part) => (part as { text?: unknown }).text ?? "").join("").trim();
 };
 
-/** A reply that ended its turn with text and no tool call, so it can be a report. */
-export const finalReply = (entry: ReplyLike): boolean => entry.role === "assistant"
-	&& !["aborted", "error", "length"].includes(String(entry.stopReason ?? ""))
+/** A whole or cut reply with no tool call: after it, only a new message gives its agent another turn. */
+export const endsTurn = (entry: ReplyLike): boolean => entry.role === "assistant"
+	&& !["aborted", "error"].includes(String(entry.stopReason ?? ""))
 	&& !(Array.isArray(entry.content) && entry.content.some((part) => (part as { type?: unknown }).type === "toolCall"));
 
-/** The text of a message that is a final reply; empty for any other. */
-export const finalText = (message: unknown): string => (finalReply(message as ReplyLike) ? textOf(message as ReplyLike) : "");
+/** The text of a message that is a whole reply with no tool call, so it can be a report; empty for any other. */
+export const finalText = (message: unknown): string => {
+	const entry = message as ReplyLike;
+	return endsTurn(entry) && entry.stopReason !== "length" ? textOf(entry) : "";
+};
+
+/**
+ * The last answer in `messages` of the agent `name`, as text; none when it said nothing.
+ * The report is the longest final reply, then each reply after it under a note,
+ * so a short reply or a tool call at the end can't hide the report.
+ */
+export function reportOf(name: string, messages: readonly unknown[]): string | undefined {
+	let at = -1;
+	for (let i = messages.length - 1; i >= 0 && at < 0; i -= 1) {
+		const entry = messages[i] as ReplyLike;
+		if (entry.role !== "assistant") continue;
+		if (entry.stopReason === "aborted" && Array.isArray(entry.content) && entry.content.length === 0) continue;
+		at = i;
+	}
+	if (at < 0) return undefined;
+	const text = textOf(messages[at] as ReplyLike);
+	const replies = messages.flatMap((message, index) => {
+		const said = finalText(message);
+		return said ? [{ index, said }] : [];
+	});
+	// A tie goes to the later reply, so the last one stays the report as it did before.
+	const full = replies.reduce<(typeof replies)[number] | undefined>((best, one) => (!best || one.said.length >= best.said.length ? one : best), undefined);
+	if (!full) return text || undefined;
+	// The run ended on the longest final reply: the report is that reply alone.
+	if (full.index === at) return text;
+	const notes = replies.filter((one) => one.index > full.index).map((one) => one.said);
+	// Text a tool call, an abort or an error ended with is not a reply, but the parent still reads it.
+	if (text && !notes.includes(text)) notes.push(text);
+	return [full.said, ...notes.map((said) => `${NOTE_PREFIX}${name}:\n${said}`)].join("\n\n");
+}
 
 export interface SessionOptions {
 	readonly launcher: Launcher;
@@ -87,36 +120,9 @@ export class OpenSessions {
 		return this.handles.get(name)?.messages().filter((message) => !start?.has(message)) ?? [];
 	}
 
-	/**
-	 * The run's last answer, as text; none before it starts or when it said nothing.
-	 * The report is the longest final reply, then each reply after it under a note,
-	 * so a short reply or a tool call at the end can't hide the report.
-	 */
+	/** The run's last answer, as text; none before it starts. */
 	runText(name: string): string | undefined {
-		if (!this.runStarts.has(name)) return undefined;
-		const messages = this.runMessages(name);
-		let at = -1;
-		for (let i = messages.length - 1; i >= 0 && at < 0; i -= 1) {
-			const entry = messages[i] as ReplyLike;
-			if (entry.role !== "assistant") continue;
-			if (entry.stopReason === "aborted" && Array.isArray(entry.content) && entry.content.length === 0) continue;
-			at = i;
-		}
-		if (at < 0) return undefined;
-		const text = textOf(messages[at] as ReplyLike);
-		const replies = messages.flatMap((message, index) => {
-			const said = finalText(message);
-			return said ? [{ index, said }] : [];
-		});
-		// A tie goes to the later reply, so the last one stays the report as it did before.
-		const full = replies.reduce<(typeof replies)[number] | undefined>((best, one) => (!best || one.said.length >= best.said.length ? one : best), undefined);
-		if (!full) return text || undefined;
-		// The run ended on the longest final reply: the report is that reply alone.
-		if (full.index === at) return text;
-		const notes = replies.filter((one) => one.index > full.index).map((one) => one.said);
-		// Text a tool call, an abort or an error ended with is not a reply, but the parent still reads it.
-		if (text && !notes.includes(text)) notes.push(text);
-		return [full.said, ...notes.map((said) => `${NOTE_PREFIX}${name}:\n${said}`)].join("\n\n");
+		return this.runStarts.has(name) ? reportOf(name, this.runMessages(name)) : undefined;
 	}
 
 	/**

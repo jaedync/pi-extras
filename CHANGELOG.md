@@ -11,7 +11,7 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   Each gets one more tool, `post({ text, to })`. Posts reach a teammate by
   themselves after its current tool call, each once and in one order for all,
   and one that starts later reads them first. A worker posts until its first
-  final reply, so no two workers keep each other at work. `posts("name")` gives
+  final reply, so two that replied can't keep each other at work. `posts("name")` gives
   them to the script, `m` in `/swarm` shows them, and a resume brings back those
   of the agents it reuses. An agent with no `board` works as before, with the
   same prompt. See [docs/swarm.md](docs/swarm.md#message-boards) for when a

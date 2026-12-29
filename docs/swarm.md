@@ -268,7 +268,10 @@ How a board works:
   It is told to reply again with its whole result. With a `schema`, the last
   reply that passes counts. When that turn breaks, the earlier reply counts.
 - After its first final reply a worker posts no more, and its `post` tool says
-  so. So two workers can't keep each other at work, and a drain ends.
+  so. So two workers that replied can't keep each other at work. Before that
+  reply nothing limits its posts, also in a drain: a worker that never replies
+  ends at its [turn limit](#turn-limit), at a limit on the run or when you stop
+  it.
 - An agent at its [turn limit](#turn-limit), or one that a limit on the run ends,
   has no turn left for later posts. Its reply still counts. The report names such
   agents and who wrote to them, and the journal has the numbers of these posts

@@ -40,6 +40,12 @@ function worker(s: Setup, label: string) {
 	};
 }
 
+/** The worker's turn breaks with text that it had written so far, which Pi keeps in the chat. */
+function breaks(s: Setup, name: string, draft: string, error = "the model broke"): void {
+	s.h.transcripts.set(name, [...(s.h.transcripts.get(name) ?? []), { role: "assistant", content: [{ type: "text", text: draft }], stopReason: "error", errorMessage: error }]);
+	s.h.lastCall(name).fail(new Error(error));
+}
+
 async function withRun(source: string, options: Parameters<typeof setup>[1], use: (s: Setup, done: Promise<void>) => Promise<void>): Promise<void> {
 	const s = setup(source, options);
 	try { await use(s, s.run.start()); } finally { await s.cleanup(); }
@@ -143,9 +149,24 @@ test("a worker that gave its final reply keeps it when the turn that a later pos
 			s.h.late.set(a.name, s.h.steered.get(a.name) ?? []);
 			a.finish("first");
 			await until(() => s.h.calls.get(a.name)?.length === 2, "the late post");
-			s.h.lastCall(a.name).fail(new Error(error));
+			breaks(s, a.name, "a draft that is longer than the reply", error);
 			await until(() => s.run.agents[0]?.state !== "live", "a's end");
 			assert.deepEqual([s.run.agents[0]?.state, s.run.agents[0]?.result], ["done", "first"]);
+		});
+	}
+});
+
+test("the text of a turn that broke is no result: a correction that breaks fails its agent, as with no board", async () => {
+	for (const board of [{}, { board: "audit" }]) {
+		await withRun('return agent("Count", { label: "a", schema: { type: "integer" }, ...args })', { args: board }, async (s, done) => {
+			await until(() => s.running().length === 1, "the worker");
+			const a = worker(s, "a");
+			a.finish("invalid");
+			await until(() => s.h.calls.get(a.name)?.length === 2, "the correction");
+			breaks(s, a.name, "42");
+			await done;
+			const [entry] = s.run.agents;
+			assert.deepEqual([entry?.state, entry?.reason, JSON.parse(readFileSync(join(s.dir, "swarm-test.json"), "utf8")).result], ["failed", "the model broke", null]);
 		});
 	}
 });
