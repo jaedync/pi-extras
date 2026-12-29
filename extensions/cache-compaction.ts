@@ -1,6 +1,6 @@
 import { calculateContextTokens, convertToLlm, estimateTokens, type ExtensionAPI, type ExtensionContext, type SessionEntry, type SessionProjection, type SessionBeforeCompactEvent, SettingsManager, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { CONFIG_FILE, readSection } from "../lib/extras-config.ts";
-import { buildInstruction, capturePayload, fallbackReason, fileLists, fingerprint, formatFiles, idleLimitMs, isLocalCompletions, loadConfig, mergePayload, payloadHashes, reconcile, requestEffort, requestWindow, safeHeaders, type RequestIdentity, type RequestEffort, type Snapshot } from "../lib/cache-compaction/core.ts";
+import { buildInstruction, capturePayload, conversationKey, fallbackReason, fileLists, fingerprint, formatFiles, idleLimitMs, isLocalCompletions, loadConfig, mergePayload, payloadHashes, reconcile, requestEffort, requestWindow, safeHeaders, type RequestIdentity, type RequestEffort, type Snapshot } from "../lib/cache-compaction/core.ts";
 import { backgroundDue, backgroundHeaders, backgroundInstruction, fileOpsOf, tailFits, type FileOps } from "../lib/cache-compaction/background.ts";
 import { dirname, join } from "node:path";
 import { operationalLine } from "../lib/operational-log.ts";
@@ -279,6 +279,8 @@ export default function cacheCompaction(pi: ExtensionAPI, options: CacheCompacti
 			if (!event.messages.some((message) => message.role === "system")) { captureMiss = "capture-no-system"; return; }
 			const request = identity(ctx, now());
 			if (!request) { captureMiss = "capture-no-model"; return; }
+			// Such a request is never replayed, and the walk below takes over a second in a long session.
+			if (!conversationKey(request.api)) { captureMiss = "capture-payload"; return; }
 			const projection = ctx.sessionManager.buildSessionProjection();
 			const turn = contents.turn();
 			const hash = (message: Message) => turn.of(message).hash;

@@ -25,6 +25,22 @@ for (const reason of ["capture-no-system", "capture-no-model", "capture-projecti
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a provider whose requests cannot be replayed costs no walk through the session", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "capture-unknown-api-"));
+	const handlers = new Map<string, Function>();
+	const messages = [{ role: "system", content: "prompt", timestamp: 0 }, { role: "user", content: "task", timestamp: 1 }];
+	let walks = 0;
+	const ctx = { model: { provider: "fixture", id: "model", api: "own-agent-api", contextWindow: 100000 }, sessionManager: { getSessionId: () => "fixture", getBranch: () => { walks++; return []; }, buildSessionProjection: () => { walks++; return { messages }; } }, mode: "print" };
+	cacheCompaction({ on: (name: string, handler: Function) => handlers.set(name, handler), events: { emit() {} } } as never, { configFile: join(dir, "pi-extras.json") });
+	try {
+		await handlers.get("context_with_system")!({ messages }, ctx);
+		await handlers.get("before_provider_request")!({ payload: { messages } }, ctx);
+		assert.equal(walks, 0);
+		await handlers.get("session_before_compact")!({ preparation: { tokensBefore: 12 }, reason: "manual", signal: new AbortController().signal }, ctx);
+		assert.equal(JSON.parse(readFileSync(join(dir, "cache-compaction.log"), "utf8")).fallbackReason, "capture-payload");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 /** Three turns, each with the whole conversation in new objects that change after the hook, as Pi and later extensions may do. */
 async function afterThreeTurns(t: TestContext, edit: (session: Array<{ content: Array<{ text: string }> }>) => void) {
 	const dir = mkdtempSync(join(tmpdir(), "capture-turns-"));
