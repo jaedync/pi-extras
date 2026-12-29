@@ -47,6 +47,7 @@ import { awaitChildren, isHeadless } from "../lib/subagents/headless.ts";
 import { watchMotion } from "../lib/extras-config.ts";
 import { installSwarm } from "../lib/swarm/extension.ts";
 import { shareDrillHandler } from "../lib/tool-display/codemode-output.ts";
+import { onTurnEnd } from "../lib/turn-end.ts";
 
 const markdown = () => sdk.getMarkdownTheme();
 
@@ -358,7 +359,7 @@ export default function subagents(pi: ExtensionAPI) {
 			}
 		}, RECONCILE_MS);
 	};
-	pi.on("turn_end", async (_event, ctx) => reconcile(ctx));
+	onTurnEnd(pi, async (_event, ctx) => reconcile(ctx));
 	pi.on("agent_end", async (_event, ctx) => reconcile(ctx));
 	pi.on("agent_settled", async (_event, ctx) => reconcile(ctx));
 

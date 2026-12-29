@@ -34,6 +34,7 @@ import { cancelLive, liveCompactionLines, liveShown, noteProgress, startLive, ty
 import { COMPACTION_PROGRESS_EVENT, readProgress } from "../lib/cache-compaction/decision.ts";
 import type { ThemeLike } from "../lib/tool-display/kit.ts";
 import type { FoldPhase } from "../lib/fold/summary.ts";
+import { onTurnEnd } from "../lib/turn-end.ts";
 
 type ActivePhase = "prep" | "api" | "first_token" | "think" | "text" | "tool" | "run";
 type VisualPhase = ActivePhase | "slow_api" | "stalled";
@@ -953,7 +954,7 @@ export default function phaseSpinner(pi: ExtensionAPI): void {
 			isError: event.isError,
 		});
 	});
-	pi.on("turn_end", (_event, ctx) => {
+	onTurnEnd(pi, (_event, ctx) => {
 		if (calls.size === 0) {
 			workingStatus = undefined;
 			setPhase("prep", ctx, "turn_end", true);

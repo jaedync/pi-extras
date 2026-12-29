@@ -145,12 +145,22 @@ export function autoLines(theme: BandTheme, width: number, details: unknown, exp
 	return [head(theme, width, links, more, durationMs), ...gutter(theme, body, width)];
 }
 
+type Draw = (width: number, expanded: boolean) => string[];
+/** The last lines again while the width and the expansion are the same. Pi asks on every frame, and makes a new component for a new theme or message. */
+function keepLast(draw: Draw): Draw {
+	let last: { readonly width: number; readonly expanded: boolean; readonly lines: string[] } | undefined;
+	return (width, expanded) => {
+		if (last?.width !== width || last.expanded !== expanded) last = { width, expanded, lines: draw(width, expanded) };
+		return last.lines;
+	};
+}
+
 /** The `pull-link-auto` message renderer: the lines above, expanded by a click or ctrl+o. */
 export function createAutoRenderer(): MessageRenderer {
 	const memory = expansionMemory();
 	return (message, options, theme) => {
 		if (!linksOf(message.details)) return undefined;
-		return expandable((width, expanded) => autoLines(theme, width, message.details, expanded), options.expanded, message as object, memory);
+		return expandable(keepLast((width, expanded) => autoLines(theme, width, message.details, expanded)), options.expanded, message as object, memory);
 	};
 }
 

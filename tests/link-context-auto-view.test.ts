@@ -119,6 +119,19 @@ test("the renderer expands on a click, and ctrl+o resets the click", () => {
 	assert.equal(renderer({ details: undefined } as never, { expanded: false } as never, theme as never), undefined);
 });
 
+test("a saved message builds its lines once for a width, since a long transcript asks for them on every frame", () => {
+	let painted = 0;
+	const counting = { ...theme, fg: (color: string, text: string) => { painted++; return theme.fg(color as never, text); } };
+	const component = createAutoRenderer()({ details: autoMessage(results, 0, 827).details } as never, { expanded: false } as never, counting as never)!;
+	const first = component.render(100);
+	const once = painted;
+	assert.ok(once > 0);
+	assert.equal(component.render(100), first);
+	assert.equal(painted, once);
+	assert.notDeepEqual(component.render(60), first);
+	assert.deepEqual(component.render(100), first);
+});
+
 test("the wait line: a running band with each link's state and the time against the limit", () => {
 	const links: WaitLink[] = [
 		{ url: GH, state: "read", platform: "github" },

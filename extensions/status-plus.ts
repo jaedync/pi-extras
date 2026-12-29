@@ -60,6 +60,7 @@ import {
 	TranscriptCollector,
 	type TranscriptSource,
 } from "../lib/status-plus-transcript.ts";
+import { onTurnEnd } from "../lib/turn-end.ts";
 
 const LONG_CACHE = process.env.PI_CACHE_RETENTION === "long";
 /** Steps of light as a new charge flashes and fades. */
@@ -1020,7 +1021,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	// After /undo or a move in /tree the branch is another one, and so is what it spent.
 	pi.on("session_tree", async (_event, ctx) => scheduleRefresh(ctx));
 
-	pi.on("turn_end", async (_event, ctx) => {
+	onTurnEnd(pi, async (_event, ctx) => {
 		// Close a dangling interval (e.g. aborted request with no message_end).
 		awaitingReply = false;
 		virtualHeaders = undefined;
