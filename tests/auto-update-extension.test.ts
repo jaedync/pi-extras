@@ -18,7 +18,7 @@ import { UPDATE_HOLD_EVENT, UPDATE_HOLD_REQUEST_EVENT } from "../lib/auto-update
 import { flipPiCurrent } from "../lib/auto-update/switch.ts";
 import { launcherEnv } from "../lib/auto-update/launcher-env.ts";
 import { storePaths } from "../lib/auto-update/paths.ts";
-import { APPLY_COMMAND, UPDATE_ENTRY } from "../lib/auto-update/session.ts";
+import { APPLY_COMMAND, POLL_MS, UPDATE_ENTRY } from "../lib/auto-update/session.ts";
 import { emptyState, writeState } from "../lib/auto-update/state.ts";
 import { subcommand } from "../lib/pi-extras-command.ts";
 import { removeTree } from "./support/auto-update-fixtures.ts";
@@ -327,4 +327,19 @@ test("non-queued input while busy (isIdle() === false) keeps active compaction",
 	t.mock.timers.tick(QUIET_MS + 20_000);
 	assert.equal(commands[0], `/${APPLY_COMMAND}`);
 	fake.emit("session_shutdown", { reason: "quit" });
+});
+
+test("a session start that fails leaves no timer polling its context", (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_800_000_000_000 });
+	const m = machine(t);
+	mkdirSync(m.paths.root, { recursive: true });
+	writeState(m.paths.state, { ...emptyState(), launcherProblem: { at: 1, message: "launcher overwritten" }, lastCheck: Date.now() });
+	writeConfig(m.agentDir, { enabled: true });
+	const fake = fakePi();
+	fake.ctx.ui.notify = () => { throw new Error("display gone"); };
+	autoUpdate(fake.pi as never);
+	fake.emit("session_start", { reason: "startup" });
+	t.mock.timers.tick(POLL_MS);
+	assert.deepEqual(fake.statuses, [], "no orphaned poll writes the status");
+	assert.equal(readdirSync(m.paths.leases).length, 1, "Pi still runs this code, so cleanup must keep it");
 });
