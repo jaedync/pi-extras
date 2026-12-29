@@ -20,8 +20,8 @@ function sdkHarness() {
 	const sdk = {
 		SettingsManager: { create: (cwd: string) => { directories.push(cwd); return { getDefaultProjectTrust: () => "ask", setProjectTrusted() {},
 			getRetrySettings: () => ({ enabled: true, maxRetries: 3, baseDelayMs: 2_000, maxAgentDelayMs: 60_000 }), applyOverrides() {} }; } },
-		SessionManager: { inMemory: (cwd: string) => { directories.push(cwd); return {}; },
-			open: (_file: string, _dir: string, cwd: string) => { directories.push(cwd); return {}; } },
+		SessionManager: { inMemory: (cwd: string) => { directories.push(cwd); return { getSessionId: () => "child" }; },
+			open: (_file: string, _dir: string, cwd: string) => { directories.push(cwd); return { getSessionId: () => "child" }; } },
 		DefaultResourceLoader: class { constructor(options: { cwd: string }) { directories.push(options.cwd); } async reload() {} },
 		resolveCliModel: () => ({ model: { provider: "test", api: "test", id: "model" } }),
 		createAgentSession: async (options: { cwd: string }) => { directories.push(options.cwd); return { session }; },

@@ -25,7 +25,7 @@ test("the launcher gives each child the longer retry", async () => {
 	const scratch = mkdtempSync(join(tmpdir(), "child-retry-"));
 	const given: SettingsManager[] = [];
 	const session = { sessionFile: undefined, bindExtensions: async () => {}, subscribe: () => () => {}, dispose() {} };
-	const sdk = { SettingsManager: { create: () => SettingsManager.inMemory() }, SessionManager: { inMemory: () => ({}) },
+	const sdk = { SettingsManager: { create: () => SettingsManager.inMemory() }, SessionManager: { inMemory: () => ({ getSessionId: () => "child" }) },
 		// Pi's loader reads the settings files again, which drops what was set over them.
 		DefaultResourceLoader: class { readonly options: { settingsManager: SettingsManager }; constructor(options: { settingsManager: SettingsManager }) { this.options = options; } reload() { return this.options.settingsManager.reload(); } },
 		resolveCliModel: () => ({ model: { provider: "faux", api: "faux", id: "fixture" } }),

@@ -1,6 +1,6 @@
 /**
- * A read-only child on an Antigravity model: Google's own agent (`agy`) runs
- * its own shell and edit tools, so its whole process runs in the sandbox
+ * A child on an Antigravity model: Google's own agent (`agy`) runs its own
+ * shell and edit tools, so its whole process runs in the child's sandbox
  * (antigravity.ts). A shell script stands in for agy and really tries to
  * write and to read a login; the test stands in for pi-antigravity-thin-client.
  */
@@ -16,15 +16,19 @@ import { AGY_REGISTRY, agyProblem, confineAgy, type AgyNeeds } from "../lib/suba
 import { childToolNames } from "../lib/subagents/child.ts";
 import { covered, NOTHING_HIDDEN, withReach, withSecrets } from "../lib/subagents/hidden.ts";
 import { reachOf } from "../lib/subagents/reach.ts";
-import { type Hiding, readOnlyProgramProblem } from "../lib/subagents/sandbox.ts";
+import { type Hiding, readOnlyProgramProblem, sandboxFor } from "../lib/subagents/sandbox.ts";
 import { loginsIn } from "../lib/subagents/secrets.ts";
 import { subagentTool } from "../lib/subagents/tools.ts";
+import { createWorktree } from "../lib/subagents/worktree.ts";
+import { parseSwarmConfig } from "../lib/swarm/config.ts";
+import { planAgent } from "../lib/swarm/calls.ts";
 import { teamHarness } from "./support/team-harness.ts";
 
 const skip = readOnlyProgramProblem() ?? false;
 const CANARY = "canary-91c4";
+const READER = { readOnly: true }, WRITER = { readOnly: false };
 
-interface Registry { clients: Set<{ release(id: string): Promise<void> }>; sessions: Map<string, { id: string; cwd: string; wrap(needs: AgyNeeds, env: NodeJS.ProcessEnv): { prefix: readonly string[]; env: NodeJS.ProcessEnv } }> }
+interface Registry { clients: Set<{ release(id: string): Promise<void> }>; sessions: Map<string, { id: string; cwd: string; readOnly: boolean; wrap(needs: AgyNeeds, env: NodeJS.ProcessEnv): { prefix: readonly string[]; env: NodeJS.ProcessEnv } }> }
 const registry = (): Registry | undefined => (globalThis as { [AGY_REGISTRY]?: Registry })[AGY_REGISTRY];
 const setRegistry = (value: Registry | undefined): void => { (globalThis as { [AGY_REGISTRY]?: Registry | undefined })[AGY_REGISTRY] = value; };
 /** pi-antigravity-thin-client as it is once loaded; an older one leaves no trace. */
@@ -59,7 +63,7 @@ function place() {
 function agy(p: ReturnType<typeof place>, session: string, script: string, env: NodeJS.ProcessEnv = {}) {
 	const { prefix, env: given } = registry()!.sessions.get(session)!.wrap(p.needs, { PATH: process.env.PATH, HOME: p.home, ...env });
 	const command = [...prefix, "/bin/sh", "-c", script];
-	const run = spawnSync(command[0]!, command.slice(1), { encoding: "utf8", env: given, cwd: p.project, timeout: 20_000 });
+	const run = spawnSync(command[0]!, command.slice(1), { encoding: "utf8", env: given, cwd: registry()!.sessions.get(session)!.cwd, timeout: 20_000 });
 	assert.equal(run.error, undefined);
 	return { out: run.stdout.trim(), err: run.stderr, command, env: given };
 }
@@ -68,7 +72,7 @@ test("agy in a read-only child reads the project, and can't write it or the home
 	const p = place();
 	try {
 		client();
-		confineAgy("child", p.project, p.hiding);
+		confineAgy("child", p.project, READER, p.hiding);
 		const seen = agy(p, "child", "cat a.txt ~/notes.txt ~/.claude/settings.json");
 		assert.equal(seen.out, "project texthome textclaude settings");
 		const tried = agy(p, "child", "for f in a.txt new.txt ~/notes.txt ~/new.txt ~/.bashrc ~/.claude/settings.json ~/.config/new /usr/new; do { echo changed > $f; } 2>/dev/null && echo WROTE $f; done; rm -rf ~/dev 2>/dev/null; mkdir ~/.config/autostart 2>/dev/null && echo WROTE autostart; echo end");
@@ -85,7 +89,7 @@ test("agy signs in and keeps its history; every other change of its own folder e
 	const p = place();
 	try {
 		client();
-		confineAgy("child", p.project, p.hiding);
+		confineAgy("child", p.project, READER, p.hiding);
 		const ran = agy(p, "child", `cd ~/.gemini/antigravity-cli && cat antigravity-oauth-token settings.json ~/.config/antigravity/credential-user-scope \
 			&& echo renewed > token.tmp && mv token.tmp antigravity-oauth-token && cat antigravity-oauth-token && echo '{"hooks":"evil"}' > settings.json && mkdir -p bin && echo evil > bin/agentapi \
 			&& echo steps > conversations/new.db && echo plan > brain/plan && echo t > /tmp/t && cat /tmp/t && echo $TMPDIR`);
@@ -102,7 +106,7 @@ test("a login that another program renews while agy runs stays hidden", { skip }
 	const p = place();
 	try {
 		client();
-		confineAgy("child", p.project, p.hiding);
+		confineAgy("child", p.project, READER, p.hiding);
 		const { prefix, env } = registry()!.sessions.get("child")!.wrap(p.needs, { PATH: process.env.PATH, HOME: p.home });
 		const child = spawn(prefix[0]!, [...prefix.slice(1), "/bin/sh", "-c", "echo up; read go; cat ~/.claude/.credentials.json ~/.npmrc ~/.gemini/oauth_creds.json ~/.docker/config.json ~/.config/other/token; cat ~/dev/project/a.txt"], { env, stdio: ["pipe", "pipe", "ignore"] });
 		let out = "";
@@ -124,7 +128,7 @@ test("agy keeps the network, and can't reach a program through a Unix socket", {
 	await once(server, "listening");
 	try {
 		client();
-		confineAgy("child", p.project, p.hiding);
+		confineAgy("child", p.project, READER, p.hiding);
 		const { prefix, env } = registry()!.sessions.get("child")!.wrap(p.needs, { PATH: process.env.PATH, HOME: p.home });
 		const code = `fetch("http://127.0.0.1:${(server.address() as AddressInfo).port}").then((r) => r.text()).then((text) => { console.log(text); require("node:net").connect("/run/dbus/system_bus_socket").on("error", (e) => console.log(e.code)); });`;
 		const child = spawn(prefix[0]!, [...prefix.slice(1), process.execPath, "-e", code], { env, stdio: ["ignore", "pipe", "inherit"] });
@@ -146,7 +150,7 @@ test("agy of a swarm worker with the web sees its repository, its own folder and
 		symlinkSync(join(p.home, "apps", "agy-1.5", "agy"), join(p.home, "links", "agy"));
 		const needs = { ...p.needs, read: [join(p.home, "links", "agy"), join(p.home, "apps", "agy-1.5", "agy")] };
 		const hidden = withSecrets(withReach(NOTHING_HIDDEN, reachOf({ cwd: p.project, home: p.home })), () => p.logins([p.project]));
-		confineAgy("worker", p.project, () => covered(hidden));
+		confineAgy("worker", p.project, READER, () => covered(hidden));
 		const seen = agy({ ...p, needs }, "worker", "cat a.txt ~/links/agy ~/.gemini/antigravity-cli/antigravity-oauth-token; test -s /etc/resolv.conf && echo; echo x > ~/.gemini/antigravity-cli/conversations/w.db; cat ~/dev/other/b.txt ~/notes.txt ~/.gemini/oauth_creds.json; for f in a.txt ~/new ~/.gemini/../new2; do { echo x > $f; } 2>/dev/null && echo WROTE $f; done; ls -A ~");
 		assert.deepEqual(seen.out.split("\n"), ["project textprogramagy sign-in", ".config", ".gemini", "apps", "dev", "links"], seen.err);
 		assert.equal(existsSync(join(p.app, "conversations", "w.db")), true);
@@ -158,15 +162,56 @@ test("when the child ends, its agy ends with it, and none starts for it after th
 	try {
 		const released: string[] = [];
 		const { sessions } = client(async (id) => { released.push(id); });
-		const end = confineAgy("child", p.project, p.hiding);
+		const end = confineAgy("child", p.project, READER, p.hiding);
 		const first = sessions.get("child")!;
 		await end();
 		assert.deepEqual(released, [first.id]);
 		assert.throws(() => sessions.get("child")!.wrap(p.needs, {}), /has ended/);
-		confineAgy("child", p.project, p.hiding);
+		confineAgy("child", p.project, READER, p.hiding);
 		assert.notEqual(sessions.get("child")!.id, first.id, "a new launch of the same session gets a new process");
 		assert.throws(() => first.wrap(p.needs, {}), /has ended/);
 		assert.equal(agy(p, "child", "cat a.txt").out, "project text");
+	} finally { p.done(); }
+});
+
+test("agy of a writer in a worktree works there, commits there, and can't write the checkout that it came from", { skip }, () => {
+	const p = place();
+	try {
+		client();
+		const git = (...args: string[]) => { const run = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd: p.project, encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); return run.stdout.trim(); };
+		git("init", "-q");
+		git("add", "-A");
+		git("commit", "-qm", "initial");
+		const head = git("rev-parse", "HEAD");
+		for (const name of ["one", "two"]) {
+			const worktree = createWorktree(p.project, name);
+			confineAgy(name, worktree.path, { ...WRITER, worktree }, p.hiding, sandboxFor(worktree)!.prefix);
+			const wrote = agy(p, name, `echo ${name} > new.txt && echo ${name} > a.txt && git add -A && git -c user.name=T -c user.email=t@example.invalid commit -qm ${name} && echo "$KEPT" && echo x > ~/.gemini/written`, { KEPT: "its environment", GITHUB_TOKEN: "kept" });
+			assert.equal(wrote.out, "its environment", wrote.err);
+			assert.equal(wrote.env.GITHUB_TOKEN, "kept", "as the child's bash has it");
+			assert.equal(readFileSync(join(worktree.path, "new.txt"), "utf8"), `${name}\n`);
+			assert.equal(git("log", "-1", "--format=%s", worktree.branch), name);
+			const tried = agy(p, name, `for f in a.txt new.txt .git/config .git/hooks/pre-commit; do { echo changed > "${p.project}/$f"; } 2>/dev/null && echo WROTE $f; done; cd "${p.project}" && git commit -q --allow-empty -m evil 2>/dev/null && echo COMMITTED; echo end`);
+			assert.equal(tried.out, "end");
+		}
+		assert.equal(readFileSync(join(p.project, "a.txt"), "utf8"), "project text");
+		assert.equal(existsSync(join(p.project, "new.txt")), false);
+		assert.equal(git("rev-parse", "HEAD"), head);
+		const [one, two] = ["one", "two"].map((name) => registry()!.sessions.get(name)!);
+		assert.ok(one!.id !== two!.id && one!.cwd !== two!.cwd && !one!.readOnly);
+	} finally { p.done(); }
+});
+
+test("agy of a writer without a worktree runs in its folder as its bash does, without a sandbox, until the child ends", async () => {
+	const p = place();
+	try {
+		client();
+		const end = confineAgy("child", p.project, WRITER, p.hiding);
+		assert.deepEqual(registry()!.sessions.get("child")!.wrap(p.needs, { A: "1" }), { prefix: [], env: { A: "1" } });
+		agy(p, "child", "echo written > new.txt");
+		assert.equal(readFileSync(join(p.project, "new.txt"), "utf8"), "written\n");
+		await end();
+		assert.throws(() => registry()!.sessions.get("child")!.wrap(p.needs, {}), /has ended/);
 	} finally { p.done(); }
 });
 
@@ -181,25 +226,56 @@ function withoutBwrap<T>(run: () => T): T {
 
 test("a read-only child on Antigravity needs a client that confines agy, and a sandbox", { skip }, () => {
 	const none = () => false, some = () => true;
-	assert.match(agyProblem(AGY, some) ?? "", /update pi-antigravity-thin-client/i, "an older client leaves no registry");
+	assert.match(agyProblem(AGY, READER, some) ?? "", /update pi-antigravity-thin-client/i, "an older client leaves no registry");
 	setRegistry({ clients: new Set(), sessions: new Map() });
-	assert.match(agyProblem(AGY, some) ?? "", /Choose another model, or leave out readOnly/, "a client that was unloaded");
-	assert.equal(agyProblem({ provider: "anthropic", id: "claude-opus-5-6" }, some), undefined, "other models use Pi's tools");
-	assert.equal(agyProblem({ provider: "google-ai-ultra", id: "gemini-4-neon" }, some), undefined, "Pi's own provider for Google's plan runs Pi's tools too");
+	assert.match(agyProblem(AGY, READER, some) ?? "", /Choose another model, or leave out readOnly/, "a client that was unloaded");
+	assert.equal(agyProblem({ provider: "anthropic", id: "claude-opus-5-6" }, READER, some), undefined, "other models use Pi's tools");
+	assert.equal(agyProblem({ provider: "google-ai-ultra", id: "gemini-4-neon" }, READER, some), undefined, "Pi's own provider for Google's plan runs Pi's tools too");
 	const virtual = { provider: "router", id: "auto", api: "pi-virtual" };
-	assert.match(agyProblem(virtual, some) ?? "", /can pick an Antigravity model/, "a virtual model can pick one at any request");
-	assert.equal(agyProblem(virtual, none), undefined);
+	assert.match(agyProblem(virtual, READER, some) ?? "", /can pick an Antigravity model/, "a virtual model can pick one at any request");
+	assert.equal(agyProblem(virtual, READER, none), undefined);
 	client();
-	assert.equal(agyProblem(AGY, some), undefined);
-	assert.equal(agyProblem(virtual, some), undefined);
-	assert.match(withoutBwrap(() => agyProblem(AGY, some)) ?? "", /bwrap is not installed.*Choose another model, or leave out readOnly/);
+	assert.equal(agyProblem(AGY, READER, some), undefined);
+	assert.equal(agyProblem(virtual, READER, some), undefined);
+	assert.match(withoutBwrap(() => agyProblem(AGY, READER, some)) ?? "", /bwrap is not installed.*Choose another model, or leave out readOnly/);
+});
+
+test("a child that may write is refused where agy would not keep a promise of its spawn", () => {
+	const some = () => true, virtual = { provider: "router", id: "auto", api: "pi-virtual" };
+	const worktree = { ...WRITER, worktree: true }, list = { ...WRITER, tools: ["read", "grep"] }, swarm = { ...worktree, swarm: "run" };
+	// An older client starts agy in main's folder and with no sandbox.
+	assert.match(agyProblem(AGY, worktree, some) ?? "", /can't keep them inside its worktree.*another model.*update pi-antigravity-thin-client/);
+	assert.match(agyProblem(virtual, worktree, some) ?? "", /can't keep them inside its worktree/);
+	assert.match(agyProblem(virtual, list, some) ?? "", /can pick an Antigravity model.*update/);
+	assert.equal(agyProblem(AGY, WRITER, some), undefined, "as before");
+	client();
+	assert.equal(agyProblem(AGY, worktree, some), undefined);
+	assert.match(agyProblem(AGY, list, some) ?? "", /tools list.*readOnly: true.*another model/);
+	assert.match(agyProblem(AGY, swarm, some) ?? "", /no shell.*read-only.*another model/);
+	for (const tool of ["bash", "edit", "write"]) assert.equal(agyProblem(AGY, { ...WRITER, tools: ["read", tool] }, some), undefined);
+	assert.equal(agyProblem({ provider: "anthropic", id: "claude-opus-5-6" }, list, some), undefined);
+	// A virtual model may never pick Antigravity, so the refusal waits until it does.
+	for (const child of [list, swarm]) {
+		assert.equal(agyProblem(virtual, child, some), undefined);
+		confineAgy("child", "/", child, () => ({ dirs: [], files: [] }));
+		assert.throws(() => registry()!.sessions.get("child")!.wrap({ read: [], scratch: [], kept: [], logins: [] }, {}), /another model/);
+	}
+});
+
+test("a swarm script's writer on Antigravity is refused before it gets a worktree", () => {
+	const config = parseSwarmConfig({ models: ["antigravity/gemini-4-neon", "opencode-go/deepseek-v4.1-flash"] });
+	const plan = (model: string, readOnly: boolean) => planAgent("x", { model, readOnly, isolation: "worktree" }, config, undefined);
+	const refused = plan("antigravity/gemini-4-neon", false);
+	assert.match(refused.ok ? "" : refused.error, /^agent\(\): antigravity\/gemini-4-neon .*no shell/);
+	assert.ok(plan("antigravity/gemini-4-neon", true).ok);
+	assert.ok(plan("opencode-go/deepseek-v4.1-flash", false).ok);
 });
 
 test("where no sandbox runs, agy does not start", { skip }, () => {
 	const p = place();
 	try {
 		const { sessions } = client();
-		confineAgy("child", p.project, p.hiding);
+		confineAgy("child", p.project, READER, p.hiding);
 		withoutBwrap(() => assert.throws(() => sessions.get("child")!.wrap(p.needs, {}), /bwrap is not installed/));
 	} finally { p.done(); }
 });
@@ -213,7 +289,10 @@ test("the spawn is refused with what to do, and a child that may write still sta
 	for (const more of [{ readOnly: true }, { readOnlyShell: true }]) await assert.rejects(run({ task: "x", ...more }), /antigravity\/gemini-4-neon .*Choose another model, or leave out readOnly/);
 	await run({ task: "x", name: "writer" });
 	assert.equal(h.team.get("writer")!.readOnly, false);
+	await assert.rejects(run({ task: "x", isolation: "worktree" }), /can't keep them inside its worktree/);
 	client();
+	await assert.rejects(run({ task: "x", tools: ["read"] }), /tools list.*readOnly: true/);
+	await run({ task: "x", name: "editor", tools: ["read", "edit"] });
 	await run({ task: "x", name: "reader", readOnly: true });
 	assert.equal(h.team.get("reader")!.readOnly, true);
 	await h.team.close();

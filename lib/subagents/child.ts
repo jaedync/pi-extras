@@ -257,6 +257,8 @@ export interface LauncherDeps {
 	codemode?(record: AgentRecord): ChildCodemode;
 }
 
+const unsandboxed = (why: string): string => `subagents: commands in worktrees run without a sandbox, so they can write into your checkout. ${why}`;
+
 /**
  * Pi's bash tool with the shell settings of the child's directory (main's,
  * unless a spawn named one), replacing whichever bash the child would get. A spawn hook confines a worktree child's commands, so
@@ -270,7 +272,7 @@ export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, reco
 		return hidden ? withOutsideNotes(shell, hidden, cwd, place?.home) : shell;
 	}
 	const sandbox = record.worktree
-		? sandboxFor(record.worktree, (why) => warn(`subagents: bash in worktrees runs without a sandbox, so it can write into your checkout. ${why}`),
+		? sandboxFor(record.worktree, (why) => warn(unsandboxed(why)),
 			(why) => warn(`subagents: ${record.name}'s sandbox keeps all git data read-only, so its commits will fail. ${why}`), hiding)
 		: undefined;
 	// A worktree child's sandbox hides them too; without one (no worktree, or none for its checkout), a sandbox only hides.
@@ -510,7 +512,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const begun = Date.now();
 			const settled = stampOf(generation, launchFiles(agentDir, cwd, sdk.CONFIG_DIR_NAME ?? ".pi"));
 			const { modelRuntime, model } = await childModel(deps, record);
-			const unconfined = record.readOnly ? agyProblem(model, () => modelRuntime.getModels(AGY_PROVIDER).length > 0) : undefined;
+			const unconfined = agyProblem(model, record, () => modelRuntime.getModels(AGY_PROVIDER).length > 0);
 			if (unconfined) throw new Error(unconfined);
 			const wanted = new Set(scripted ? [...tools, CODEMODE_TOOL] : tools);
 			const webGuard = [...wanted].some((name) => WEB_TOOLS.has(name)) ? await hostGuard() : undefined;
@@ -552,8 +554,11 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			// The task arrives as a typed prompt; this tells extensions such as Pull Link's auto-pull that no user typed it.
 			markChildSession(sessionManager);
 			// Whatever its model: a virtual one can pick an Antigravity model at any request. agy has a shell, so it gets a read-only shell's view.
-			const agyView = record.readOnly ? deps.hidden?.({ ...record, readOnlyShell: true }, side) : undefined;
-			const endAgy = record.readOnly ? confineAgy(sessionManager.getSessionId(), cwd, () => (agyView ? covered(agyView) : NO_HIDING)) : undefined;
+			const agyView = record.readOnly ? deps.hidden?.({ ...record, readOnlyShell: true }, side) : seen;
+			const agyHiding: HidingSource = () => (agyView ? covered(agyView) : NO_HIDING);
+			// Made now, as its bash's is, and without the note on commits, which its bash gives.
+			const agySandbox = record.worktree && !record.readOnly ? sandboxFor(record.worktree, (why) => deps.warn?.(unsandboxed(why)), undefined, agyHiding) : undefined;
+			const endAgy = confineAgy(sessionManager.getSessionId(), cwd, record, agyHiding, agySandbox?.prefix);
 			const { session } = await sdk.createAgentSession({
 				cwd, agentDir, modelRuntime, settingsManager, resourceLoader: loader, sessionManager,
 				model,
@@ -569,7 +574,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const context = childContext(deps, settingsManager, modelRuntime, model, record);
 			const gateError: GateError = (what, error) => operationalError(join(agentDir, "subagents-child.log"), "subagents", `${record.name}: ${what} failed: ${errorText(error)}`);
 			const handle = handleFor(session, hooks, context, guard, record, gateError);
-			const dispose = async (): Promise<void> => { try { await handle.dispose(); } finally { await endAgy?.(); } };
+			const dispose = async (): Promise<void> => { try { await handle.dispose(); } finally { await endAgy(); } };
 			return { ...handle, dispose, stamp, check };
 		},
 		current: (handle) => !handle.stamp || stampCurrent(handle.stamp, generation),

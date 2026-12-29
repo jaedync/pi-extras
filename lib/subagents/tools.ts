@@ -228,9 +228,10 @@ function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, ch
 	const shell = params.readOnlyShell === true;
 	const problem = shell ? tc.shellProblem?.() : undefined;
 	if (problem) throw new Error(`readOnlyShell needs a sandbox (bwrap on Linux, sandbox-exec on macOS), and none runs here. ${problem} Use readOnly without a shell.`);
-	const unconfined = params.readOnly === true || shell ? agyProblem(choice.model, () => tc.allowed.some(({ model }) => model.provider === AGY_PROVIDER)) : undefined;
+	const readOnly = params.readOnly === true || shell;
+	const tools = spawnTools(tc, parent, params.tools, readOnly, shell);
+	const unconfined = agyProblem(choice.model, { readOnly, ...(tools ? { tools } : {}), ...(params.isolation === "worktree" ? { worktree: true } : {}) }, () => tc.allowed.some(({ model }) => model.provider === AGY_PROVIDER));
 	if (unconfined) throw new Error(unconfined);
-	const tools = spawnTools(tc, parent, params.tools, params.readOnly === true || shell, shell);
 	const check = checkInput(tc, parent, params);
 	const group = parent === MAIN && !member.panel ? tc.currentGroup?.() : undefined;
 	const name = member.name ?? params.name;
@@ -248,7 +249,7 @@ function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, ch
 		...(afterReports !== undefined ? { afterReports } : {}),
 		...(member.panel ? { panel: member.panel } : {}),
 		...(check ? { check: mergeCheck(check) } : {}),
-		task: params.task.trim(), parent, model: choice.ref, readOnly: params.readOnly === true || shell, ...(shell ? { readOnlyShell: true } : {}),
+		task: params.task.trim(), parent, model: choice.ref, readOnly, ...(shell ? { readOnlyShell: true } : {}),
 		...(params.fullInstructions === true ? { fullInstructions: true } : {}), fork,
 		blocking: params.wait === true, ...(name ? { name } : {}), ...(thinking ? { thinking } : {}),
 	};
