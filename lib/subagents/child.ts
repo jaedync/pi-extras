@@ -537,6 +537,8 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden, place), command, options);
 			const loader = childLoader(deps, record, { cwd, settingsManager, guard, webGuard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
 			await loader.reload();
+			// After the loader: it reads the settings files again, which drops every override.
+			withChildRetry(settingsManager);
 			skills = skillPlaces(loader);
 			const stamp = withFiles(settled, resourceFiles(loader), begun);
 			// A path fixed at spawn opens as a new session written there.
@@ -596,11 +598,11 @@ function childSettings(deps: LauncherDeps, cwd: string, record: AgentRecord): Se
 	// SYSTEM.md) would reach the child where main refused it. It covers main's own directory only: a worktree child
 	// of main in /repo/sub starts at the worktree's top, a copy of /repo, whose .pi/ main never weighed.
 	if (!record.cwd && realTarget(place) === realTarget(deps.cwd)) {
-		return withChildRetry(sdk.SettingsManager.create(cwd, agentDir, deps.projectTrusted === undefined ? {} : { projectTrusted: deps.projectTrusted }));
+		return sdk.SettingsManager.create(cwd, agentDir, deps.projectTrusted === undefined ? {} : { projectTrusted: deps.projectTrusted });
 	}
 	const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 	settingsManager.setProjectTrusted(projectTrusted(sdk, agentDir, place, settingsManager.getDefaultProjectTrust()));
-	return withChildRetry(settingsManager);
+	return settingsManager;
 }
 
 /** Why the child may not edit `path` now: outside its worktree is refused before the lock is taken, so a refused edit holds nothing. */

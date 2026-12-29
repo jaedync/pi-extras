@@ -26,7 +26,8 @@ test("the launcher gives each child the longer retry", async () => {
 	const given: SettingsManager[] = [];
 	const session = { sessionFile: undefined, bindExtensions: async () => {}, subscribe: () => () => {}, dispose() {} };
 	const sdk = { SettingsManager: { create: () => SettingsManager.inMemory() }, SessionManager: { inMemory: () => ({}) },
-		DefaultResourceLoader: class { async reload() {} },
+		// Pi's loader reads the settings files again, which drops what was set over them.
+		DefaultResourceLoader: class { readonly options: { settingsManager: SettingsManager }; constructor(options: { settingsManager: SettingsManager }) { this.options = options; } reload() { return this.options.settingsManager.reload(); } },
 		resolveCliModel: () => ({ model: { provider: "faux", api: "faux", id: "fixture" } }),
 		createAgentSession: async (options: { settingsManager: SettingsManager }) => { given.push(options.settingsManager); return { session }; } };
 	const launcher = createLauncher({ sdk: sdk as never, agentDir: scratch, cwd: scratch, sessionDir: null,
