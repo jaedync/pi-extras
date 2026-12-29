@@ -226,6 +226,18 @@ test("GitHub: a branch name with a slash is found on a 404, and an unknown ref g
 	assert.match(page.markdown, /page text/);
 });
 
+test("GitHub: when the API's hourly limit is used up, the public page is read", async () => {
+	for (const status of [403, 429]) for (const url of ["https://github.com/o/r", "https://github.com/o/r/issues/5", "https://gist.github.com/u/abcdef0123"]) {
+		const limited: Route = (asked) => (asked.startsWith("https://api.github.com/") ? Response.json({ message: "API rate limit exceeded" }, { status }) : undefined);
+		const pulled = await pull(url, context(fakeFetch(limited, html(new URL(url).pathname, "<title>page</title><article><p>page text</p></article>")).fetcher));
+		assert.match(pulled.markdown, /page text/, `${status} ${url}`);
+	}
+	const both: Route = (asked) => new Response("", { status: asked.startsWith("https://api.github.com/") ? 429 : 404 });
+	await assert.rejects(pull("https://github.com/o/r", context(fakeFetch(both).fetcher)), /api\.github\.com answered HTTP 429/, "the limit is the cause to tell, not the page");
+	const gone: Route = (asked) => (asked.startsWith("https://api.github.com/") ? new Response("", { status: 404 }) : undefined);
+	await assert.rejects(pull("https://github.com/o/r", context(fakeFetch(gone).fetcher)), /404/, "a missing repository stays an error");
+});
+
 test("GitHub: a diff with a code fence keeps its own fence, and a cut gist file says so", async () => {
 	const patch = "@@ -1 +1 @@\n-old\n+```js\n+code\n+```";
 	const { fetcher } = fakeFetch(
