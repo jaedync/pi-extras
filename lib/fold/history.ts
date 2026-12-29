@@ -128,6 +128,15 @@ export class History {
 		this.invalid = true;
 	}
 
+	/** Forget the rows, but not which replies were opened. */
+	release(): void {
+		this.index([]);
+		this.plain = [];
+		this.plan = planFold([]);
+		this.hung = [];
+		this.invalid = true;
+	}
+
 	private index(children: readonly Component[]): void {
 		// Container mutates its array in place, including on removal and insertion.
 		this.children = children.slice();

@@ -106,7 +106,7 @@ export class Poll {
 	private readonly calls: Call[] = [];
 
 	add(group: Settled): void {
-		for (const call of group.calls) this.calls.push(call);
+		for (const call of group.packedCalls()) this.calls.push(call);
 	}
 
 	check(host: FoldHost): void {
@@ -168,7 +168,7 @@ export class Settled {
 	/** Pack the hot records once, together with the other groups' records.
 	 * Keeping them scattered among the much larger Pi trees costs a cache
 	 * miss per tool. The members keep the very same records, not a copy. */
-	get calls(): readonly Call[] {
+	packedCalls(): readonly Call[] {
 		if (!this.samples) {
 			this.samples = [];
 			for (const input of this.members) {
@@ -197,7 +197,7 @@ export class Settled {
 		if (this.stale) return false;
 		if (!this.edits.changed && this.group === group) return true;
 		if (!this.sameMembers(children, group, busy)) return false;
-		if (this.group !== group && !this.calls.every((call) => sameCall(call, host))) return false;
+		if (this.group !== group && !this.packedCalls().every((call) => sameCall(call, host))) return false;
 		this.group = group;
 		this.watch();
 		return true;

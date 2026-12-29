@@ -290,7 +290,7 @@ export class FoldView {
 	private readonly host: FoldHost;
 	private readonly history = new History();
 	private plan?: FoldPlan;
-	private readonly placement = new Placement();
+	private placement = new Placement();
 	private drawn: Drawn[] = [];
 	private poll = new Poll();
 	/** Each group's line, kept by its first row so a click's choice outlasts the frame. */
@@ -324,6 +324,15 @@ export class FoldView {
 		this.history.invalidate();
 	}
 
+	/** Let go of the rows. Pi keeps the first view of its transcript as long as it runs, also after a session switch. */
+	release(): void {
+		this.invalidate();
+		this.history.release();
+		this.placement = new Placement();
+		this.poll = new Poll();
+		this.drawn = [];
+	}
+
 	/** Asked while Pi builds a reply, including when it rebuilds outside render. */
 	foldsThinking(reply: object): boolean {
 		const state = this.history.states.get(reply);
@@ -343,6 +352,16 @@ export class FoldView {
 	}
 
 	render(chat: Box, width: number): readonly string[] {
+		try {
+			return this.draw(chat, width);
+		} catch (error) {
+			// Some edits are already marked as seen, and nothing shows them yet.
+			this.invalidate();
+			throw error;
+		}
+	}
+
+	private draw(chat: Box, width: number): readonly string[] {
 		const children = chat.children;
 		const showThinking = this.history.prepare(children, width, this.host);
 		const groups = this.groups(children, showThinking);
@@ -851,7 +870,8 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 		}
 	};
 	const onInvalidate = () => {
-		view.invalidate();
+		if (enabled()) view.invalidate();
+		else view.release();
 	};
 	slot.draw = draw;
 	slot.invalidate = onInvalidate;
@@ -862,6 +882,7 @@ export function installFold(chat: Box, view: FoldView, enabled: () => boolean, f
 	});
 	return () => {
 		unguard();
+		view.release();
 		if (owned.draw === draw) owned.draw = undefined;
 		if (owned.invalidate === onInvalidate) owned.invalidate = undefined;
 	};

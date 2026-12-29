@@ -61,7 +61,8 @@ export function watchTool(child: ToolRow, flag: Changed): boolean {
 }
 
 /** Pi rebuilds these children on updateContent. Never cache a dynamic child
- * such as a thinking tail, a copy button or another extension's renderer. */
+ * such as a thinking tail, a copy button or another extension's renderer.
+ * Tool Display's gutter wraps the text of each reply, so with it on they are polled. */
 const renderReply = assistant.render;
 export function staticText(child: Reply): boolean {
 	const content = child.contentContainer;
