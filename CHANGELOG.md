@@ -2,23 +2,49 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
-## Unreleased
+## 0.56.2 - 2026-12-29
 
 ### Added
 
-- Message boards for swarm workers: `agent(prompt, { board: "name" })` lets the
-  agents of a run that name the same board write to each other while they work.
-  Each gets one more tool, `post({ text, to })`. Posts reach a teammate by
-  themselves after its current tool call, each once and in one order for all,
-  and one that starts later reads them first. A worker posts until its first
-  final reply, so two that replied can't keep each other at work. `posts("name")` gives
-  them to the script, `m` in `/swarm` shows them, and a resume brings back those
-  of the agents it reuses. An agent with no `board` works as before, with the
-  same prompt. See [docs/swarm.md](docs/swarm.md#message-boards) for when a
-  board helps and when separate agents do better.
-- Subagents: `HOST_VERSION` is now 19 (an agent's record can name its message
-  board). At the first `/reload` to this version, a session's running children
-  are interrupted and then resumed.
+- Message boards for swarm workers: pass `board: "name"` to `agent()` so workers
+  in one run can share notes while they work. Each worker gets a
+  `post({ text, to })` tool, and teammates receive new posts after their current
+  tool call. A worker can post until its first final reply. Scripts read posts
+  with `posts("name")`, `/swarm` shows them under `m`, and resumes restore posts
+  from reused agents. Calls without `board` keep their previous behavior and
+  prompt. See [docs/swarm.md](docs/swarm.md#message-boards) for when to use a
+  board.
+- Subagents: `HOST_VERSION` is now 19 because an agent record can store a
+  message board ID. On the first `/reload` to this version, Pi interrupts
+  running children and resumes them by default.
+
+### Changed
+
+- `/skill:search-swarm` can start each approach from rare parts of the task's
+  own material (Stage 0), so that the approaches differ more.
+
+### Fixed
+
+- Long sessions no longer stop the screen. In folded mode each frame went
+  through the whole transcript: 3 ms at 1,000 rows, 115 ms at 40,000. The fold
+  plan and the lines before the first change are now kept between frames. In a
+  replay of a session with 45,000 entries the median delay went from 126 ms to
+  10 ms.
+- The pause at the end of each turn in a long session is shorter. Pi rebuilds
+  the whole conversation after each extension that listens for the end of a
+  turn, and seven parts of this package now share one listener.
+- Subagents again retry 8 times over about 8.6 minutes when a provider is
+  overloaded. A read of their settings had left 3 tries in about 14 seconds.
+- Cache compaction does no work over the whole session for a provider whose
+  requests it cannot replay, and the message for a read link keeps its lines.
+- Security: link reading closes a way past its proxy, limits what it unpacks and
+  asks for a token at its guard proxy. `session_log` reads a project's settings
+  only when the project is trusted. Downloads, limit polls and logs have a size
+  limit.
+- Subagents and swarms: closes races between the end of a subagent and its
+  takeover, and an agent of a swarm that the user stopped does not start again.
+- A cancelled compaction no longer leaves its state in the tab status or the
+  phase row.
 
 ## 0.56.1 - 2026-12-28
 
