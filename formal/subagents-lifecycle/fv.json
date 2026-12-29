@@ -14,7 +14,7 @@
     "stopHonored",
     "parentStopSilent"
   ],
-  "syncCommit": "88972f9",
+  "syncCommit": "b8fe546",
   "covers": [
     {
       "path": "lib/subagents/team.ts",
