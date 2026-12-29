@@ -1,7 +1,8 @@
 /**
  * What went between a run's script and its agents, as a stream: each task
- * sent and each reply or failure that came back, in time order. Workers
- * message no one else (subagents/team.ts), so this is all there is to follow.
+ * sent, each reply or failure that came back, and each post on a message
+ * board (board.ts), in time order. Workers message no one in any other way
+ * (subagents/team.ts), so this is all there is to follow.
  */
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatTime } from "../band/band.ts";
@@ -14,8 +15,10 @@ export interface FeedItem {
 	readonly key: string;
 	readonly seq: number;
 	readonly at: number;
-	readonly kind: "task" | "reply" | "end";
+	readonly kind: "task" | "reply" | "end" | "post";
 	readonly label: string;
+	/** Who reads a post. */
+	readonly to?: string;
 	/** Its text, or the value to write as JSON once it is drawn. */
 	readonly text: unknown;
 }
@@ -32,12 +35,14 @@ function startOf(value: unknown): string {
 }
 
 function itemsOf(entry: AgentEntry): FeedItem[] {
-	// An earlier run's result came from the journal: nothing was sent.
-	if (entry.replay === "reused") return [];
 	const item = (kind: FeedItem["kind"], at: number, text: unknown): FeedItem => ({ key: `${entry.seq}:${kind}`, seq: entry.seq, at, kind, label: entry.label, text });
+	const { board, replay } = entry;
+	const posts = (board?.posts ?? []).map(({ n, at, to, text }): FeedItem => ({ ...item("post", at, text), key: `${entry.seq}:post:${n}`, label: board?.name ?? entry.label, to: to ?? `all on ${board?.board}` }));
+	// An earlier run's result came from the journal: only its posts were sent.
+	if (replay === "reused") return posts;
 	const task = entry.startedAt === undefined ? [] : [item("task", entry.startedAt, entry.prompt ?? "")];
-	if (entry.endedAt === undefined) return task;
-	return [...task, entry.state === "done" ? item("reply", entry.endedAt, entry.result) : item("end", entry.endedAt, entry.reason ?? entry.state)];
+	if (entry.endedAt === undefined) return [...task, ...posts];
+	return [...task, ...posts, entry.state === "done" ? item("reply", entry.endedAt, entry.result) : item("end", entry.endedAt, entry.reason ?? entry.state)];
 }
 
 export function feedItems(run: Pick<ViewRun, "agents">): FeedItem[] {
@@ -72,7 +77,8 @@ function headLine(item: FeedItem, startedAt: number, selected: boolean, paint: V
 	const script = paint.fg("muted", "script");
 	const arrow = paint.fg(item.kind === "end" ? "error" : item.kind === "reply" ? "success" : "accent", "→");
 	const time = formatTime(Math.max(0, item.at - startedAt)).padStart(7);
-	return truncateToWidth(`${selected ? paint.fg("accent", "›") : " "} ${paint.fg("dim", time)}  ${item.kind === "task" ? `${script} ${arrow} ${label}` : `${label} ${arrow} ${script}`}`, width, "…");
+	const [from, to] = item.kind === "task" ? [script, label] : [label, item.to === undefined ? script : paint.fg("text", item.to)];
+	return truncateToWidth(`${selected ? paint.fg("accent", "›") : " "} ${paint.fg("dim", time)}  ${from} ${arrow} ${to}`, width, "…");
 }
 
 function textLines(item: FeedItem, paint: ViewPaint, width: number): string[] {
