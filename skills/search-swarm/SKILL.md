@@ -105,12 +105,12 @@ When the `swarm` report returns the candidates and their worktree paths:
 
 ## 7. Pairwise live-sandbox bracket mode (cheap-model scale-out)
 
-Use a 7-agent pairwise bracket (`4 orthogonal workers -> 2 pairwise judges -> 1 final judge -> 1 cross-model review`) when a fast low-cost model (such as DeepSeek V4.1 Flash) can run 4 independent strategies in parallel worktrees and live-sandbox judges can test candidates head-to-head.
+Use a 7-agent pairwise bracket (`4 orthogonal workers -> 2 pairwise judges -> 1 final judge`), followed by one cold cross-model review of the champion, when a fast low-cost model (such as DeepSeek V4.1 Flash) can run 4 independent strategies in parallel worktrees and outer-layer judges can test candidates live. This mode intentionally relaxes Section 3's per-candidate model diversity in favor of mechanism diversity during the bracket, then restores model diversity in the final cross-model review.
 
-1. **Four orthogonal worker strategies:** give `W1..W4` the exact same goal and locked test contract, separated by implementation axis (for example: minimal surgical patch, explicit typed state machine, invariant and fuzz-first, unified parity helper).
-2. **Pairwise live-sandbox judges (`J1: W1 vs W2`, `J2: W3 vs W4`, `JFinal: winner(J1) vs winner(J2)`):** each judge runs the locked test suite AND writes fresh adversarial probes live against both candidates before declaring `WINNER: W<n>` plus a concrete remediation list of remaining defects.
+1. **Four orthogonal worker strategies:** give `W1..W4` the same goal and locked test contract, separated by implementation axis (for example: minimal surgical patch, explicit typed state machine, invariant and fuzz-first, unified parity helper).
+2. **Outer-layer pairwise live-sandbox judges (`J1: W1 vs W2`, `J2: W3 vs W4`, `JFinal: winner(J1) vs winner(J2)`):** run judges in the outer layer (with shell and test execution, not inside `swarm`'s no-shell inner layer). Each judge runs the locked test suite and writes fresh adversarial probes live against both candidates before declaring `WINNER: W<n>` plus a concrete remediation list of remaining defects.
 3. **Fresh-mtime build isolation rule:** when multiple worktrees share one build cache (such as a shared `CARGO_TARGET_DIR`), Cargo computes identical package hashes across worktrees and can execute a stale binary from an earlier worktree if source mtimes are older. Judges must copy each candidate sequentially to a fresh scratch directory and `touch` modified source files immediately before building and running tests.
-4. **Cross-model polish and final review:** apply the final judge's remediation list on the champion branch, run a cold cross-model review before merging, and clean losing worktrees and the shared build cache once merged.
+4. **Cross-model polish and cold review:** apply the final judge's remediation list on the champion branch, run a cold cross-model review before merging, and clean losing worktrees and the shared build cache once merged.
 
 ## Traps
 

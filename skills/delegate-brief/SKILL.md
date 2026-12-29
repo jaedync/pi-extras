@@ -1,6 +1,6 @@
 ---
 name: delegate-brief
-description: Write goal-and-pointer briefs for worker agents and cold prompts for reviewers, and lint them mechanically before dispatch. Load before writing any worker brief, review prompt, or handoff, and reload after compaction in long orchestrator sessions.
+description: Write goal-and-pointer briefs for worker agents and cold prompts for reviewers, and lint them mechanically before dispatch. Load before delegating, reload after compaction in long orchestrator sessions, or run /skill:delegate-brief.
 ---
 
 # Delegate with goals and raw pointers
@@ -13,7 +13,7 @@ Target 150 to 250 prose words. Every sentence must tell the worker something it 
 
 1. **Goal:** State what the user or project needs and what done looks like.
 2. **Raw pointers:** Point to original sources instead of summarizing them: user messages, Postbox form IDs, design docs, PR numbers, commit ranges, and repo paths.
-3. **Real boundaries (with scope, reason, and exception):** State only real constraints (owned paths, merge/push limits, shared hardware or disk limits) and why each limit exists.
+3. **Real boundaries (with scope, reason, and exception):** State only real constraints (owned paths, merge or push limits, shared hardware or disk limits) and why each limit exists.
 4. **Verification finish line:** Name the concrete tests, gates, or live checks that confirm completion.
 
 ## What to cut
@@ -32,14 +32,21 @@ A reviewer catches blind spots only when it starts without the author's framing:
 
 ## Mechanical brief check
 
-Run the bundled linter on every brief before sending it to a worker or reviewer:
+Run the bundled linter on every brief before sending it to a worker or reviewer (replace `<skill-dir>` with this skill's directory):
 
 ```sh
-node skills/delegate-brief/scripts/lint-brief.mjs --mode worker path/to/brief.md
-node skills/delegate-brief/scripts/lint-brief.mjs --mode review --check-paths path/to/review-prompt.md
+node <skill-dir>/scripts/lint-brief.mjs --mode worker path/to/brief.md
+node <skill-dir>/scripts/lint-brief.mjs --mode review --strict --check-paths path/to/review-prompt.md
+printf 'Goal: fix bug in src/app.ts.\n' | node <skill-dir>/scripts/lint-brief.mjs --mode worker
 ```
 
-Exit code `0` means no errors (warnings may still appear). Exit code `1` means the brief failed one or more hard rules (`no-shouting`, `brief-length`, `no-step-recipe`, `missing-raw-pointers`, `cold-review`, or `missing-path`).
+Flags:
+
+- `--mode worker|review` (also `--mode=worker` or `--mode=review`): select worker or cold-review rules.
+- `--strict`: exit `1` on warnings as well as errors.
+- `--check-paths`: verify that referenced local input paths (absolute or `~/...`) exist on disk.
+
+Exit codes: `0` pass, `1` lint failure, `2` invalid CLI usage.
 
 ## Compaction discipline
 

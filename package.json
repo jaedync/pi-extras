@@ -72,7 +72,7 @@
   },
   "scripts": {
     "test": "node scripts/test.mjs",
-    "typecheck": "tsc -p . && tsc -p skills/walkthrough-video && tsc -p skills/walkthrough-video/templates/film && tsc -p skills/ui-redline && tsc -p skills/untangle-codebase && tsc -p skills/formal-verification && tsc -p skills/code-slop-rules && tsc -p skills/speed-up-ci",
+    "typecheck": "tsc -p . && tsc -p skills/walkthrough-video && tsc -p skills/walkthrough-video/templates/film && tsc -p skills/ui-redline && tsc -p skills/untangle-codebase && tsc -p skills/formal-verification && tsc -p skills/code-slop-rules && tsc -p skills/speed-up-ci && tsc -p skills/delegate-brief",
     "lint:slop": "node skills/code-slop-rules/scripts/slop.mjs ratchet",
     "test:unit": "node scripts/test-unit.mjs",
     "test:kagi": "vitest run",
