@@ -2,6 +2,23 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Added
+
+- Message boards for swarm workers: `agent(prompt, { board: "name" })` lets the
+  agents of a run that name the same board write to each other while they work.
+  Each gets one more tool, `post({ text, to })`. Posts reach a teammate by
+  themselves after its current tool call, each once and in one order for all,
+  and one that starts later reads them first. `posts("name")` gives them to the
+  script, `m` in `/swarm` shows them, and a resume brings back those of the
+  agents it reuses. An agent with no `board` works as before, with the same
+  prompt. See [docs/swarm.md](docs/swarm.md#message-boards) for when a board
+  helps and when separate agents do better.
+- Subagents: `HOST_VERSION` is now 19 (an agent's record can name its message
+  board). At the first `/reload` to this version, a session's running children
+  are interrupted and then resumed.
+
 ## 0.56.1 - 2026-12-28
 
 ### Fixed
