@@ -188,6 +188,10 @@ test("windows that an older installed copy shared, with no sample time, show as 
 });
 
 test("an approximate reading far from the last usage-endpoint reading is logged with both, one time", async (t) => {
+	const realNow = Date.now;
+	let clock = NOW;
+	Date.now = () => clock;
+	t.after(() => { Date.now = realNow; });
 	const fetchedAt = NOW - 60_000;
 	share({ atMs: fetchedAt, entries: [
 		{ label: "5h", key: "five_hour", usedPct: 46, windowSeconds: 18_000, resetMs: NOW + 3_600_000, sampledMs: fetchedAt },
@@ -205,13 +209,10 @@ test("an approximate reading far from the last usage-endpoint reading is logged 
 	t.after(() => footer.emit("session_shutdown"));
 	await settle();
 	assert.equal(requests, 1);
-	const realNow = Date.now;
-	Date.now = () => realNow() + 61_000;
-	t.after(() => { Date.now = realNow; });
+	clock += 61_000;
 	await globalThis[STORE].refresh("anthropic", true);
 	assert.equal(requests, 2, "the same reading came a second time");
 	const lines = readFileSync(log, "utf8").slice(before).split("\n").filter((line) => line.includes("reading differs"));
 	assert.equal(lines.length, 1, lines.join("\n"));
-	// NOW is taken when this file loads and the log line reads the real clock, so a busy machine adds a few seconds.
-	assert.match(lines[0], /approximate anthropic seven_day reading differs from the usage endpoint: 96% \(status allowed_warning, surpassed 0\.75, reset \S+, sampled 12\d s ago\) vs 37% \(reset \S+, sampled 6\d s ago\)/);
+	assert.match(lines[0], /approximate anthropic seven_day reading differs from the usage endpoint: 96% \(status allowed_warning, surpassed 0\.75, reset \S+, sampled 120 s ago\) vs 37% \(reset \S+, sampled 60 s ago\)/);
 });
