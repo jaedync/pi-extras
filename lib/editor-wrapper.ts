@@ -129,27 +129,49 @@ export class WrappedEditor extends CustomEditor {
 	}
 }
 
+/** The factory under a wrapper factory in the chain, shared by copies of this module. */
+const BASE_FACTORY = Symbol.for("pi-extras.editor-wrapper.base.v1");
+
+type InstalledFactory = NonNullable<EditorFactory>;
+
+function baseOf(factory: InstalledFactory): EditorFactory {
+	return Reflect.get(factory as object, BASE_FACTORY) as EditorFactory;
+}
+
+/** True when `factory` wraps `wanted`, so installing again must update that layer, not add one. */
+function wraps(factory: EditorFactory, wanted: InstalledFactory): boolean {
+	for (let at = factory; at; at = baseOf(at)) if (at === wanted) return true;
+	return false;
+}
+
 /** One extension's place in the editor chain: installed per session, removed on shutdown. */
 export class EditorSlot {
-	private previous: EditorFactory;
 	private installed: EditorFactory;
+	private decorate: ((tui: TUI) => EditorDecoration) | undefined;
 
 	install(ctx: EditorHost, decorate: (tui: TUI) => EditorDecoration): void {
 		const current = ctx.ui.getEditorComponent();
-		// A new session in the same process finds our own wrapper; wrap what it wrapped.
-		if (current !== this.installed) this.previous = current;
-		const baseFactory = this.previous;
-		this.installed = (tui, theme, keybindings) => {
-			const base = baseFactory?.(tui, theme, keybindings) ?? new CustomEditor(tui, theme, keybindings);
-			return new WrappedEditor(tui, theme, keybindings, base, decorate(tui));
-		};
+		this.decorate = decorate;
+		if (this.installed && wraps(current, this.installed)) return;
+		if (!this.installed) {
+			const factory: InstalledFactory = (tui, theme, keybindings) => {
+				const make = this.decorate;
+				if (!make) return new CustomEditor(tui, theme, keybindings);
+				const base = baseOf(factory)?.(tui, theme, keybindings) ?? new CustomEditor(tui, theme, keybindings);
+				return new WrappedEditor(tui, theme, keybindings, base, make(tui));
+			};
+			this.installed = factory;
+		}
+		Reflect.set(this.installed as object, BASE_FACTORY, current);
 		ctx.ui.setEditorComponent(this.installed);
 	}
 
 	/** Puts back the editor we wrapped, unless another extension has wrapped ours since. */
 	restore(ctx: EditorHost): void {
-		if (this.installed && ctx.ui.getEditorComponent?.() === this.installed) ctx.ui.setEditorComponent(this.previous);
+		const factory = this.installed;
+		if (!factory || ctx.ui.getEditorComponent?.() !== factory) return;
+		ctx.ui.setEditorComponent(baseOf(factory));
 		this.installed = undefined;
-		this.previous = undefined;
+		this.decorate = undefined;
 	}
 }

@@ -89,6 +89,22 @@ test("wrappers chain, each drawing its own row, and restore only undoes its own"
 	assert.equal(ctx.factory, innerFactory);
 });
 
+test("each session keeps one wrapper layer and replaces its decoration", () => {
+	const base = baseEditor();
+	const ctx = host(() => base);
+	const inner = new EditorSlot();
+	const outer = new EditorSlot();
+	for (let session = 0; session < 4; session++) {
+		inner.install(ctx, () => ({ render: (lines) => [`${lines[0]}i`, ...lines.slice(1)] }));
+		outer.install(ctx, () => ({ render: (lines) => [`${lines[0]}o`, ...lines.slice(1)] }));
+		assert.equal(ctx.factory(tui, theme, {}).render(3)[0], "───io", `session ${session}`);
+		if (session % 2 === 0) {
+			inner.restore(ctx);
+			outer.restore(ctx);
+		}
+	}
+});
+
 test("with no editor installed the wrapper builds on Pi's default editor", () => {
 	const ctx = host(undefined);
 	new EditorSlot().install(ctx, () => ({ render: (lines) => lines }));
