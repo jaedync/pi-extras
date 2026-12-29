@@ -37,9 +37,12 @@ export const OUTPUT = Type.Object({
 
 export interface SessionLogOptions {
 	/** Read at each call. */
-	readonly source?: (cwd: string) => Source;
+	readonly source?: (cwd: string, projectTrusted: boolean) => Source;
 	readonly limits?: Partial<Limits>;
 }
+
+const defaultSource = (cwd: string, projectTrusted: boolean): Source => sessionSource(cwd, undefined, CONFIG_FILE, { projectTrusted });
+const isProjectTrusted = (ctx: { isProjectTrusted?: () => boolean }): boolean => (typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() === true : false);
 
 const count = (n: number, one: string): string => `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
 const megabytes = (bytes: number): string => `${(bytes / 1e6).toLocaleString("en-US", { maximumFractionDigits: bytes < 1e7 ? 1 : 0 })} MB`;
@@ -57,7 +60,7 @@ function buildingText(progress: BuildProgress | undefined, problem: string | und
 		"Call again later."].join(" ");
 }
 
-export function registerTool(pi: ExtensionAPI, { source = sessionSource, limits }: SessionLogOptions = {}): void {
+export function registerTool(pi: ExtensionAPI, { source = defaultSource, limits }: SessionLogOptions = {}): void {
 	pi.registerTool(defineTool({
 		name: TOOL_NAME,
 		label: "Session Log",
@@ -67,7 +70,7 @@ export function registerTool(pi: ExtensionAPI, { source = sessionSource, limits 
 		outputSchema: OUTPUT,
 		async execute(_id, { sql, search }, signal, _onUpdate, ctx) {
 			if ((sql === undefined) === (search === undefined)) throw new Error("Give sql or search, one of them.");
-			const from = source(ctx.cwd);
+			const from = source(ctx.cwd, isProjectTrusted(ctx));
 			const place = { index: indexFile(from), source: from };
 			const answer = await ask(sql === undefined ? { ...place, op: "search", words: search ?? "" } : { ...place, op: "query", sql }, { signal, ...(limits ? { limits } : {}) });
 			if (answer.kind === "error") throw new Error(answer.message);
@@ -94,9 +97,9 @@ function statusText({ bytes, messages, sessions, complete, refreshed, behind, bu
 	].filter((line) => line !== undefined).join("\n");
 }
 
-export function registerCommand(pi: ExtensionAPI, file = CONFIG_FILE, { source = sessionSource, limits }: SessionLogOptions = {}): void {
+export function registerCommand(pi: ExtensionAPI, file = CONFIG_FILE, { source = defaultSource, limits }: SessionLogOptions = {}): void {
 	const run = async (op: "status" | "delete", ctx: ExtensionCommandContext): Promise<void> => {
-		const from = source(ctx.cwd), index = indexFile(from), isOn = isEnabled(file);
+		const from = source(ctx.cwd, isProjectTrusted(ctx)), index = indexFile(from), isOn = isEnabled(file);
 		if (op === "delete") await stopBuild(index);
 		const answer: Answer = await ask({ op, index, source: from }, { ...(limits ? { limits } : {}) });
 		if (answer.kind === "error") ctx.ui.notify(answer.message, "warning");
