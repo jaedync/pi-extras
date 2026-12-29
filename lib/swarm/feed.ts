@@ -35,18 +35,22 @@ function startOf(value: unknown): string {
 }
 
 function itemsOf(entry: AgentEntry): FeedItem[] {
-	const item = (kind: FeedItem["kind"], at: number, text: unknown): FeedItem => ({ key: `${entry.seq}:${kind}`, seq: entry.seq, at, kind, label: entry.label, text });
-	const { board, replay } = entry;
-	const posts = (board?.posts ?? []).map(({ n, at, to, text }): FeedItem => ({ ...item("post", at, text), key: `${entry.seq}:post:${n}`, label: board?.name ?? entry.label, to: to ?? `all on ${board?.board}` }));
 	// An earlier run's result came from the journal: only its posts were sent.
-	if (replay === "reused") return posts;
+	if (entry.replay === "reused") return [];
+	const item = (kind: FeedItem["kind"], at: number, text: unknown): FeedItem => ({ key: `${entry.seq}:${kind}`, seq: entry.seq, at, kind, label: entry.board?.name ?? entry.label, text });
 	const task = entry.startedAt === undefined ? [] : [item("task", entry.startedAt, entry.prompt ?? "")];
-	if (entry.endedAt === undefined) return [...task, ...posts];
-	return [...task, ...posts, entry.state === "done" ? item("reply", entry.endedAt, entry.result) : item("end", entry.endedAt, entry.reason ?? entry.state)];
+	if (entry.endedAt === undefined) return task;
+	return [...task, entry.state === "done" ? item("reply", entry.endedAt, entry.result) : item("end", entry.endedAt, entry.reason ?? entry.state)];
+}
+
+/** The posts of all agents, by their numbers: two can have one time. */
+function postItems(agents: readonly AgentEntry[]): FeedItem[] {
+	return agents.flatMap(({ seq, board }) => (board?.posts ?? []).map((post) => ({ seq, board, post }))).sort((a, b) => a.post.n - b.post.n)
+		.map(({ seq, board, post: { n, at, to, text } }) => ({ key: `${seq}:post:${n}`, seq, at, kind: "post", label: board?.name ?? "", to: to ?? `all on ${board?.board}`, text }));
 }
 
 export function feedItems(run: Pick<ViewRun, "agents">): FeedItem[] {
-	return run.agents.flatMap(itemsOf).sort((a, b) => a.at - b.at);
+	return [...run.agents.flatMap(itemsOf), ...postItems(run.agents)].sort((a, b) => a.at - b.at);
 }
 
 /** A message's text at one width, kept: a stream redraws eight times a second, and what a message says does not change. */

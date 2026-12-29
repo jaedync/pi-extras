@@ -222,8 +222,12 @@ work:
 const areas = ["parser", "scheduler", "cache", "network"];
 const reports = await parallel(areas.map((area) => () =>
   agent("Find why requests hang. Your area: " + area, { board: "hang", label: area, shell: true })));
-return await agent("Write one diagnosis from these reports and posts: " + JSON.stringify({ reports, posts: posts("hang") }), { model: "synth" });
+return await agent("Write one diagnosis from the posts on your board and these reports: " + JSON.stringify(reports), { board: "hang", model: "synth" });
 ```
+
+The last agent joins the same board, so it first reads the posts to the whole
+board, each marked as worker output. A script that puts `posts()` into a prompt
+loses that mark: use `posts()` for the script's own decisions and its result.
 
 When a board helps, and when it does not:
 
@@ -237,9 +241,10 @@ When a board helps, and when it does not:
   only 3 or 6 others did better on tests they had not seen
   ([arXiv 2612.10221](https://arxiv.org/abs/2612.10221)).
 - Make many small teams, not one big room: 4 to 10 agents with a board for each
-  team, and a last agent or a next round that gets the `posts()` of all of them.
-  Parallel teams of 10 beat 100 agents that worked alone on 10 of 12 tasks, and
-  one team of 100 on 4 of 4 ([arXiv 2611.09798](https://arxiv.org/abs/2611.09798)).
+  team, one agent on each board that sums it up, and a last agent that reads
+  these summaries. Parallel teams of 10 beat 100 agents that worked alone on
+  10 of 12 tasks, and one team of 100 on 4 of 4
+  ([arXiv 2611.09798](https://arxiv.org/abs/2611.09798)).
 - Each teammate keeps each post in its context to the end of its task, so a
   board costs more tokens, most of all in a big team on a long task.
 
