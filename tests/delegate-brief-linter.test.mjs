@@ -65,11 +65,21 @@ describe('delegate-brief linter', () => {
     assert.equal(clean.ok, true, JSON.stringify(clean));
   });
 
-  it('handles inline triple backticks before a later fence without hiding prose', () => {
-    const text = 'Escape ` ``` ` in `src/a.py`.\n\nCRITICAL: YOU MUST NEVER skip tests.\n\n```txt\nhello\n```';
-    const result = lintBrief(text, { mode: 'worker' });
-    assert.equal(result.ok, false);
-    assert.ok(result.errors.some((item) => item.rule === 'no-shouting'));
+  it('handles CommonMark backtick info strings and paragraph-scoped inline code without hiding prose', () => {
+    const inlineFence = 'Escape ` ``` ` in `src/a.py`.\n\nCRITICAL: YOU MUST NEVER skip tests.\n\n```txt\nhello\n```';
+    const inlineRes = lintBrief(inlineFence, { mode: 'worker' });
+    assert.equal(inlineRes.ok, false);
+    assert.ok(inlineRes.errors.some((item) => item.rule === 'no-shouting'));
+
+    const infoBacktick = '```foo``` in `README.md`.\n\nCRITICAL: YOU MUST NEVER skip checks.\n';
+    const infoRes = lintBrief(infoBacktick, { mode: 'worker' });
+    assert.equal(infoRes.ok, false);
+    assert.ok(infoRes.errors.some((item) => item.rule === 'no-shouting'));
+
+    const unclosedTick = 'Goal: fix `src/app.ts.\n\nCRITICAL: YOU MUST NEVER skip checks.\n\nDone: run `pytest`.\n';
+    const unclosedRes = lintBrief(unclosedTick, { mode: 'worker' });
+    assert.equal(unclosedRes.ok, false);
+    assert.ok(unclosedRes.errors.some((item) => item.rule === 'no-shouting'));
   });
 
   it('flags bloated briefs over 500 prose words and warns over 300 prose words', () => {
@@ -91,43 +101,68 @@ describe('delegate-brief linter', () => {
     assert.ok(result.errors.some((item) => item.rule === 'no-step-recipe'));
   });
 
-  it('recognizes root files, 3-dot git ranges, and pi-extras folders while rejecting HTTP/1.1', () => {
+  it('recognizes root files, 3-dot git ranges, and pi-extras folders while rejecting HTTP/1.1, slash commands, and //', () => {
     assert.equal(lintBrief('Goal: support HTTP/1.1 keep-alive cleanly.', { mode: 'worker' }).ok, false);
+    assert.equal(lintBrief('Goal: test /reload after fixing the bug.', { mode: 'worker' }).ok, false);
+    assert.equal(lintBrief('Goal: remove // comments from parser.', { mode: 'worker' }).ok, false);
     assert.equal(lintBrief('Goal: update README.md and package.json.', { mode: 'worker' }).ok, true);
     assert.equal(lintBrief('Goal: inspect facc255...f0507ef.', { mode: 'worker' }).ok, true);
     assert.equal(lintBrief('Goal: fix extensions/subagents.ts.', { mode: 'worker' }).ok, true);
   });
 
-  it('blocks warm author reports in cold review mode without false-positiving on negative rules or docs', () => {
-    const warm = lintBrief(
-      'Review `8bb0d27..1a12de99` in `/home/jaedy/dev/repo`. Read `report.md` and check each item the author claimed.',
-      { mode: 'review' },
-    );
-    assert.equal(warm.ok, false);
-    assert.ok(warm.errors.some((item) => item.rule === 'cold-review'));
+  it('blocks warm author reports in cold review mode across bullets, labels, and mixed clauses without false positives', () => {
+    const warmCases = [
+      'Review `8bb0d27..1a12de99` in `/tmp/repo`. Read `report.md` and check each item the author claimed.',
+      'Review `8bb0d27..1a12de99` in `src/app.ts`.\n\nSources:\n- `/tmp/worker/report.md`\n',
+      'Review `8bb0d27..1a12de99` in `src/app.ts`.\nWorker report: `/tmp/worker/report.md`\nCheck `/tmp/worker/report.md`.\n',
+      'Review `8bb0d27..1a12de99`. Do not rely only on the worker report; read `/tmp/worker/report.md` and check each item the author claimed.\n',
+    ];
+    for (const text of warmCases) {
+      const result = lintBrief(text, { mode: 'review' });
+      assert.equal(result.ok, false, text);
+      assert.ok(result.errors.some((item) => item.rule === 'cold-review'), text);
+    }
 
-    const cold = lintBrief(
+    const coldCases = [
       'Cold review of `8bb0d27..1a12de99` in `docs/report.md`. Do not read any worker report; check `docs/DESIGN.md`.',
-      { mode: 'review' },
-    );
-    assert.equal(cold.ok, true, JSON.stringify(cold));
+      'Cold review of `8bb0d27..1a12de99`. Read `docs/report.md` to verify the report format.\n',
+      'Cold review of `8bb0d27..1a12de99` in `src/app.ts`. No author summary is attached.\n',
+    ];
+    for (const text of coldCases) {
+      const result = lintBrief(text, { mode: 'review' });
+      assert.equal(result.ok, true, `${text} -> ${JSON.stringify(result)}`);
+    }
   });
 
-  it('validates existing local paths outside fences when checkPaths is enabled', () => {
+  it('validates existing local paths outside fences and ignores prefix globs when checkPaths is enabled', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lint-brief-'));
     try {
       const realFile = join(dir, 'spec.md');
       const missingFile = join(dir, 'missing.md');
       writeFileSync(realFile, '# spec\n', 'utf8');
       const result = lintBrief(
-        `Goal: implement **${realFile}** and check ${missingFile}?\n\`\`\`sh\ncat /tmp/example-inside-fence-999.md\n\`\`\``,
+        `Goal: implement **${realFile}**, match ${join(dir, 'sp*.md')}, and check ${missingFile}?\n\`\`\`sh\ncat /tmp/example-inside-fence-999.md\n\`\`\``,
         { mode: 'worker', checkPaths: true },
       );
       assert.equal(result.ok, false);
       const missing = result.errors.find((item) => item.rule === 'missing-path');
       assert.ok(missing, JSON.stringify(result));
       assert.match(missing.detail, /missing\.md/);
+      assert.doesNotMatch(missing.detail, /sp/);
       assert.doesNotMatch(missing.detail, /example-inside-fence/);
+
+      const globOnly = lintBrief(`Goal: inspect ${join(dir, 'sp*.md')} and ${join(dir, 'spec?.md')}.\n`, {
+        mode: 'worker',
+        checkPaths: true,
+      });
+      assert.equal(globOnly.ok, true, JSON.stringify(globOnly));
+
+      const missingMount = lintBrief('Goal: inspect /mnt/nonexistent-lint-brief-xyz/spec.md.\n', {
+        mode: 'worker',
+        checkPaths: true,
+      });
+      assert.equal(missingMount.ok, false);
+      assert.ok(missingMount.errors.some((item) => item.rule === 'missing-path'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -172,6 +207,10 @@ describe('delegate-brief linter', () => {
       const strict = spawnSync(process.execPath, [LINT_CLI, '--strict'], { input: warnOnly, encoding: 'utf8' });
       assert.equal(strict.status, 1);
       assert.match(strict.stderr, /WARN \[brief-length\]/);
+
+      const missingFile = spawnSync(process.execPath, [LINT_CLI, join(dir, 'missing-brief.md')], { encoding: 'utf8' });
+      assert.equal(missingFile.status, 2);
+      assert.match(missingFile.stderr, /^ERROR: Failed to read input:/);
 
       assert.deepEqual(parseCli(['--mode=review', '--strict', goodFile]), {
         help: false,

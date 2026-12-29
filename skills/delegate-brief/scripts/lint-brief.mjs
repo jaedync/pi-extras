@@ -31,7 +31,7 @@ const SHOUT_WORDS = new Set([
 const KNOWN_ROOT_FILES = /\b(?:README|CHANGELOG|CONTRIBUTING|AGENTS|CLAUDE|TASKS|LICENSE)\.md\b|\b(?:package\.json|Cargo\.toml|Cargo\.lock|Makefile|CMakeLists\.txt|pyproject\.toml|tsconfig\.json)\b/;
 
 const RAW_POINTER_PATTERNS = [
-  /(?:^|[\s(`'"*])(?:\/|~\/|\.\/)[a-zA-Z0-9_./{}-]+/,
+  /(?:^|[\s(`'"*])(?:(?:~\/|\.\/)[a-zA-Z0-9_./{}-]+|\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./{}-]+)/,
   /(?:^|[\s(`'"*])(?:src|tests|tools|engine|rust|crates|formal|docs|skills|scripts|bench|plugins|web|extensions|lib|prompts|themes)\/[a-zA-Z0-9_./*-]*/,
   /(?:^|[\s(`'"*])[a-z][a-z0-9_.-]*\/[a-zA-Z0-9_./-]+\.[a-zA-Z][a-zA-Z0-9]{0,7}\b/,
   KNOWN_ROOT_FILES,
@@ -42,28 +42,38 @@ const RAW_POINTER_PATTERNS = [
   /\bPR\s*#\d+\b/i,
 ];
 
+const WARM_NEGATION_RE = /\b(?:do not|don't|omit|avoid|without|no|ignore|skip|exclude)\b[^\n.;]{0,50}\b(?:author(?:'s)?\s+(?:report|summary|claims?)|worker(?:'s)?\s+(?:report|summary)|report\.md)\b/i;
+
 const WARM_REVIEW_PATTERNS = [
-  /\b(?:read|see|check|review|verify|follow)\b[^\n.]{0,60}\b(?:author(?:'s)?\s+(?:report|summary|claims?)|worker\s+report)\b/i,
-  /\b(?:read|see|open|inspect|follow)\b[^\n.]{0,60}(?:^|[\s(`'"*])(?:[^\s`'"*]*\/)?report\.md\b/i,
+  /\b(?:read|see|open|inspect|check|review|verify|follow)\b[^\n.;]{0,60}\b(?:author(?:'s)?\s+(?:report|summary|claims?)|worker(?:'s)?\s+(?:report|summary))\b/i,
+  /\b(?:read|see|open|inspect|check|review|verify|follow)\b[^\n.;]{0,60}(?:^|[\s(`'"*])(?!docs\/)(?:[^\s`'"*]*\/)?report\.md\b/i,
+  /(?:^|[\s(`'"*])(?!docs\/)(?:(?:[^\s`'"*]*\/)?report\.md)\b/i,
   /\bcheck\s+each\s+item\s+the\s+author\s+claimed\b/i,
-  /\bauthor(?:'s)?\s+(?:report|summary|claims?)\b/i,
+  /\b(?:author(?:'s)?\s+(?:report|summary|claims?)|worker(?:'s)?\s+(?:report|summary))\b/i,
 ];
 
-const LOCAL_PATH_RE = /(?:^|[\s(`'"*])((?:~\/|\/(?:home|Users|private|tmp|var|etc|opt|srv|usr)\/)[a-zA-Z0-9_./-]+)(?=$|[\s)`'",:;?*])/g;
+const DOCS_REPORT_RE = /(?:^|[\s(`'"*])(?:[^\s`'"*]*\/)?docs\/(?:[^\s`'"*]*\/)?report\.md\b/gi;
+const LOCAL_PATH_RE = /(^|[\s(`'"*])((?:~\/|\/(?:home|Users|private|tmp|var|etc|opt|srv|usr|mnt|Volumes|run)\/)[a-zA-Z0-9_./*-]+(?:\?[a-zA-Z0-9_./*-]+)*)(?=$|[\s)`'",:;?!])/g;
 const URL_RE = /https?:\/\/[^\s)>\]]+/g;
 
-/** Remove line-anchored fenced code blocks only. */
+/** Remove line-anchored fenced code blocks (CommonMark 4.5). */
 function stripFences(markdown) {
   const lines = markdown.split(/\r?\n/);
   const out = [];
   let fence = null;
   for (const line of lines) {
-    const match = /^\s*(`{3,}|~{3,})/.exec(line);
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (!fence && match) {
-      fence = { ch: match[1][0], len: match[1].length };
+      const ch = match[1][0];
+      const info = match[2];
+      if (ch === '`' && info.includes('`')) {
+        out.push(line);
+        continue;
+      }
+      fence = { ch, len: match[1].length };
       out.push('');
     } else if (fence) {
-      const closeRe = new RegExp(`^\\s*${fence.ch}{${fence.len},}\\s*$`);
+      const closeRe = new RegExp(`^ {0,3}${fence.ch}{${fence.len},}\\s*$`);
       if (closeRe.test(line)) fence = null;
       out.push('');
     } else {
@@ -73,22 +83,22 @@ function stripFences(markdown) {
   return out.join('\n');
 }
 
-/** Remove CommonMark inline code spans (single or multi-backtick). */
-function stripInlineCode(text) {
+/** Remove CommonMark inline code spans within a single paragraph. */
+function stripParagraphInlineCode(paragraph) {
   let out = '';
   let i = 0;
-  while (i < text.length) {
-    if (text[i] === '`') {
+  while (i < paragraph.length) {
+    if (paragraph[i] === '`') {
       let ticks = 0;
-      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
+      while (i + ticks < paragraph.length && paragraph[i + ticks] === '`') ticks += 1;
       const delim = '`'.repeat(ticks);
       let close = i + ticks;
       let found = -1;
-      while (close < text.length) {
-        const idx = text.indexOf(delim, close);
+      while (close < paragraph.length) {
+        const idx = paragraph.indexOf(delim, close);
         if (idx === -1) break;
-        const before = idx > 0 ? text[idx - 1] : '';
-        const after = idx + ticks < text.length ? text[idx + ticks] : '';
+        const before = idx > 0 ? paragraph[idx - 1] : '';
+        const after = idx + ticks < paragraph.length ? paragraph[idx + ticks] : '';
         if (before !== '`' && after !== '`') {
           found = idx;
           break;
@@ -96,23 +106,28 @@ function stripInlineCode(text) {
         close = idx + 1;
       }
       if (found !== -1) {
-        out += ' ';
+        const inner = paragraph.slice(i + ticks, found);
+        const newlines = inner.match(/\r?\n/g);
+        out += newlines ? newlines.join('') + ' ' : ' ';
         i = found + ticks;
         continue;
       }
       out += delim;
       i += ticks;
     } else {
-      out += text[i];
+      out += paragraph[i];
       i += 1;
     }
   }
   return out;
 }
 
-/** Remove fenced blocks and inline code spans so code identifiers do not trigger prose rules. */
-function stripCode(markdown) {
-  return stripInlineCode(stripFences(markdown));
+/** Remove CommonMark inline code spans per paragraph so unclosed backticks never cross blank lines. */
+function stripInlineCode(text) {
+  const parts = text.split(/(\r?\n[ \t]*\r?\n)/);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? part : stripParagraphInlineCode(part)))
+    .join('');
 }
 
 function findShoutedDirectives(prose) {
@@ -151,13 +166,17 @@ function hasRawPointer(rawText) {
 }
 
 function hasWarmReviewCue(textWithoutFences) {
-  const lines = textWithoutFences.split(/\r?\n/);
+  const sanitized = textWithoutFences.replace(DOCS_REPORT_RE, ' ');
+  const lines = sanitized.split(/\r?\n/);
   for (const line of lines) {
-    if (/\b(?:do not|don't|omit|avoid|without)\b[^\n.]{0,40}\b(?:author(?:'s)?\s+(?:report|summary|claims?)|worker\s+report|report\.md)\b/i.test(line)) {
-      continue;
-    }
-    if (WARM_REVIEW_PATTERNS.some((pattern) => pattern.test(line))) {
-      return true;
+    const clauses = line.split(/[;]+|\.(?=\s+[A-Z])/);
+    for (const clause of clauses) {
+      if (WARM_NEGATION_RE.test(clause)) {
+        continue;
+      }
+      if (WARM_REVIEW_PATTERNS.some((pattern) => pattern.test(clause))) {
+        return true;
+      }
     }
   }
   return false;
@@ -167,7 +186,12 @@ function findMissingLocalPaths(textWithoutFences) {
   const missing = [];
   const seen = new Set();
   for (const match of textWithoutFences.matchAll(LOCAL_PATH_RE)) {
-    const raw = match[1].replace(/[.,;:]+$/, '');
+    const lead = match[1];
+    let raw = match[2].replace(/[.,;:]+$/, '');
+    if (lead === '*' && /[^/]\*+$/.test(raw)) {
+      raw = raw.replace(/\*+$/, '');
+    }
+    if (raw.includes('*') || raw.includes('?')) continue;
     if (seen.has(raw)) continue;
     seen.add(raw);
     const resolved = raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw;
@@ -315,9 +339,17 @@ function runCli() {
     return;
   }
 
-  const sources = cli.files.length > 0
-    ? cli.files.map((file) => ({ label: file, content: readFileSync(file, 'utf8') }))
-    : [{ label: 'stdin', content: readFileSync(0, 'utf8') }];
+  let sources;
+  try {
+    sources = cli.files.length > 0
+      ? cli.files.map((file) => ({ label: file, content: readFileSync(file, 'utf8') }))
+      : [{ label: 'stdin', content: readFileSync(0, 'utf8') }];
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`ERROR: Failed to read input: ${message}`);
+    process.exitCode = 2;
+    return;
+  }
 
   let anyFailed = false;
   for (const source of sources) {
