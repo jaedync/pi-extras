@@ -57,6 +57,13 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   overloaded. A read of their settings had left 3 tries in about 14 seconds.
 - Cache compaction does no work over the whole session for a provider whose
   requests it cannot replay, and the message for a read link keeps its lines.
+- Web search answers "0 results" again for a search with no match. Kagi had
+  changed the text of that page, and each such search failed as an error.
+- A GitHub link is read from its public page when GitHub's API refuses more
+  calls from this machine. No sign-in is needed.
+- Automatic updates: when a start fails, its timers end too.
+- The log of screen stalls keeps each line when two Pi processes rotate it at the
+  same time.
 - Security: link reading closes a way past its proxy, limits what it unpacks and
   asks for a token at its guard proxy. `session_log` reads a project's settings
   only when the project is trusted. Downloads, limit polls and logs have a size
