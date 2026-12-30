@@ -12,15 +12,17 @@
  *    the posts that waited. Then step 1 comes again. Posts alone make it reply
  *    again too; a check is skipped when the worker called nothing since the
  *    last one that can change files, and the last one counts.
- * 4. Only a reply whose check passed is held to its schema. The one correction
- *    is a new run of the same worker, which ends with steps 1 to 3.
+ * 4. Only the worker's last reply counts, and only when its check passed: what
+ *    it said before is about work that has changed since. That reply is held to
+ *    the schema. The one correction is a new run of the same worker, which ends
+ *    with steps 1 to 3.
  *
  * What crosses these steps:
  *
  * - A turn limit, a time budget, or a cap that makes workers wrap up kills the
  *   check that runs, and starts none. The worker still replies, but unchecked.
  * - A stop (of the agent, of the run, at the script's end or a reload) kills
- *   the check that runs. The call gives null.
+ *   the check that runs and waits for its end. The call gives null.
  * - A restart is that stop and a new worker, in a new worktree, at step 1.
  * - A drain lets a worker go on through all steps.
  * - A worker that its provider turned away goes on in its chat and worktree, at
@@ -37,7 +39,7 @@ export interface WorkerCheck {
 	readonly passed: boolean;
 	/** Null when it did not run to its end. */
 	readonly exitCode: number | null;
-	/** In the runtime's own words: `failed (exit 1)`. */
+	/** In the runtime's own words: `failed (exit 1)`; empty while nothing is known. */
 	readonly verdict: string;
 	/** The fix rounds that the worker had before it. */
 	readonly rounds: number;
@@ -45,9 +47,11 @@ export interface WorkerCheck {
 	readonly output: string;
 }
 
-/** How the check of an ended worker ended; undefined for a worker with none. */
-export function workerCheck({ check, checked, checkSkipped, runs, state, budgetEnd }: AgentRecord): WorkerCheck | undefined {
-	if (!check) return undefined;
+/** What a call with a check starts from, and each worker of it: whatever ends it, only a check that passed makes its work count. */
+export const NOT_CHECKED: WorkerCheck = { passed: false, exitCode: null, verdict: "", rounds: 0, output: "" };
+
+/** How the check of an ended worker ended. */
+export function workerCheck({ checked, checkSkipped, runs, state, budgetEnd }: AgentRecord): WorkerCheck {
 	const last = checked?.run === runs || checkSkipped === runs ? checked : undefined;
 	const rounds = last ? last.attempt - 1 : 0;
 	if (last && state === "idle" && budgetEnd === undefined) return { passed: last.exitCode === 0, exitCode: last.exitCode, verdict: checkVerdict(last), rounds, output: last.tail };
@@ -59,8 +63,8 @@ export function workerCheck({ check, checked, checkSkipped, runs, state, budgetE
 /** ` after 2 fix rounds`, or nothing for a worker that had none. */
 export const afterRounds = (check: Pick<WorkerCheck, "rounds"> | undefined): string => (check?.rounds ? ` after ${check.rounds} fix round${check.rounds === 1 ? "" : "s"}` : "");
 
-/** `check passed after 2 fix rounds`; the verdict of one that did not pass, whole. */
-export const checkText = (check: WorkerCheck): string => `check ${check.passed ? "passed" : check.verdict}${afterRounds(check)}`;
+/** `check passed after 2 fix rounds`; the verdict of one that did not pass, whole; `not checked` when there is none. */
+export const checkText = (check: WorkerCheck): string => (check.verdict ? `check ${check.passed ? "passed" : check.verdict}${afterRounds(check)}` : "not checked");
 
 const MAX_VERDICT_CHARS = 300, MAX_OUTPUT_CHARS = 4_000;
 

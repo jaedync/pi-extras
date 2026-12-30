@@ -8,20 +8,20 @@ import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
 import { finalText, reportOf } from "../subagents/sessions.ts";
 import type { BoardSeat } from "./board.ts";
-import { type AgentPlan, type Checked, correction, resultOf, workerTask } from "./calls.ts";
+import { type AgentPlan, type Checked, correction, NO_REPLY, resultOf, workerTask } from "./calls.ts";
 import { ownCopy } from "../own-copy.ts";
 import { oneLine } from "./text.ts";
 import type { Timers } from "./journal.ts";
 import type { CallKey } from "./keys.ts";
 import { type AgentEntry, PROMPT_KEEP } from "./report.ts";
-import { checkText, type WorkerCheck, workerCheck } from "./worker-check.ts";
+import { checkText, NOT_CHECKED, type WorkerCheck, workerCheck } from "./worker-check.ts";
 
 /** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
 export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - Math.max(3, String(seq).length)).replace(/-+$/, "")}-${seq}`;
 
 export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean, prompt = "", key?: CallKey): AgentEntry {
 	return { seq, label: (plan.label && oneLine(plan.label)) || `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
-		...(prompt ? { prompt: ownCopy(prompt.slice(0, PROMPT_KEEP)) } : {}), ...(key ? { key } : {}),
+		...(prompt ? { prompt: ownCopy(prompt.slice(0, PROMPT_KEEP)) } : {}), ...(key ? { key } : {}), ...(plan.check ? { check: NOT_CHECKED } : {}),
 		state: "queued", units: 0, measured: false, usage: NO_USAGE, toolCalls: 0 };
 }
 
@@ -131,14 +131,13 @@ function lastResult(team: HostTeam, { name, report, state }: AgentRecord, plan: 
 	return passed || resultOf(state === "failed" ? reportOf(name, replies) : report, plan);
 }
 
-/** The JSON of a worker with a check: it replies again after each fix round, and what it said before describes work that has changed since. */
-const lastReply = (team: HostTeam, name: string): string | undefined => {
-	const last = team.messages(name).filter(finalText).at(-1);
-	return last === undefined ? undefined : finalText(last);
-};
+/** What a worker with a check said to its last prompt, or nothing when that reply is empty or cut: what it said before is about work that has changed since. */
+const lastReply = (team: HostTeam, name: string): string =>
+	finalText(team.messages(name).findLast((message) => ["user", "assistant"].includes((message as { role?: string }).role ?? "")) ?? {});
 
 /** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. What goes before what with a check is in worker-check.ts. */
 export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
+	if (plan.check) entry.check = NOT_CHECKED;
 	const preStop = stopReasonFor(entry, run);
 	if (preStop !== undefined) return { record: stoppedRecord(team, entry, preStop, run.now()), value: null };
 	const calls = entry.name ? team.get(entry.name)?.toolCalls ?? 0 : 0;
@@ -154,17 +153,16 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 	entry.name = name;
 	entry.state = "live";
 	delete entry.reason;
-	delete entry.check;
 	entry.startedAt = run.now();
 	if (!again) run.board?.hand(true);
 	run.live();
-	const result = (ended: AgentRecord) => (plan.check && plan.schema ? resultOf(lastReply(team, name), plan) : run.board ? lastResult(team, ended, plan) : resultOf(ended.report, plan));
+	const result = (ended: AgentRecord) => (plan.check ? resultOf(lastReply(team, name), plan) : run.board ? lastResult(team, ended, plan) : resultOf(ended.report, plan));
 	let record = await team.whenDone(name);
 	let checked = result(record);
-	const unchecked = () => plan.check !== undefined && workerCheck(record)?.passed !== true;
+	let check = plan.check && workerCheck(record);
 	let first: { firstEnd?: string } = {};
 	let atTurnLimit = usedAllTurns(record, again ? calls : 0);
-	if (!checked.ok && plan.schema && !unchecked() && record.state === "idle" && !run.stopped() && run.agentStopped?.(entry.seq) === undefined) {
+	if (!checked.ok && plan.schema && check?.passed !== false && record.state === "idle" && !run.stopped() && run.agentStopped?.(entry.seq) === undefined) {
 		const sent = await team.send(MAIN, name, correction(checked.error), { swarmRuntime: true });
 		if (sent.ok) {
 			first = record.budgetEnd ? { firstEnd: record.budgetEnd } : {};
@@ -172,15 +170,15 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 			record = await team.whenDone(name);
 			atTurnLimit ||= usedAllTurns(record, before);
 			checked = result(record);
+			check = plan.check && workerCheck(record);
 		}
 	}
-	const check = workerCheck(record);
-	if (unchecked()) return { record, problem: check ? `its ${checkText(check)}` : "its check did not run", value: null, atTurnLimit, check, ...first };
+	if (check?.passed === false) return { record, problem: `its ${checkText(check)}`, value: null, atTurnLimit, check, ...first };
 	// A post that comes after a worker's final reply only lets it reply again: when that turn breaks, the reply it gave still counts.
 	if (run.board && record.state === "failed" && checked.ok) record = { ...record, state: "idle" };
 	if (checked.ok) return { record, value: checked.value, atTurnLimit, check, ...first };
 	// The checker's words quote the reply (its keys, its JSON), and the reason goes into main's report as a fact; the worker got them in its correction (review M4 round 2, M1).
-	return { record, problem: plan.schema && record.report?.trim() ? SCHEMA_MISS : checked.error, value: null, atTurnLimit, check, ...first };
+	return { record, problem: checked.error === NO_REPLY ? NO_REPLY : SCHEMA_MISS, value: null, atTurnLimit, check, ...first };
 }
 
 /** Why an agent whose reply missed its schema failed, in the runtime's own words. */

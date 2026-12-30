@@ -42,7 +42,7 @@ export interface SwarmAgentView {
 	readonly endedAt?: number;
 	readonly wrapped?: boolean;
 	readonly atTurnLimit?: number;
-	readonly check?: { readonly passed: boolean; readonly rounds: number };
+	readonly check?: { readonly passed: boolean; readonly verdict: string; readonly rounds: number };
 	readonly checking?: boolean;
 	readonly replay?: "reused" | "rerun" | "changed" | "new";
 	readonly restarts?: number;
@@ -280,7 +280,7 @@ export function phaseLine(theme: BandTheme, run: SwarmRunView, options: SwarmLin
 /** How a writer's check goes or ended; nothing for one that was cut short by something else. */
 function checkWord({ state, checking, check, replay }: SwarmAgentView): Seg | undefined {
 	if (state === "live" && checking) return { text: "check runs", color: "accent" };
-	if (!check || replay === "reused" || (state !== "done" && state !== "failed")) return undefined;
+	if (!check?.verdict || replay === "reused" || (state !== "done" && state !== "failed")) return undefined;
 	if (check.passed) return state === "done" ? { text: `check passed${afterRounds(check)}`, color: "success" } : undefined;
 	return { text: `check failed${afterRounds(check)}`, color: "error" };
 }

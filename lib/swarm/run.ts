@@ -321,7 +321,7 @@ export class SwarmRun {
 		}
 		const { plan } = planned;
 		const key = call.seq === undefined ? undefined : { seq: call.seq, hash: callHash(prompt, keyOptions(options, call.vote === true), plan.model.ref, this.deps.script.webAsked) };
-		const saved = this.deps.replay?.decide(key);
+		const saved = this.deps.replay?.decide(key, plan.check !== undefined);
 		if (saved?.reuse) {
 			reusedEntry(this.entry(plan, call.vote === true, prompt, key, saved.seat), saved, this.deps.now());
 			this.journal.later();
@@ -428,13 +428,14 @@ export class SwarmRun {
 			entry.reason = `stopped: ${userStop}`;
 			delete entry.turnedAway;
 		}
-		// It ended by itself, and only its check did not pass: no provider turned it away, and a script with details can use what the check said.
-		const failedCheck = entry.state === "failed" && end.record.state === "idle" && end.check?.passed === false;
+		// It ended by itself, so no provider turned it away: its check did not pass, or its reply does not count.
+		const itsOwn = entry.state === "failed" && end.record.state === "idle";
 		if (entry.state === "done") this.answered(entry);
-		else if (entry.state === "failed" && !failedCheck) this.backInLine(entry, end.record, job);
+		else if (entry.state === "failed" && !itsOwn) this.backInLine(entry, end.record, job);
 		// The last words of a worker that failed or was stopped are no reply.
 		if (!plan.details) return entry.state === "done" ? end.value : null;
-		if (entry.state !== "done" && !failedCheck) return null;
+		// A script with details can use what a check said that did not pass.
+		if (entry.state !== "done" && !(itsOwn && end.check?.passed === false)) return null;
 		const check = end.check && { passed: end.check.passed, exitCode: end.check.exitCode, output: end.check.output };
 		return { reply: end.value, turns: entry.turns ?? 0, atTurnLimit: entry.atTurnLimit !== undefined, ...(check ? { check } : {}) } satisfies WorkerDetails;
 	}

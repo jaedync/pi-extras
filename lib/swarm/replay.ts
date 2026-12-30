@@ -110,8 +110,8 @@ export class Replay {
 		return [...this.saved.values()].flatMap(({ board }) => [...(board?.posts ?? []).map(({ n }) => n), ...(board?.unread ?? [])]).reduce((last, n) => Math.max(last, n), 0);
 	}
 
-	/** Whether the call with `key` gets a saved result; a call with no key never does. */
-	decide(key: CallKey | undefined): Decision {
+	/** Whether the call with `key` gets a saved result; a call with no key never does, and one with a check (`checks`) only a result that says that it passed. */
+	decide(key: CallKey | undefined, checks = false): Decision {
 		if (this.changedAt !== undefined) return this.live("after-change");
 		const saved = key && !this.used.has(key.seq) ? this.saved.get(key.seq) : undefined;
 		if (!key || !saved) return this.live("new");
@@ -120,7 +120,7 @@ export class Replay {
 			this.changedAt = key.seq;
 			return this.live("changed");
 		}
-		if (!complete(saved)) return this.live("rerun");
+		if (!complete(saved) || (checks && !saved.check)) return this.live("rerun");
 		this.tally.reused++;
 		return { reuse: true, ...(saved.board ? { seat: saved.board } : {}), value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}), ...(saved.atTurnLimit !== undefined ? { atTurnLimit: saved.atTurnLimit } : {}), ...(saved.check ? { check: saved.check } : {}) };
 	}

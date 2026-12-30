@@ -121,9 +121,12 @@ export function correction(error: string): string {
 
 export type Checked = { ok: true; value: unknown } | { ok: false; error: string };
 
+/** The one error of resultOf that does not quote the reply. */
+export const NO_REPLY = "The worker wrote no reply.";
+
 /** The script's value for a worker's reply: the text, or with a schema, the checked JSON. */
 export function resultOf(reply: string | undefined, plan: Pick<AgentPlan, "schema">): Checked {
-	if (reply === undefined || !reply.trim()) return { ok: false, error: "The worker wrote no reply." };
+	if (reply === undefined || !reply.trim()) return { ok: false, error: NO_REPLY };
 	return plan.schema ? checkSchema(reply, plan.schema) : { ok: true, value: reply.trim() };
 }
 
