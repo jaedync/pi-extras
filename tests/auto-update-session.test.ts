@@ -573,6 +573,52 @@ test("the launcher's restart count for this target stops a restart loop that the
 	assert.deepEqual(h.calls, ["dispatch"], "a count for another target does not count");
 });
 
+test("a tab that freezes on an old version says once that a newer one is ready, and how to get it", (t) => {
+	const old = (root: string) => set(root, "1.4.0", "0.29.0");
+	for (const [next, text] of [
+		[(root: string) => set(root, "1.4.0", "0.30.0"), "This session froze for 20 s in the last 10 minutes. It still runs an old version: pi-extras 0.29.0 → 0.30.0 is ready. Use /reload to get it."],
+		[(root: string) => set(root, "1.4.1", "0.29.0"), "This session froze for 20 s in the last 10 minutes. It still runs an old version: Pi 1.4.0 → 1.4.1 is ready. Quit Pi and open this session again to get it."],
+	] as const) {
+		const h = harness(t, old, next, { previous: old });
+		writeConfig(h.agentDir, { enabled: true, adopt: "notice" });
+		const session = new UpdateSession(h.host);
+		switchSettings(h, next(h.paths.root));
+		session.start("startup");
+		session.stalled(19_999);
+		session.poll();
+		assert.deepEqual(h.notices, [], "a short freeze is no reason to speak");
+		session.stalled(1);
+		session.poll();
+		session.poll();
+		session.stalled(60_000);
+		session.poll();
+		assert.deepEqual(h.notices, [text], "once for one version");
+		assert.deepEqual(h.levels, ["warning"]);
+		session.stop("quit");
+	}
+});
+
+test("freezes count for 10 minutes, and only while a newer version is ready", (t) => {
+	const old = (root: string) => set(root, "1.4.0", "0.29.0");
+	const next = (root: string) => set(root, "1.4.0", "0.30.0");
+	const h = harness(t, old, next, { previous: old });
+	writeConfig(h.agentDir, { enabled: true, adopt: "notice" });
+	const session = new UpdateSession(h.host);
+	switchSettings(h, next(h.paths.root));
+	session.start("startup");
+	session.stalled(15_000);
+	h.clock += 10 * 60_000;
+	session.stalled(15_000);
+	session.poll();
+	assert.deepEqual(h.notices, [], "the first freeze is too old to count");
+	const current = harness(t, old, old);
+	const newest = new UpdateSession(current.host);
+	newest.start("startup");
+	newest.stalled(60_000);
+	newest.poll();
+	assert.deepEqual(current.notices, [], "nothing newer to move to");
+});
+
 test("a ready update that waits 30 minutes for idle says so in the status line", (t) => {
 	const old = (root: string) => set(root, "1.4.0", "0.29.0");
 	for (const [next, text] of [

@@ -2,7 +2,8 @@
  * Loop Stall. Logs each time Pi's main thread stops for 500 ms or more (the
  * TUI does not answer keys then) to `loop-stall.log` in the agent directory,
  * with what the stall was made of (lib/loop-stall.ts). It changes nothing in
- * how Pi runs.
+ * how Pi runs. Stalls of Pi's own making also go to auto-update, which says so
+ * when a newer version is ready.
  *
  * PI_LOOP_STALL=off (or `0`, `false`) disables it. PI_LOOP_STALL_MS sets the
  * threshold in ms (100 or more).
@@ -11,7 +12,7 @@ import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance, PerformanceObserver } from "node:perf_hooks";
-import { appendStallLine, formatStall, inStallOrder, isMissing, loopStallWatch, type LoopStallWatch, shortPressure, STALL_MS, stallLinesWrittenWithin, threadWaits, type ThreadWaits } from "../lib/loop-stall.ts";
+import { appendStallLine, formatStall, inStallOrder, isMissing, LOOP_STALL_EVENT, loopStallWatch, type LoopStallWatch, ownStallMs, shortPressure, STALL_MS, stallLinesWrittenWithin, threadWaits, type ThreadWaits } from "../lib/loop-stall.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
 import { syncOpsBetween } from "../lib/sync-ops.ts";
 
@@ -70,8 +71,16 @@ function gcPauses(): { between(from: number, to: number): number; stop(): void }
 	};
 }
 
-/** `onLine` hears each line after it is written (for tests); a failed write goes to the operational log. */
-export function startLoopStall(logFile: string, stallMs: number, onLine?: (line: string) => void): LoopStallWatch {
+interface StallListeners {
+	/** Goes into each line: all sessions of the machine write to one log. */
+	readonly session?: string;
+	/** Hears each line after it is written (for tests). */
+	readonly onLine?: (line: string) => void;
+	readonly onOwnStall?: (ms: number) => void;
+}
+
+/** A failed write goes to the operational log. */
+export function startLoopStall(logFile: string, stallMs: number, { session, onLine, onOwnStall }: StallListeners = {}): LoopStallWatch {
 	const gc = gcPauses();
 	// The note goes after the lines queued before it; operationalError catches its own write errors.
 	const onError = (error: unknown) => {
@@ -93,8 +102,10 @@ export function startLoopStall(logFile: string, stallMs: number, onLine?: (line:
 			clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
 		},
 		onStall: (stall) => {
-			const line = `[loop-stall] ${formatStall(stall)}`;
+			const line = `[loop-stall] ${formatStall(stall)}${session ? `; session ${session}` : ""}`;
 			appendStallLine(logFile, line).then(() => onLine?.(line)).catch(onError);
+			const own = ownStallMs(stall);
+			if (own !== undefined) onOwnStall?.(own);
 		},
 		onError,
 		stallMs,
@@ -106,9 +117,12 @@ export default function loopStallExtension(pi: ExtensionAPI): void {
 	if (DISABLED.has(process.env.PI_LOOP_STALL?.trim().toLowerCase() ?? "")) return;
 	const logFile = join(getAgentDir(), "loop-stall.log");
 	const slot = globalThis as Slot;
-	pi.on("session_start", () => {
+	pi.on("session_start", (_event, ctx) => {
 		slot[SLOT]?.stop();
-		slot[SLOT] = startLoopStall(logFile, stallThreshold(process.env.PI_LOOP_STALL_MS));
+		slot[SLOT] = startLoopStall(logFile, stallThreshold(process.env.PI_LOOP_STALL_MS), {
+			session: ctx.sessionManager.getSessionId(),
+			onOwnStall: (ms) => pi.events?.emit(LOOP_STALL_EVENT, { ms }),
+		});
 	});
 	// Pi waits for this handler before it quits, so the lines still queued reach the log.
 	pi.on("session_shutdown", async () => {

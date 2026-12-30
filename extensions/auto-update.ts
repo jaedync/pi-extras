@@ -15,6 +15,7 @@ import { getAgentDir, getMarkdownTheme, getPackageDir, keyHint, VERSION, type Ex
 import { checkFold } from "../lib/fold/self-check.ts";
 import { isChildSession } from "../lib/child-session.ts";
 import { processBusy } from "../lib/idle-gc.ts";
+import { LOOP_STALL_EVENT } from "../lib/loop-stall.ts";
 import { errorText, operationalError } from "../lib/operational-log.ts";
 import { registerSubcommand } from "../lib/pi-extras-command.ts";
 import { BACKGROUND_EVENT, BACKGROUND_REQUEST_EVENT, backgroundWork } from "../lib/tab-status/events.ts";
@@ -307,6 +308,10 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 	// The quiet time starts when the work ends, as after a run.
 	pi.events?.on(UPDATE_HOLD_EVENT, (payload) => {
 		if (holds.note(payload, ctx?.sessionManager.getSessionId())) active();
+	});
+	pi.events?.on(LOOP_STALL_EVENT, (payload) => {
+		const ms = (payload as { ms?: unknown } | undefined)?.ms;
+		if (typeof ms === "number" && ms > 0) session?.stalled(ms);
 	});
 	pi.on("session_before_compact", (event, context) => {
 		clearCompacting();

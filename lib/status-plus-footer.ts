@@ -210,6 +210,9 @@ const STATUS_FALLBACK_MIN = 12;
 /** Shortens verbose plain-text statuses cleanly before ever truncating with "…" or cutting existing footer cells. */
 function shortenStatus(text: string): string {
 	if (text.includes("\x1b")) return text;
+	// Cut in the middle, "Pi 1.11.0 → 1.12.0, … ready: restart Pi to use it" would lose what to do.
+	const updateReady = /\bready\b.*?(\/reload|\brestart\b).* to use it\b/i.exec(text);
+	if (updateReady) return updateReady[1] === "/reload" ? "update: /reload" : "update: restart Pi";
 	const autoUpdate = /^auto-update:\s*downloading\s+(.+)$/i.exec(text);
 	if (autoUpdate) return `↓${autoUpdate[1]}`;
 	const voiceRec = /^voice:\s*recording\s+(.+)$/i.exec(text);

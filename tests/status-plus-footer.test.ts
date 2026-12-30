@@ -641,6 +641,24 @@ test("a status cut to fit keeps its last word, where a download or a recorder pu
 	}
 });
 
+test("an update notice too long for its row becomes a short one that still says what to do", () => {
+	for (const [notice, short] of [
+		["Pi 1.11.0 → 1.12.0, pi-extras 0.55.0 → 0.56.3 ready: restart Pi to use it", "update: restart Pi"],
+		["Pi 1.12.0 ready: restart to use it", "update: restart Pi"],
+		["pi-extras 0.55.0 → 0.56.3 ready: use /reload to use it", "update: /reload"],
+		["pi-extras 0.55.0 → 0.56.3 is ready, but this session did not move to it. Restart Pi to use it.", "update: restart Pi"],
+		["update ready: waits for Antigravity's background work (restart to use it)", "update: restart Pi"],
+		["update ready: waits for idle (/reload to use it)", "update: /reload"],
+	] as const) {
+		for (const width of [80, 94, 120]) {
+			const layout = footerLayout({ ...model(), extensionStatuses: [{ key: "auto-update", text: notice }] }, width, paint);
+			const row = layout.statusRows[0]!;
+			const shown = stripAnsi(layout.lines[row.y]!).slice(row.x0, row.x1);
+			assert.ok(shown === notice || shown === notice.replace(/ \([^)]*\)$/, "") || shown === short, `${width}: "${shown}"`);
+		}
+	}
+});
+
 test("extension statuses shorten cleanly and never cut existing footer info (out, warm) at 80 or 120 columns", () => {
 	const e2eModel = model({
 		cwd: "~/.cache/chat-tui/work",

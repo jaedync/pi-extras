@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { decide, fingerprint, idleFor, packagesDiffer, piDiffers, type Decision, type IdleSignals, type OwnSet } from "./adopt.ts";
+import { changeText, decide, fingerprint, idleFor, packagesDiffer, piDiffers, type Decision, type IdleSignals, type OwnSet } from "./adopt.ts";
 import { isLockHeld } from "../file-lock.ts";
 import { readConfig, type AutoUpdateConfig } from "./config.ts";
 import { LOCK_STALE_MS } from "./cycle.ts";
@@ -16,7 +16,7 @@ import { replayArgs } from "./replay.ts";
 import { isInside, type StorePaths } from "./paths.ts";
 import { readSettingsPackages, settingsFile } from "./settings.ts";
 import { classify, entrySource } from "./sources.ts";
-import { readState, type UpdateState } from "./state.ts";
+import { readState, type UpdateSet, type UpdateState } from "./state.ts";
 import { clearRestart, markRestart } from "../restart-intent.ts";
 import { piCurrentMatches, settingsMatch } from "./switch.ts";
 
@@ -41,6 +41,9 @@ const ACTIVITY_MAX_AGE_MS = 15 * 60_000;
 export const LONG_WAIT_MS = 30 * 60_000;
 const BY_HAND = { reload: "/reload", restart: "restart" } as const;
 const longWaitText = (kind: keyof typeof BY_HAND, hold: string | undefined) => `update ready: waits for ${hold ?? "idle"} (${BY_HAND[kind]} to use it)`;
+/** A session that froze for this long in this window, on an old version, is worth a message: a newer version can have the fix. */
+export const FROZEN_MS = 20_000;
+export const FROZEN_WINDOW_MS = 10 * 60_000;
 const JITTER = 0.2;
 
 export interface UpdateEntryData {
@@ -177,6 +180,10 @@ export class UpdateSession {
 	private launcherNoticeShown = false;
 	/** Since when a reload or restart to `target` waits for idle. */
 	private waiting: { readonly target: string; readonly since: number } | undefined;
+	/** The stalls of the main thread in the last FROZEN_WINDOW_MS. */
+	private stalls: readonly { readonly at: number; readonly ms: number }[] = [];
+	/** The target that the message about a frozen session named. */
+	private frozenToldFor: string | undefined;
 	/** The in-place check for one target: it walks the disk, so once per target. */
 	private onDisk: { readonly target: string; readonly files: readonly string[] } | undefined;
 
@@ -341,6 +348,28 @@ export class UpdateSession {
 		return idleFor(kind, { ...this.host.signals(), now: this.host.now(), lastActivityAt: this.lastActivityAt });
 	}
 
+	/** Pi's main thread stood still for `ms` (extensions/loop-stall.ts). */
+	stalled(ms: number): void {
+		this.stalls = [...this.recentStalls(), { at: this.host.now(), ms }];
+	}
+
+	private recentStalls(): readonly { readonly at: number; readonly ms: number }[] {
+		const from = this.host.now() - FROZEN_WINDOW_MS;
+		return this.stalls.filter((stall) => stall.at > from);
+	}
+
+	/** A long wait for idle, or `adopt: notice`, can leave a slow session on an old version for days: say it once, in the chat. */
+	private tellWhenFrozen(set: UpdateSet, state: UpdateState): void {
+		const target = fingerprint(set);
+		if (this.frozenToldFor === target) return;
+		this.stalls = this.recentStalls();
+		const ms = this.stalls.reduce((sum, stall) => sum + stall.ms, 0);
+		if (ms < FROZEN_MS) return;
+		this.frozenToldFor = target;
+		const how = piDiffers(this.own, set) ? "Quit Pi and open this session again" : "Use /reload";
+		this.host.notify(`This session froze for ${Math.round(ms / 1000)} s in the last ${FROZEN_WINDOW_MS / 60_000} minutes. It still runs an old version: ${changeText(this.own, state, set, this.host.paths.root)} is ready. ${how} to get it.`, "warning");
+	}
+
 	/** Every 15 s: the status line, and a move to the current set when the session is idle. */
 	poll(): void {
 		if (this.phase.kind !== "active") return;
@@ -357,6 +386,7 @@ export class UpdateSession {
 		else if (this.waiting?.target !== decision.target) this.waiting = { target: decision.target, since: this.host.now() };
 		const long = moves && this.host.now() - this.waiting!.since >= LONG_WAIT_MS ? longWaitText(decision.kind, this.host.signals().hold) : undefined;
 		this.status(activity ?? warning ?? (decision.kind === "notice" ? decision.text : long));
+		if (state?.current && (moves || decision.kind === "notice")) this.tellWhenFrozen(state.current, state);
 		if (!moves) return;
 		if (!this.idle(decision.kind)) return;
 		this.host.dispatchApply();

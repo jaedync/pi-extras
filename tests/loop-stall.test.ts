@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import loopStallExtension, { stallThreshold, startLoopStall } from "../extensions/loop-stall.ts";
-import { appendStallLine, formatStall, inStallOrder, stallLinesWritten, loopStallWatch, SETTLE_MS, SHUTDOWN_WAIT_MS, shortPressure, stallCause, STALL_MS, threadWaits, TICK_MS, type Stall } from "../lib/loop-stall.ts";
+import { appendStallLine, formatStall, inStallOrder, stallLinesWritten, loopStallWatch, ownStallMs, SETTLE_MS, SHUTDOWN_WAIT_MS, shortPressure, stallCause, STALL_MS, threadWaits, TICK_MS, type Stall } from "../lib/loop-stall.ts";
 import { SHORT_LOCK, tryLock } from "../lib/file-lock.ts";
 import { clearSyncOps, syncOpsBetween, timedSync, type SyncOp } from "../lib/sync-ops.ts";
 
@@ -246,9 +246,10 @@ test("PI_LOOP_STALL=off leaves the session alone; otherwise it watches from star
 	const handlers = install(undefined);
 	assert.deepEqual([...handlers.keys()].sort(), ["session_shutdown", "session_start"]);
 	// A second start (a /reload copy) takes over the first watch; the timers are unref'd either way.
-	handlers.get("session_start")!({}, {});
-	handlers.get("session_start")!({}, {});
-	handlers.get("session_shutdown")!({}, {});
+	const ctx = { sessionManager: { getSessionId: () => "session-1" } };
+	handlers.get("session_start")!({}, ctx);
+	handlers.get("session_start")!({}, ctx);
+	handlers.get("session_shutdown")!({}, ctx);
 });
 
 /** Holds the thread for real, as a synchronous fsync does. */
@@ -265,16 +266,26 @@ test("end to end: a real blocked thread is logged with the slow sync operation t
 	let heard: (line: string) => void = () => {};
 	const logged = new Promise<string>((resolve) => { heard = resolve; });
 	// The watch's first timer is armed now, so holding the thread at once makes it late.
-	const watch = startLoopStall(file, 300, (l) => heard(l));
+	const watch = startLoopStall(file, 300, { onLine: (l) => heard(l), session: "session-1" });
 	let line: string;
 	try {
 		timedSync("probe write", () => busyWait(900));
 		line = await logged;
 	} finally { watch.stop(); clearSyncOps(); }
 	assert.equal(readFileSync(file, "utf8"), `${line}\n`, "the line is in the log");
+	assert.match(line, / rss \d+ MB; session session-1$/, "all sessions write to one log: the line says whose stall it was");
 	assert.match(line, /^\[loop-stall\] \S+Z main thread stalled \d+ ms, [\w' ]+ \(window \d+ ms: CPU \d+ ms, (?:waited \d+ ms for a CPU, \d+ pages read from disk or swap, )?GC \d+ ms\) sync ops: probe write \d+ ms;/);
 	const stalled = Number(/stalled (\d+) ms/.exec(line)![1]);
 	assert.ok(stalled >= 300 && stalled < 3_000, `stall of ${stalled} ms`);
+});
+
+test("only a stall of Pi's own making is told to the other extensions", () => {
+	const base = { at: 0, lagMs: 1_000, windowMs: 1_050, threadCpuMs: 1_000, cpuQueueMs: 0, majorFaults: 0, gcMs: 0, syncOps: [], ioPressure: undefined, heapMb: 1, rssMb: 1 };
+	assert.equal(ownStallMs(base), 1_000, "Pi's own work");
+	assert.equal(ownStallMs({ ...base, gcMs: 600 }), 1_000, "a large heap is Pi's own too");
+	assert.equal(ownStallMs({ ...base, threadCpuMs: 10, cpuQueueMs: 900 }), undefined, "other programs kept every core busy");
+	assert.equal(ownStallMs({ ...base, threadCpuMs: 10, majorFaults: 5_000 }), undefined, "memory came back from swap");
+	assert.equal(ownStallMs({ ...base, threadCpuMs: undefined }), undefined, "unknown");
 });
 
 test("a failed log write is reported and the next write still runs", async (t) => {
