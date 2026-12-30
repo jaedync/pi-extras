@@ -5,8 +5,9 @@
  * are not of this team to that extension. Two events on Pi's bus connect them;
  * both are synchronous, so the answer is there when `emit` returns:
  *
- *   "message:route"  { routes: [] }   Asks who else takes messages. Each route adds itself.
- *   "message:host"   { host: null }   Another extension asks if the session has a `message` tool.
+ *   "message:route"  { routes: [], listening }   Asks who else takes messages. Each route adds itself.
+ *                                                `listening: false`: no message from there can reach this run.
+ *   "message:host"   { host: null }              Another extension asks if the session has a `message` tool.
  */
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -42,8 +43,8 @@ const isRoute = (value: unknown): value is MessageRoute => {
 };
 
 /** Who else takes messages now. Extensions answer once they have loaded. */
-export function messageRoute(events: Bus | undefined): MessageRoute | undefined {
-	const asked: { routes: unknown[] } = { routes: [] };
+export function messageRoute(events: Bus | undefined, listening: boolean): MessageRoute | undefined {
+	const asked: { routes: unknown[]; listening: boolean } = { routes: [], listening };
 	events?.emit(ROUTE_EVENT, asked);
 	return asked.routes.find(isRoute);
 }
@@ -51,7 +52,7 @@ export function messageRoute(events: Bus | undefined): MessageRoute | undefined 
 export interface RouteOptions {
 	/** The names that `tool` itself takes. */
 	readonly names: () => readonly string[];
-	/** An answer reaches this session: main's do. A child's run can end first. */
+	/** An answer from there reaches this session. A child and a one-shot run have no address there. */
 	readonly answers: boolean;
 	/** Why `tool` takes no names now; goes with an unknown name. */
 	readonly blocked?: () => string;
@@ -59,11 +60,6 @@ export interface RouteOptions {
 
 type Input = Record<string, unknown> & { to: string | string[]; text: string };
 type Schema = { properties?: Record<string, { description?: string }> };
-type Result = Awaited<ReturnType<ToolDefinition["execute"]>>;
-
-/** The error's text for the agent, without a stack. */
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const saidIn = (result: Result): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
 
 /** `tool`, the team's `message`, that also takes the names that `route` knows. */
 export function routeMessages(tool: ToolDefinition, route: MessageRoute | undefined, options: RouteOptions): ToolDefinition {
@@ -74,7 +70,9 @@ export function routeMessages(tool: ToolDefinition, route: MessageRoute | undefi
 	const own = (to?.description ?? "A subagent's name.").replace(/, or ("[^"]*")\.$/, ", $1").replace(/\.$/, "");
 	return {
 		...tool,
-		description: [tool.description, "It also takes another session, a channel or a thread.", ...(options.answers ? ["An answer from there comes back to you as a message, also when you are idle, so do not wait or poll for it."] : [])].join(" "),
+		description: `${tool.description} ${options.answers
+			? "It also takes another session, a channel or a thread. An answer from there comes back to you as a message, also when you are idle, so do not wait or poll for it."
+			: "It also takes a channel or a thread. No answer from there can reach this run."}`,
 		parameters: Type.Object({
 			to: Type.Union([name, Type.Array(name, { minItems: 1, maxItems: MAX_TARGETS })], { description: `${own}, ${route.to}.` }),
 			...rest as object,
@@ -83,26 +81,15 @@ export function routeMessages(tool: ToolDefinition, route: MessageRoute | undefi
 			const input = raw as Input;
 			const names = options.names();
 			const targets = [...new Set([input.to].flat())];
-			const mine = targets.filter((target) => names.includes(target));
-			const others = targets.filter((target) => !names.includes(target));
-			const toTeam = (target: string) => tool.execute(id, { ...input, to: target }, signal, onUpdate, ctx);
-			const [first] = mine;
-			if (first !== undefined && targets.length === 1) return toTeam(first);
-			if (others.length > 0 && input["check"] !== undefined) throw new Error("A check is for one of your subagents. Send this without it.");
-			// First, since a name that nobody knows sends nothing, also not to the team.
-			const sent = others.length > 0 ? await toOthers(route, others, input.text, names, options.blocked) : undefined;
-			const said = sent ? [sent.text] : [];
-			const delivered: unknown[] = [];
-			for (const target of mine) {
-				try {
-					const result = await toTeam(target);
-					said.push(`${target}: ${saidIn(result)}`);
-					delivered.push(result.details);
-				} catch (error) {
-					throw new Error([...said, `Not sent to ${target}: ${messageOf(error)}`].join("\n"));
-				}
+			const mine = targets.find((target) => names.includes(target));
+			if (mine !== undefined) {
+				if (targets.length === 1) return tool.execute(id, { ...input, to: mine }, signal, onUpdate, ctx);
+				throw new Error(`Nothing was sent: "${mine}" is a name of your own team, and it needs a message of its own. A list is for other sessions, a channel or a thread.`);
 			}
-			return { content: [{ type: "text", text: said.join("\n") }], details: { to: targets, delivered: "sent", ...(sent ? { route: route.name, sent: sent.details } : {}), ...(delivered.length > 0 ? { team: delivered } : {}) } };
+			if (input["check"] !== undefined) throw new Error("Nothing was sent: a check is for one of your subagents. Send this without it.");
+			if (input["expectReply"] === true && !options.answers) throw new Error("Nothing was sent: no answer from there can reach this run. Send it without expectReply.");
+			const sent = await toOthers(route, targets, input.text, names, options.blocked);
+			return { content: [{ type: "text", text: sent.text }], details: { to: targets, delivered: "sent", route: route.name, sent: sent.details } };
 		},
 	} as ToolDefinition;
 }
@@ -113,7 +100,7 @@ async function toOthers(route: MessageRoute, others: string[], text: string, nam
 		return await route.send({ to: first !== undefined && others.length === 1 ? first : others, text }, { extra: names });
 	} catch (error) {
 		// A subagent of this session may have the name.
-		if (blocked && (error as { code?: unknown } | undefined)?.code === "unknown_name") throw new Error(`${messageOf(error)} ${blocked()}`);
+		if (blocked && error instanceof Error && "code" in error && error.code === "unknown_name") throw new Error(`${error.message} ${blocked()}`);
 		throw error;
 	}
 }

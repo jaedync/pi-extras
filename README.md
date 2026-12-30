@@ -2871,8 +2871,9 @@ report is never silently missed. Children know each other and can split work
 directly.
 A session has one `message` tool. With an extension that takes messages for other
 places, such as Postbox, `message` also reaches another session, a channel or a
-thread, and `to` can be a list. The team's names win. A child reaches those places
-only when it has a tool of that extension. The contract is in
+thread, and `to` can be a list of those. The team's names win, and each takes a
+message of its own. A child reaches those places only when it has a tool of that
+extension, and no answer from there reaches it. The contract is in
 [lib/message-route.ts](lib/message-route.ts).
 For a review or fix loop, tell the agents to send messages to each other by
 name. Tell them to report to you only at the end. The reviewer asks with

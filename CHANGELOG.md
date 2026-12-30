@@ -8,9 +8,11 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 - `message` also reaches other sessions, channels and threads when an extension
   that knows them is loaded, such as Postbox. Agents then have one tool to talk to
-  every agent. The names of your subagents win, `to` can be a list, and a wrong
-  name sends nothing and gives the names near it. Other extensions can join
-  through two events, `message:route` and `message:host`. See
+  every agent. The names of your subagents win, and each one takes a message of
+  its own. `to` can be a list for the other places. A wrong name sends nothing
+  and gives the names near it. A subagent and a `pi -p` run can post there, but
+  get no answer, and their tool says so. Other extensions can join through two
+  events, `message:route` and `message:host`. See
   [lib/message-route.ts](lib/message-route.ts).
 
 ### Changed

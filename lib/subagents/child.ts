@@ -557,7 +557,7 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			hostMessages(events, () => ownTools.some((tool) => tool.name === "message"));
 			const loader = childLoader(deps, record, { cwd, events, settingsManager, guard, webGuard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
 			await loader.reload();
-			const customTools = ownTools.map((tool) => (tool.name === "message" ? deps.routed?.(tool, messageRoute(events)) ?? tool : tool));
+			const customTools = ownTools.map((tool) => (tool.name === "message" ? deps.routed?.(tool, messageRoute(events, false)) ?? tool : tool));
 			// After the loader: it reads the settings files again, which drops every override.
 			withChildRetry(settingsManager);
 			skills = skillPlaces(loader);

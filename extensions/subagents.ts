@@ -207,7 +207,7 @@ export default function subagents(pi: ExtensionAPI) {
 	// Asked at a session start, when every tool is known.
 	hostMessages(pi.events, () => !foreign("subagent") && !foreign("message"));
 	/** Main's `message`, which also takes the names that another extension knows (message-route.ts). */
-	const routed = (tool: ToolDefinition, options: Omit<RouteOptions, "answers">) => routeMessages(tool, messageRoute(pi.events), { ...options, answers: true });
+	const routed = (tool: ToolDefinition, options: Omit<RouteOptions, "answers">) => routeMessages(tool, messageRoute(pi.events, !headless), { ...options, answers: !headless });
 
 	pi.on("session_start", async (event, ctx) => {
 		clearDrill?.();

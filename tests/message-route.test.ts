@@ -47,21 +47,30 @@ test("a name of the team stays in the team, and another name goes to the route",
 	assert.deepEqual(calls.map((call) => call.to), ["scout"]);
 });
 
-test("a list reaches both, and a wrong name in it sends nothing", async () => {
+test("a name of the team goes alone, and a list with one sends nothing", async () => {
 	calls.length = 0;
 	const sent: Sent[] = [];
 	const tool = routeMessages(mainMessageTool(tc), fakeRoute(sent), { names, answers: true });
-	const both = await run(tool, { to: ["#infra", "scout", "mira", "scout"], text: "Hi." });
-	assert.match(both.said, /^Sent to #infra and mira\.\nscout: Delivered/);
-	assert.deepEqual(calls.map((call) => call.to), ["scout"]);
-	calls.length = 0;
-	await assert.rejects(run(tool, { to: ["scot", "scout"], text: "Hi." }), /Near it: scout\./);
-	assert.deepEqual(calls, []);
-	await assert.rejects(run(tool, { to: ["mira", "all"], text: "Hi." }), /^Error: Sent to mira\.\nNot sent to all: No agent named all\.$/, "says what went out");
-	await assert.rejects(run(tool, { to: "mira", text: "Hi.", check: "npm test" }), /A check is for one of your subagents/);
+	for (const to of [["all", "scout"], ["mira", "main"], ["mira", "all"], ["#infra", "scout"]]) {
+		await assert.rejects(run(tool, { to, text: "Hi.", expectReply: true }), /^Error: Nothing was sent: "(all|main|scout)" is a name of your own team, and it needs a message of its own\./, String(to));
+	}
+	assert.deepEqual([calls, sent], [[], []]);
+	assert.match((await run(tool, { to: ["scout", "scout"], text: "Hi." })).said, /^Delivered/);
+	assert.equal((await run(tool, { to: ["#infra", "mira", "mira"], text: "Hi." })).said, "Sent to #infra and mira.");
+	assert.deepEqual([calls.map(({ to }) => to), sent.map(({ to }) => to)], [["scout"], [["#infra", "mira"]]]);
+	await assert.rejects(run(tool, { to: "mira", text: "Hi.", check: "npm test" }), /a check is for one of your subagents/);
+	await assert.rejects(run(tool, { to: "scot", text: "Hi." }), /Near it: scout\./);
 });
 
-test("the texts name the other places, and a child is not promised an answer", () => {
+test("the answer to a question of another session goes there, also when a subagent has the name of the asker", async () => {
+	calls.length = 0;
+	const sent: Sent[] = [];
+	const tool = routeMessages(mainMessageTool(tc), fakeRoute(sent), { names, answers: true });
+	await run(tool, { to: "ask:01a28000-0000-7000-8000-000000000001", text: "42" });
+	assert.deepEqual([calls, sent.map(({ to, text }) => [to, text])], [[], [["ask:01a28000-0000-7000-8000-000000000001", "42"]]]);
+});
+
+test("the texts name the other places, and a child is not promised an answer", async () => {
 	const route = fakeRoute();
 	const to = (tool: ToolDefinition) => (tool.parameters as unknown as { properties: { to: { description: string; anyOf: unknown[] } } }).properties.to;
 	const main = routeMessages(mainMessageTool(tc), route, { names, answers: true });
@@ -70,7 +79,8 @@ test("the texts name the other places, and a child is not promised an answer", (
 	assert.equal(to(main).anyOf.length, 2);
 	assert.deepEqual(Object.keys((main.parameters as unknown as { properties: object }).properties), ["to", "text", "expectReply", "check", "fixUntilPass", "checkTimeoutMinutes"]);
 	const child = routeMessages(childMessageTool(tc, "impl", { canSetCheck: false }), route, { names, answers: false });
-	assert.doesNotMatch(child.description, /comes back to you as a message, also/);
+	assert.match(child.description, /It also takes a channel or a thread\. No answer from there can reach this run\.$/);
+	await assert.rejects(run(child, { to: "mira", text: "Which port?", expectReply: true }), /^Error: Nothing was sent: no answer from there can reach this run\. Send it without expectReply\.$/);
 	const plain = mainMessageTool(tc);
 	assert.equal(routeMessages(plain, undefined, { names, answers: true }), plain, "no other extension: the tool as it was");
 });
@@ -86,11 +96,18 @@ test("a session that can't open its subagents still reaches the other places", a
 
 test("the two events: the host answers, and only a real route counts", () => {
 	const bus = createEventBus();
-	assert.equal(messageRoute(bus), undefined);
-	assert.equal(messageRoute(undefined), undefined);
+	assert.equal(messageRoute(bus, true), undefined);
+	assert.equal(messageRoute(undefined, true), undefined);
 	const route = fakeRoute();
-	bus.on(ROUTE_EVENT, (asked) => { (asked as { routes: unknown[] }).routes.push(null, { name: "half" }, route); });
-	assert.equal(messageRoute(bus), route);
+	const asked: unknown[] = [];
+	bus.on(ROUTE_EVENT, (request) => {
+		const { routes, listening } = request as { routes: unknown[]; listening: boolean };
+		asked.push(listening);
+		routes.push(null, { name: "half" }, route);
+	});
+	assert.equal(messageRoute(bus, true), route);
+	assert.equal(messageRoute(bus, false), route);
+	assert.deepEqual(asked, [true, false]);
 	let hosts = false;
 	hostMessages(bus, () => hosts);
 	const ask = () => { const asked = { host: null }; bus.emit(HOST_EVENT, asked); return asked.host; };
