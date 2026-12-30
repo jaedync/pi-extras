@@ -21,6 +21,16 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 - The footer showed an update notice as "Pi 1.11.… it" when it was narrow. It
   now shows "update: restart Pi" or "update: /reload".
+- A long link that `pull_link` saves to a file no longer stops Pi while the
+  file is written and old files are removed.
+- Cache Compaction no longer reads the whole list of request hashes again for
+  each notice that it leaves out of a request.
+- A session that is opened again and again in one Pi process no longer adds an
+  editor layer each time.
+- Status Plus no longer keeps live counts of finished replies that the
+  transcript already has.
+- `tool_feedback` keeps its limit of records per session also when the log is
+  larger than 4 MiB.
 
 ## 0.56.3 - 2026-12-29
 
