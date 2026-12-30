@@ -2,7 +2,7 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
-## Unreleased
+## 0.56.2 - 2026-12-29
 
 ### Added
 
@@ -17,14 +17,6 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   shell and its check run in a sandbox with no network that can write only the
   worktree and a private `/tmp`. This needs Linux with bwrap. Without it, such a
   call is refused.
-- Subagents: `HOST_VERSION` is now 20 because an agent record can say that a
-  swarm writer has a shell. On the first `/reload` to this version, Pi
-  interrupts running children and resumes them by default.
-
-## 0.56.2 - 2026-12-29
-
-### Added
-
 - Message boards for swarm workers: pass `board: "name"` to `agent()` so workers
   in one run can share notes while they work. Each worker gets a
   `post({ text, to })` tool, and teammates receive new posts after their current
@@ -33,9 +25,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   from reused agents. Calls without `board` keep their previous behavior and
   prompt. See [docs/swarm.md](docs/swarm.md#message-boards) for when to use a
   board.
-- Subagents: `HOST_VERSION` is now 19 because an agent record can store a
-  message board ID. On the first `/reload` to this version, Pi interrupts
-  running children and resumes them by default.
+- Subagents: `HOST_VERSION` is now 20 because an agent record can store a
+  message board ID and a swarm writer's shell. On the first `/reload` to this
+  version, Pi interrupts running children and resumes them by default.
 
 ### Changed
 
@@ -82,6 +74,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   limit.
 - Subagents and swarms: closes races between the end of a subagent and its
   takeover, and an agent of a swarm that the user stopped does not start again.
+- A stop of a subagent waits until the check that it ran is gone. After a run
+  that failed, the check of the next run always runs.
 - A cancelled compaction no longer leaves its state in the tab status or the
   phase row.
 

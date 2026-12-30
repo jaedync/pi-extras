@@ -268,17 +268,22 @@ What the call gives:
 So a script never gets the reply of unchecked work. `exitCode` is `null` when the
 command did not run to its end. The report says why in the runtime's own words,
 such as `its check failed (exit 1) after 2 fix rounds`, and names the worktree.
-It has the last lines of the output of up to five such checks.
+It has the last lines of the output of up to five such checks. A worktree has a
+line that applies it only when a check passed on its last version. Without a
+result, it says `not checked`.
 
 What goes before what (the full order is at the top of
 `lib/swarm/worker-check.ts`):
 
 - Posts from a message board go to the worker first. Then the check runs.
-- A reply is held to its `schema` only after the check passed. The check runs
-  again after a correction that changed files.
+- Only the worker's last reply counts, since what it said before a fix round is
+  about older work. When that reply is empty or cut, the call gives `null`,
+  though the check passed and the report has the line that applies the work.
+- A reply is held to its `schema` only after the check passed, and gets one
+  correction. The check runs again after a correction that changed files.
 - A worker that reached a turn, time or spend limit has no passed check, also
   when an earlier check passed. It may have changed files since.
-- A stop kills the check that runs. A drain lets the worker finish, with its
+- A stop kills the check that runs and waits for its end. A drain lets the worker finish, with its
   check and its fix rounds.
 - A worker that its provider turned away goes on later and gets its check, with
   all its fix rounds again.
@@ -874,7 +879,7 @@ The rules of Claude Code apply:
 - A call that failed, stopped, did not run or never ended runs again. So does
   a done call whose reply a limit on the run or on the worker's minutes cut short. A
   reply at the worker's own turn limit is kept.
-- A writer's result is reused only when its check passed. A change of `check`,
+- A writer's result is reused only when the journal says that its check passed. A change of `check`,
   `fixUntilPass` or `checkTimeoutMinutes` changes the call.
 - The first call whose key differs, and every call after it, run again.
 - A reused writer keeps its worktree; a writer whose worktree is gone runs
