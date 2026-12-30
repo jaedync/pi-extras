@@ -18,8 +18,14 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   message board ID. On the first `/reload` to this version, Pi interrupts
   running children and resumes them by default.
 
+- `/skill:delegate-brief`: helps a model write short briefs for workers and
+  neutral prompts for reviewers. Its `lint-brief.mjs` checks a brief before you
+  send it.
+
 ### Changed
 
+- `/skill:search-swarm` describes a bracket for cheap models: four workers, two
+  judges that compare pairs, a final judge and one review by another model.
 - `/skill:search-swarm` can start each approach from rare parts of the task's
   own material (Stage 0), so that the approaches differ more.
 
