@@ -77,21 +77,31 @@ test("writers in worktrees run agy each in its own, and can't write main's check
 	} finally { delete shared[AGY_REGISTRY]; await p.close(); }
 });
 
-test("a child whose agy a reload stopped goes on by itself, in the same run", { timeout: 60_000 }, async () => {
-	shared[AGY_REGISTRY] = { clients: new Set([{ release: async () => {} }]), sessions: new Map() };
-	const sessions: string[] = [];
-	const p = await parent(repo, { cwd: scratch, provider: "antigravity", answer: ({ said, sessionId }) => {
-		sessions.push(sessionId!);
-		if (sessions.length === 1) return ai.fauxAssistantMessage([], { stopReason: "error", errorMessage: "Antigravity stopped in the middle of its work, because Pi reloaded. Its conversation is kept: a new message goes on with it." });
-		return ai.fauxAssistantMessage(said.includes("Continue where you stopped") ? "went on" : "lost its place");
-	} });
-	try {
-		await p.session.agent.state.tools.find((tool: any) => tool.name === "subagent").execute("spawn-cut", { name: "cut", task: "Work", model: "antigravity/cheap" }, undefined);
-		await until("it ends", () => ["idle", "failed"].includes(p.record("cut")?.state), 20_000);
-		assert.deepEqual([p.record("cut").state, p.record("cut").report, p.record("cut").runs], ["idle", "went on", 1]);
-		assert.equal(sessions[0], sessions[1], "the client finds the conversation by the Pi session");
-	} finally { delete shared[AGY_REGISTRY]; await p.close(); }
-});
+// The client sets `cutOff` on the launch that it cut off (its src/acp/confinement.ts); the text alone can come from any provider.
+for (const [what, cuts, texts, state] of [
+	["goes on by itself, in the same run", 1, 1, "idle"],
+	["goes on once for each reload", 3, 3, "idle"],
+	["fails at the same text without a reload", 1, 2, "failed"],
+	["fails at the text of another provider", 0, 1, "failed"],
+] as const) {
+	test(`a child whose agy a reload stopped ${what}`, { timeout: 60_000 }, async () => {
+		shared[AGY_REGISTRY] = { clients: new Set([{ release: async () => {} }]), sessions: new Map() };
+		const sessions: string[] = [];
+		const p = await parent(repo, { cwd: scratch, provider: cuts === 0 ? "faux" : "antigravity", answer: ({ said, sessionId }) => {
+			sessions.push(sessionId!);
+			if (sessions.length <= cuts) shared[AGY_REGISTRY].sessions.get(sessionId).cutOff = true;
+			if (sessions.length <= texts) return ai.fauxAssistantMessage([], { stopReason: "error", errorMessage: "Antigravity stopped in the middle of its work, because Pi reloaded. Its conversation is kept: a new message goes on with it." });
+			return ai.fauxAssistantMessage(said.includes("Continue where you stopped") ? "went on" : "lost its place");
+		} });
+		try {
+			await p.session.agent.state.tools.find((tool: any) => tool.name === "subagent").execute("spawn-cut", { name: "cut", task: "Work", model: `${cuts === 0 ? "faux" : "antigravity"}/cheap` }, undefined);
+			await until("it ends", () => ["idle", "failed"].includes(p.record("cut")?.state), 20_000);
+			assert.deepEqual([p.record("cut").state, p.record("cut").runs, sessions.length], [state, 1, state === "idle" ? texts + 1 : texts]);
+			if (state === "idle") assert.equal(p.record("cut").report, "went on");
+			assert.equal(new Set(sessions).size, 1, "the client finds the conversation by the Pi session");
+		} finally { delete shared[AGY_REGISTRY]; await p.close(); }
+	});
+}
 
 test("an older client's writer is refused at its launch when it works in another folder than main", { timeout: 60_000 }, async () => {
 	extrasConfig({ maxDepth: 2 });

@@ -24,7 +24,7 @@ import { guardBash } from "./bash-guard.ts";
 import { restingBash } from "./bash-rest.ts";
 import { bashCheck } from "./checks.ts";
 import { callId, type HostActivity } from "./contract.ts";
-import { agyProblem, AGY_PROVIDER, confineAgy } from "./antigravity.ts";
+import { agyProblem, AGY_PROVIDER, confineAgy, markAgyCutOff } from "./antigravity.ts";
 import { type ChildSide, outsideList, skillPlaces } from "./child-view.ts";
 import { FETCH_TOOLS } from "./fetch-address.ts";
 import { inReach, type Place } from "./reach.ts";
@@ -576,7 +576,8 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			const gateError: GateError = (what, error) => operationalError(join(agentDir, "subagents-child.log"), "subagents", `${record.name}: ${what} failed: ${errorText(error)}`);
 			const handle = handleFor(session, hooks, context, guard, record, gateError);
 			const dispose = async (): Promise<void> => { try { await handle.dispose(); } finally { await endAgy(); } };
-			return { ...handle, dispose, stamp, check };
+			const prompt = (text: string): Promise<void> => handle.prompt(text).catch((error) => { throw markAgyCutOff(sessionManager.getSessionId(), error); });
+			return { ...handle, prompt, dispose, stamp, check };
 		},
 		current: (handle) => !handle.stamp || stampCurrent(handle.stamp, generation),
 		codeCurrent: (handle) => !handle.stamp || handle.stamp.generation === generation,

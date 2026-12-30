@@ -34,6 +34,8 @@ interface Confinement {
 	readonly cwd: string;
 	/** The client then leaves agy's MCP servers off, and starts nothing for an empty prefix. */
 	readonly readOnly: boolean;
+	/** Set by the client when a reload or a move ended agy in the middle of a turn, with the child's messages all in its conversation. */
+	cutOff?: boolean;
 	wrap(needs: AgyNeeds, env: NodeJS.ProcessEnv): { readonly prefix: readonly string[]; readonly env: NodeJS.ProcessEnv };
 }
 
@@ -94,8 +96,22 @@ export function agyProblem(model: { readonly provider: string; readonly id: stri
 	return problem && `${why}, and no sandbox runs here to keep them read-only. ${problem} ${ADVICE}`;
 }
 
-/** The client's error for a turn that a /reload of Pi cut off (its CUT_OFF_ERROR). It keeps the conversation for the Pi session, so the run can go on there. */
-export const agyCutOff = (error: unknown): boolean => error instanceof Error && error.message.startsWith("Antigravity stopped in the middle of its work, because Pi reloaded.");
+const CUT_OFF = "AgyCutOff";
+/** Whether a run failed because a /reload of Pi cut its agy off. By name: after a /reload, the child can be from another copy of this file. */
+export const agyCutOff = (error: unknown): boolean => error instanceof Error && error.name === CUT_OFF;
+
+/**
+ * Marks `error` for `agyCutOff` when it is the client's for a turn of this session that a /reload cut off (its CUT_OFF_ERROR). The
+ * client keeps the conversation for the Pi session, so the run can go on there: once for each cut, since any provider can say this text.
+ */
+export function markAgyCutOff(sessionId: string, error: unknown): unknown {
+	const entry = registry().sessions.get(sessionId);
+	if (entry?.cutOff && error instanceof Error && error.message.startsWith("Antigravity stopped in the middle of its work, because Pi reloaded.")) {
+		entry.cutOff = false;
+		error.name = CUT_OFF;
+	}
+	return error;
+}
 export const AGY_CUT_OFF_NOTE = "[Pi reloaded, and that stopped you and the commands that you ran. Your work so far is kept. Continue where you stopped.]";
 
 /** The narrow view leaves out /run, where the file that this names often is; without it, no name is found. */
@@ -128,7 +144,7 @@ const endedWrap: Confinement["wrap"] = () => { throw new Error("This subagent ha
 export function confineAgy(sessionId: string, cwd: string, child: AgyChild, hiding: HidingSource, sandbox: () => Sandbox | undefined = () => undefined): () => Promise<void> {
 	const { sessions } = registry();
 	const id = randomUUID();
-	const entry = { id, cwd, readOnly: child.readOnly, wrap: child.readOnly ? readOnlyWrap(cwd, hiding) : writerWrap(child, sandbox) };
+	const entry: Confinement = { id, cwd, readOnly: child.readOnly, wrap: child.readOnly ? readOnlyWrap(cwd, hiding) : writerWrap(child, sandbox) };
 	sessions.set(sessionId, entry);
 	return async () => {
 		// The client can still hold the entry itself.
