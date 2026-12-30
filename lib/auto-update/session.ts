@@ -331,6 +331,12 @@ export class UpdateSession {
 		return decide({ ...input, changedOnDisk: this.changedOnDisk(target) });
 	}
 
+	/** What the user must do to get the update now. A session that Pi can't restart on its own waits for a reload, also when that would mix old and new modules. */
+	private byHand(decision: Exclude<Decision, { kind: "none" | "wait" }>): "reload" | "restart" {
+		if (decision.kind === "notice") return decision.by;
+		return decision.kind === "restart" || this.changedOnDisk(decision.target).length > 0 ? "restart" : "reload";
+	}
+
 	private changedOnDisk(target: string): readonly string[] {
 		if (this.onDisk?.target === target) return this.onDisk.files;
 		let files: readonly string[];
@@ -372,9 +378,12 @@ export class UpdateSession {
 		this.frozenToldFor = target;
 		this.frozen = undefined;
 		this.stalls = [];
-		// Files can have changed since the last check, and /reload would then mix old and new modules.
-		this.onDisk = undefined;
-		const restart = by === "restart" || this.changedOnDisk(target).length > 0;
+		let restart = by === "restart";
+		if (!restart) {
+			// Files can have changed since the last check, and /reload would then mix old and new modules.
+			this.onDisk = undefined;
+			restart = this.changedOnDisk(target).length > 0;
+		}
 		const how = !restart ? "Use /reload to get it." : this.host.sessionFile() ? "Quit Pi and open this session again to get it." : "Restart Pi to get it when you are done here: this session is not saved.";
 		this.host.notify(`This session froze for ${seconds} s within ${FROZEN_WINDOW_MS / 60_000} minutes. Another version is installed: ${change}. ${how}`, "warning");
 		return true;
@@ -386,7 +395,7 @@ export class UpdateSession {
 		const state = safeState(this.host.paths);
 		const first = this.decision(state);
 		const told = state?.current && first.kind !== "none" && first.kind !== "wait"
-			&& this.tellWhenFrozen(first.kind === "notice" ? first.by : first.kind, state.current, state);
+			&& this.tellWhenFrozen(this.byHand(first), state.current, state);
 		const decision = told ? this.decision(state) : first;
 		const activity = state?.activity && this.host.now() - state.activity.since < ACTIVITY_MAX_AGE_MS ? `updating: ${state.activity.text}` : undefined;
 		if (state?.launcherProblem && !this.launcherNoticeShown) {
@@ -397,7 +406,7 @@ export class UpdateSession {
 		const moves = decision.kind === "reload" || decision.kind === "restart";
 		if (!moves) this.waiting = undefined;
 		else if (this.waiting?.target !== decision.target) this.waiting = { target: decision.target, since: this.host.now() };
-		const long = moves && this.host.now() - this.waiting!.since >= LONG_WAIT_MS ? longWaitText(decision.kind, this.host.signals().hold) : undefined;
+		const long = moves && this.host.now() - this.waiting!.since >= LONG_WAIT_MS ? longWaitText(this.byHand(decision), this.host.signals().hold) : undefined;
 		this.status(activity ?? warning ?? (decision.kind === "notice" ? decision.text : long));
 		if (!moves) return;
 		if (!this.idle(decision.kind)) return;
