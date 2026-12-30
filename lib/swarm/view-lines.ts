@@ -17,6 +17,7 @@ import { doneText } from "./speed.ts";
 import { oneLine, plainText } from "./text.ts";
 import type { AgentEntry } from "./report.ts";
 import type { SwarmRun } from "./run.ts";
+import { afterRounds, checkText } from "./worker-check.ts";
 
 export type ViewRun = Pick<SwarmRun, "id" | "name" | "description" | "state" | "phase" | "phases" | "startedAt" | "endedAt" | "stopReason" | "agents" | "logs"
 	| "counts" | "total" | "goUse" | "outputTokens" | "caps" | "controls" | "stop"> & Partial<Pick<SwarmRun, "draining">>;
@@ -174,15 +175,22 @@ function columns(width: number): { model: boolean; tokens: boolean; spend: boole
 	return { model: width >= 66, tokens: width >= 76, spend: width >= 90, tools: width >= 104 };
 }
 
+/** The agent's state in the 7 cells of its row. */
+function stateWord(entry: AgentEntry, state: CellState): string {
+	if (state === "live") return entry.checking ? "check" : STATE_WORD.live;
+	// Done, but out of turns: its reply may be incomplete.
+	if (state === "done" && entry.atTurnLimit !== undefined) return "limit";
+	return state === "done" && entry.check ? "passed" : STATE_WORD[state];
+}
+
 /** One row of the agent list. */
 function agentRow(entry: AgentEntry, selected: boolean, paint: ViewPaint, width: number, now: number, rates: RunRates | undefined): string {
 	const show = columns(width);
 	const state = cellState(entry);
-	// Done, but out of turns: its reply may be incomplete.
-	const cut = state === "done" && entry.atTurnLimit !== undefined;
+	const word = stateWord(entry, state);
 	const right = [
 		...(show.model ? [paint.fg("muted", pad(entry.modelLabel ?? entry.model, 7))] : []),
-		paint.fg(cut ? "warning" : state === "live" ? "accent" : "muted", pad(cut ? "limit" : STATE_WORD[state], 7)),
+		paint.fg(word === "limit" ? "warning" : state === "live" ? "accent" : "muted", pad(word, 7)),
 		paint.fg("muted", padLeft(elapsed(entry, now), 7)),
 		...(show.tokens ? [paint.fg("muted", padLeft(`${tokens(entry.usage.output)} out`, 9))] : []),
 		...(show.spend ? [paint.fg("muted", padLeft(spendText(entry), 9))] : []),
@@ -190,7 +198,7 @@ function agentRow(entry: AgentEntry, selected: boolean, paint: ViewPaint, width:
 	].join("  ");
 	const head = `${selected ? paint.fg("accent", MARK) : " "} ${cell(paint, entry, now, rates)}  `;
 	const label = Math.max(4, width - visibleWidth(head) - visibleWidth(right) - 2);
-	return `${head}${paint.fg("text", pad(entry.label, label))}  ${right}`;
+	return `${head}${paint.fg("text", pad(`${entry.label}${afterRounds(entry.check)}`, label))}  ${right}`;
 }
 
 /** A phase's agents, filtered by state. */
@@ -353,7 +361,8 @@ function turnsText(entry: AgentEntry): string[] {
 export function detailFacts(entry: AgentEntry, paint: ViewPaint, now: number, width = Number.POSITIVE_INFINITY): string[] {
 	const state = cellState(entry);
 	const usage = `${tokens(entry.usage.input + entry.usage.cacheRead)} in, ${tokens(entry.usage.output)} out`;
-	const facts = (model: string) => [STATE_WORD[state], model, elapsed(entry, now), usage, spendText(entry), `${entry.toolCalls} tool calls`, ...turnsText(entry), ...(entry.restarts ? [`restarted ${entry.restarts}×`] : [])];
+	const check = entry.checking ? ["check runs"] : entry.check ? [checkText(entry.check)] : [];
+	const facts = (model: string) => [STATE_WORD[state], ...check, model, elapsed(entry, now), usage, spendText(entry), `${entry.toolCalls} tool calls`, ...turnsText(entry), ...(entry.restarts ? [`restarted ${entry.restarts}×`] : [])];
 	const full = entry.modelLabel && entry.modelLabel !== entry.model ? `${entry.modelLabel} (${entry.model})` : entry.model;
 	const parts = visibleWidth(facts(full).join(" · ")) + 1 <= width ? facts(full) : facts(entry.modelLabel ?? entry.model);
 	const line = parts.map((part, index) => paint.fg(index === 0 && state === "live" ? "accent" : "muted", part)).join(paint.fg("dim", " · "));

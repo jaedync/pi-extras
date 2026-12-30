@@ -67,7 +67,7 @@ const WRITING_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "edit"
 /** The limit of a child that may write which agy would not keep, whatever its sandbox. */
 function limitProblem({ readOnly, swarm, tools }: AgyChild): string | undefined {
 	if (readOnly) return undefined;
-	if (swarm !== undefined) return "but a swarm worker that writes may have no shell. Make the worker read-only, or choose another model.";
+	if (swarm !== undefined) return "but a swarm worker that writes has no shell, or one with no network. Make the worker read-only, or choose another model.";
 	if (tools && !tools.some((name) => WRITING_TOOLS.has(name))) return "so its tools list, which has no tool that writes, would not keep it from changing files. Use readOnly: true, or choose another model.";
 	return undefined;
 }

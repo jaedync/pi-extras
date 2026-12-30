@@ -104,6 +104,9 @@ export async function runCheck(handle: Pick<ChildHandle, "check">, record: Agent
 /** What the widget shows while the check runs. */
 export const checkActivity = (command: string): string => `check: ${command.replace(/\s+/g, " ").trim().slice(0, 60)}`;
 
+/** Whether `record`'s check runs now, for a reader that has only its record. */
+export const checkRuns = ({ state, activity, check }: Pick<AgentRecord, "state" | "activity" | "check">): boolean => state === "running" && check !== undefined && activity === checkActivity(check.command);
+
 /** The check of `record`'s latest run, if one ran. */
 export const checkOf = (record: Pick<AgentRecord, "checked" | "runs">): CheckResult | undefined => (record.checked?.run === record.runs ? record.checked : undefined);
 

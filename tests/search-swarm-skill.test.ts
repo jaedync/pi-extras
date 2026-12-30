@@ -113,7 +113,7 @@ test("compete-template.js parses cleanly as a swarm script and builds a valid ru
 		args: { goal: "Cut p95 latency by 30%", verifier: "npm test && npm run bench" },
 	});
 	assert.equal(plan.name, "search-swarm");
-	assert.match(plan.files, /some workers write, each in its own git worktree and with no shell/);
+	assert.match(plan.files, /some workers write, each only in its own git worktree/);
 	assert.match(plan.web, /^off:/);
 	assert.deepEqual(plan.phases, ["plan", "implement", "screen"]);
 });

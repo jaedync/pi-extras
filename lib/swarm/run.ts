@@ -11,6 +11,7 @@
  * run; the script goes on to its end with what it has. A stop ends the
  * workers and the script at once.
  */
+import { checkRuns } from "../subagents/checks.ts";
 import type { HostTeam } from "../subagents/contract.ts";
 import type { AgentRecord } from "../subagents/types.ts";
 import type { GoWindow } from "./allowance.ts";
@@ -92,6 +93,8 @@ export interface RunDeps {
 	/** A note to main while the run works, and the provider of main's model now: who hears of a delay (delays.ts). */
 	readonly tell?: (text: string) => void;
 	readonly mainProvider?: () => string | undefined;
+	/** Why no writer's shell or check runs here, if none does (calls.ts planAgent). */
+	readonly noSandbox?: () => string | undefined;
 }
 
 export class SwarmRun {
@@ -309,7 +312,7 @@ export class SwarmRun {
 	}
 
 	private async agent(prompt: string, options: Record<string, unknown>, call: { vote?: boolean; seq?: string | undefined } = {}): Promise<unknown> {
-		const planned = planAgent(prompt, options, this.deps.config, this.deps.mainModel);
+		const planned = planAgent(prompt, options, this.deps.config, this.deps.mainModel, this.deps.noSandbox);
 		if (!planned.ok) {
 			this.idleCall();
 			this.log(`agent() refused: ${planned.error}`);
@@ -425,12 +428,15 @@ export class SwarmRun {
 			entry.reason = `stopped: ${userStop}`;
 			delete entry.turnedAway;
 		}
+		// It ended by itself, and only its check did not pass: no provider turned it away, and a script with details can use what the check said.
+		const failedCheck = entry.state === "failed" && end.record.state === "idle" && end.check?.passed === false;
 		if (entry.state === "done") this.answered(entry);
-		else if (entry.state === "failed") this.backInLine(entry, end.record, job);
+		else if (entry.state === "failed" && !failedCheck) this.backInLine(entry, end.record, job);
 		// The last words of a worker that failed or was stopped are no reply.
-		if (entry.state !== "done") return null;
-		if (!plan.details) return end.value;
-		return { reply: end.value, turns: entry.turns ?? 0, atTurnLimit: entry.atTurnLimit !== undefined } satisfies WorkerDetails;
+		if (!plan.details) return entry.state === "done" ? end.value : null;
+		if (entry.state !== "done" && !failedCheck) return null;
+		const check = end.check && { passed: end.check.passed, exitCode: end.check.exitCode, output: end.check.output };
+		return { reply: end.value, turns: entry.turns ?? 0, atTurnLimit: entry.atTurnLimit !== undefined, ...(check ? { check } : {}) } satisfies WorkerDetails;
 	}
 
 	/** The agent goes back in line for the model that turned it away, unless the trouble is its own or no try can come before the run's end. */
@@ -505,6 +511,8 @@ export class SwarmRun {
 		this.meter.usage(entry, record);
 		// Kept over a restart, whose worker starts with none.
 		if (record.outside) entry.outside = [...new Set([...(entry.outside ?? []), ...record.outside])];
+		if (checkRuns(record)) entry.checking = true;
+		else delete entry.checking;
 		if (entry.turns !== replies) this.journal.later(SPEND_MS);
 		// A request that failed adds no turn; one that a stop cut short is no reply either.
 		if ((entry.turns ?? 0) > replies && record.state !== "stopped") this.answered(entry);
