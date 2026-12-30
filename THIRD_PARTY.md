@@ -167,3 +167,40 @@ The `code-slop-rules` catalog rules whose metadata has `source: landmines/...`
 `no-fixed-sleep` and `no-flake-masking` of https://github.com/interfere-inc/landmines,
 MIT, Copyright (c) 2026 Interfere, Inc. The ast-grep rules, their tests and the
 ports to Python, Rust and shell are new; no Landmines code is copied.
+
+# Empirical Research
+
+`skills/empirical-research/SKILL.md` is the skill of the same name in
+https://github.com/DannyMac180/skills, MIT, Copyright (c) 2026 Dan McAteer. The
+text is unchanged, but for a comment with its origin and the command name in the
+description.
+
+```text
+MIT License
+
+Copyright (c) 2026 Dan McAteer
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+# Deepen prompt
+
+`prompts/deepen.md` is written for pi-extras. The idea (agree on the crux, then start
+from the raw material) is from a prompt that Hari (@HarivanshRathi) shared in
+https://x.com/HarivanshRathi/status/2137771350358155461.

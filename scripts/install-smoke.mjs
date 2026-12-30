@@ -65,11 +65,11 @@ try {
   assert.ok(loader.getThemes().themes.some(theme => theme.name === 'quiet'));
   assert.deepEqual(loader.getThemes().diagnostics, []);
   const prompts = loader.getPrompts().prompts.map(prompt => prompt.name);
-  assert.ok(prompts.includes('higher') && prompts.includes('wider'), 'the package ships the /higher and /wider prompts');
+  for (const name of ['deepen', 'higher', 'wider']) assert.ok(prompts.includes(name), `the package ships the /${name} prompt`);
   assert.ok(!prompts.includes('deeper'), 'the be-ambitious skill replaced /deeper');
   assert.deepEqual(loader.getPrompts().diagnostics, []);
   // HOME is a scratch folder, so the package is the only skill source.
-  assert.deepEqual(loader.getSkills().skills.map(skill => skill.name), ['be-ambitious', 'code-slop-rules', 'delegate-brief', 'formal-verification', 'implicit-state-machines', 'search-swarm', 'speed-up-ci', 'ui-redline', 'untangle-codebase', 'walkthrough-video']);
+  assert.deepEqual(loader.getSkills().skills.map(skill => skill.name), ['be-ambitious', 'code-slop-rules', 'delegate-brief', 'empirical-research', 'formal-verification', 'implicit-state-machines', 'search-swarm', 'speed-up-ci', 'ui-redline', 'untangle-codebase', 'walkthrough-video']);
   assert.deepEqual(loader.getSkills().diagnostics, []);
   const tools = extensions.extensions.flatMap(ext => [...ext.tools.keys()]);
   assert.ok(tools.includes('kagi_search'));

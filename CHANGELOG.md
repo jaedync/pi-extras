@@ -2,6 +2,26 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.56.4 - 2026-12-29
+
+### Added
+
+- `/deepen [task]`: the model names the crux of a task and agrees on it with
+  you, then goes deep into the raw material before it builds. The idea is
+  from [Hari's post](https://x.com/HarivanshRathi/status/2137771350358155461).
+- Skill `empirical-research` by Dan McAteer (MIT): decides "should we do X?"
+  from evidence, with a small budget of checks and an attempt to reverse its
+  own verdict.
+- A session on an old version that froze for 20 seconds or more in 10 minutes
+  says so once in the chat, and names the version that is ready and how to get
+  it. Before, only the footer knew.
+- Each line of `loop-stall.log` ends with the session ID.
+
+### Fixed
+
+- The footer showed an update notice as "Pi 1.11.… it" when it was narrow. It
+  now shows "update: restart Pi" or "update: /reload".
+
 ## 0.56.3 - 2026-12-29
 
 ### Added
