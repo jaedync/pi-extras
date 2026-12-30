@@ -7,6 +7,7 @@
  * tmpfs over each folder and /dev/null over each file on Linux, denied reads
  * on macOS. A `readOnlyShell` child's bash runs (on Linux only) with every
  * file read-only, a private /tmp, no network and no view of other processes. A
+ * swarm writer's bash runs in that sandbox too, with its worktree writable. A
  * program that runs its own tools for a read-only child (antigravity.ts) runs
  * in that sandbox too, with its own folders and the network.
  */
@@ -187,6 +188,24 @@ export interface ProgramNeeds {
 	readonly kept: readonly string[];
 }
 
+/** What the shell of a swarm writer may write, in the read-only view: real paths. */
+export interface WriterNeeds {
+	readonly worktree: string;
+	/** Tool caches of the checkouts that its node_modules links into: it gets an empty one of its own for each command. */
+	readonly caches: readonly string[];
+}
+
+export function writerNeeds(worktree: Pick<Worktree, "path">): WriterNeeds {
+	const roots = protectedRoots(worktree.path).filter((root) => existsSync(root));
+	return { worktree: realpathSync(worktree.path), caches: roots.map((root) => join(realpathSync(root), CACHE_DIR)) };
+}
+
+/** The mounts that let a writer write: its worktree, but not the `.git` file that says where its git data is. */
+function writerMounts({ worktree, caches }: WriterNeeds): string[] {
+	const git = join(worktree, ".git");
+	return ["--bind", worktree, worktree, "--ro-bind", git, git, ...caches.filter((cache) => kindOf(cache) === "folder").flatMap((cache) => ["--tmpfs", cache])];
+}
+
 /** With more entries than this, a folder gets covers over its hidden files in place of one bind for each other entry. */
 const MAX_BINDS = 1_000;
 
@@ -244,23 +263,25 @@ const printfBytes = (bytes: Buffer): string => [...bytes].map((byte) => `\\${byt
  * keeps its own stdin for the command. macOS has none yet: sandbox-exec with
  * `(allow default)` leaves Mach and XPC services, which can write for it.
  */
-export function readOnlyShellPrefix(hiding: Hiding, platform: NodeJS.Platform = process.platform, cwd?: string, arch: string = process.arch, program?: ProgramNeeds): string[] | undefined {
+export function readOnlyShellPrefix(hiding: Hiding, platform: NodeJS.Platform = process.platform, cwd?: string, arch: string = process.arch, program?: ProgramNeeds, writer?: WriterNeeds): string[] | undefined {
 	if (platform !== "linux" || !onPath(BWRAP)) return undefined;
 	const filter = unixSocketFilter(arch);
 	if (!filter) return undefined;
-	const view = hiding.only ? onlyView(hiding, hiding.only, program)
-		: ["--ro-bind", "/", "/", ...readOnlyBwrap(program), ...[cwd, ...(program?.read ?? [])].flatMap(keptUnderTmp), ...(program ? programView(program, hiding) : bwrapHiding(hiding))];
+	// Before the hidden paths, which stay hidden in what it writes.
+	const writes = writer ? writerMounts(writer) : [];
+	const view = hiding.only ? onlyView(hiding, hiding.only, writes, program)
+		: ["--ro-bind", "/", "/", ...readOnlyBwrap(program), ...[cwd, ...(program?.read ?? [])].flatMap(keptUnderTmp), ...writes, ...(program ? programView(program, hiding) : bwrapHiding(hiding))];
 	return ["/bin/sh", "-c", `exec 4<&0; printf '${printfBytes(filter)}' | { exec "$0" "$@" 3<&0 0<&4 4<&-; }`, BWRAP, "--seccomp", "3", ...view];
 }
 
 /** A shell that sees some places alone: the root is empty but for them, and read-only once they are there. */
-function onlyView({ dirs, files }: Hiding, only: Reach, program?: ProgramNeeds): string[] {
+function onlyView({ dirs, files }: Hiding, only: Reach, writes: readonly string[], program?: ProgramNeeds): string[] {
 	// A place in a hidden folder is hidden with it, as for the read tools.
 	const places = [...only.now(), ...(program?.read ?? []).map(placeOf)].filter(({ real }) => !files.includes(real) && !dirs.some((dir) => within(dir, real)));
 	const seen = (paths: readonly string[]) => paths.filter((path) => inReach(places, path));
 	const git = Object.entries(only.git.env).flatMap(([name, value]) => ["--setenv", name, value]);
 	const hiding = { dirs: seen(dirs), files: seen(files) };
-	return [...readOnlyBwrap(program), ...git, ...bwrapReach(places), ...(program ? programView(program, { dirs, files }, hiding) : bwrapHiding(hiding)), "--remount-ro", "/"];
+	return [...readOnlyBwrap(program), ...git, ...bwrapReach(places), ...writes, ...(program ? programView(program, { dirs, files }, hiding) : bwrapHiding(hiding)), "--remount-ro", "/"];
 }
 
 function readOnlyShellMissing(): string {
@@ -329,9 +350,10 @@ export function hidingFor(hiding: HidingSource, onUnavailable?: (why: string) =>
 
 /**
  * The prefix of a read-only shell, or undefined where no sandbox runs; then
- * `onUnavailable` hears why, once if a tool failed.
+ * `onUnavailable` hears why, once if a tool failed. With `worktree` it is a
+ * swarm writer's, which writes that worktree and nothing else.
  */
-export function readOnlyShellFor(hiding: HidingSource, onUnavailable?: (why: string) => void, cwd?: string): Prefix | undefined {
+export function readOnlyShellFor(hiding: HidingSource, onUnavailable?: (why: string) => void, cwd?: string, worktree?: Pick<Worktree, "path">): Prefix | undefined {
 	const place = cwd && existsSync(cwd) ? realpathSync(cwd) : cwd;
 	const bare = readOnlyShellPrefix(NO_HIDING, process.platform, place);
 	if (!bare) {
@@ -339,7 +361,8 @@ export function readOnlyShellFor(hiding: HidingSource, onUnavailable?: (why: str
 		return undefined;
 	}
 	if (broken.has(READ_ONLY_KEY)) { onUnavailable?.(`${bare[0]} failed before.`); return undefined; }
-	return works(bare, onUnavailable, READ_ONLY_KEY) ? () => readOnlyShellPrefix(hidingNow(hiding), process.platform, place) ?? bare : undefined;
+	const writer = worktree && writerNeeds(worktree);
+	return works(bare, onUnavailable, READ_ONLY_KEY) ? () => readOnlyShellPrefix(hidingNow(hiding), process.platform, place, process.arch, undefined, writer) ?? bare : undefined;
 }
 
 /** Why a read-only shell can't run here, or undefined when it can; for the spawn, before a child starts. */

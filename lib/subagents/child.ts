@@ -39,7 +39,7 @@ import { withChildRetry } from "./retry.ts";
 import { endsTurn } from "./sessions.ts";
 import { launchFiles, resourceFiles, stampCurrent, stampOf, withFiles } from "./stamp.ts";
 import { NO_USAGE, WAITING_FOR_MODEL, type AgentRecord, type AgentWork, type ChildHandle, type ChildHooks, type Launcher, type ModelShare, type Usage } from "./types.ts";
-import { editTarget, outsideWorktree, realTarget, sourcePlace, toolPlaces, workspaceError } from "./worktree.ts";
+import { editTarget, outsideWorktree, realTarget, sourceCheckout, sourcePlace, toolPlaces, workspaceError } from "./worktree.ts";
 import { CHILD_INSTRUCTIONS_FILE, childContextFiles } from "./child-context.ts";
 import type { ChildCodemode } from "./config.ts";
 import { promptGate, type GateError, type PromptGate } from "./child-prompt.ts";
@@ -102,19 +102,20 @@ const SWARM_REFUSED = /^(artifact_|postbox_|intercom$|contact_supervisor$|agent_
 
 /**
  * What a swarm writer may have: the read-only tools, and edit and write in its
- * worktree. No shell, so it can't push or publish (review round 2, H-C), and
- * an allowlist, because an MCP or extension tool that main loaded could push
- * or post (review round 3).
+ * worktree. A shell only when its script asks for one, since that runs in a
+ * sandbox with no network (`childBash`): it can't push or publish (review
+ * round 2, H-C). An allowlist, because an MCP or extension tool that main
+ * loaded could push or post (review round 3).
  */
 const SWARM_WRITER_TOOLS: ReadonlySet<string> = new Set([...READ_ONLY_TOOLS, "edit", "write"]);
 
 /** The tools that fetch or search the web: a GET URL can carry data out, so a script can take them from its swarm workers (M2). */
 export const WEB_TOOLS: ReadonlySet<string> = new Set(["pull_link", "fetch_content", "get_search_content", "web_search", "kagi_search", "web_fetch"]);
 
-/** A swarm worker's tools: a read-only worker's sandboxed bash, or a writer's edit and write, beside the read-only tools; the web tools with `web`; never these. */
-export function swarmToolNames(names: readonly string[], readOnly: boolean, web = false): string[] {
+/** A swarm worker's tools: a read-only worker's sandboxed bash, or a writer's edit and write, and bash with `shell`, beside the read-only tools; the web tools with `web`; never these. */
+export function swarmToolNames(names: readonly string[], readOnly: boolean, web = false, shell = false): string[] {
 	const allowed = readOnly ? readOnlyTools(true) : SWARM_WRITER_TOOLS;
-	return names.filter((name) => allowed.has(name) && !SWARM_REFUSED.test(name) && (web || !WEB_TOOLS.has(name)));
+	return names.filter((name) => (allowed.has(name) || (shell && name === "bash")) && !SWARM_REFUSED.test(name) && (web || !WEB_TOOLS.has(name)));
 }
 
 /** The tool names a child gets, before its own `message` (and maybe `subagent`). */
@@ -267,7 +268,8 @@ const unsandboxed = (why: string): string => `subagents: commands in worktrees r
 export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, deps: LauncherDeps, hidden: HiddenPaths | undefined, place?: VmPlace): ToolDefinition {
 	const warn = (message: string) => deps.warn?.(message);
 	const hiding = hidden ? () => covered(hidden) : undefined;
-	if (record.readOnlyShell) {
+	// A swarm writer's commands, its check too, run code that it wrote with nobody to watch: they get this sandbox or none.
+	if (record.readOnlyShell || (record.swarm !== undefined && record.worktree)) {
 		const shell = place ? place.bash : readOnlyBash(sdk, cwd, settings, record, warn, hiding);
 		return hidden ? withOutsideNotes(shell, hidden, cwd, place?.home) : shell;
 	}
@@ -297,11 +299,13 @@ export function childBash(sdk: Sdk, cwd: string, settings: SettingsManager, reco
 
 /**
  * A read-only shell child's bash: every command in the read-only sandbox,
- * else none at all, since without it the child could write anything.
+ * else none at all, since without it the child could write anything. A swarm
+ * writer's is the same with its worktree writable.
  */
 function readOnlyBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: AgentRecord, warn: (message: string) => void, hiding: HidingSource | undefined): ToolDefinition {
 	let why = "The sandbox tool failed.";
-	const prefix = readOnlyShellFor(hiding ?? NO_HIDING, (reason) => { why = reason; }, cwd);
+	const writes = record.readOnly ? undefined : record.worktree;
+	const prefix = readOnlyShellFor(hiding ?? NO_HIDING, (reason) => { why = reason; }, cwd, writes);
 	const shellPath = settings.getShellPath();
 	const definition = withTreeGuideline(sdk.createBashToolDefinition(cwd, {
 		commandPrefix: settings.getShellCommandPrefix(),
@@ -309,7 +313,7 @@ function readOnlyBash(sdk: Sdk, cwd: string, settings: SettingsManager, record: 
 		operations: treeBashOperations(sdk, shellPath),
 		...(prefix ? { spawnHook: (context) => confine(prefix)({ ...context, env: withoutSecrets(context.env) }) } : {}),
 	})) as ToolDefinition;
-	if (prefix) return definition;
+	if (prefix) return writes ? guardBash(definition, { sandbox: { root: sourceCheckout(writes.path) ?? cwd, prefix } }) as ToolDefinition : definition;
 	warn(`subagents: ${record.name}'s bash is off, because its read-only sandbox does not run here. ${why}`);
 	return noShell(definition, why);
 }
@@ -570,6 +574,8 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			// Posts that came during one tool call reach a worker in one turn (swarm/board.ts); Pi's default is a turn for each. On the agent, since
 			// the session's own setter saves the mode, and the loader's reload above drops an override of the settings.
 			if (record.swarmBoard !== undefined) session.agent.steeringMode = "all";
+			// Its other tools work outside the sandbox of its bash: a command that ran beside an edit or a read could make its checked path a link.
+			if (record.swarmShell) session.agent.toolExecution = "sequential";
 			await bindChild(session, guard, deps.onExtensionError);
 			const context = childContext(deps, settingsManager, modelRuntime, model, record);
 			const gateError: GateError = (what, error) => operationalError(join(agentDir, "subagents-child.log"), "subagents", `${record.name}: ${what} failed: ${errorText(error)}`);

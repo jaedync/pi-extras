@@ -294,7 +294,7 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 		place: (record, at, hidden, onHost) => swarmPlace(sdk, record, at, hidden, onHost),
 		toolsFor: (record) => {
 			const offered = allowedTools(childToolNames(live.activeTools(), record.readOnly, scope.config.childToolsExclude, record.readOnlyShell === true), record.tools);
-			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly, record.swarmWeb === true) : offered;
+			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly, record.swarmWeb === true, record.swarmShell === true) : offered;
 			return { tools: names, extensionPaths: childExtensionPaths(live.allTools(), names), customTools: teamToolsFor(record, tools, scope.config.maxDepth, names) };
 		},
 		instructions: (record, place) => record.swarm !== undefined ? swarmWorkerInstructions({ ...record, reads: view.reads(record), board: boardOf(record.swarmBoard)?.intro(record.name), ...(place ? { vmHome: place.home } : {}) }) : childInstructions({

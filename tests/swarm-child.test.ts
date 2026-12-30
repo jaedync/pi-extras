@@ -67,6 +67,7 @@ test("a swarm worker never publishes or reaches other sessions, and a writer has
 	// An allowlist, not a list of tools that publish: an MCP or extension tool main has loaded could push or post.
 	assert.deepEqual(swarmToolNames(names, true, true), ["read", "bash", "web_search", "pull_link", "fetch_content", "tool_feedback"]);
 	assert.deepEqual(swarmToolNames(names, false, true), ["read", "edit", "write", "web_search", "pull_link", "fetch_content", "tool_feedback"]);
+	assert.deepEqual(swarmToolNames(names, false, false, true), ["read", "bash", "edit", "write", "tool_feedback"], "a shell only when its script asks for one");
 	const writer = swarmWorkerInstructions({ readOnly: false, worktree: { path: "/w/t" } });
 	assert.match(writer, /You have no shell/);
 });

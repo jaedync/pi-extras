@@ -193,6 +193,8 @@ export interface AgentRecord {
 	swarm?: string;
 	/** A swarm worker with the web tools: its script did not set `web: false` (child.ts `swarmToolNames`). It reads only what its work needs (reach.ts). */
 	swarmWeb?: boolean;
+	/** A swarm worker that writes and has bash, in a sandbox that writes only its worktree (sandbox.ts). */
+	swarmShell?: boolean;
 	/** The folders and files that its script names for it to read, absolute, in place of main's repository. */
 	swarmRead?: readonly string[];
 	/** The id of the message board that it shares with other workers of its run (lib/swarm/board.ts). */
@@ -304,6 +306,8 @@ export interface SpawnRequest {
 	swarm?: string;
 	/** Web tools for a swarm worker (its script did not set `web: false`). */
 	swarmWeb?: boolean;
+	/** Bash for a swarm worker that writes. */
+	swarmShell?: boolean;
 	/** What a swarm worker reads in place of main's repository. */
 	swarmRead?: readonly string[];
 	/** The id of a swarm worker's message board. */
