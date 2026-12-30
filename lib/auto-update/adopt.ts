@@ -47,6 +47,9 @@ function storeVersion(entry: string | undefined, storeRoot: string): string | un
 	return found.id.startsWith("head-") ? found.id.slice("head-".length) : found.id.replace(/-[0-9a-f]{7}$/, "");
 }
 
+/** The change text when the set only lacks packages of this session. */
+export const ONLY_REMOVALS = "packages";
+
 /** "pi-extras 0.29.0 → 0.30.0, Pi 1.4.0 → 1.4.1": what moving to `set` changes for this session. */
 export function changeText(own: OwnSet, state: UpdateState, set: UpdateSet, storeRoot: string): string {
 	const known = [state.previous, state.current, set].flatMap((candidate) => (candidate ? Object.values(candidate.packages) : []));
@@ -65,7 +68,7 @@ export function changeText(own: OwnSet, state: UpdateState, set: UpdateSet, stor
 		const before = label?.[0] === name ? label[1] : storeVersion(from, storeRoot);
 		parts.push(before && version ? `${name} ${before} → ${version}` : to);
 	}
-	return parts.join(", ") || "packages";
+	return parts.join(", ") || ONLY_REMOVALS;
 }
 
 export interface AdoptInput {
@@ -88,7 +91,8 @@ export type Decision =
 	| { readonly kind: "none" }
 	| { readonly kind: "wait" }
 	| { readonly kind: "reload" | "restart"; readonly target: string; readonly text: string; readonly change: string }
-	| { readonly kind: "notice"; readonly text: string };
+	/** `by`: what the user must do to get the update. */
+	| { readonly kind: "notice"; readonly text: string; readonly by: "reload" | "restart" };
 
 export function decide(input: AdoptInput): Decision {
 	const set = input.state.current;
@@ -97,15 +101,19 @@ export function decide(input: AdoptInput): Decision {
 	if (!pi && !packagesDiffer(input.own, set)) return { kind: "none" };
 	const change = changeText(input.own, input.state, set, input.storeRoot);
 	if (!input.ready) return { kind: "wait" };
-	if (input.attempts >= MAX_ATTEMPTS) return { kind: "notice", text: `${change} is ready, but this session did not move to it. Restart Pi to use it.` };
-	if (input.adopt === "notice") return { kind: "notice", text: `${change} ready: ${pi ? "restart Pi" : "use /reload"} to use it` };
+	if (input.attempts >= MAX_ATTEMPTS) return { kind: "notice", by: "restart", text: `${change} is ready, but this session did not move to it. Restart Pi to use it.` };
+	const changedOnDisk = (input.changedOnDisk?.length ?? 0) > 0;
+	if (input.adopt === "notice") {
+		const by = pi || changedOnDisk ? "restart" : "reload";
+		return { kind: "notice", by, text: `${change} ready: ${by === "restart" ? "restart Pi" : "use /reload"} to use it` };
+	}
 	const target = fingerprint(set);
 	const restartable = input.canRestart && input.mode === "tui";
-	if (!pi && restartable && (input.changedOnDisk?.length ?? 0) > 0) return { kind: "restart", target, change, text: `Updating ${change}: restarting, since a loaded package changed on disk` };
+	if (!pi && restartable && changedOnDisk) return { kind: "restart", target, change, text: `Updating ${change}: restarting, since a loaded package changed on disk` };
 	if (!pi) return { kind: "reload", target, change, text: `Updating ${change}: reloading` };
 	// A restart starts `pi --session <file>`: only the terminal UI can come back that way without losing its client.
 	if (restartable) return { kind: "restart", target, change, text: `Updating ${change}: restarting` };
-	return { kind: "notice", text: `Pi ${set.pi.version} ready: restart to use it` };
+	return { kind: "notice", by: "restart", text: `Pi ${set.pi.version} ready: restart to use it` };
 }
 
 export interface IdleSignals {

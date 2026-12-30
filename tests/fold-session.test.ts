@@ -36,7 +36,7 @@ class Reply implements Component {
 	}
 }
 
-function stage(options: { mode?: string; layout?: boolean } = {}) {
+function stage(options: { mode?: string; layout?: boolean; branch?: readonly unknown[] } = {}) {
 	const handlers = new Map<string, Handler[]>();
 	const pi = { on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]) };
 	const fire = (name: string, event: unknown = {}, ctx: unknown = context) => { for (const handler of handlers.get(name) ?? []) handler(event, ctx); };
@@ -66,7 +66,7 @@ function stage(options: { mode?: string; layout?: boolean } = {}) {
 			},
 		},
 		modelRegistry: { find: () => ({ cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 } }) },
-		sessionManager: { getBranch: () => [{ type: "message", message: { role: "toolResult", toolCallId: "a", timestamp: 4_000 } }] },
+		sessionManager: { getBranch: () => options.branch ?? [{ type: "message", message: { role: "toolResult", toolCallId: "a", timestamp: 4_000 } }] },
 	};
 	let enabled = true;
 	let busy = false;
@@ -116,6 +116,19 @@ test("a session folds Pi's transcript, with the tokens its replies sent and rece
 	const builds = s.rows.reply.invalidated;
 	s.chat.render(100);
 	assert.equal(s.rows.reply.invalidated, builds, "a reply the thinking patch never asks about is not built again every frame");
+});
+
+test("a long session opens without a copy of its results for each result", () => {
+	const results = 2_000;
+	const s = stage({ branch: Array.from({ length: results }, (_, i) => ({ type: "message", message: { role: "toolResult", toolCallId: String(i), timestamp: i } })) });
+	const RealMap = globalThis.Map;
+	let copied = 0;
+	globalThis.Map = class<K, V> extends RealMap<K, V> {
+		constructor(from?: Iterable<readonly [K, V]> | null) { super(from); copied += this.size; }
+	} as MapConstructor;
+	try { s.fire("session_start"); s.fire("session_compact"); s.fire("message_end", { message: { role: "toolResult", toolCallId: "new", timestamp: 1 } }); }
+	finally { globalThis.Map = RealMap; }
+	assert.equal(copied, 0, "with 21,000 results the copies held Pi for 130 seconds");
 });
 
 test("frames run while a line is live, and switching off stops them and builds the replies again", () => {

@@ -164,12 +164,13 @@ export function stallCause(stall: Stall): string | undefined {
 	return (stall.majorFaults ?? 0) >= MANY_FAULTS ? "reading memory back from disk or swap" : "blocked in a system call";
 }
 
-/** Tells the other extensions of a stall that Pi made itself: `{ ms }`. auto-update.ts listens. */
+/** Tells the other extensions of a stall that Pi made itself: `{ ms, session }`. auto-update.ts listens. */
 export const LOOP_STALL_EVENT = "pi-extras:loop-stall";
 
 /** The length of a stall that Pi's own code made; undefined for one that the machine made, which a newer version would not change. */
 export function ownStallMs(stall: Stall): number | undefined {
-	return stall.threadCpuMs !== undefined && stall.threadCpuMs >= stall.lagMs / 2 ? stall.lagMs : undefined;
+	const cause = stallCause(stall);
+	return cause === "Pi's own work" || cause === "garbage collection" ? stall.lagMs : undefined;
 }
 
 /** One log line; it names kinds of operations and numbers, never paths or content. */

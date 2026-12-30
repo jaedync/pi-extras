@@ -310,8 +310,8 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 		if (holds.note(payload, ctx?.sessionManager.getSessionId())) active();
 	});
 	pi.events?.on(LOOP_STALL_EVENT, (payload) => {
-		const ms = (payload as { ms?: unknown } | undefined)?.ms;
-		if (typeof ms === "number" && ms > 0) session?.stalled(ms);
+		const stall = payload as { ms?: unknown; session?: unknown } | undefined;
+		if (typeof stall?.ms === "number" && stall.session === ctx?.sessionManager.getSessionId()) session?.stalled(stall.ms);
 	});
 	pi.on("session_before_compact", (event, context) => {
 		clearCompacting();

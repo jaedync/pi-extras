@@ -274,7 +274,7 @@ Put these in the `autoUpdate` section of `~/.pi/agent/pi-extras.json`:
 | `enabled` | `false` | `enable` and `disable` set it |
 | `intervalMinutes` | `5` | Minutes between checks (1 or more) |
 | `minReleaseAgeHours` | `0` | Use only npm releases (Pi and npm packages) that are at least this old. Git tags have no age check. For npm packages, npm's own `min-release-age` (in days) applies too, and the larger value wins. The Pi install ignores npm's setting, as `pi update` does |
-| `adopt` | `"auto"` | `"notice"`: do not reload or restart; show a notice instead. A session that waits like this, or for idle, and froze for 20 seconds or more in 10 minutes says so once in the chat and names the version that is ready |
+| `adopt` | `"auto"` | `"notice"`: do not reload or restart; show a notice instead. A session that waits like this, or for idle, and froze for 20 seconds or more within 10 minutes says so once in the chat and names the installed version |
 | `paused` | `false` | No checks |
 | `sources` | `{}` | For each source as `settings.json` names it: `"tags"` (Git: newest `v*` tag), `"head"` (Git: newest commit of the default branch) or `"skip"` (do not update it) |
 | `pi` | `"latest"` | `"skip"`: do not update Pi |

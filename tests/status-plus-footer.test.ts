@@ -643,20 +643,25 @@ test("a status cut to fit keeps its last word, where a download or a recorder pu
 
 test("an update notice too long for its row becomes a short one that still says what to do", () => {
 	for (const [notice, short] of [
-		["Pi 1.11.0 → 1.12.0, pi-extras 0.55.0 → 0.56.3 ready: restart Pi to use it", "update: restart Pi"],
-		["Pi 1.12.0 ready: restart to use it", "update: restart Pi"],
-		["pi-extras 0.55.0 → 0.56.3 ready: use /reload to use it", "update: /reload"],
-		["pi-extras 0.55.0 → 0.56.3 is ready, but this session did not move to it. Restart Pi to use it.", "update: restart Pi"],
-		["update ready: waits for Antigravity's background work (restart to use it)", "update: restart Pi"],
-		["update ready: waits for idle (/reload to use it)", "update: /reload"],
+		["Pi 1.11.0 → 1.12.0, pi-extras 0.55.0 → 0.56.3 ready: restart Pi to use it", "restart Pi"],
+		["Pi 1.12.0 ready: restart to use it", "restart Pi"],
+		["pi-extras 0.55.0 → 0.56.3 ready: use /reload to use it", "/reload"],
+		["pi-extras 0.55.0 → 0.56.3 is ready, but this session did not move to it. Restart Pi to use it.", "restart Pi"],
+		["update ready: waits for Antigravity's background work (restart to use it)", "restart Pi"],
+		["update ready: waits for service restart (/reload to use it)", "/reload"],
 	] as const) {
 		for (const width of [80, 94, 120]) {
-			const layout = footerLayout({ ...model(), extensionStatuses: [{ key: "auto-update", text: notice }] }, width, paint);
-			const row = layout.statusRows[0]!;
-			const shown = stripAnsi(layout.lines[row.y]!).slice(row.x0, row.x1);
-			assert.ok(shown === notice || shown === notice.replace(/ \([^)]*\)$/, "") || shown === short, `${width}: "${shown}"`);
+			for (const rows of [model().rows, model().rows.slice(0, 1), []]) {
+				const layout = footerLayout({ ...model(), rows, extensionStatuses: [{ key: "auto-update", text: notice }] }, width, paint);
+				const row = layout.statusRows[0]!;
+				const shown = stripAnsi(layout.lines[row.y]!).slice(row.x0, row.x1);
+				assert.ok([notice, `update: ${short}`, short, short.replace(" Pi", "")].includes(shown), `${width}, ${rows.length} rows: "${shown}"`);
+			}
 		}
 	}
+	const other = "Language server patch ready: restart the language server to use it";
+	const layout = footerLayout({ ...model(), extensionStatuses: [{ key: "lsp", text: other }] }, 94, paint);
+	assert.doesNotMatch(layout.lines.map(stripAnsi).join("\n"), /update: restart/, "the status of another extension keeps its own words");
 });
 
 test("extension statuses shorten cleanly and never cut existing footer info (out, warm) at 80 or 120 columns", () => {

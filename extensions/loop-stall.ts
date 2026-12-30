@@ -82,10 +82,11 @@ interface StallListeners {
 /** A failed write goes to the operational log. */
 export function startLoopStall(logFile: string, stallMs: number, { session, onLine, onOwnStall }: StallListeners = {}): LoopStallWatch {
 	const gc = gcPauses();
+	const whose = session ? `; session ${session}` : "";
 	// The note goes after the lines queued before it; operationalError catches its own write errors.
 	const onError = (error: unknown) => {
 		const text = errorText(error);
-		void inStallOrder(() => operationalError(logFile, "loop-stall", `record failed: ${text}`));
+		void inStallOrder(() => operationalError(logFile, "loop-stall", `record failed: ${text}${whose}`));
 	};
 	const watch = loopStallWatch({
 		now: () => performance.now(),
@@ -102,7 +103,7 @@ export function startLoopStall(logFile: string, stallMs: number, { session, onLi
 			clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
 		},
 		onStall: (stall) => {
-			const line = `[loop-stall] ${formatStall(stall)}${session ? `; session ${session}` : ""}`;
+			const line = `[loop-stall] ${formatStall(stall)}${whose}`;
 			appendStallLine(logFile, line).then(() => onLine?.(line)).catch(onError);
 			const own = ownStallMs(stall);
 			if (own !== undefined) onOwnStall?.(own);
@@ -117,17 +118,21 @@ export default function loopStallExtension(pi: ExtensionAPI): void {
 	if (DISABLED.has(process.env.PI_LOOP_STALL?.trim().toLowerCase() ?? "")) return;
 	const logFile = join(getAgentDir(), "loop-stall.log");
 	const slot = globalThis as Slot;
+	let mine: LoopStallWatch | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		slot[SLOT]?.stop();
-		slot[SLOT] = startLoopStall(logFile, stallThreshold(process.env.PI_LOOP_STALL_MS), {
-			session: ctx.sessionManager.getSessionId(),
-			onOwnStall: (ms) => pi.events?.emit(LOOP_STALL_EVENT, { ms }),
+		const session = ctx.sessionManager.getSessionId();
+		mine = startLoopStall(logFile, stallThreshold(process.env.PI_LOOP_STALL_MS), {
+			session,
+			onOwnStall: (ms) => pi.events?.emit(LOOP_STALL_EVENT, { ms, session }),
 		});
+		slot[SLOT] = mine;
 	});
 	// Pi waits for this handler before it quits, so the lines still queued reach the log.
 	pi.on("session_shutdown", async () => {
-		slot[SLOT]?.stop();
-		slot[SLOT] = undefined;
+		mine?.stop();
+		// Another session of this process can have its own watch there.
+		if (slot[SLOT] === mine) slot[SLOT] = undefined;
 		await stallLinesWrittenWithin();
 	});
 }

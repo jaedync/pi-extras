@@ -69,15 +69,15 @@ export function watchFold(pi: Pick<ExtensionAPI, "on">, deps: FoldDeps): Fold {
 	let undo: (() => void) | undefined;
 	let stopFrames: (() => void) | undefined;
 	let warned: ReadonlySet<FoldFault> = new Set();
-	let ended = new Map<string, number>();
+	const ended = new Map<string, number>();
 
 	const noteResult = (message: Entry["message"]) => {
 		if (message?.role === "toolResult" && typeof message.toolCallId === "string" && typeof message.timestamp === "number") {
-			ended = new Map(ended).set(message.toolCallId, message.timestamp);
+			ended.set(message.toolCallId, message.timestamp);
 		}
 	};
 	const loadBranch = (context: ExtensionContext) => {
-		ended = new Map();
+		ended.clear();
 		for (const entry of (context.sessionManager?.getBranch?.() ?? []) as Entry[]) {
 			if (entry.type === "message") noteResult(entry.message);
 		}

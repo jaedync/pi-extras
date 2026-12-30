@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { changeText, decide, fingerprint, idleFor, packagesDiffer, piDiffers, type Decision, type IdleSignals, type OwnSet } from "./adopt.ts";
+import { changeText, decide, fingerprint, idleFor, ONLY_REMOVALS, packagesDiffer, piDiffers, type Decision, type IdleSignals, type OwnSet } from "./adopt.ts";
 import { isLockHeld } from "../file-lock.ts";
 import { readConfig, type AutoUpdateConfig } from "./config.ts";
 import { LOCK_STALE_MS } from "./cycle.ts";
@@ -182,6 +182,8 @@ export class UpdateSession {
 	private waiting: { readonly target: string; readonly since: number } | undefined;
 	/** The stalls of the main thread in the last FROZEN_WINDOW_MS. */
 	private stalls: readonly { readonly at: number; readonly ms: number }[] = [];
+	/** When the stalls last came to FROZEN_MS in one window, and how long they were together. */
+	private frozen: { readonly at: number; readonly ms: number } | undefined;
 	/** The target that the message about a frozen session named. */
 	private frozenToldFor: string | undefined;
 	/** The in-place check for one target: it walks the disk, so once per target. */
@@ -325,7 +327,7 @@ export class UpdateSession {
 			ready: this.ready(state), attempts: this.attempts(target),
 		};
 		const plain = decide(input);
-		if (plain.kind !== "reload") return plain;
+		if (plain.kind !== "reload" && !(plain.kind === "notice" && plain.by === "reload")) return plain;
 		return decide({ ...input, changedOnDisk: this.changedOnDisk(target) });
 	}
 
@@ -350,24 +352,25 @@ export class UpdateSession {
 
 	/** Pi's main thread stood still for `ms` (extensions/loop-stall.ts). */
 	stalled(ms: number): void {
-		this.stalls = [...this.recentStalls(), { at: this.host.now(), ms }];
+		const at = this.host.now();
+		this.stalls = [...this.stalls.filter((stall) => stall.at > at - FROZEN_WINDOW_MS), { at, ms }];
+		const sum = this.stalls.reduce((total, stall) => total + stall.ms, 0);
+		if (sum >= FROZEN_MS) this.frozen = { at, ms: sum };
 	}
 
-	private recentStalls(): readonly { readonly at: number; readonly ms: number }[] {
-		const from = this.host.now() - FROZEN_WINDOW_MS;
-		return this.stalls.filter((stall) => stall.at > from);
-	}
-
-	/** A long wait for idle, or `adopt: notice`, can leave a slow session on an old version for days: say it once, in the chat. */
-	private tellWhenFrozen(set: UpdateSet, state: UpdateState): void {
+	/** A long wait for idle, or `adopt: notice`, can leave a slow session on another version for days: say it once, in the chat. */
+	private tellWhenFrozen(by: "reload" | "restart", set: UpdateSet, state: UpdateState): void {
 		const target = fingerprint(set);
-		if (this.frozenToldFor === target) return;
-		this.stalls = this.recentStalls();
-		const ms = this.stalls.reduce((sum, stall) => sum + stall.ms, 0);
-		if (ms < FROZEN_MS) return;
+		// Only the terminal UI has /reload.
+		if (!this.frozen || this.host.mode !== "tui" || this.frozenToldFor === target || this.host.now() - this.frozen.at > FROZEN_WINDOW_MS) return;
+		const change = changeText(this.own, state, set, this.host.paths.root);
+		if (change === ONLY_REMOVALS) return;
+		const seconds = Math.round(this.frozen.ms / 1000);
 		this.frozenToldFor = target;
-		const how = piDiffers(this.own, set) ? "Quit Pi and open this session again" : "Use /reload";
-		this.host.notify(`This session froze for ${Math.round(ms / 1000)} s in the last ${FROZEN_WINDOW_MS / 60_000} minutes. It still runs an old version: ${changeText(this.own, state, set, this.host.paths.root)} is ready. ${how} to get it.`, "warning");
+		this.frozen = undefined;
+		this.stalls = [];
+		const how = by === "restart" ? "Quit Pi and open this session again" : "Use /reload";
+		this.host.notify(`This session froze for ${seconds} s within ${FROZEN_WINDOW_MS / 60_000} minutes. Another version is installed: ${change}. ${how} to get it.`, "warning");
 	}
 
 	/** Every 15 s: the status line, and a move to the current set when the session is idle. */
@@ -386,7 +389,7 @@ export class UpdateSession {
 		else if (this.waiting?.target !== decision.target) this.waiting = { target: decision.target, since: this.host.now() };
 		const long = moves && this.host.now() - this.waiting!.since >= LONG_WAIT_MS ? longWaitText(decision.kind, this.host.signals().hold) : undefined;
 		this.status(activity ?? warning ?? (decision.kind === "notice" ? decision.text : long));
-		if (state?.current && (moves || decision.kind === "notice")) this.tellWhenFrozen(state.current, state);
+		if (state?.current && decision.kind !== "none" && decision.kind !== "wait") this.tellWhenFrozen(decision.kind === "notice" ? decision.by : decision.kind, state.current, state);
 		if (!moves) return;
 		if (!this.idle(decision.kind)) return;
 		this.host.dispatchApply();

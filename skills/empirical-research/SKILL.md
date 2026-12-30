@@ -5,7 +5,7 @@ description: Decide whether a proposal fits the project's principles and goals u
 
 <!-- By Dan McAteer, MIT (see THIRD_PARTY.md):
 https://github.com/DannyMac180/skills/blob/main/empirical-research/SKILL.md
-Changed: the description names the command. -->
+Changed: the description and the example name the command as Pi has it. -->
 
 # Empirical research
 
@@ -59,7 +59,7 @@ Decide without asking when the same verdict holds across the remaining uncertain
 
 ## Worked example (illustrative repo)
 
-**Input** — `/empirical-research Should we ignore URL fragments when deduplicating bookmarks?`
+**Input** — `/skill:empirical-research Should we ignore URL fragments when deduplicating bookmarks?`
 
 **Output**
 

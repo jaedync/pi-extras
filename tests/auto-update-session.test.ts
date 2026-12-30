@@ -80,8 +80,8 @@ test("decide: reload for packages, restart for Pi in the TUI under the launcher,
 	const pi = { ...base, state: { ...base.state, current: set(root, "1.4.1", "0.29.0"), previous: old } };
 	assert.equal(decide(pi).kind, "restart");
 	assert.equal((decide(pi) as { text: string }).text, "Updating Pi 1.4.0 → 1.4.1: restarting");
-	assert.deepEqual(decide({ ...pi, mode: "rpc" }), { kind: "notice", text: "Pi 1.4.1 ready: restart to use it" });
-	assert.deepEqual(decide({ ...pi, canRestart: false }), { kind: "notice", text: "Pi 1.4.1 ready: restart to use it" });
+	assert.deepEqual(decide({ ...pi, mode: "rpc" }), { kind: "notice", by: "restart", text: "Pi 1.4.1 ready: restart to use it" });
+	assert.deepEqual(decide({ ...pi, canRestart: false }), { kind: "notice", by: "restart", text: "Pi 1.4.1 ready: restart to use it" });
 });
 
 test("decide: a package that changed on disk after it loaded makes a package update a restart, where a restart can happen", () => {
@@ -573,14 +573,18 @@ test("the launcher's restart count for this target stops a restart loop that the
 	assert.deepEqual(h.calls, ["dispatch"], "a count for another target does not count");
 });
 
-test("a tab that freezes on an old version says once that a newer one is ready, and how to get it", (t) => {
+test("a tab that freezes says once that another version is installed, and how to get it", (t) => {
 	const old = (root: string) => set(root, "1.4.0", "0.29.0");
-	for (const [next, text] of [
-		[(root: string) => set(root, "1.4.0", "0.30.0"), "This session froze for 20 s in the last 10 minutes. It still runs an old version: pi-extras 0.29.0 → 0.30.0 is ready. Use /reload to get it."],
-		[(root: string) => set(root, "1.4.1", "0.29.0"), "This session froze for 20 s in the last 10 minutes. It still runs an old version: Pi 1.4.0 → 1.4.1 is ready. Quit Pi and open this session again to get it."],
+	const froze = "This session froze for 20 s within 10 minutes. Another version is installed:";
+	for (const [next, adopt, changed, text] of [
+		[(root: string) => set(root, "1.4.0", "0.30.0"), "notice", [], `${froze} pi-extras 0.29.0 → 0.30.0. Use /reload to get it.`],
+		[(root: string) => set(root, "1.4.0", "0.30.0"), "notice", ["/x/dist/index.js"], `${froze} pi-extras 0.29.0 → 0.30.0. Quit Pi and open this session again to get it.`],
+		[(root: string) => set(root, "1.4.0", "0.30.0"), "auto", ["/x/dist/index.js"], `${froze} pi-extras 0.29.0 → 0.30.0. Quit Pi and open this session again to get it.`],
+		[(root: string) => set(root, "1.4.1", "0.29.0"), "notice", [], `${froze} Pi 1.4.0 → 1.4.1. Quit Pi and open this session again to get it.`],
 	] as const) {
 		const h = harness(t, old, next, { previous: old });
-		writeConfig(h.agentDir, { enabled: true, adopt: "notice" });
+		h.changed = [...changed];
+		writeConfig(h.agentDir, { enabled: true, adopt });
 		const session = new UpdateSession(h.host);
 		switchSettings(h, next(h.paths.root));
 		session.start("startup");
@@ -611,12 +615,25 @@ test("freezes count for 10 minutes, and only while a newer version is ready", (t
 	session.stalled(15_000);
 	session.poll();
 	assert.deepEqual(h.notices, [], "the first freeze is too old to count");
+	h.clock += 9 * 60_000;
+	session.stalled(5_000);
+	h.clock += 2 * 60_000;
+	session.poll();
+	assert.equal(h.notices.length, 1, "a poll that comes late still knows of two freezes in one window");
 	const current = harness(t, old, old);
 	const newest = new UpdateSession(current.host);
 	newest.start("startup");
 	newest.stalled(60_000);
 	newest.poll();
 	assert.deepEqual(current.notices, [], "nothing newer to move to");
+	const rpc = harness(t, old, next, { previous: old });
+	(rpc.host as { mode: string }).mode = "rpc";
+	const remote = new UpdateSession(rpc.host);
+	switchSettings(rpc, next(rpc.paths.root));
+	remote.start("startup");
+	remote.stalled(60_000);
+	remote.poll();
+	assert.deepEqual(rpc.notices, [], "only the terminal UI has the command");
 });
 
 test("a ready update that waits 30 minutes for idle says so in the status line", (t) => {

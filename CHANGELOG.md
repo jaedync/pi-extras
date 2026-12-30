@@ -12,15 +12,20 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Skill `empirical-research` by Dan McAteer (MIT): decides "should we do X?"
   from evidence, with a small budget of checks and an attempt to reverse its
   own verdict.
-- A session on an old version that froze for 20 seconds or more in 10 minutes
-  says so once in the chat, and names the version that is ready and how to get
-  it. Before, only the footer knew.
+- A session that froze for 20 seconds or more within 10 minutes says so once in
+  the chat when another version is installed, and names that version and how to
+  get it. Before, only the footer knew.
 - Each line of `loop-stall.log` ends with the session ID.
 
 ### Fixed
 
+- A session with thousands of tool results opens fast again. Pi did not answer
+  for 130 seconds when a session with 21,000 results opened, and again at each
+  compaction, because folded mode copied its whole list for each result.
 - The footer showed an update notice as "Pi 1.11.… it" when it was narrow. It
-  now shows "update: restart Pi" or "update: /reload".
+  now shows "update: restart Pi" or "update: /reload", or only the last part.
+- An update notice says "restart Pi" when files of a loaded package changed on
+  disk. It said "/reload", which would mix old and new files.
 - A long link that `pull_link` saves to a file no longer stops Pi while the
   file is written and old files are removed.
 - Cache Compaction no longer reads the whole list of request hashes again for

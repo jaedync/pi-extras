@@ -210,9 +210,6 @@ const STATUS_FALLBACK_MIN = 12;
 /** Shortens verbose plain-text statuses cleanly before ever truncating with "…" or cutting existing footer cells. */
 function shortenStatus(text: string): string {
 	if (text.includes("\x1b")) return text;
-	// Cut in the middle, "Pi 1.11.0 → 1.12.0, … ready: restart Pi to use it" would lose what to do.
-	const updateReady = /\bready\b.*?(\/reload|\brestart\b).* to use it\b/i.exec(text);
-	if (updateReady) return updateReady[1] === "/reload" ? "update: /reload" : "update: restart Pi";
 	const autoUpdate = /^auto-update:\s*downloading\s+(.+)$/i.exec(text);
 	if (autoUpdate) return `↓${autoUpdate[1]}`;
 	const voiceRec = /^voice:\s*recording\s+(.+)$/i.exec(text);
@@ -227,7 +224,12 @@ function shortenStatus(text: string): string {
 }
 
 /** Candidate forms of a status from fullest to most compact. */
-function statusForms(text: string): string[] {
+function statusForms({ key, text }: { readonly key: string; readonly text: string }): string[] {
+	// Cut in the middle, "Pi 1.11.0 → 1.12.0, … ready: restart Pi to use it" would lose what to do.
+	const updateBy = key === "auto-update" ? /(\/reload|\brestart)(?: Pi)? to use it\)?\.?$/i.exec(text)?.[1] : undefined;
+	if (updateBy) {
+		return updateBy === "/reload" ? [text, "update: /reload", "/reload"] : [text, "update: restart Pi", "restart Pi", "restart"];
+	}
 	const forms = [text];
 	const short = shortenStatus(text);
 	if (short !== text) forms.push(short);
@@ -261,7 +263,7 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 		const most = (indices: readonly number[]) => indices.reduce((best, y) => (roomAt(y) > roomAt(best) ? y : best), indices[0] ?? 0);
 		const unheld = (indices: readonly number[]) => indices.filter((y) => (groups[y]?.length ?? 0) === 0);
 		for (const status of statuses) {
-			const forms = statusForms(status.text);
+			const forms = statusForms(status);
 			const startAt = Math.min(minFormIndex, forms.length - 1);
 			let placed = false;
 			for (let f = startAt; f < forms.length; f++) {
@@ -301,7 +303,7 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 			return [unheld(victims), unheld(all.slice(1)), victims].find((indices) => indices.length > 0) ?? victims;
 		};
 		for (const status of statuses) {
-			const forms = statusForms(status.text);
+			const forms = statusForms(status);
 			let chosenText = forms.at(-1) ?? status.text;
 			let chosenY: number | undefined;
 			for (const form of forms) {
@@ -337,7 +339,7 @@ function placeStatuses(lines: readonly string[], statuses: ReadonlyArray<{ key: 
 		for (const [index, status] of group.entries()) {
 			const share = shares[index] ?? 0;
 			if (share <= 0) continue;
-			const forms = statusForms(status.raw);
+			const forms = statusForms({ key: status.key, text: status.raw });
 			const best = forms.find((form) => visibleWidth(form) <= share) ?? forms.at(-1) ?? status.text;
 			const rendered = cutStatus(best, share, paint);
 			parts.push({ key: status.key, rendered, width: visibleWidth(rendered) });
