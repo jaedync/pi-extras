@@ -182,6 +182,8 @@ test("agy of a writer in a worktree works there, commits there, and can't write 
 		client();
 		const git = (...args: string[]) => { const run = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd: p.project, encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); return run.stdout.trim(); };
 		git("init", "-q");
+		git("config", "user.name", "Test"); // createWorktree makes a commit too
+		git("config", "user.email", "test@example.invalid");
 		git("add", "-A");
 		git("commit", "-qm", "initial");
 		const head = git("rev-parse", "HEAD");
