@@ -361,7 +361,7 @@ function turnsText(entry: AgentEntry): string[] {
 export function detailFacts(entry: AgentEntry, paint: ViewPaint, now: number, width = Number.POSITIVE_INFINITY): string[] {
 	const state = cellState(entry);
 	const usage = `${tokens(entry.usage.input + entry.usage.cacheRead)} in, ${tokens(entry.usage.output)} out`;
-	const check = entry.checking ? ["check runs"] : entry.check ? [checkText(entry.check)] : [];
+	const check = entry.checking ? ["check runs"] : entry.check && entry.endedAt !== undefined ? [checkText(entry.check)] : [];
 	const facts = (model: string) => [STATE_WORD[state], ...check, model, elapsed(entry, now), usage, spendText(entry), `${entry.toolCalls} tool calls`, ...turnsText(entry), ...(entry.restarts ? [`restarted ${entry.restarts}×`] : [])];
 	const full = entry.modelLabel && entry.modelLabel !== entry.model ? `${entry.modelLabel} (${entry.model})` : entry.model;
 	const parts = visibleWidth(facts(full).join(" · ")) + 1 <= width ? facts(full) : facts(entry.modelLabel ?? entry.model);

@@ -162,7 +162,7 @@ export class Team implements HostTeam {
 		this.questions = new OpenQuestions({ replyTimeoutMs: options.replyTimeoutMs, changed: (asker, waitingOn) => { this.showAsking(asker, waitingOn); this.pump(); } });
 		this.slots = new Slots({ maxConcurrent: options.maxConcurrent, closed: () => this.closed, list: () => this.list(), get: this.lookup, resting: (name) => this.resting.has(name), start: (name) => void this.start(name) });
 		this.wrapUps = new RunWrapUps({ get: this.lookup, list: () => this.list(), patch: (name, patch) => this.patch(name, patch), handle: (name) => this.sessions.get(name), runMessages: (name) => this.sessions.runMessages(name),
-			stop: (name, how) => this.stop(name, how), warn: (message) => (this.options.warn ?? console.warn)(message), abortCheck: (name) => void this.checks.abort(name), ended: (name, reason) => this.endAtBudget(name, reason), failed: (name, error) => this.turnedAwayAtBudget(name, error) }, options.budgetTimes);
+			stop: (name, how) => this.stop(name, how), warn: (message) => (this.options.warn ?? console.warn)(message), abortCheck: (name) => this.checks.abort(name), ended: (name, reason) => this.endAtBudget(name, reason), failed: (name, error) => this.turnedAwayAtBudget(name, error) }, options.budgetTimes);
 		// A note steered during the check would come back as a prompt of its own once the check ends; the run goes without it.
 		this.budgets = new RunBudgets({ now: this.now, over: (name, reason) => this.wrapUps.begin(name, reason), notes: options.budgetTimes ?? {},
 			near: (name, text) => { if (!this.checks.busy(name)) this.sessions.get(name)?.steer(text); } });
@@ -484,7 +484,7 @@ export class Team implements HostTeam {
 		this.slots.remove(name);
 		this.parkResume(name);
 		for (const question of this.questions.of(name)) question.reject(new Error("stopped"));
-		const checkGone = this.checks.abort(name);
+		this.checks.abort(name);
 		const handle = this.sessions.get(name);
 		this.launches.set(name, launch);
 		// An interrupted child has no run in this process, and one that waits for a plan reset let its session go; its last report stays.
@@ -493,7 +493,6 @@ export class Team implements HostTeam {
 		this.patch(name, { state: "stopped", endedAt: this.now(), activity: null, stopReason: options.reason, report: report(), ...this.unreadLeft(name), ...endWait(record, this.now()) });
 		for (const child of stopOrder(this.list().filter((entry) => entry.parent === name))) await this.stop(child.name, { by: name });
 		await handle?.abort().catch(() => undefined);
-		await checkGone;
 		// A message relaunched it during the abort (queued, or launched already): the new run is what its parent hears of.
 		if (this.launches.get(name) !== launch || this.records.get(name)?.state !== "stopped") {
 			// A newer stop of the relaunched child owns the marks now.
@@ -551,13 +550,12 @@ export class Team implements HostTeam {
 		if (this.closing) return this.closing;
 		this.interrupt(reason, owner);
 		this.budgets.clear();
-		const checksGone = this.checks.abort();
+		this.checks.abort();
 		this.sessions.stopTimers();
 		return this.closing = (async () => {
 			const liveHandles = this.sessions.all();
 			this.sessions.clear();
 			await Promise.all([
-				checksGone,
 				Promise.allSettled(liveHandles.map(async (handle) => {
 					try { await handle.abort(); } finally { await handle.dispose(); }
 				})),

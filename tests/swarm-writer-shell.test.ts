@@ -144,7 +144,7 @@ for (const view of VIEWS) {
 		assert.ok(alive(`sleep ${mark(5)}`) && alive(`sleep ${mark(4)}`), "both ran before the stop");
 		stop.abort();
 		assert.equal((await stopped).exitCode, null);
-		// At once: a stop of the worker waits for this end (subagents/checks.ts `abort`).
-		assert.ok(!alive(`sleep ${mark(4)}`) && !alive(`sleep ${mark(5)}`), "none is there when the check has ended");
+		await gone(`sleep ${mark(4)}`);
+		await gone(`sleep ${mark(5)}`);
 	});
 }

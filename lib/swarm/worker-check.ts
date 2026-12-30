@@ -22,7 +22,7 @@
  * - A turn limit, a time budget, or a cap that makes workers wrap up kills the
  *   check that runs, and starts none. The worker still replies, but unchecked.
  * - A stop (of the agent, of the run, at the script's end or a reload) kills
- *   the check that runs and waits for its end. The call gives null.
+ *   the check that runs, without a wait for its end. The call gives null.
  * - A restart is that stop and a new worker, in a new worktree, at step 1.
  * - A drain lets a worker go on through all steps.
  * - A worker that its provider turned away goes on in its chat and worktree, at
@@ -72,6 +72,8 @@ const MAX_VERDICT_CHARS = 300, MAX_OUTPUT_CHARS = 4_000;
 export function savedCheck(value: unknown): WorkerCheck | undefined {
 	const { passed, exitCode, verdict, rounds, output } = (value ?? {}) as Partial<Record<keyof WorkerCheck, unknown>>;
 	if (typeof passed !== "boolean" || typeof verdict !== "string" || typeof output !== "string" || !(exitCode === null || Number.isInteger(exitCode))) return undefined;
-	if (!Number.isInteger(rounds) || (rounds as number) < 0 || (rounds as number) > MAX_FIX_ROUNDS || (passed && exitCode !== 0)) return undefined;
-	return { passed, exitCode: exitCode as number | null, verdict: oneLine(verdict).slice(0, MAX_VERDICT_CHARS), rounds: rounds as number, output: plainText(output).slice(-MAX_OUTPUT_CHARS) };
+	const words = oneLine(verdict).slice(0, MAX_VERDICT_CHARS);
+	// Without words it reads as not checked (NOT_CHECKED), so it can't say that it passed.
+	if (!Number.isInteger(rounds) || (rounds as number) < 0 || (rounds as number) > MAX_FIX_ROUNDS || (passed && (exitCode !== 0 || !words))) return undefined;
+	return { passed, exitCode: exitCode as number | null, verdict: words, rounds: rounds as number, output: plainText(output).slice(-MAX_OUTPUT_CHARS) };
 }

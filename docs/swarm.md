@@ -283,8 +283,8 @@ What goes before what (the full order is at the top of
   correction. The check runs again after a correction that changed files.
 - A worker that reached a turn, time or spend limit has no passed check, also
   when an earlier check passed. It may have changed files since.
-- A stop kills the check that runs and waits for its end. A drain lets the worker finish, with its
-  check and its fix rounds.
+- A stop ends the check's process group and does not wait until its last process
+  is gone. A drain lets the worker finish, with its check and its fix rounds.
 - A worker that its provider turned away goes on later and gets its check, with
   all its fix rounds again.
 

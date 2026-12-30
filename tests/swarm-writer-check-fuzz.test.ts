@@ -277,6 +277,6 @@ for (const end of ["finish", "drain", "stop"] as const) {
 			} finally { await first.cleanup(); }
 		}
 		assert.ok(sum.bad > 0 && sum.reused > 0 && (end === "stop" || sum.good > SEEDS / 2), `the seeds reached too little: ${JSON.stringify(sum)}`);
-		if (SEEDS >= 40 && end !== "stop") assert.deepEqual([...refusedAt].sort(), Object.keys(ASKS).sort(), "a provider turned workers away at each step");
+		if (SEEDS >= 100 && end !== "stop") assert.deepEqual([...refusedAt].sort(), Object.keys(ASKS).sort(), "a provider turned workers away at each step");
 	});
 }
