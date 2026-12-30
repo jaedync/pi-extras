@@ -2,7 +2,7 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
-## 0.56.2 - 2026-12-29
+## 0.56.3 - 2026-12-29
 
 ### Added
 
@@ -17,28 +17,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   shell and its check run in a sandbox with no network that can write only the
   worktree and a private `/tmp`. This needs Linux with bwrap. Without it, such a
   call is refused.
-- Message boards for swarm workers: pass `board: "name"` to `agent()` so workers
-  in one run can share notes while they work. Each worker gets a
-  `post({ text, to })` tool, and teammates receive new posts after their current
-  tool call. A worker can post until its first final reply. Scripts read posts
-  with `posts("name")`, `/swarm` shows them under `m`, and resumes restore posts
-  from reused agents. Calls without `board` keep their previous behavior and
-  prompt. See [docs/swarm.md](docs/swarm.md#message-boards) for when to use a
-  board.
-- Subagents: `HOST_VERSION` is now 20 because an agent record can store a
-  message board ID and a swarm writer's shell. On the first `/reload` to this
-  version, Pi interrupts running children and resumes them by default.
-
-- `/skill:delegate-brief`: helps a model write short briefs for workers and
-  neutral prompts for reviewers. Its `lint-brief.mjs` checks a brief before you
-  send it.
-
-### Changed
-
-- `/skill:search-swarm` describes a bracket for cheap models: four workers, two
-  judges that compare pairs, a final judge and one review by another model.
-- `/skill:search-swarm` can start each approach from rare parts of the task's
-  own material (Stage 0), so that the approaches differ more.
+- Subagents: `HOST_VERSION` is now 20 because an agent record can store a swarm
+  writer's shell. On the first `/reload` to this version, Pi interrupts running
+  children and resumes them by default.
 
 ### Fixed
 
@@ -59,9 +40,49 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   models, and so is a swarm worker that writes.
 - A subagent on an Antigravity model goes on by itself after a `/reload`, in the same
   conversation. Its run failed before, and a finished subagent could not take a new
-  message. This needs the same version of pi-antigravity-thin-client.
+  message. This needs the same version of pi-antigravity-thin-client. When the reload
+  comes before the subagent read its last message, its run fails: start a new one.
 - Security: read-only shells and swarm workers can no longer read the login file
   of Antigravity (`~/.gemini/antigravity-cli/antigravity-oauth-token`).
+- Web search answers "0 results" again for a search with no match. Kagi had
+  changed the text of that page, and each such search failed as an error.
+- A GitHub link is read from its public page when GitHub's API refuses more
+  calls from this machine. No sign-in is needed.
+- Automatic updates: when a start fails, its timers end too.
+- The log of screen stalls keeps each line when two Pi processes rotate it at the
+  same time.
+- Subagents: after a run that failed, the check of the next run always runs. A
+  stop ends the check of a run that a message started right after another stop.
+
+## 0.56.2 - 2026-12-29
+
+### Added
+
+- Message boards for swarm workers: pass `board: "name"` to `agent()` so workers
+  in one run can share notes while they work. Each worker gets a
+  `post({ text, to })` tool, and teammates receive new posts after their current
+  tool call. A worker can post until its first final reply. Scripts read posts
+  with `posts("name")`, `/swarm` shows them under `m`, and resumes restore posts
+  from reused agents. Calls without `board` keep their previous behavior and
+  prompt. See [docs/swarm.md](docs/swarm.md#message-boards) for when to use a
+  board.
+- Subagents: `HOST_VERSION` is now 19 because an agent record can store a
+  message board ID. On the first `/reload` to this version, Pi interrupts
+  running children and resumes them by default.
+
+- `/skill:delegate-brief`: helps a model write short briefs for workers and
+  neutral prompts for reviewers. Its `lint-brief.mjs` checks a brief before you
+  send it.
+
+### Changed
+
+- `/skill:search-swarm` describes a bracket for cheap models: four workers, two
+  judges that compare pairs, a final judge and one review by another model.
+- `/skill:search-swarm` can start each approach from rare parts of the task's
+  own material (Stage 0), so that the approaches differ more.
+
+### Fixed
+
 - Long sessions no longer stop the screen. In folded mode each frame went
   through the whole transcript: 3 ms at 1,000 rows, 115 ms at 40,000. The fold
   plan and the lines before the first change are now kept between frames. In a
@@ -74,21 +95,12 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   overloaded. A read of their settings had left 3 tries in about 14 seconds.
 - Cache compaction does no work over the whole session for a provider whose
   requests it cannot replay, and the message for a read link keeps its lines.
-- Web search answers "0 results" again for a search with no match. Kagi had
-  changed the text of that page, and each such search failed as an error.
-- A GitHub link is read from its public page when GitHub's API refuses more
-  calls from this machine. No sign-in is needed.
-- Automatic updates: when a start fails, its timers end too.
-- The log of screen stalls keeps each line when two Pi processes rotate it at the
-  same time.
 - Security: link reading closes a way past its proxy, limits what it unpacks and
   asks for a token at its guard proxy. `session_log` reads a project's settings
   only when the project is trusted. Downloads, limit polls and logs have a size
   limit.
 - Subagents and swarms: closes races between the end of a subagent and its
   takeover, and an agent of a swarm that the user stopped does not start again.
-- Subagents: after a run that failed, the check of the next run always runs. A
-  stop ends the check of a run that a message started right after another stop.
 - A cancelled compaction no longer leaves its state in the tab status or the
   phase row.
 

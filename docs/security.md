@@ -836,7 +836,7 @@ because an older one starts `agy` in main's folder. A child that may write and w
 in main's folder runs there, as before. A virtual model that can pick
 an Antigravity model needs such a client for the same children, and what `agy` can't
 follow is refused when the model picks it. The other direction has no guard: a
-pi-extras before 0.56.2 tells the client nothing, so its children on Antigravity can
+pi-extras before 0.56.3 tells the client nothing, so its children on Antigravity can
 write, and work in main's folder.
 
 ### Hidden logins and sessions

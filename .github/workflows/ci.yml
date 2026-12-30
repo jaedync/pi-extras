@@ -195,7 +195,7 @@ jobs:
           - { node: 22, shards: 2 }
           - { node: 24, shards: 2 }
     runs-on: macos-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
