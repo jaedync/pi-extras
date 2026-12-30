@@ -14,7 +14,8 @@ import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { swarmWorkerInstructions } from "../lib/swarm/preamble.ts";
 import { readJournal, Replay } from "../lib/swarm/replay.ts";
 import { agentLines, detailFacts, type ViewPaint } from "../lib/swarm/view-lines.ts";
-import { savedCheck } from "../lib/swarm/worker-check.ts";
+import { savedCheck, workerCheck } from "../lib/swarm/worker-check.ts";
+import type { AgentRecord } from "../lib/subagents/types.ts";
 import { agentItem } from "../lib/tool-display/swarm-view.ts";
 import { until } from "./support/swarm-run-harness.ts";
 import { FAIL, PASS, writers } from "./support/writer-harness.ts";
@@ -229,10 +230,18 @@ test("a worker that its provider turned away goes on, and still gets its check w
 		await until(() => s.run.agents[0]?.state === "queued", "its place in line");
 		await until(() => { s.pass(60 * 60_000); return s.live().length === 1; }, "its next try");
 		assert.deepEqual(s.live(), [name], "the same worker, in its chat");
+		assert.equal(s.run.agents[0]?.check, undefined, "nothing of the check before");
 		await works(s, name, "two", FAIL, PASS);
 		await done;
 		assert.equal(journalOf(s).result, "two");
 	});
+});
+
+test("only the check of a worker's last run counts", () => {
+	const record = { check: { command: "npm test" }, checked: { command: "npm test", exitCode: 0, tail: "", attempt: 1, run: 1 }, state: "idle" } as unknown as AgentRecord;
+	assert.equal(workerCheck({ ...record, runs: 1 })?.passed, true);
+	assert.equal(workerCheck({ ...record, runs: 2 })?.passed, false);
+	assert.equal(workerCheck({ ...record, runs: 2, checkSkipped: 2 })?.passed, true, "it changed nothing since");
 });
 
 test("a check that fails puts no agent back in line, though a fallback model had taken over its run", async () => {
