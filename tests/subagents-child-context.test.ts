@@ -108,7 +108,7 @@ test("a launch with an unreadable AGENTS.child.md warns the user, and the next l
 				getCompactionSettings: () => ({ enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 }), applyOverrides() {} }) },
 			hasTrustRequiringProjectResources: () => false,
 			ProjectTrustStore: class { get() { return null; } },
-			SessionManager: { inMemory: () => ({}) },
+			SessionManager: { inMemory: () => ({ getSessionId: () => "child" }) },
 			DefaultResourceLoader: class {
 				constructor(options: { agentsFilesOverride: (base: { agentsFiles: ContextFile[] }) => { agentsFiles: ContextFile[] } }) {
 					given.push(options.agentsFilesOverride({ agentsFiles: files }).agentsFiles);

@@ -13,7 +13,7 @@ test("a child's run keeps Idle GC from collecting until it ends, also when it fa
 	let fail = false;
 	const session = { sessionFile: undefined, messages: [], bindExtensions: async () => {}, subscribe: () => () => {}, dispose() {},
 		prompt: async () => { seen.push(processBusy()); if (fail) throw new Error("model down"); } };
-	const sdk = { SettingsManager: { create: () => SettingsManager.inMemory() }, SessionManager: { inMemory: () => ({}) },
+	const sdk = { SettingsManager: { create: () => SettingsManager.inMemory() }, SessionManager: { inMemory: () => ({ getSessionId: () => "child" }) },
 		DefaultResourceLoader: class { async reload() {} },
 		resolveCliModel: () => ({ model: { provider: "faux", api: "faux", id: "fixture" } }),
 		createAgentSession: async () => ({ session }) };

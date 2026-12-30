@@ -3210,6 +3210,27 @@ instead of running unconfined. A read-only child without a shell can't start
 one with `readOnlyShell`. Such a child can't set a `check`, as a read-only
 child can't.
 
+**Children on Antigravity.** The models of the provider `antigravity`
+(pi-antigravity-thin-client) run in Google's own agent, `agy`, which has its own
+shell and edit tools. Each child has an `agy` process of its own, which works in
+the child's folder and ends with the child. What holds for the child's `bash`
+holds for the whole process:
+
+- `readOnly` or `readOnlyShell`: `agy` runs in a read-only sandbox. It has the
+  network, because it talks to its model, and it always has its shell. Your logins
+  are hidden from it in both cases. This needs Linux with bwrap 0.11 or newer.
+- `isolation: "worktree"`: `agy` runs in the worktree's sandbox, so it can't
+  write into the parent's checkout. Where no sandbox runs, it runs without one, as
+  `bash` does.
+- A child that writes without a worktree has no sandbox.
+
+`agy` does not follow a `tools` list. A list without `bash`, `edit` or `write` is
+refused: use `readOnly: true`, or another model. `readOnly`, and a child that works
+in another folder than main, need a pi-antigravity-thin-client that supports this.
+The spawn is refused without it.
+[Security and privacy](docs/security.md#children-on-antigravity-models) says what
+stays open.
+
 **Hidden logins.** A `readOnlyShell` child and a swarm worker can't read your
 logins, keys and shell histories, or the index of
 [Session Log](#session-log): `~/.ssh`, `~/.gnupg`, `~/.aws`,
@@ -3454,6 +3475,11 @@ and all mail is in main's transcript, a team from the new code takes over from
 `maxConcurrent`, run budgets, `batchMs` and `swapAtTurn`, stay as they were.
 Children get new code of an extension at the latest after `/reload`. They also
 get a new context file or skill at the latest after `/reload`.
+
+A `/reload` stops the `agy` process of a child on an Antigravity model, with the
+commands that it runs. The child then goes on by itself, as the same run and in the
+same `agy` conversation. If `agy` had not yet recorded the child's last message,
+the run fails.
 
 Some reloads must interrupt children:
 

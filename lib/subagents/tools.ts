@@ -9,6 +9,7 @@ import { windowUnavailable, type WindowLookup } from "./windows.ts";
 import { memberName, PANEL_MAX, PANEL_MIN, PANEL_MODES, panelName, type PanelMode } from "./panel.ts";
 import { CHECK_TIMEOUT_MINUTES, MAX_CHECK_CHARS, MAX_CHECK_TIMEOUT_MINUTES, MAX_FIX_ROUNDS, mergeCheck } from "./checks.ts";
 import { allowedTools, checkAllowlist, CLOCK_TOOL } from "./allowlist.ts";
+import { AGY_PROVIDER, agyProblem } from "./antigravity.ts";
 import { MAX_RUN_MINUTES } from "./budget.ts";
 import { childMessageDescription, mainMessageDescription, stopDescription, subagentDescription } from "./describe.ts";
 import { capReport, clockText, reportText, rosterText } from "./format.ts";
@@ -16,6 +17,7 @@ import { type CallerThinking, isThinking, type ModelChoice, refOf, resolveModel,
 import { baseName, EVERYONE, MAIN } from "./names.ts";
 import { teamNow } from "./status.ts";
 import type { Delivered, HostTeam, SendResult } from "./contract.ts";
+import { startsElsewhere } from "./placement.ts";
 import { type AgentRecord, type CheckUpdate, LIVE_STATES, neverStarted, type SpawnRequest } from "./types.ts";
 import { INTENT_SCHEMA } from "../tool-feedback/intent.ts";
 
@@ -29,6 +31,8 @@ const STOP_SNIPPET = "Stop a subagent whose work is no longer needed";
 export interface ToolContext {
 	/** Read at each call: after a /reload, the team may change once it is quiet (host.ts). */
 	readonly team: HostTeam;
+	/** Main's folder. */
+	readonly cwd?: string;
 	allowed: readonly ModelChoice[];
 	/** Used when the call names no model: the configured default, else the parent's. */
 	fallbackModel: string | null;
@@ -227,7 +231,11 @@ function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, ch
 	const shell = params.readOnlyShell === true;
 	const problem = shell ? tc.shellProblem?.() : undefined;
 	if (problem) throw new Error(`readOnlyShell needs a sandbox (bwrap on Linux, sandbox-exec on macOS), and none runs here. ${problem} Use readOnly without a shell.`);
-	const tools = spawnTools(tc, parent, params.tools, params.readOnly === true || shell, shell);
+	const readOnly = params.readOnly === true || shell;
+	const tools = spawnTools(tc, parent, params.tools, readOnly, shell);
+	const elsewhere = startsElsewhere(params, tc.team.get(parent), tc.cwd);
+	const unconfined = agyProblem(choice.model, { readOnly, elsewhere, ...(tools ? { tools } : {}) }, () => tc.allowed.some(({ model }) => model.provider === AGY_PROVIDER));
+	if (unconfined) throw new Error(unconfined);
 	const check = checkInput(tc, parent, params);
 	const group = parent === MAIN && !member.panel ? tc.currentGroup?.() : undefined;
 	const name = member.name ?? params.name;
@@ -245,7 +253,7 @@ function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, ch
 		...(afterReports !== undefined ? { afterReports } : {}),
 		...(member.panel ? { panel: member.panel } : {}),
 		...(check ? { check: mergeCheck(check) } : {}),
-		task: params.task.trim(), parent, model: choice.ref, readOnly: params.readOnly === true || shell, ...(shell ? { readOnlyShell: true } : {}),
+		task: params.task.trim(), parent, model: choice.ref, readOnly, ...(shell ? { readOnlyShell: true } : {}),
 		...(params.fullInstructions === true ? { fullInstructions: true } : {}), fork,
 		blocking: params.wait === true, ...(name ? { name } : {}), ...(thinking ? { thinking } : {}),
 	};

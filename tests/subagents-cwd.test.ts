@@ -261,7 +261,7 @@ function sdkHarness(trust: { resources?: boolean; decision?: boolean | null; fal
 		} },
 		hasTrustRequiringProjectResources: (dir: string) => { asked.push(dir); return trust.resources ?? true; },
 		ProjectTrustStore: class { get(dir: string) { asked.push(`store ${dir}`); return trust.decision ?? null; } },
-		SessionManager: { inMemory: (cwd: string) => { directories.push(cwd); return {}; } },
+		SessionManager: { inMemory: (cwd: string) => { directories.push(cwd); return { getSessionId: () => "child" }; } },
 		DefaultResourceLoader: class { constructor(options: { cwd: string }) { directories.push(options.cwd); } async reload() {} },
 		resolveCliModel: () => ({ model: { provider: "test", api: "test", id: "model" } }),
 		createAgentSession: async (options: { cwd: string }) => { directories.push(options.cwd); return { session }; },

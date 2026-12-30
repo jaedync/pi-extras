@@ -5,6 +5,7 @@
  * options are data from a model: every key is checked, and a writer needs a
  * worktree of its own.
  */
+import { agyProblem } from "../subagents/antigravity.ts";
 import type { SwarmConfig } from "./config.ts";
 import { resolveWorkerModel, type WorkerModel } from "./models.ts";
 import { checkSchema, schemaProblem } from "./schema.ts";
@@ -59,6 +60,10 @@ export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig
 	const problem = options.schema === undefined ? undefined : schemaProblem(options.schema);
 	if (problem) return { ok: false, error: `agent(): ${problem}` };
 	const shape = shapeOf(options, config);
+	// A read-only worker's sandbox is checked at its launch.
+	const { provider, ref } = model.model;
+	const writes = shape.ok && !shape.plan.readOnly ? agyProblem({ provider, id: ref.slice(provider.length + 1) }, { readOnly: false, swarm: true }, () => false) : undefined;
+	if (writes) return { ok: false, error: `agent(): ${writes}` };
 	return shape.ok ? { ok: true, plan: { model: model.model, ...(isRecord(options.schema) ? { schema: options.schema } : {}), ...shape.plan } } : shape;
 }
 

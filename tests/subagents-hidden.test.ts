@@ -226,7 +226,7 @@ test("a worktree child whose checkout has no sandbox still gets its hidden paths
 				getCompactionSettings: () => ({ enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 }), applyOverrides() {} }) },
 			hasTrustRequiringProjectResources: () => false,
 			ProjectTrustStore: class { get() { return null; } },
-			SessionManager: { inMemory: () => ({}) },
+			SessionManager: { inMemory: () => ({ getSessionId: () => "child" }) },
 			DefaultResourceLoader: class { async reload() {} },
 			createBashToolDefinition: (_cwd: string, options: { spawnHook?: unknown }) => { hooks.push(options); return { name: "bash", label: "bash", description: "", parameters: {}, execute: async () => ({ content: [] }) }; },
 			resolveCliModel: () => ({ model: { provider: "test", api: "test", id: "model" } }),

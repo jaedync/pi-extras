@@ -39,7 +39,7 @@ test("children that wait on their own subagents (wait: true) lend them their slo
 	h.spawn("Lead B", { name: "lead-b" });
 	h.spawn("Other", { name: "other" });
 	await flush();
-	const context = { team: h.team, allowed: [{ ref: "m", short: "m" }], fallbackModel: "m", thinking: {}, modelTable: "", guide: "", replyTimeoutMs: 60_000, now: Date.now };
+	const context = { team: h.team, allowed: [{ ref: "m", short: "m", model: { provider: "p", id: "m" } }], fallbackModel: "m", thinking: {}, modelTable: "", guide: "", replyTimeoutMs: 60_000, now: Date.now };
 	const waits = ["lead-a", "lead-b"].map((lead) => (subagentTool(context as never, lead).execute as any)("id", { task: `Quick check for ${lead}`, name: `check-${lead}`, wait: true }, undefined, undefined, undefined));
 	await flush();
 	assert.equal(h.team.get("check-lead-a")!.state, "running");
@@ -129,7 +129,7 @@ test("a parent whose wait: true child ended while another agent had their slot w
 	const h = teamHarness({ maxConcurrent: 1 });
 	h.spawn("Lead", { name: "lead" }); await flush();
 	h.spawn("Other", { name: "other" }); await flush();
-	const context = { team: h.team, allowed: [{ ref: "m", short: "m" }], fallbackModel: "m", thinking: {}, modelTable: "", guide: "", replyTimeoutMs: 60_000, now: Date.now };
+	const context = { team: h.team, allowed: [{ ref: "m", short: "m", model: { provider: "p", id: "m" } }], fallbackModel: "m", thinking: {}, modelTable: "", guide: "", replyTimeoutMs: 60_000, now: Date.now };
 	let returned = false;
 	const waiting = (subagentTool(context as never, "lead").execute as any)("id", { task: "check", name: "check", wait: true }, undefined, undefined, undefined)
 		.catch((error: Error) => error).finally(() => { returned = true; });

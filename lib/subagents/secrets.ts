@@ -27,7 +27,7 @@ const FOLDERS: readonly string[] = [
 const FILES: readonly string[] = [
 	".netrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".s3cfg", ".boto", ".vault-token", ".git-credentials", ".config/git/credentials", ".docker/config.json",
 	".cargo/credentials", ".gem/credentials", ".bundle/config", ".gradle/gradle.properties", ".m2/settings.xml", ".m2/settings-security.xml", ".composer/auth.json", ".config/composer/auth.json", ".terraform.d/credentials.tfrc.json", ".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface/token",
-	".claude/.credentials.json", ".claude.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json", ".pi/web-search.json", ".config/pi/web-search.json",
+	".claude/.credentials.json", ".claude.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".gemini/antigravity-cli/antigravity-oauth-token", ".local/share/opencode/auth.json", ".pi/web-search.json", ".config/pi/web-search.json",
 	".bash_history", ".zsh_history", ".local/share/fish/fish_history", ".python_history", ".node_repl_history", ".julia/logs/repl_history.jl", ".psql_history", ".sqlite_history",
 ];
 /** Pi's own logins, with their copies; models.json and web-search.json can hold a provider's key. */

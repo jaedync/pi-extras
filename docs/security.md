@@ -781,6 +781,66 @@ default leaves Mach and XPC services (`launchctl`, `osascript`, `open`,
 is refused, and a child whose sandbox stops working gets a `bash` that
 refuses every command.
 
+### Children on Antigravity models
+
+The provider `antigravity` (pi-antigravity-thin-client) starts Google's own agent,
+`agy`, which runs its own shell and edit tools. Pi's tool list does not hold it
+back. So each child has an `agy` process of its own, which works in the child's
+folder and ends with the child, and the child's sandbox holds the whole process.
+
+A child that may write:
+
+- In a worktree, `agy` runs in the sandbox of the child's `bash`: it can't write
+  into the checkout that the worktree came from, and the sessions of other agents
+  are hidden. It can write elsewhere, as that `bash` can. Where no sandbox runs,
+  Pi warns once and `agy` runs without one, as `bash` does.
+- Without a worktree, `agy` runs without a sandbox and can read the sessions of
+  other agents.
+- A `tools` list without `bash`, `edit` or `write` is refused, because `agy` would
+  not follow it. A swarm worker that writes is refused, because it may have no
+  shell.
+
+The whole `agy` process of a read-only child or swarm worker runs under bwrap, in
+the view of a `readOnlyShell` child:
+
+- Every file is read-only, and `/tmp` is private to the process. The logins and
+  sessions named below are hidden, also from a `readOnly` child without a shell.
+  They stay hidden when another program renews a login while `agy` runs: the
+  folders that hold them are made again without them when `agy` starts. A file
+  that comes new into such a folder later, for example at the top of your home
+  folder, is not seen.
+- `agy` sees its own folders (`~/.gemini`, `~/.config/antigravity` and
+  `~/.cache/antigravity`) and can write there, but the changes stay in memory and
+  end with the process. So it can't leave a setting, a plugin or a program that a
+  later `agy` outside the sandbox would use.
+- The seccomp filter refuses Unix sockets, and variables that look like a login
+  are taken out of the environment.
+
+These things stay open for a read-only child:
+
+- The network. `agy` needs it for its model, so its shell can send out what it
+  can read, and it can reach services on this machine that listen on TCP. A
+  service that changes files for anyone who asks can do so for `agy` too.
+- `agy`'s own login. `agy` must read it, so its shell can too.
+- `agy`'s history. The folders `conversations`, `brain` and `annotations` in
+  `~/.gemini/antigravity-cli` hold the conversations of all sessions, and `agy`
+  can read and change them.
+
+The two packages meet in a registry on `globalThis` that
+`lib/subagents/antigravity.ts` describes. A read-only child on an Antigravity
+model is refused at its spawn and again at each launch when no loaded
+pi-antigravity-thin-client is in that registry, and when the sandbox can't run
+(macOS, Windows, no bwrap, bwrap before 0.11). A child that works in
+another folder than main, such as a worktree, is refused without such a client too,
+because an older one starts `agy` in main's folder. A child that may write and works
+in main's folder runs there, as before. A virtual model that can pick
+an Antigravity model needs such a client for the same children, and what `agy` can't
+follow is refused when the model picks it. The other direction has no guard: a
+pi-extras before 0.56.2 tells the client nothing, so its children on Antigravity can
+write, and work in main's folder.
+
+### Hidden logins and sessions
+
 Swarm workers and `readOnlyShell` children can't read your logins, keys and
 shell histories, or the index of [Session Log](#session-log): known files and folders in your home folder, Pi's `auth.json`
 and `models.json`, and what `subagents.hidePaths` names. The read tools refuse
