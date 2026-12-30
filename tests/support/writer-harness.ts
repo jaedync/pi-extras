@@ -22,6 +22,8 @@ export function writers(source: string, options: SetupOptions = {}) {
 	// In the repository: making a worktree commits too.
 	git("config", "user.name", "t");
 	git("config", "user.email", "t@example.com");
+	// Each worktree is a commit, and a test waits for no disk.
+	git("config", "core.fsync", "none");
 	git("add", ".");
 	git("commit", "-qm", "first");
 	/** The checks that run now, by worker. */

@@ -239,7 +239,8 @@ test("a check that fails puts no agent back in line, though a fallback model had
 	await playing(script(""), async (s, done) => {
 		const name = await worker(s);
 		const record = s.h.team.get(name)!;
-		s.h.hooks.get(name)?.update({ fallbacks: [{ from: record.model, to: "x/y", run: 1, kind: "usage-limit", reason: "usage limit reached", at: 1 }] } as never);
+		// The team moves a refused run so; here the record says that it did.
+		record.fallbacks = [{ from: record.model, to: "x/y", run: 1, kind: "quota", reason: "usage limit reached", at: 1 }];
 		await works(s, name, "done", FAIL);
 		await done;
 		assert.deepEqual([s.run.agents[0]?.state, s.run.agents[0]?.turnedAway, s.begun.length], ["failed", undefined, 1]);
@@ -266,6 +267,24 @@ return writer;`;
 		s.call(mate).finish("seen");
 		await done;
 		assert.equal(journalOf(s).result, "two");
+	});
+	// The first check passed, but a cap cuts the turn that the post brought, after a change that no check saw.
+	await playing(source, async (s, done) => {
+		await until(() => s.live().length === 2, "both");
+		const [name = "", mate = ""] = s.live();
+		s.edits(name);
+		s.call(name).finish("one");
+		const first = await checked(s, name);
+		boardOf(s.h.team.get(mate)?.swarmBoard)?.post(mate, { text: "news" });
+		s.h.late.set(name, s.h.steered.get(name) ?? []);
+		first.end(PASS);
+		await until(() => s.live().includes(name), "the turn for the post");
+		s.edits(name);
+		s.h.team.wrapUp(name, "over its budget");
+		s.call(name).finish("two");
+		s.call(mate).finish("seen");
+		await done;
+		assert.deepEqual([journalOf(s).result, s.run.agents[0]?.check], [null, { passed: false, exitCode: null, verdict: "did not pass before it ended (over its budget)", rounds: 0, output: "" }]);
 	});
 	// Without a check the reply that a board worker gave counts when a later turn breaks; with one, that turn may have changed files.
 	await playing(source, async (s, done) => {
