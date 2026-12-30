@@ -8,19 +8,20 @@ import { type AgentRecord, NO_USAGE } from "../subagents/types.ts";
 import { worktreeFooter } from "../subagents/worktree.ts";
 import { finalText, reportOf } from "../subagents/sessions.ts";
 import type { BoardSeat } from "./board.ts";
-import { type AgentPlan, type Checked, correction, resultOf, workerTask } from "./calls.ts";
+import { type AgentPlan, type Checked, correction, NO_REPLY, resultOf, workerTask } from "./calls.ts";
 import { ownCopy } from "../own-copy.ts";
 import { oneLine } from "./text.ts";
 import type { Timers } from "./journal.ts";
 import type { CallKey } from "./keys.ts";
 import { type AgentEntry, PROMPT_KEEP } from "./report.ts";
+import { checkText, NOT_CHECKED, type WorkerCheck, workerCheck } from "./worker-check.ts";
 
 /** A worker's name in the team: the run's name cut so that `-<seq>` fits the team's limit (subagents/names.ts). */
 export const workerName = (run: string, seq: number): string => `${run.slice(0, NAME_MAX - 1 - Math.max(3, String(seq).length)).replace(/-+$/, "")}-${seq}`;
 
 export function newEntry(seq: number, plan: AgentPlan, phase: string | undefined, vote: boolean, prompt = "", key?: CallKey): AgentEntry {
 	return { seq, label: (plan.label && oneLine(plan.label)) || `agent ${seq}`, phase, model: plan.model.ref, modelLabel: plan.model.label, kind: plan.model.kind, provider: plan.model.provider, vote,
-		...(prompt ? { prompt: ownCopy(prompt.slice(0, PROMPT_KEEP)) } : {}), ...(key ? { key } : {}),
+		...(prompt ? { prompt: ownCopy(prompt.slice(0, PROMPT_KEEP)) } : {}), ...(key ? { key } : {}), ...(plan.check ? { check: NOT_CHECKED } : {}),
 		state: "queued", units: 0, measured: false, usage: NO_USAGE, toolCalls: 0 };
 }
 
@@ -51,6 +52,8 @@ export interface WorkerEnd {
 	readonly firstEnd?: string;
 	/** A run of it used tools and ended at its turn limit, so what it replied then may be incomplete. */
 	readonly atTurnLimit?: boolean;
+	/** How its check ended, when its call has one. */
+	readonly check?: WorkerCheck | undefined;
 }
 
 /** The team's words for a run that ended at its own turn limit (subagents/team.ts countTurn); tests/swarm-run.test.ts pins them. */
@@ -80,7 +83,7 @@ const usedSoFar = (entry: AgentEntry): NonNullable<AgentEntry["prior"]> =>
 
 function spawnWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): string {
 	const spawned = team.spawn({
-		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? { readOnlyShell: true } : {}),
+		task: workerTask(prompt, plan), parent: MAIN, model: plan.model.ref, readOnly: plan.readOnly, ...(plan.shell ? (plan.readOnly ? { readOnlyShell: true } : { swarmShell: true }) : {}), ...(plan.check ? { check: plan.check } : {}),
 		...(plan.worktree ? { isolation: "worktree" as const } : {}), fork: false, blocking: false, swarm: run.runId, ...(plan.maxTurns === undefined ? {} : { maxTurns: plan.maxTurns }),
 		...(run.maxMinutes === undefined ? {} : { maxMinutes: run.maxMinutes }), name: workerName(run.runName, entry.seq), ...(run.web ? { swarmWeb: true } : {}), ...(run.read ? { swarmRead: run.read } : {}), ...(run.board ? { swarmBoard: run.board.id } : {}),
 	});
@@ -128,8 +131,13 @@ function lastResult(team: HostTeam, { name, report, state }: AgentRecord, plan: 
 	return passed || resultOf(state === "failed" ? reportOf(name, replies) : report, plan);
 }
 
-/** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. */
+/** What a worker with a check said to its last prompt, or nothing when that reply is empty or cut: what it said before is about work that has changed since. */
+const lastReply = (team: HostTeam, name: string): string =>
+	finalText(team.messages(name).findLast((message) => ["user", "assistant"].includes((message as { role?: string }).role ?? "")) ?? {});
+
+/** Runs one worker and waits for its end: its reply, or its checked JSON after at most one correction. What goes before what with a check is in worker-check.ts. */
 export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: string, plan: AgentPlan, run: WorkerRun): Promise<WorkerEnd> {
+	if (plan.check) entry.check = NOT_CHECKED;
 	const preStop = stopReasonFor(entry, run);
 	if (preStop !== undefined) return { record: stoppedRecord(team, entry, preStop, run.now()), value: null };
 	const calls = entry.name ? team.get(entry.name)?.toolCalls ?? 0 : 0;
@@ -148,12 +156,13 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 	entry.startedAt = run.now();
 	if (!again) run.board?.hand(true);
 	run.live();
-	const result = (ended: AgentRecord) => (run.board ? lastResult(team, ended, plan) : resultOf(ended.report, plan));
+	const result = (ended: AgentRecord) => (plan.check ? resultOf(lastReply(team, name), plan) : run.board ? lastResult(team, ended, plan) : resultOf(ended.report, plan));
 	let record = await team.whenDone(name);
 	let checked = result(record);
+	let check = plan.check && workerCheck(record);
 	let first: { firstEnd?: string } = {};
 	let atTurnLimit = usedAllTurns(record, again ? calls : 0);
-	if (!checked.ok && plan.schema && record.state === "idle" && !run.stopped() && run.agentStopped?.(entry.seq) === undefined) {
+	if (!checked.ok && plan.schema && check?.passed !== false && record.state === "idle" && !run.stopped() && run.agentStopped?.(entry.seq) === undefined) {
 		const sent = await team.send(MAIN, name, correction(checked.error), { swarmRuntime: true });
 		if (sent.ok) {
 			first = record.budgetEnd ? { firstEnd: record.budgetEnd } : {};
@@ -161,13 +170,15 @@ export async function runWorker(team: HostTeam, entry: AgentEntry, prompt: strin
 			record = await team.whenDone(name);
 			atTurnLimit ||= usedAllTurns(record, before);
 			checked = result(record);
+			check = plan.check && workerCheck(record);
 		}
 	}
+	if (check?.passed === false) return { record, problem: `its ${checkText(check)}`, value: null, atTurnLimit, check, ...first };
 	// A post that comes after a worker's final reply only lets it reply again: when that turn breaks, the reply it gave still counts.
 	if (run.board && record.state === "failed" && checked.ok) record = { ...record, state: "idle" };
-	if (checked.ok) return { record, value: checked.value, atTurnLimit, ...first };
+	if (checked.ok) return { record, value: checked.value, atTurnLimit, check, ...first };
 	// The checker's words quote the reply (its keys, its JSON), and the reason goes into main's report as a fact; the worker got them in its correction (review M4 round 2, M1).
-	return { record, problem: plan.schema && record.report?.trim() ? SCHEMA_MISS : checked.error, value: null, atTurnLimit, ...first };
+	return { record, problem: checked.error === NO_REPLY ? NO_REPLY : SCHEMA_MISS, value: null, atTurnLimit, check, ...first };
 }
 
 /** Why an agent whose reply missed its schema failed, in the runtime's own words. */
@@ -212,7 +223,8 @@ export async function drainAgents(inFlight: ReadonlySet<Promise<unknown>>, timer
 /** An ended worker's record into its entry. */
 export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): void {
 	const { record } = end;
-	const problem = end.problem !== undefined && end.atTurnLimit ? `${end.problem}; it ended ${turnLimitReason(record.maxTurns)}` : end.problem;
+	// A check's own words name the limit already.
+	const problem = end.problem !== undefined && end.atTurnLimit && end.check?.passed !== false ? `${end.problem}; it ended ${turnLimitReason(record.maxTurns)}` : end.problem;
 	const ended = record.state === "idle" && problem === undefined;
 	entry.state = ended ? "done" : record.state === "stopped" ? "stopped" : "failed";
 	entry.endedAt = record.endedAt ?? now;
@@ -223,6 +235,8 @@ export function settleEntry(entry: AgentEntry, end: WorkerEnd, now: number): voi
 	if (ended && ends.some((why) => why !== limit)) entry.wrapped = true;
 	if (end.atTurnLimit) entry.atTurnLimit = record.maxTurns;
 	else delete entry.atTurnLimit;
+	delete entry.checking;
+	if (end.check) entry.check = end.check;
 	if (entry.state === "stopped") entry.reason = `stopped: ${record.stopReason ?? "its run stopped it"}`;
 	// A worker that failed says why itself; "no reply" is only what that left behind.
 	else if (!ended) entry.reason = (record.state !== "idle" ? record.error : undefined) ?? problem ?? record.error ?? record.stopReason ?? `it ended ${record.state}`;

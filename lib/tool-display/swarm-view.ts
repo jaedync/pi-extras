@@ -19,6 +19,7 @@ import { sanitize } from "./format.ts";
 import { endedWord, endingWord } from "../swarm/end-words.ts";
 import { doneText, liveText, NO_WIDTHS, speedText, type Widths } from "../swarm/speed.ts";
 import { nearCapText, spendText } from "../swarm/spend.ts";
+import { afterRounds } from "../swarm/worker-check.ts";
 
 export type SwarmRunState = "running" | "stopping" | "done" | "failed" | "stopped";
 export type SwarmAgentState = "queued" | "live" | "done" | "failed" | "stopped" | "not-run";
@@ -41,6 +42,8 @@ export interface SwarmAgentView {
 	readonly endedAt?: number;
 	readonly wrapped?: boolean;
 	readonly atTurnLimit?: number;
+	readonly check?: { readonly passed: boolean; readonly verdict: string; readonly rounds: number };
+	readonly checking?: boolean;
 	readonly replay?: "reused" | "rerun" | "changed" | "new";
 	readonly restarts?: number;
 }
@@ -274,11 +277,19 @@ export function phaseLine(theme: BandTheme, run: SwarmRunView, options: SwarmLin
 	return phaseLines(theme, run, options)[0];
 }
 
+/** How a writer's check goes or ended; nothing for one that was cut short by something else. */
+function checkWord({ state, checking, check, replay }: SwarmAgentView): Seg | undefined {
+	if (state === "live" && checking) return { text: "check runs", color: "accent" };
+	if (!check?.verdict || replay === "reused" || (state !== "done" && state !== "failed")) return undefined;
+	if (check.passed) return state === "done" ? { text: `check passed${afterRounds(check)}`, color: "success" } : undefined;
+	return { text: `check failed${afterRounds(check)}`, color: "error" };
+}
+
 /** One agent as a line of the list: its model, its task, a word when it did not end well, its time on the run's axis. */
 export function agentItem(agent: SwarmAgentView, runStart: number): ListItem {
 	const startMs = agent.startedAt !== undefined ? Math.max(0, agent.startedAt - runStart) : undefined;
 	const endMs = startMs !== undefined && agent.endedAt !== undefined && agent.state !== "live" ? Math.max(startMs, agent.endedAt - runStart) : undefined;
-	const word = AGENT_WORD[agent.state]
+	const word = checkWord(agent) ?? AGENT_WORD[agent.state]
 		?? (agent.wrapped ? { text: "cut short", color: "warning" } : agent.atTurnLimit !== undefined ? { text: "at turn limit", color: "warning" } : agent.replay === "reused" ? { text: "reused", color: "dim" }
 			: agent.restarts ? { text: `restarted ×${agent.restarts}`, color: "muted" } : undefined);
 	const task = flat(agent.label);

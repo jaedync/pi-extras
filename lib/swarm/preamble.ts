@@ -4,6 +4,7 @@
  * messages, or the rules of its message board when its call names one.
  * Small on purpose: a run starts dozens of these, and each reads it.
  */
+import type { CheckSpec } from "../subagents/types.ts";
 import type { BoardIntro } from "./board.ts";
 
 export interface WorkerPreambleInput {
@@ -12,6 +13,10 @@ export interface WorkerPreambleInput {
 	readonly maxTurns?: number;
 	readonly maxMinutes?: number;
 	readonly worktree?: { readonly path: string };
+	/** A writer has bash too (subagents/sandbox.ts). */
+	readonly swarmShell?: boolean;
+	/** What the harness runs in its worktree when it ends (worker-check.ts). */
+	readonly check?: CheckSpec;
 	/** It has the web tools: its script did not set web: false. */
 	readonly swarmWeb?: boolean;
 	/** What it reads of the user's files, when it may read no others. */
@@ -34,6 +39,17 @@ function boardLines({ board, name, mates, more }: BoardIntro): string[] {
 	];
 }
 
+/** What a check and a writer's shell can do. */
+const SANDBOX = "a sandbox that can write only your worktree and a private /tmp: no network, no servers outside it, git reads only, and all that a command starts ends with it";
+
+function writerLines(path: string, { swarmShell, check }: WorkerPreambleInput): string[] {
+	const shell = swarmShell ? `Your bash is for your own test runs, in ${SANDBOX}.` : "You have no shell.";
+	return [
+		`- Edit files only inside your worktree, ${path}, with the edit and write tools. ${shell} Do not commit, push or publish.`,
+		...(check ? [`- When you end, the harness runs this check in your worktree${swarmShell ? ", in the sandbox of your bash" : `, in ${SANDBOX}`}: ${JSON.stringify(check.command)}. Your work counts only if it passes. ${check.fixUntilPass > 0 ? `If it fails, you get its output and go on, at most ${check.fixUntilPass} times.` : "You get no second try."} Do the task itself: never change the check, or what it measures with, only so that it passes.`] : []),
+	];
+}
+
 export function swarmWorkerInstructions(input: WorkerPreambleInput): string {
 	const lines = [
 		"# You are a swarm worker",
@@ -46,7 +62,7 @@ export function swarmWorkerInstructions(input: WorkerPreambleInput): string {
 		...(input.swarmWeb ? [] : ["- You have no web tools: work from the files and the task."]),
 	];
 	if (input.reads) lines.push(`- Of the user's files you can read ${input.reads.length > 0 ? `only ${input.reads.join(", ")}` : "none"}; the system and its tools are there too. Another path is refused, or looks missing in bash. If your task needs one, say so in your reply, with its path; never report it as missing.`);
-	if (input.worktree) lines.push(`- Edit files only inside your worktree, ${input.worktree.path}, with the edit and write tools. You have no shell. Do not commit, push or publish.`);
+	if (input.worktree) lines.push(...writerLines(input.worktree.path, input));
 	else if (input.vmHome) lines.push(`- Your bash and read tools work in a small Linux VM that you share with the other workers of this run. The folders above are there read-only, without the files that git ignores, as they were when the run began. Your home folder, ${input.vmHome} (~), is yours to write and lasts for the whole task: write scripts there, and copy a repository there to change, build or test it. The VM has no internet; servers on 127.0.0.1 work, and the other workers can reach them.`);
 	else if (input.readOnlyShell) lines.push("- Read-only: your bash runs in a sandbox with read-only files, a private /tmp and no network. Do not try to change files.");
 	else if (input.readOnly) lines.push("- Read-only: you have only tools that read. Do not try to change files or state.");

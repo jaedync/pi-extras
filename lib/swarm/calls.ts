@@ -6,10 +6,14 @@
  * worktree of its own.
  */
 import { agyProblem } from "../subagents/antigravity.ts";
+import { checkError, mergeCheck } from "../subagents/checks.ts";
+import { readOnlyShellProblem } from "../subagents/sandbox.ts";
+import type { CheckSpec, CheckUpdate } from "../subagents/types.ts";
 import type { SwarmConfig } from "./config.ts";
 import { resolveWorkerModel, type WorkerModel } from "./models.ts";
 import { checkSchema, schemaProblem } from "./schema.ts";
 import { oneLine } from "./text.ts";
+import type { WorkerCheck } from "./worker-check.ts";
 
 type Schema = Record<string, unknown>;
 
@@ -20,7 +24,7 @@ export interface AgentPlan {
 	/** The group it belongs to, for groups that run side by side; else the run's phase. */
 	readonly phase?: string;
 	readonly readOnly: boolean;
-	/** Read-only bash in the sandbox (subagents/sandbox.ts). */
+	/** Bash in the sandbox (subagents/sandbox.ts): read-only, or for a writer with its worktree writable. */
 	readonly shell: boolean;
 	/** A writer in a git worktree of its own. */
 	readonly worktree: boolean;
@@ -30,27 +34,32 @@ export interface AgentPlan {
 	readonly details: boolean;
 	/** The message board that it shares with the run's other agents that name it (board.ts). */
 	readonly board?: string;
+	/** What the harness runs in a writer's worktree when it ends; its reply counts only when this passed (worker-check.ts). */
+	readonly check?: CheckSpec;
 }
 
 /** What agent() resolves to with details: true; a worker that failed or was not run still gives null. */
 export interface WorkerDetails {
+	/** Null when its check did not pass, so that no script takes unchecked work for checked work. */
 	readonly reply: unknown;
 	readonly turns: number;
 	/** It used tools and all its turns, so its reply may be incomplete. */
 	readonly atTurnLimit: boolean;
+	/** How its check ended, when its call has one. */
+	readonly check?: Pick<WorkerCheck, "passed" | "exitCode" | "output">;
 }
 
 export type PlanResult = { ok: true; plan: AgentPlan } | { ok: false; error: string };
 
-const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "phase", "readOnly", "shell", "isolation", "maxTurns", "details", "board"]);
+const KEYS: ReadonlySet<string> = new Set(["model", "schema", "label", "phase", "readOnly", "shell", "isolation", "maxTurns", "details", "board", "check", "fixUntilPass", "checkTimeoutMinutes"]);
 export const MAX_LABEL_CHARS = 60;
-/** Options of agent() alone: a voter's schema is the verdict's, and it judges by itself, so it reads no teammate's opinion. */
-const AGENT_ONLY: ReadonlySet<string> = new Set(["details", "board"]);
+/** Options of agent() alone: a voter's schema is the verdict's, it judges by itself, so it reads no teammate's opinion, and it makes nothing to check. */
+const AGENT_ONLY: ReadonlySet<string> = new Set(["details", "board", "check", "fixUntilPass", "checkTimeoutMinutes"]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-/** What the call asks for, checked; an error names the option and what it takes. */
-export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig, mainModel: string | undefined): PlanResult {
+/** What the call asks for, checked; an error names the option and what it takes. `noSandbox` says why no writer's shell runs here, if none does. */
+export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig, mainModel: string | undefined, noSandbox: () => string | undefined = readOnlyShellProblem): PlanResult {
 	if (typeof prompt !== "string" || !prompt.trim()) return { ok: false, error: "agent(prompt, options): prompt must be a non-empty string." };
 	if (!isRecord(options)) return { ok: false, error: "agent(prompt, options): options must be an object." };
 	const unknown = Object.keys(options).find((key) => !KEYS.has(key));
@@ -64,6 +73,8 @@ export function planAgent(prompt: unknown, options: unknown, config: SwarmConfig
 	const { provider, ref } = model.model;
 	const writes = shape.ok && !shape.plan.readOnly ? agyProblem({ provider, id: ref.slice(provider.length + 1) }, { readOnly: false, swarm: true }, () => false) : undefined;
 	if (writes) return { ok: false, error: `agent(): ${writes}` };
+	const unconfined = shape.ok && !shape.plan.readOnly && (shape.plan.shell || shape.plan.check) ? noSandbox() : undefined;
+	if (unconfined) return { ok: false, error: `agent(): check and shell run what a writer wrote, so they need a sandbox (bwrap on Linux), and none runs here. ${unconfined} Leave them out, or run the check yourself on the worktree that the report names.` };
 	return shape.ok ? { ok: true, plan: { model: model.model, ...(isRecord(options.schema) ? { schema: options.schema } : {}), ...shape.plan } } : shape;
 }
 
@@ -82,10 +93,19 @@ function shapeOf(options: Record<string, unknown>, config: SwarmConfig): Shape {
 	if (board !== undefined && (typeof board !== "string" || !board || board.length > MAX_LABEL_CHARS || oneLine(board) !== board)) return { ok: false, error: `agent(): board must be a name of 1 to ${MAX_LABEL_CHARS} characters on one line: the message board that agents of this run share.` };
 	const writer = readOnly === false;
 	if (writer && isolation !== "worktree") return { ok: false, error: 'agent(): a worker that writes needs isolation: "worktree"; workers are read-only by default.' };
-	if (writer && shell === true) return { ok: false, error: "agent(): shell is the read-only sandbox's bash; a writer in its worktree has its own shell." };
+	const check = checkIn(options, writer);
+	if (typeof check === "string") return { ok: false, error: `agent(): ${check}` };
 	// The owner's swarm.maxTurns, when set, is a cap that the script can lower, never raise.
 	const turns = Math.min(maxTurns ?? Number.POSITIVE_INFINITY, config.maxTurns ?? Number.POSITIVE_INFINITY);
-	return { ok: true, plan: { ...(label ? { label } : {}), ...(phase === undefined ? {} : { phase }), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", ...(Number.isFinite(turns) ? { maxTurns: turns } : {}), details: details === true, ...(board === undefined ? {} : { board }) } };
+	return { ok: true, plan: { ...(label ? { label } : {}), ...(phase === undefined ? {} : { phase }), readOnly: !writer, shell: shell === true, worktree: isolation === "worktree", ...(Number.isFinite(turns) ? { maxTurns: turns } : {}), details: details === true, ...(board === undefined ? {} : { board }), ...(check ? { check } : {}) } };
+}
+
+/** The check that the options give a writer, or what is wrong with them. */
+function checkIn({ check, fixUntilPass, checkTimeoutMinutes }: Record<string, unknown>, writer: boolean): CheckSpec | string | undefined {
+	if (check === undefined) return fixUntilPass === undefined && checkTimeoutMinutes === undefined ? undefined : "fixUntilPass and checkTimeoutMinutes go with check, a shell command.";
+	if (!writer) return 'check is for a worker that writes: readOnly: false and isolation: "worktree".';
+	const update = { command: check, fixUntilPass, timeoutMinutes: checkTimeoutMinutes } as CheckUpdate;
+	return checkError(update, { readOnly: false }) ?? mergeCheck(update);
 }
 
 /** The worker's task: the prompt, and with a schema, the reply's required shape. */
@@ -101,9 +121,12 @@ export function correction(error: string): string {
 
 export type Checked = { ok: true; value: unknown } | { ok: false; error: string };
 
+/** The one error of resultOf that does not quote the reply. */
+export const NO_REPLY = "The worker wrote no reply.";
+
 /** The script's value for a worker's reply: the text, or with a schema, the checked JSON. */
 export function resultOf(reply: string | undefined, plan: Pick<AgentPlan, "schema">): Checked {
-	if (reply === undefined || !reply.trim()) return { ok: false, error: "The worker wrote no reply." };
+	if (reply === undefined || !reply.trim()) return { ok: false, error: NO_REPLY };
 	return plan.schema ? checkSchema(reply, plan.schema) : { ok: true, value: reply.trim() };
 }
 

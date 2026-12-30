@@ -145,7 +145,7 @@ function capsText({ maxAgents, maxConcurrent, maxWallMinutes, maxTurns, workerMa
 function filesText(writes: boolean, reading: Reading | undefined): string {
 	const reads = reading === undefined ? "workers can read what you can, without your logins, keys and other sessions"
 		: `workers read ${[...(reading.shown.length > 0 ? reading.shown : ["none of your files"]), "the system and its tools"].join(", ")}${reading.shown.length > 0 ? ", and none of your other files" : ""} (read in meta names others)`;
-	return writes ? `some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step; ${reads}` : `read-only: ${reads}; their shell has no network`;
+	return writes ? `some workers write, each only in its own git worktree, and a shell or a check there has no network; the report lists the worktrees for one merge step; ${reads}` : `read-only: ${reads}; their shell has no network`;
 }
 
 const WRITES = /\breadOnly\s*:\s*false\b/;

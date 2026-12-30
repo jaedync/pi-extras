@@ -48,7 +48,7 @@ test("the plan says when workers write, and holds no terminal control codes from
 	const parsed = parseScript('export const meta = { name: "fix", description: "Fix \\u001b[2K\\u001b[1Ahidden\\u0007 it", phases: ["P\\u001b[8m"] }\nreturn agent("Fix a.ts \\u001b]0;title\\u0007", { readOnly: false, isolation: "worktree" })');
 	assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
 	const plan = buildPlan(input({ script: parsed.script, args: { note: "a\u001b]0;x\u0007b" } }));
-	assert.match(planText(plan), /Files: some workers write, each in its own git worktree and with no shell; the report lists the worktrees for one merge step/);
+	assert.match(planText(plan), /Files: some workers write, each only in its own git worktree, and a shell or a check there has no network; the report lists the worktrees for one merge step/);
 	for (const line of planText(plan).split("\n")) assert.doesNotMatch(line, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/, JSON.stringify(line));
 	assert.match(planText(plan), /Fix hidden it/);
 });

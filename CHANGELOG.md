@@ -6,6 +6,17 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 ### Added
 
+- Swarm writers can have a check: `check: "npm test"` in `agent()` runs that
+  command in the writer's worktree when it ends, and `fixUntilPass` (0 to 5)
+  sends a failure back to it. The call gives the reply only when the last check
+  passed. Otherwise it gives `null`, or with `details: true` the exit code and
+  the output without the reply. `/swarm` and the report say how each check
+  ended. A resume reuses a writer's result only when its check passed. See
+  [docs/swarm.md](docs/swarm.md#writers-with-a-check).
+- `shell: true` now also works for a swarm writer, for its own test runs. Its
+  shell and its check run in a sandbox with no network that can write only the
+  worktree and a private `/tmp`. This needs Linux with bwrap. Without it, such a
+  call is refused.
 - Message boards for swarm workers: pass `board: "name"` to `agent()` so workers
   in one run can share notes while they work. Each worker gets a
   `post({ text, to })` tool, and teammates receive new posts after their current
@@ -14,9 +25,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   from reused agents. Calls without `board` keep their previous behavior and
   prompt. See [docs/swarm.md](docs/swarm.md#message-boards) for when to use a
   board.
-- Subagents: `HOST_VERSION` is now 19 because an agent record can store a
-  message board ID. On the first `/reload` to this version, Pi interrupts
-  running children and resumes them by default.
+- Subagents: `HOST_VERSION` is now 20 because an agent record can store a
+  message board ID and a swarm writer's shell. On the first `/reload` to this
+  version, Pi interrupts running children and resumes them by default.
 
 ### Changed
 
@@ -70,6 +81,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   limit.
 - Subagents and swarms: closes races between the end of a subagent and its
   takeover, and an agent of a swarm that the user stopped does not start again.
+- A stop of a subagent waits until the check that it ran is gone. After a run
+  that failed, the check of the next run always runs.
 - A cancelled compaction no longer leaves its state in the tab status or the
   phase row.
 

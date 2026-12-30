@@ -797,8 +797,8 @@ A child that may write:
 - Without a worktree, `agy` runs without a sandbox and can read the sessions of
   other agents.
 - A `tools` list without `bash`, `edit` or `write` is refused, because `agy` would
-  not follow it. A swarm worker that writes is refused, because it may have no
-  shell.
+  not follow it. A swarm worker that writes is refused, because it has no shell, or
+  one with no network, and `agy` would follow neither.
 
 The whole `agy` process of a read-only child or swarm worker runs under bwrap, in
 the view of a `readOnlyShell` child:
@@ -1047,9 +1047,28 @@ Workers are subagents with the same guards as any child, and these limits:
 - The program that runs the VM is the one that npm installs with Gondolin, or
   QEMU from your `PATH`.
 - Read-only by default. A writer must use its own git worktree. It gets only
-  the read-only tools and `edit` and `write`: no shell and no MCP or extension
-  tool, so it can't push or publish. The report lists the worktree for one
-  merge step.
+  the read-only tools, `edit` and `write`, and with `shell: true` a `bash`. It
+  gets no MCP or extension tool, so it can't push or publish. The report lists
+  the worktree for one merge step.
+- A writer's `bash` and its `check` run code that the worker wrote, so their
+  sandbox is that of a `readOnlyShell` child with one change: the files of the
+  worktree can be written. This is stricter than the sandbox of a subagent in a
+  worktree, which has the network and can commit. The checkout, all git data
+  (with the worktree's own `.git` file) and the home folder are read-only.
+  Logins and sessions are hidden, reads keep to what the run may read, and
+  `/tmp` is private. There is no network, and Unix sockets are refused. A
+  `node_modules/.cache` that exists in the checkout is covered by an empty
+  folder in memory for each command. When a command ends, times out or is
+  stopped, all its processes end. The sandbox sets no limit on CPU time, memory
+  or the disk space of the worktree.
+- Such a worker's tools run one after the other. So no command can swap a path
+  in the worktree for a link while `edit` or `write` uses that path.
+- Where this sandbox can't run (macOS, Windows, no bwrap), a call with `check` or
+  `shell` for a writer is refused. There is no fallback without a sandbox.
+- A passed check says what the command said, and no more. The worker can change
+  tests in its worktree, and code that it wrote runs in the check. Read the
+  change before you apply it. The check's output is the worker's words: the
+  report puts it with the data that is marked as worker output.
 - No `message`, `subagent` or `stop_subagent` tool, and no artifact, Postbox or
   intercom tools, also as a writer. Only the run itself can message a worker,
   and teammates on its message board, when the script gives it one.

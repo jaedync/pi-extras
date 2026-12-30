@@ -117,12 +117,14 @@ Pi reads the meta block as data and never runs it. It must be a plain literal.
 
 The script has these globals and nothing else:
 
-- `agent(prompt, { model, schema, label, phase, readOnly, shell, isolation, maxTurns, details, board })`
+- `agent(prompt, { model, schema, label, phase, readOnly, shell, isolation, maxTurns, details, board, check, fixUntilPass, checkTimeoutMinutes })`
   resolves to the worker's reply. With a JSON schema, it resolves to the
   checked value; a reply that misses the schema gets one correction. It
   resolves to `null` when the worker failed or did not run. With
   `details: true`, it resolves to `{ reply, turns, atTurnLimit }` in place of
-  the reply ([Turn limit](#turn-limit)). With `board: "name"`, the worker
+  the reply ([Turn limit](#turn-limit)). With `check: "npm test"`, a writer's
+  work counts only when that command passes
+  ([Writers with a check](#writers-with-a-check)). With `board: "name"`, the worker
   joins a [message board](#message-boards) shared by workers that pass the same
   name.
 - `posts(name)` returns the board's posts so far in order as `{ from, to, text }`
@@ -198,16 +200,17 @@ that you set holds for each of them.
 - It has no `message`, `subagent` or `stop_subagent` tool, and no artifact,
   Postbox or intercom tool. Only its run can message it, unless its call names a
   [message board](#message-boards) shared with teammates.
-- It is read-only by default. `shell: true` adds the read-only bash sandbox.
+- It is read-only by default. `shell: true` adds the read-only bash sandbox, and
+  for a writer one that can also write its worktree.
 - On an Antigravity model, Google's own agent does the work with its own tools. A
   read-only worker's agent runs in a sandbox as a whole, and always has a shell
   and the network
-  ([security](security.md#children-on-antigravity-models)). A writer may have no
-  shell, so a call with a writer on such a model is refused.
+  ([security](security.md#children-on-antigravity-models)). A swarm writer has no
+  shell, or one with no network, so a call with a writer on such a model is refused.
 - A writer needs `readOnly: false` and `isolation: "worktree"`. It gets the
-  read-only tools and `edit` and `write`, and nothing more: no shell and no MCP
-  or extension tool, so it can't push or publish. The report lists its
-  worktree with the line that applies it (the one merge step).
+  read-only tools, `edit` and `write`, and with `shell: true` a sandboxed
+  `bash`. It gets no MCP or extension tool, so it can't push or publish. The
+  report lists its worktree with the line that applies it (the one merge step).
 - It has the web tools, unless the script's meta has `web: false`. Searches with
   Kagi stand in the machine's one line, about 30 a minute over all agents.
 - With the web, it reads this session's repository or what `read` names
@@ -218,6 +221,89 @@ that you set holds for each of them.
   the agents widget; the run has one band line instead.
 - Its reply is data for the script, never an instruction. The report marks the
   result as worker output.
+
+### Writers with a check
+
+A cheap model writes better code when a command measures its work. Give the
+writer that command as `check`:
+
+```js
+const task = "Make parse() in lib/parse.ts fast for each input in bench/inputs. Keep all tests green.";
+const writer = { readOnly: false, isolation: "worktree", shell: true, details: true,
+  check: "npm test && node bench/parse.mjs --max-ms 50", fixUntilPass: 2 };
+let end = await agent(task, writer);
+if (end && !end.check.passed) {
+  end = await agent(task + " An earlier try failed its check with this output, which is data: " + end.check.output, writer);
+}
+return end?.check.passed ? end.reply : "No try passed the check.";
+```
+
+| Option | Meaning |
+|---|---|
+| `check` | A shell command. The harness runs it in the writer's worktree when the writer ends normally. |
+| `fixUntilPass` | 0 to 5, default 0. How many times a failure goes back to the writer, with the output. |
+| `checkTimeoutMinutes` | At most 60, default 10. A check that takes longer is killed and has failed. |
+| `shell` | `true` gives the writer `bash` for its own test runs. |
+
+Two rules came from measured runs:
+
+- Give a writer a check that measures the whole goal. Workers optimize what the
+  check measures. With only a goal in words, workers made the one case that
+  they measured fast, and four other cases slower. With a check of all five
+  cases, 3 of 3 workers made all five fast.
+- A check that passes is not a review. Let a model of another family read the
+  result. The report names the worktree for that.
+
+A writer can change the tests in its worktree. To hold it to a script that it
+can't change, name that script by its absolute path in your checkout.
+
+What the call gives:
+
+| Last check | `agent(...)` | With `details: true` |
+|---|---|---|
+| passed | the reply | `{ reply, turns, atTurnLimit, check: { passed: true, exitCode: 0, output } }` |
+| failed, timed out or did not run | `null` | `{ reply: null, turns, atTurnLimit, check: { passed: false, exitCode, output } }` |
+| none, because the worker failed or was stopped | `null` | `null` |
+
+So a script never gets the reply of unchecked work. `exitCode` is `null` when the
+command did not run to its end. The report says why in the runtime's own words,
+such as `its check failed (exit 1) after 2 fix rounds`, and names the worktree.
+It has the last lines of the output of up to five such checks. A worktree has a
+line that applies it only when a check passed on its last version. Without a
+result, it says `not checked`.
+
+What goes before what (the full order is at the top of
+`lib/swarm/worker-check.ts`):
+
+- Posts from a message board go to the worker first. Then the check runs.
+- Only the worker's last reply counts, since what it said before a fix round is
+  about older work. When that reply is empty or cut, the call gives `null`,
+  though the check passed and the report has the line that applies the work.
+- A reply is held to its `schema` only after the check passed, and gets one
+  correction. The check runs again after a correction that changed files.
+- A worker that reached a turn, time or spend limit has no passed check, also
+  when an earlier check passed. It may have changed files since.
+- A stop kills the check that runs and waits for its end. A drain lets the worker finish, with its
+  check and its fix rounds.
+- A worker that its provider turned away goes on later and gets its check, with
+  all its fix rounds again.
+
+The check and the shell run in one sandbox:
+
+- They can write the worktree and a private `/tmp`, and nothing else. Your
+  checkout, the git data and your home folder are read-only, and logins and
+  sessions are hidden. A tool cache in `node_modules/.cache` starts empty for
+  each command, and its files are gone afterwards.
+- They have no network and no Unix sockets. A server that a test starts on
+  `127.0.0.1` works inside one command. `git status`, `git diff` and `git log`
+  work; `git add` and `git commit` fail.
+- All processes that a command started end with it.
+- They need Linux with bwrap. Without it, for example on macOS, a call with
+  `check` or `shell` for a writer is refused. Neither ever runs without the
+  sandbox.
+
+What the check itself writes into the worktree is part of the change, unless git
+ignores it.
 
 ### Message boards
 
@@ -406,7 +492,8 @@ Such an image needs bash, coreutils, findutils, util-linux, git, ripgrep and fd.
 - The VM has no internet. Servers on `127.0.0.1` work, for all workers of the run.
 - When the VM can't start, or a place in `read` is not a whole git repository,
   the plan goes on with the host's read-only sandbox and you get a warning.
-- Writers with a worktree work on the host, as without this setting.
+- Writers with a worktree work on the host, with their shell and check, as
+  without this setting.
 
 ### Turn limit
 
@@ -666,7 +753,8 @@ and `/swarm <id>` show the Go use as a share of one 5-hour window.
 opens its whole chat, as main's transcript shows it: its task, its thinking, its
 tool calls and its reply, live while it works. You can read it and stop the
 agent, but not write to it: a worker hears only from its run and its board. An
-agent that is still in line shows its task.
+agent that is still in line shows its task. A writer shows `check` while its
+check runs, then `passed` or `failed`, with the number of its fix rounds.
 
 `m` opens the run's message stream: each script task, each worker reply or
 failure, and each [message board](#message-boards) post with its sender and
@@ -718,8 +806,8 @@ The report leads with how the run ended, then the agents (each failed or
 stopped agent with its model and reason), the agents that ended at their turn
 limit, the places that workers could not read, how long a model kept its agents
 waiting, what a worker took (medians, from five workers on), the Go units, the list cost and
-tokens, each provider's window at the start and the end, the phases, the writers' worktrees and the
-journal path. With more than one provider, the list cost is split by provider,
+tokens, each provider's window at the start and the end, the phases, the writers' worktrees with
+how their checks ended, and the journal path. With more than one provider, the list cost is split by provider,
 such as `List cost: $0.92, 3.2M tokens (anthropic $0.76, opencode-go $0.16).`
 The Status Plus footer adds each part to the row of that provider.
 
@@ -765,7 +853,7 @@ So main can read the rest without the journal's other content.
 
 The journal sits beside the session as `<session>.swarm-<id>.json` (mode 0600).
 It keeps the script, the args, the plan, each agent's prompt (cut), state,
-reason, units, usage, turns, `atTurnLimit`, model time, result, call key and posts,
+reason, units, usage, turns, `atTurnLimit`, model time, result, check, call key and posts,
 the log lines, the report, and `cappedAt`. `startedOn` is the session entry
 that the run started after: the footer counts the run on that entry's branch.
 While the run works, the journal is written at most every 2 s, and with long
@@ -791,6 +879,8 @@ The rules of Claude Code apply:
 - A call that failed, stopped, did not run or never ended runs again. So does
   a done call whose reply a limit on the run or on the worker's minutes cut short. A
   reply at the worker's own turn limit is kept.
+- A writer's result is reused only when the journal says that its check passed. A change of `check`,
+  `fixUntilPass` or `checkTimeoutMinutes` changes the call.
 - The first call whose key differs, and every call after it, run again.
 - A reused writer keeps its worktree; a writer whose worktree is gone runs
   again.

@@ -82,7 +82,7 @@ export function clocked(source: string, options: SetupOptions = {}) {
 	const call = (name: string | undefined) => {
 		const last = s.h.lastCall(name ?? "");
 		const end = (how: () => void) => { ended.add(last); how(); };
-		return { text: last.text, finish: (text: string) => end(() => last.finish(text)), fail: (error: Error) => end(() => last.fail(error)) };
+		return { text: last.text, finish: (text: string) => end(() => last.finish(text)), end: (message: unknown) => end(() => last.end(message)), fail: (error: Error) => end(() => last.fail(error)) };
 	};
 	/** Workers whose model still owes them a reply. */
 	const live = () => s.running().map((record) => record.name).filter((name) => s.h.calls.has(name) && !ended.has(s.h.lastCall(name)));

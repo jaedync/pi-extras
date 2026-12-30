@@ -3021,8 +3021,8 @@ skipped: no changes since the last check.` A change by a subagent counts for
 each agent above it, also when a message resumed that subagent. The harness
 counts each call when it starts, so a compaction does not hide a change. The
 check runs again when its command changed or the last check could not run.
-After a restart, the next check always runs. The child keeps its check for its
-later runs. A `message` with `check` replaces it. A refused message leaves
+After a restart or a run that failed, the next check always runs. The child
+keeps its check for its later runs. A `message` with `check` replaces it. A refused message leaves
 the check as it was. No message removes a check; to make it pass always, set
 `check: "true"`. When that message does not
 give `fixUntilPass` or `checkTimeoutMinutes`, the old values stay. Only main,
@@ -3614,7 +3614,9 @@ The script has `agent`, `vote`, `parallel`, `pipeline`, `phase`, `log`, `posts`
 and `args`, and no imports, files, shell, network, timers, clock or randomness.
 Workers have the web tools and read this session's repository; `meta.read`
 names other folders, and `meta.web: false` takes the web away. `vote` can give each voter its own
-angle or model. Workers that share a `board` name can post findings to each
+angle or model. A writer with a `check` command gives its reply only when that
+command passes in its worktree ([docs/swarm.md](docs/swarm.md#writers-with-a-check)).
+Workers that share a `board` name can post findings to each
 other while they work ([docs/swarm.md](docs/swarm.md#message-boards)). Boards
 work best for small teams on connected tasks. The report has the whole result, unless that would take more
 than a third of main's free

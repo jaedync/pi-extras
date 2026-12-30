@@ -21,7 +21,6 @@ test("a writer needs a worktree, and every option is checked", () => {
 	assert.ok(writer.ok && !writer.plan.readOnly && writer.plan.worktree && writer.plan.label === "fix a" && writer.plan.maxTurns === 8);
 	for (const [options, why] of [
 		[{ readOnly: false }, /needs isolation: "worktree"/],
-		[{ readOnly: false, isolation: "worktree", shell: true }, /read-only sandbox/],
 		[{ model: "gpt-6-luna" }, /not a swarm worker model/],
 		[{ model: "opencode-go/deepseek-v4.1-flash-fast" }, /not a swarm worker model/],
 		[{ schema: { type: "object", oneOf: [] } }, /oneOf is not supported/],

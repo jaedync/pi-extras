@@ -6,7 +6,8 @@
  * - A call that was done there, with the same key (seq and hash), gets its
  *   saved result and starts no worker.
  * - A call that failed, stopped, was not run or was live there runs again,
- *   and so does a done call that a cap told to wrap up (its reply may be cut).
+ *   and so does a done call that a cap told to wrap up (its reply may be cut)
+ *   and one whose check did not pass.
  * - The first call whose key differs (its prompt, options or model changed,
  *   because the script or an earlier result changed), and every call after
  *   it, run again.
@@ -20,12 +21,14 @@ import { type CallKey, MAX_SEQ_CHARS } from "./keys.ts";
 import { cleanPost, MAX_POST_CHARS, type Post, type Seat } from "./posts.ts";
 import { oneLine, plainText } from "./text.ts";
 import type { AgentEntry, AgentState, RunState } from "./report.ts";
+import { savedCheck, type WorkerCheck } from "./worker-check.ts";
 
-/** What a reuse carries into the new run's report: a writer's worktree and the line that applies it, and the turn limit a reply ended at. */
+/** What a reuse carries into the new run's report: a writer's worktree and the line that applies it, the turn limit a reply ended at, and the check that passed. */
 export interface SavedFacts {
 	readonly worktree?: string;
 	readonly apply?: string;
 	readonly atTurnLimit?: number;
+	readonly check?: WorkerCheck;
 }
 
 export interface SavedCall extends SavedFacts {
@@ -54,8 +57,8 @@ export interface ReplayCounts {
 	fresh: number;
 }
 
-/** A done call whose result is whole: one that wrapped up may be cut short. */
-const complete = (call: SavedCall): boolean => call.state === "done" && call.wrapped !== true;
+/** A done call whose result is whole: one that wrapped up may be cut short, and one with a check counts only when that passed. */
+const complete = (call: SavedCall): boolean => call.state === "done" && call.wrapped !== true && call.check?.passed !== false;
 
 export class Replay {
 	/** The run whose journal answers. */
@@ -107,8 +110,8 @@ export class Replay {
 		return [...this.saved.values()].flatMap(({ board }) => [...(board?.posts ?? []).map(({ n }) => n), ...(board?.unread ?? [])]).reduce((last, n) => Math.max(last, n), 0);
 	}
 
-	/** Whether the call with `key` gets a saved result; a call with no key never does. */
-	decide(key: CallKey | undefined): Decision {
+	/** Whether the call with `key` gets a saved result; a call with no key never does, and one with a check (`checks`) only a result that says that it passed. */
+	decide(key: CallKey | undefined, checks = false): Decision {
 		if (this.changedAt !== undefined) return this.live("after-change");
 		const saved = key && !this.used.has(key.seq) ? this.saved.get(key.seq) : undefined;
 		if (!key || !saved) return this.live("new");
@@ -117,9 +120,9 @@ export class Replay {
 			this.changedAt = key.seq;
 			return this.live("changed");
 		}
-		if (!complete(saved)) return this.live("rerun");
+		if (!complete(saved) || (checks && !saved.check)) return this.live("rerun");
 		this.tally.reused++;
-		return { reuse: true, ...(saved.board ? { seat: saved.board } : {}), value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}), ...(saved.atTurnLimit !== undefined ? { atTurnLimit: saved.atTurnLimit } : {}) };
+		return { reuse: true, ...(saved.board ? { seat: saved.board } : {}), value: saved.result, ...(saved.worktree !== undefined ? { worktree: saved.worktree } : {}), ...(saved.apply !== undefined ? { apply: saved.apply } : {}), ...(saved.atTurnLimit !== undefined ? { atTurnLimit: saved.atTurnLimit } : {}), ...(saved.check ? { check: saved.check } : {}) };
 	}
 
 	private live(why: "rerun" | "changed" | "after-change" | "new"): Decision {
@@ -138,6 +141,7 @@ export function reusedEntry(entry: AgentEntry, saved: { readonly value: unknown 
 	if (saved.worktree !== undefined) entry.worktree = saved.worktree;
 	if (saved.apply !== undefined) entry.apply = saved.apply;
 	if (saved.atTurnLimit !== undefined) entry.atTurnLimit = saved.atTurnLimit;
+	if (saved.check) entry.check = saved.check;
 	entry.startedAt = now;
 	entry.endedAt = now;
 }
@@ -194,7 +198,10 @@ function savedCall(value: unknown): SavedCall | undefined {
 	const worktree = path !== undefined && isAbsolute(path) && !/[\r\n]/.test(path) ? path : undefined;
 	const apply = worktree === undefined ? undefined : text(value.apply);
 	const board = savedSeat(value.board);
-	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(typeof value.label === "string" ? { label: value.label } : {}), ...(board ? { board } : {}), ...(value.wrapped === true ? { wrapped: true } : {}), ...(Array.isArray(value.outside) ? { outside: value.outside.filter((place): place is string => typeof place === "string" && isAbsolute(place)) } : {}), ...(Number.isInteger(value.atTurnLimit) && (value.atTurnLimit as number) > 0 ? { atTurnLimit: value.atTurnLimit as number } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}) };
+	const check = savedCheck(value.check);
+	// Whether it passed can't be told: the call runs again.
+	if (value.check !== undefined && !check) return undefined;
+	return { key: { seq, hash }, state: value.state as AgentState, result: value.result, ...(typeof value.label === "string" ? { label: value.label } : {}), ...(board ? { board } : {}), ...(value.wrapped === true ? { wrapped: true } : {}), ...(Array.isArray(value.outside) ? { outside: value.outside.filter((place): place is string => typeof place === "string" && isAbsolute(place)) } : {}), ...(Number.isInteger(value.atTurnLimit) && (value.atTurnLimit as number) > 0 ? { atTurnLimit: value.atTurnLimit as number } : {}), ...(worktree !== undefined ? { worktree } : {}), ...(apply !== undefined ? { apply } : {}), ...(check ? { check } : {}) };
 }
 
 export type ReadResult = { ok: true; journal: ResumeJournal } | { ok: false; error: string };
