@@ -602,6 +602,26 @@ test("a tab that freezes says once that another version is installed, and how to
 	}
 });
 
+test("the advice for a frozen tab fits the files on disk now, and a session that is not saved", (t) => {
+	const old = (root: string) => set(root, "1.4.0", "0.29.0");
+	const frozenTab = (next: (root: string) => UpdateSet, adopt: "notice" | "auto", host: Partial<SessionHost>) => {
+		const h = harness(t, old, next, { previous: old });
+		writeConfig(h.agentDir, { enabled: true, adopt });
+		const session = new UpdateSession({ ...h.host, ...host });
+		switchSettings(h, next(h.paths.root));
+		session.start("startup");
+		h.changed = ["/x/dist/index.js"];
+		session.stalled(20_000);
+		session.poll();
+		session.stop("quit");
+		return h.notices.at(-1) ?? "";
+	};
+	const extras = (root: string) => set(root, "1.4.0", "0.30.0");
+	assert.match(frozenTab(extras, "notice", {}), /Quit Pi and open this session again to get it\.$/, "the files changed after the first check");
+	assert.match(frozenTab(extras, "auto", { launchedByLauncher: false }), /Quit Pi/, "no launcher: Pi moves with a reload, but the user should not");
+	assert.match(frozenTab((root) => set(root, "1.4.1", "0.29.0"), "notice", { sessionFile: () => undefined }), /Restart Pi to get it when you are done here: this session is not saved\.$/);
+});
+
 test("freezes count for 10 minutes, and only while a newer version is ready", (t) => {
 	const old = (root: string) => set(root, "1.4.0", "0.29.0");
 	const next = (root: string) => set(root, "1.4.0", "0.30.0");

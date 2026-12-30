@@ -105,6 +105,31 @@ test("each session keeps one wrapper layer and replaces its decoration", () => {
 	}
 });
 
+test("a wrapper of another program around a layer is kept, and the layer under it draws nothing more", () => {
+	const base = baseEditor();
+	const ctx = host(() => base);
+	const slot = new EditorSlot();
+	const draws = (mark) => () => ({ render: (lines) => [`${lines[0]}${mark}`, ...lines.slice(1)] });
+	slot.install(ctx, draws("a"));
+	const ours = ctx.factory;
+	ctx.ui.setEditorComponent((...args) => ours(...args));
+	slot.restore(ctx);
+	slot.install(ctx, draws("b"));
+	assert.equal(ctx.factory(tui, theme, {}).render(3)[0], "───b");
+});
+
+test("a new decoration of a layer that is in the chain makes the editor on the screen again", () => {
+	const base = baseEditor();
+	let made = 0;
+	const ctx = host(() => base);
+	const slot = new EditorSlot();
+	slot.install(ctx, () => ({ render: (lines) => lines }));
+	const set = ctx.ui.setEditorComponent;
+	ctx.ui.setEditorComponent = (factory) => { made++; set(factory); };
+	slot.install(ctx, () => ({ render: (lines) => lines }));
+	assert.equal(made, 1);
+});
+
 test("with no editor installed the wrapper builds on Pi's default editor", () => {
 	const ctx = host(undefined);
 	new EditorSlot().install(ctx, () => ({ render: (lines) => lines }));

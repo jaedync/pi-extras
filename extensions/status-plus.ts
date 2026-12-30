@@ -252,7 +252,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 		lastChildIndexId = childIndexIdentity(ctx);
 		const loading = transcriptStats?.partial === true;
 		transcriptStats = transcripts.collect(transcriptSource(ctx));
-		for (const id of transcriptStats.chains.keys()) liveChains.delete(id);
+		for (const id of liveChains.keys()) if (transcriptStats.chains.has(id)) liveChains.delete(id);
 		childrenWereActive = transcripts.hasActiveChildren() || processBusy();
 		// What the last walk could not read yet is loading, not spend: no animation for it.
 		if (loading) costTween = undefined;
@@ -498,7 +498,7 @@ export default function statusPlus(pi: ExtensionAPI): void {
 	}
 
 	function toolCounters(stats: SessionStats): FooterModel["counters"] {
-		const toolCalls = toolCount === "calls" ? stats.toolCalls : splitCount(stats.toolCalls, stats.plans, new Map([...liveChains, ...stats.chains]));
+		const toolCalls = toolCount === "calls" ? stats.toolCalls : splitCount(stats.toolCalls, stats.plans, { get: (id) => stats.chains.get(id) ?? liveChains.get(id) });
 		return { prompts: stats.prompts, turns: stats.turns, toolCalls, compactions: stats.compactions };
 	}
 

@@ -144,34 +144,46 @@ function wraps(factory: EditorFactory, wanted: InstalledFactory): boolean {
 	return false;
 }
 
+/** One wrapper in the chain; without `decorate` it passes the editor under it through. */
+interface Layer {
+	readonly factory: InstalledFactory;
+	decorate: ((tui: TUI) => EditorDecoration) | undefined;
+}
+
+function layerOver(base: EditorFactory, decorate: (tui: TUI) => EditorDecoration): Layer {
+	const layer: Layer = {
+		factory: (tui, theme, keybindings) => {
+			const editor = base?.(tui, theme, keybindings) ?? new CustomEditor(tui, theme, keybindings);
+			return layer.decorate ? new WrappedEditor(tui, theme, keybindings, editor, layer.decorate(tui)) : editor;
+		},
+		decorate,
+	};
+	Reflect.set(layer.factory as object, BASE_FACTORY, base);
+	return layer;
+}
+
 /** One extension's place in the editor chain: installed per session, removed on shutdown. */
 export class EditorSlot {
-	private installed: EditorFactory;
-	private decorate: ((tui: TUI) => EditorDecoration) | undefined;
+	private layer: Layer | undefined;
 
 	install(ctx: EditorHost, decorate: (tui: TUI) => EditorDecoration): void {
 		const current = ctx.ui.getEditorComponent();
-		this.decorate = decorate;
-		if (this.installed && wraps(current, this.installed)) return;
-		if (!this.installed) {
-			const factory: InstalledFactory = (tui, theme, keybindings) => {
-				const make = this.decorate;
-				if (!make) return new CustomEditor(tui, theme, keybindings);
-				const base = baseOf(factory)?.(tui, theme, keybindings) ?? new CustomEditor(tui, theme, keybindings);
-				return new WrappedEditor(tui, theme, keybindings, base, make(tui));
-			};
-			this.installed = factory;
+		if (current && this.layer && wraps(current, this.layer.factory)) {
+			this.layer.decorate = decorate;
+			// The editor on the screen was made with the old decoration.
+			ctx.ui.setEditorComponent(current);
+			return;
 		}
-		Reflect.set(this.installed as object, BASE_FACTORY, current);
-		ctx.ui.setEditorComponent(this.installed);
+		// Another program's wrapper can still hold the old layer, out of sight of `wraps`.
+		if (this.layer) this.layer.decorate = undefined;
+		this.layer = layerOver(current, decorate);
+		ctx.ui.setEditorComponent(this.layer.factory);
 	}
 
 	/** Puts back the editor we wrapped, unless another extension has wrapped ours since. */
 	restore(ctx: EditorHost): void {
-		const factory = this.installed;
-		if (!factory || ctx.ui.getEditorComponent?.() !== factory) return;
-		ctx.ui.setEditorComponent(baseOf(factory));
-		this.installed = undefined;
-		this.decorate = undefined;
+		if (!this.layer || ctx.ui.getEditorComponent?.() !== this.layer.factory) return;
+		ctx.ui.setEditorComponent(baseOf(this.layer.factory));
+		this.layer = undefined;
 	}
 }

@@ -173,7 +173,7 @@ ports to Python, Rust and shell are new; no Landmines code is copied.
 `skills/empirical-research/SKILL.md` is the skill of the same name in
 https://github.com/DannyMac180/skills, MIT, Copyright (c) 2026 Dan McAteer. The
 text is unchanged, but for a comment with its origin and the command name in the
-description.
+description and the example.
 
 ```text
 MIT License

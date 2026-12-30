@@ -12,9 +12,10 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - Skill `empirical-research` by Dan McAteer (MIT): decides "should we do X?"
   from evidence, with a small budget of checks and an attempt to reverse its
   own verdict.
-- A session that froze for 20 seconds or more within 10 minutes says so once in
-  the chat when another version is installed, and names that version and how to
-  get it. Before, only the footer knew.
+- In the terminal, a session on an old version says so once in the chat when
+  Pi's own work or garbage collection stopped it for 20 seconds or more within
+  10 minutes. It names the version that is ready and how to get it. Before, only
+  the footer knew.
 - Each line of `loop-stall.log` ends with the session ID.
 
 ### Fixed
@@ -32,8 +33,7 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   each notice that it leaves out of a request.
 - A session that is opened again and again in one Pi process no longer adds an
   editor layer each time.
-- Status Plus no longer keeps live counts of finished replies that the
-  transcript already has.
+- Status Plus no longer copies the counts of all command chains for each frame.
 - `tool_feedback` keeps its limit of records per session also when the log is
   larger than 4 MiB.
 

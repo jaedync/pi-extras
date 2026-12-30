@@ -48,7 +48,7 @@ export function commandsIn(args: unknown): number {
  * tool call id), else the steps its command text plans. A chain that ran none
  * still counts once, and so does a call whose parts add up to nothing.
  */
-export function splitCount(toolCalls: number, plans: ReadonlyMap<string, readonly StepUnit[]>, ran: ReadonlyMap<string, number>): number {
+export function splitCount(toolCalls: number, plans: ReadonlyMap<string, readonly StepUnit[]>, ran: Pick<ReadonlyMap<string, number>, "get">): number {
 	let extra = 0;
 	for (const units of plans.values()) {
 		const steps = units.reduce((sum, unit) => sum + Math.max(1, ran.get(unit.id) ?? unit.planned), 0);

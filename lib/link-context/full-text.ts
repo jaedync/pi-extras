@@ -69,7 +69,16 @@ async function prune(dir: string, keep: string, now: number): Promise<void> {
  * returns its path. Owner-only permissions: the text can come from a link the
  * user did not mean to share with other accounts on the machine.
  */
-export async function saveFullText(pulled: Pulled, dir = fullTextDir(), now = Date.now()): Promise<string> {
+export function saveFullText(pulled: Pulled, dir = fullTextDir(), now = Date.now()): Promise<string> {
+	const saved = lastSave.then(() => save(pulled, dir, now));
+	lastSave = Promise.allSettled([saved]);
+	return saved;
+}
+
+/** One save at a time: pruning of one must not remove an old file that another just took into use again. */
+let lastSave: Promise<unknown> = Promise.resolve();
+
+async function save(pulled: Pulled, dir: string, now: number): Promise<string> {
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	// mkdir does not change a folder that exists; an older or hand-made one may let others list the names.
 	await chmod(dir, 0o700);

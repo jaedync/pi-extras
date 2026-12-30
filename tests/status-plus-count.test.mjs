@@ -92,7 +92,7 @@ test("the tool figure counts chain steps by default; a click counts calls, is sa
 	}
 });
 
-test("a chain saved in the transcript is no longer kept as a live one", async () => {
+test("a frame counts the steps of chains without a copy of all chains", async () => {
 	const branch = [assistant(["a && b && c"])];
 	const app1 = app(branch);
 	await app1.start();
@@ -111,8 +111,7 @@ test("a chain saved in the transcript is no longer kept as a live one", async ()
 			}
 		};
 		try { app1.tools(); } finally { globalThis.Map = OriginalMap; }
-		assert.ok(merged.length > 0);
-		assert.equal(Math.max(...merged), 1, `merged chain entries: ${merged}`);
+		assert.deepEqual(merged, [], "a session can have 25,000 chains");
 	} finally {
 		await app1.stop();
 	}

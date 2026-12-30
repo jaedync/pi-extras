@@ -369,8 +369,11 @@ export class UpdateSession {
 		this.frozenToldFor = target;
 		this.frozen = undefined;
 		this.stalls = [];
-		const how = by === "restart" ? "Quit Pi and open this session again" : "Use /reload";
-		this.host.notify(`This session froze for ${seconds} s within ${FROZEN_WINDOW_MS / 60_000} minutes. Another version is installed: ${change}. ${how} to get it.`, "warning");
+		// Files can have changed since the last check, and /reload would then mix old and new modules.
+		this.onDisk = undefined;
+		const restart = by === "restart" || this.changedOnDisk(target).length > 0;
+		const how = !restart ? "Use /reload to get it." : this.host.sessionFile() ? "Quit Pi and open this session again to get it." : "Restart Pi to get it when you are done here: this session is not saved.";
+		this.host.notify(`This session froze for ${seconds} s within ${FROZEN_WINDOW_MS / 60_000} minutes. Another version is installed: ${change}. ${how}`, "warning");
 	}
 
 	/** Every 15 s: the status line, and a move to the current set when the session is idle. */
