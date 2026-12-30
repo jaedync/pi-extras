@@ -141,22 +141,28 @@ test("a stop during the check aborts it, and a failed run skips it", async () =>
 	await h.team.close();
 });
 
-test("a stop and a close return only once the check that ran is gone", async () => {
-	for (const how of ["stop", "close"] as const) {
-		let kill = () => {};
-		const h = teamHarness({ check: () => new Promise((resolve) => { kill = () => resolve({ exitCode: null, output: "Command aborted" }); }) });
-		const name = h.spawn("long", { name: "impl", check: { command: "sleep 100", fixUntilPass: 0 } });
-		await tick();
-		h.lastCall(name).finish("Done.");
-		await settled();
-		let ended = false;
-		const end = (how === "stop" ? h.team.stop(name, { by: "main" }) : h.team.close()).then(() => { ended = true; });
-		await settled();
-		assert.equal(ended, false, `${how}: its processes still end`);
-		kill();
-		await end;
-		await h.team.close();
-	}
+test("a stop ends the check of the run at work, also when the check of the run before it ended after that one began", async () => {
+	const checks: Array<{ signal: AbortSignal; end: () => void }> = [];
+	const h = teamHarness({ check: (_record, _command, { signal }) => new Promise((resolve) => { checks.push({ signal, end: () => resolve({ exitCode: null, output: "Command aborted" }) }); }) });
+	const name = h.spawn("long", { name: "impl", check: { command: "sleep 100", fixUntilPass: 0 } });
+	await tick();
+	h.lastCall(name).finish("Done.");
+	await settled();
+	void h.team.stop(name, { by: "main" });
+	await settled();
+	await h.team.send("main", name, "Go on.");
+	await settled();
+	calls(h, name, "edit");
+	h.lastCall(name).finish("Done again.");
+	await settled();
+	assert.equal(checks.length, 2);
+	checks[0]!.end();
+	await settled();
+	assert.equal(checks[1]!.signal.aborted, false);
+	void h.team.stop(name, { by: "main" });
+	assert.equal(checks[1]!.signal.aborted, true);
+	checks[1]!.end();
+	await h.team.close();
 });
 
 test("a run over its budget during the check has its check aborted and ends with the reply before it as its report", async () => {

@@ -14,7 +14,7 @@ import { parseSwarmConfig } from "../lib/swarm/config.ts";
 import { swarmWorkerInstructions } from "../lib/swarm/preamble.ts";
 import { readJournal, Replay } from "../lib/swarm/replay.ts";
 import { agentLines, detailFacts, type ViewPaint } from "../lib/swarm/view-lines.ts";
-import { savedCheck, workerCheck } from "../lib/swarm/worker-check.ts";
+import { NOT_CHECKED, savedCheck, workerCheck } from "../lib/swarm/worker-check.ts";
 import type { AgentRecord } from "../lib/subagents/types.ts";
 import { agentItem } from "../lib/tool-display/swarm-view.ts";
 import { END_WAIT_MS } from "../lib/swarm/run.ts";
@@ -433,8 +433,9 @@ test("a resume reuses a result whose check passed, with what it said, and runs a
 test("a journal's check is read as data: one that is not well-formed or contradicts itself counts for nothing", () => {
 	const good = { passed: true, exitCode: 0, verdict: "passed (exit 0)", rounds: 1, output: "ok" };
 	assert.deepEqual(savedCheck(good), good);
-	for (const bad of [undefined, null, "x", {}, { ...good, exitCode: 1 }, { ...good, exitCode: null }, { ...good, rounds: -1 }, { ...good, rounds: 9 }, { ...good, verdict: 1 }, { ...good, output: undefined }]) assert.equal(savedCheck(bad), undefined, JSON.stringify(bad));
+	for (const bad of [undefined, null, "x", {}, { ...good, exitCode: 1 }, { ...good, exitCode: null }, { ...good, rounds: -1 }, { ...good, rounds: 9 }, { ...good, verdict: 1 }, { ...good, verdict: "" }, { ...good, verdict: " \u001b[2K" }, { ...good, output: undefined }]) assert.equal(savedCheck(bad), undefined, JSON.stringify(bad));
 	assert.equal(savedCheck({ ...good, verdict: "a\u001b[2K\nb" })?.verdict, "a b");
+	assert.deepEqual(savedCheck(NOT_CHECKED), NOT_CHECKED, "a call that no check saw keeps its place, and runs again");
 	const journal = { id: "old-1", name: "old", state: "done", script: "return 1", args: null, agents: [{ key: { seq: "1", hash: "0".repeat(32) }, state: "done", result: "x", check: { ...good, exitCode: 1 } }] };
 	const read = readJournal(JSON.stringify(journal));
 	assert.deepEqual(read.ok && read.journal.calls, []);
@@ -448,6 +449,9 @@ test("/swarm and the transcript's row show a check that runs, and passed or fail
 		const facts = () => detailFacts(s.run.agents[0]!, paint, s.time.now)[1] ?? "";
 		const tag = () => agentItem(s.run.agents[0]!, s.run.startedAt).tag?.text;
 		assert.match(row(), /fix a .* live /);
+		assert.doesNotMatch(facts(), /checked/);
+		assert.doesNotMatch(detailFacts({ ...s.run.agents[0]!, state: "queued" }, paint, s.time.now)[1] ?? "", /checked/);
+		assert.match(detailFacts({ ...s.run.agents[0]!, state: "failed", endedAt: s.time.now }, paint, s.time.now)[1] ?? "", /^failed · not checked · /);
 		s.edits(name);
 		s.call(name).finish("one");
 		await checked(s, name);

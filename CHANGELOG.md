@@ -81,8 +81,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   limit.
 - Subagents and swarms: closes races between the end of a subagent and its
   takeover, and an agent of a swarm that the user stopped does not start again.
-- A stop of a subagent waits until the check that it ran is gone. After a run
-  that failed, the check of the next run always runs.
+- Subagents: after a run that failed, the check of the next run always runs. A
+  stop ends the check of a run that a message started right after another stop.
 - A cancelled compaction no longer leaves its state in the tab status or the
   phase row.
 

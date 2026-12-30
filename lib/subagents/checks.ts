@@ -201,7 +201,7 @@ export interface CheckHost {
  * messages, which a compaction can take out of its context.
  */
 export class RunChecks {
-	private readonly running = new Map<string, { readonly controller: AbortController; readonly ended: Promise<CheckResult> }>();
+	private readonly running = new Map<string, AbortController>();
 	private readonly rounds = new Map<string, number>();
 	/** How many calls that can change files each agent and the subagents under it made. */
 	private readonly changes = new Map<string, number>();
@@ -243,11 +243,9 @@ export class RunChecks {
 		return this.running.has(name);
 	}
 
-	/** Aborts `name`'s running check, or every one, which kills its process group; resolves once that is gone. */
-	async abort(name?: string): Promise<void> {
-		const checks = [...this.running].filter(([running]) => name === undefined || running === name).map(([, check]) => check);
-		for (const { controller } of checks) controller.abort();
-		await Promise.allSettled(checks.map(({ ended }) => ended));
+	/** Aborts `name`'s running check, or every one, which kills its process group. */
+	abort(name?: string): void {
+		for (const [running, controller] of this.running) if (name === undefined || running === name) controller.abort();
 	}
 
 	/**
@@ -284,12 +282,12 @@ export class RunChecks {
 		// A subagent's call during the check comes after what the check sees.
 		const changes = this.changes.get(name) ?? 0;
 		const fixes = this.rounds.get(name) ?? 0;
-		const ended = runCheck(handle, record, fixes + 1, controller.signal, () => this.host.now());
-		this.running.set(name, { controller, ended });
+		this.running.set(name, controller);
 		this.host.patch(name, { activity: checkActivity(record.check.command), work: "tool" });
 		let result: CheckResult;
-		try { result = await ended; }
-		finally { this.running.delete(name); }
+		try { result = await runCheck(handle, record, fixes + 1, controller.signal, () => this.host.now()); }
+		// After a stop, a message can start the next run, and its check, before this one has ended.
+		finally { if (this.running.get(name) === controller) this.running.delete(name); }
 		// Aborted by a stop, a close or a run at its budget (wrap-up.ts): what it found is no result.
 		if (this.host.gone(name) || controller.signal.aborted) return null;
 		// A failed check is news main has not heard, even when the run only answered main.
