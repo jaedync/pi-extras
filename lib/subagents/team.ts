@@ -26,6 +26,7 @@ import type { HostTeam, SendResult } from "./contract.ts";
 import { checkError, mergeCheck, RunChecks } from "./checks.ts";
 import { checkoutOf } from "./checkout.ts";
 import { EditLocks } from "./edit-lock.ts";
+import { AGY_CUT_OFF_NOTE, agyCutOff } from "./antigravity.ts";
 import { classifyFailure, fallbackNote, planFallback, turnsAway } from "./fallback.ts";
 import { blockedOnWait, decidePlanWait, endWait, type PlanTimer, planWaitActivity, planWaitNote, PlanWaits, REAL_TIMER, type RunningClock } from "./plan-wait.ts";
 import type { RecoveryConfig } from "../rate-limit-recovery/config.ts";
@@ -923,10 +924,14 @@ export class Team implements HostTeam {
 
 	/**
 	 * A run its model can't serve goes on from its session on the next fallback
-	 * model, the way a resume does, and stays the same run; any other failure, or
-	 * one with no fallback left, ends it.
+	 * model, the way a resume does, and stays the same run; one that a /reload cut
+	 * off on Antigravity goes on there. Any other failure, or one with no fallback left, ends it.
 	 */
 	private failOrFallBack(name: string, error: unknown): void {
+		if (agyCutOff(error)) {
+			this.swaps.take(name);
+			return void this.swap(name, ["code@reload"], AGY_CUT_OFF_NOTE, false);
+		}
 		const record = this.records.get(name)!;
 		const plan = planFallback(record, error instanceof Error ? error.message : String(error), this.fallbackChain(), this.now());
 		if (!plan.ok) {

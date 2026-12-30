@@ -241,8 +241,9 @@ function livePi(pi: ExtensionAPI, ctx: ExtensionContext): LivePi {
  * models, which are read at each call through the host, so a child from before
  * a /reload sees the scope of the module that serves the session now.
  */
-function mainToolContext(scope: Scope, live: LivePi, team: () => HostTeam, models: () => ModelScope, currentGroup: () => string): ToolContext {
+function mainToolContext(cwd: string, scope: Scope, live: LivePi, team: () => HostTeam, models: () => ModelScope, currentGroup: () => string): ToolContext {
 	return {
+		cwd,
 		get team() { return team(); },
 		get allowed() { return models().allowed; },
 		get fallbackModel() { return models().fallbackModel; },
@@ -448,7 +449,7 @@ class Service implements Served {
 		this.options = options;
 		this.live = live;
 		const team = (): HostTeam => this.current.team;
-		this.tools = mainToolContext(scope, live, team, () => this.current.ports.models(), options.currentGroup);
+		this.tools = mainToolContext(ctx.cwd, scope, live, team, () => this.current.ports.models(), options.currentGroup);
 		this.ports = {
 			send: (message, sendOptions) => pi.sendMessage(message as Parameters<ExtensionAPI["sendMessage"]>[0], sendOptions),
 			route: options.route,

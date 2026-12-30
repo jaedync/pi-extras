@@ -12,6 +12,8 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { delimiter, dirname, join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { AGY_REGISTRY, agyProblem, confineAgy, type AgyNeeds } from "../lib/subagents/antigravity.ts";
 import { childToolNames } from "../lib/subagents/child.ts";
 import { covered, NOTHING_HIDDEN, withReach, withSecrets } from "../lib/subagents/hidden.ts";
@@ -185,7 +187,7 @@ test("agy of a writer in a worktree works there, commits there, and can't write 
 		const head = git("rev-parse", "HEAD");
 		for (const name of ["one", "two"]) {
 			const worktree = createWorktree(p.project, name);
-			confineAgy(name, worktree.path, { ...WRITER, worktree }, p.hiding, sandboxFor(worktree)!.prefix);
+			confineAgy(name, worktree.path, WRITER, p.hiding, () => sandboxFor(worktree));
 			const wrote = agy(p, name, `echo ${name} > new.txt && echo ${name} > a.txt && git add -A && git -c user.name=T -c user.email=t@example.invalid commit -qm ${name} && echo "$KEPT" && echo x > ~/.gemini/written`, { KEPT: "its environment", GITHUB_TOKEN: "kept" });
 			assert.equal(wrote.out, "its environment", wrote.err);
 			assert.equal(wrote.env.GITHUB_TOKEN, "kept", "as the child's bash has it");
@@ -200,6 +202,24 @@ test("agy of a writer in a worktree works there, commits there, and can't write 
 		const [one, two] = ["one", "two"].map((name) => registry()!.sessions.get(name)!);
 		assert.ok(one!.id !== two!.id && one!.cwd !== two!.cwd && !one!.readOnly);
 	} finally { p.done(); }
+});
+
+test("after its end, a child leaves nothing of itself in the registry but its id and folder", async () => {
+	client();
+	setFlagsFromString("--expose_gc");
+	const collect = runInNewContext("gc") as () => void;
+	const started = (): { child: WeakRef<object>; end: () => Promise<void> } => {
+		const child = { ...WRITER }, sandbox = { child };
+		return { child: new WeakRef(child), end: confineAgy("child", "/", child, () => ({ dirs: [], files: [], from: child }), () => void sandbox) };
+	};
+	const { child, end } = started();
+	await end();
+	await new Promise((resolve) => setImmediate(resolve));
+	collect();
+	assert.equal(child.deref(), undefined);
+	const { wrap, ...left } = registry()!.sessions.get("child")!;
+	assert.deepEqual(Object.keys(left), ["id", "cwd", "readOnly"]);
+	assert.throws(() => wrap({ read: [], scratch: [], kept: [], logins: [] }, {}), /has ended/);
 });
 
 test("agy of a writer without a worktree runs in its folder as its bash does, without a sandbox, until the child ends", async () => {
@@ -242,14 +262,14 @@ test("a read-only child on Antigravity needs a client that confines agy, and a s
 
 test("a child that may write is refused where agy would not keep a promise of its spawn", () => {
 	const some = () => true, virtual = { provider: "router", id: "auto", api: "pi-virtual" };
-	const worktree = { ...WRITER, worktree: true }, list = { ...WRITER, tools: ["read", "grep"] }, swarm = { ...worktree, swarm: "run" };
+	const elsewhere = { ...WRITER, elsewhere: true }, list = { ...WRITER, tools: ["read", "grep"] }, swarm = { ...elsewhere, swarm: "run" };
 	// An older client starts agy in main's folder and with no sandbox.
-	assert.match(agyProblem(AGY, worktree, some) ?? "", /can't keep them inside its worktree.*another model.*update pi-antigravity-thin-client/);
-	assert.match(agyProblem(virtual, worktree, some) ?? "", /can't keep them inside its worktree/);
+	assert.match(agyProblem(AGY, elsewhere, some) ?? "", /works in the main session's folder.*another model.*update pi-antigravity-thin-client/);
+	assert.match(agyProblem(virtual, elsewhere, some) ?? "", /works in the main session's folder/);
 	assert.match(agyProblem(virtual, list, some) ?? "", /can pick an Antigravity model.*update/);
 	assert.equal(agyProblem(AGY, WRITER, some), undefined, "as before");
 	client();
-	assert.equal(agyProblem(AGY, worktree, some), undefined);
+	assert.equal(agyProblem(AGY, elsewhere, some), undefined);
 	assert.match(agyProblem(AGY, list, some) ?? "", /tools list.*readOnly: true.*another model/);
 	assert.match(agyProblem(AGY, swarm, some) ?? "", /no shell.*read-only.*another model/);
 	for (const tool of ["bash", "edit", "write"]) assert.equal(agyProblem(AGY, { ...WRITER, tools: ["read", tool] }, some), undefined);
@@ -283,13 +303,15 @@ test("where no sandbox runs, agy does not start", { skip }, () => {
 test("the spawn is refused with what to do, and a child that may write still starts", { skip }, async () => {
 	const h = teamHarness();
 	const allowed = [{ ref: "antigravity/gemini-4-neon", model: AGY }];
-	const tool = subagentTool({ team: h.team, allowed: allowed as never, fallbackModel: allowed[0]!.ref, thinking: {}, modelTable: "", guide: "", replyTimeoutMs: 60_000, now: Date.now,
+	const cwd = process.cwd();
+	const tool = subagentTool({ cwd, team: h.team, allowed: allowed as never, fallbackModel: allowed[0]!.ref, thinking: {}, modelTable: "", guide: "", replyTimeoutMs: 60_000, now: Date.now,
 		childTools: (readOnly, shell) => childToolNames(["read", "bash", "edit"], readOnly, [], shell) }, "main");
 	const run = (params: Record<string, unknown>) => (tool.execute as any)("id", params, undefined, undefined);
 	for (const more of [{ readOnly: true }, { readOnlyShell: true }]) await assert.rejects(run({ task: "x", ...more }), /antigravity\/gemini-4-neon .*Choose another model, or leave out readOnly/);
 	await run({ task: "x", name: "writer" });
 	assert.equal(h.team.get("writer")!.readOnly, false);
-	await assert.rejects(run({ task: "x", isolation: "worktree" }), /can't keep them inside its worktree/);
+	for (const place of [{ isolation: "worktree" }, { cwd: join(cwd, "tests") }]) await assert.rejects(run({ task: "x", ...place }), /works in the main session's folder/);
+	await run({ task: "x", name: "here", cwd });
 	client();
 	await assert.rejects(run({ task: "x", tools: ["read"] }), /tools list.*readOnly: true/);
 	await run({ task: "x", name: "editor", tools: ["read", "edit"] });

@@ -830,9 +830,10 @@ The two packages meet in a registry on `globalThis` that
 `lib/subagents/antigravity.ts` describes. A read-only child on an Antigravity
 model is refused at its spawn and again at each launch when no loaded
 pi-antigravity-thin-client is in that registry, and when the sandbox can't run
-(macOS, Windows, no bwrap, bwrap before 0.11). A child in a worktree is refused
-without such a client too, because an older one starts `agy` in main's folder. Any
-other child that may write then runs there, as before. A virtual model that can pick
+(macOS, Windows, no bwrap, bwrap before 0.11). A child that works in
+another folder than main, such as a worktree, is refused without such a client too,
+because an older one starts `agy` in main's folder. A child that may write and works
+in main's folder runs there, as before. A virtual model that can pick
 an Antigravity model needs such a client for the same children, and what `agy` can't
 follow is refused when the model picks it. The other direction has no guard: a
 pi-extras before 0.56.2 tells the client nothing, so its children on Antigravity can

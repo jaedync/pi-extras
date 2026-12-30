@@ -5,7 +5,7 @@
  */
 import { checkoutOf, CONTROL, resolveCwd } from "./checkout.ts";
 import type { AgentRecord, SpawnRequest, Worktree } from "./types.ts";
-import { createWorktree, placeInWorktree, within } from "./worktree.ts";
+import { createWorktree, placeInWorktree, realTarget, within } from "./worktree.ts";
 
 export interface Placement {
 	readonly worktree?: Worktree;
@@ -39,6 +39,14 @@ function namedCwd(request: Pick<SpawnRequest, "cwd" | "isolation">, parent: Agen
 		return { ok: false, error: `${parent.name} is read-only, so its subagents can't make a worktree from a cwd. Leave out cwd or isolation.` };
 	}
 	return { ok: true, cwd };
+}
+
+/** Whether a child would start in another folder than main; a cwd that `placeChild` will refuse counts as main's. */
+export function startsElsewhere(request: Pick<SpawnRequest, "cwd" | "isolation">, parent: AgentRecord | undefined, main: string | undefined): boolean {
+	if (request.isolation === "worktree") return true;
+	const named = namedCwd(request, parent ?? null);
+	const cwd = named.ok ? named.cwd ?? parent?.cwd ?? parent?.worktree?.path : undefined;
+	return cwd !== undefined && (main === undefined || realTarget(cwd) !== realTarget(main));
 }
 
 /** Places the child `name` that `parent` (null for main) starts; makes its worktree when the spawn asks for one. */

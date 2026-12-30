@@ -15,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { isVirtualModel } from "../routed-model.ts";
-import { hidingNow, type HidingSource, type Prefix, type ProgramNeeds, readOnlyProgramPrefix, readOnlyProgramProblem } from "./sandbox.ts";
+import { hidingNow, type HidingSource, type ProgramNeeds, readOnlyProgramPrefix, readOnlyProgramProblem, type Sandbox } from "./sandbox.ts";
 import { withoutSecrets } from "./secrets.ts";
 import { realTarget, within } from "./worktree.ts";
 
@@ -34,6 +34,8 @@ interface Confinement {
 	readonly cwd: string;
 	/** The client then leaves agy's MCP servers off, and starts nothing for an empty prefix. */
 	readonly readOnly: boolean;
+	/** Set by the client when a reload or a move ended agy in the middle of a turn, with the child's messages all in its conversation. */
+	cutOff?: boolean;
 	wrap(needs: AgyNeeds, env: NodeJS.ProcessEnv): { readonly prefix: readonly string[]; readonly env: NodeJS.ProcessEnv };
 }
 
@@ -53,8 +55,8 @@ const ADVICE = "Choose another model, or leave out readOnly to let it change fil
 /** What a child was given, as its record has it. */
 export interface AgyChild {
 	readonly readOnly: boolean;
-	/** Set for a child that works in a worktree. */
-	readonly worktree?: unknown;
+	/** It works in another folder than main, such as a worktree. */
+	readonly elsewhere?: boolean;
 	readonly tools?: readonly string[];
 	/** Set for a swarm worker. */
 	readonly swarm?: unknown;
@@ -85,13 +87,32 @@ export function agyProblem(model: { readonly provider: string; readonly id: stri
 	const limit = limitProblem(child);
 	// A virtual model may never pick one: `wrap` refuses when it does.
 	if (limit && !virtual) return `${why}, ${limit}`;
-	if (registry().clients.size === 0 && (child.readOnly || child.worktree || limit)) {
-		const [kept, advice] = child.readOnly ? ["read-only", `${ADVICE} Or`] : [child.worktree ? "inside its worktree" : "to its tools list", "Choose another model, or"];
-		return `${why}, and this version of pi-antigravity-thin-client can't keep them ${kept}. ${advice} update pi-antigravity-thin-client.`;
+	if (registry().clients.size === 0 && (child.readOnly || child.elsewhere || limit)) {
+		const [fault, advice] = child.readOnly ? ["can't keep them read-only", `${ADVICE} Or`]
+			: [child.elsewhere ? "always works in the main session's folder" : "can't keep them to a tools list", "Choose another model, or"];
+		return `${why}, and this version of pi-antigravity-thin-client ${fault}. ${advice} update pi-antigravity-thin-client.`;
 	}
 	const problem = virtual || !child.readOnly ? undefined : readOnlyProgramProblem();
 	return problem && `${why}, and no sandbox runs here to keep them read-only. ${problem} ${ADVICE}`;
 }
+
+const CUT_OFF = "AgyCutOff";
+/** Whether a run failed because a /reload of Pi cut its agy off. By name: after a /reload, the child can be from another copy of this file. */
+export const agyCutOff = (error: unknown): boolean => error instanceof Error && error.name === CUT_OFF;
+
+/**
+ * Marks `error` for `agyCutOff` when it is the client's for a turn of this session that a /reload cut off (its CUT_OFF_ERROR). The
+ * client keeps the conversation for the Pi session, so the run can go on there: once for each cut, since any provider can say this text.
+ */
+export function markAgyCutOff(sessionId: string, error: unknown): unknown {
+	const entry = registry().sessions.get(sessionId);
+	if (entry?.cutOff && error instanceof Error && error.message.startsWith("Antigravity stopped in the middle of its work, because Pi reloaded.")) {
+		entry.cutOff = false;
+		error.name = CUT_OFF;
+	}
+	return error;
+}
+export const AGY_CUT_OFF_NOTE = "[Pi reloaded, and that stopped you and the commands that you ran. Your work so far is kept. Continue where you stopped.]";
 
 /** The narrow view leaves out /run, where the file that this names often is; without it, no name is found. */
 const NAME_SERVERS = "/etc/resolv.conf";
@@ -105,28 +126,29 @@ const readOnlyWrap = (cwd: string, hiding: HidingSource): Confinement["wrap"] =>
 	return { prefix, env: withoutSecrets(env) };
 };
 
+const writerWrap = (child: AgyChild, sandbox: () => Sandbox | undefined): Confinement["wrap"] => (_needs, env) => {
+	const limit = limitProblem(child);
+	if (limit) throw new Error(`Antigravity ${RUNS}, ${limit}`);
+	return { prefix: sandbox()?.prefix() ?? [], env };
+};
+
+const endedWrap: Confinement["wrap"] = () => { throw new Error("This subagent has ended, so Antigravity does not start for it."); };
+
 /**
  * From now on, each agy process of the session `sessionId` is the child's own
  * and runs in `cwd`: read-only without the paths of `hiding`, or for a child
  * that may write, under `sandbox` where it has one. The returned call ends
- * them. The entry stays, so that a late request starts no agy in main's folder.
+ * them. The entry stays, so that a late request starts no agy in main's folder,
+ * but without `wrap`, which holds the child's launcher and its parent.
  */
-export function confineAgy(sessionId: string, cwd: string, child: AgyChild, hiding: HidingSource, sandbox?: Prefix): () => Promise<void> {
+export function confineAgy(sessionId: string, cwd: string, child: AgyChild, hiding: HidingSource, sandbox: () => Sandbox | undefined = () => undefined): () => Promise<void> {
+	const { sessions } = registry();
 	const id = randomUUID();
-	let wrap: Confinement["wrap"] | undefined = child.readOnly ? readOnlyWrap(cwd, hiding) : (_needs, env) => {
-		const limit = limitProblem(child);
-		if (limit) throw new Error(`Antigravity ${RUNS}, ${limit}`);
-		return { prefix: sandbox?.() ?? [], env };
-	};
-	registry().sessions.set(sessionId, {
-		id, cwd, readOnly: child.readOnly,
-		wrap(needs, env) {
-			if (!wrap) throw new Error("This subagent has ended, so Antigravity does not start for it.");
-			return wrap(needs, env);
-		},
-	});
+	const entry: Confinement = { id, cwd, readOnly: child.readOnly, wrap: child.readOnly ? readOnlyWrap(cwd, hiding) : writerWrap(child, sandbox) };
+	sessions.set(sessionId, entry);
 	return async () => {
-		wrap = undefined;
+		// The client can still hold the entry itself.
+		entry.wrap = endedWrap;
 		await Promise.allSettled([...registry().clients].map((client) => client.release(id)));
 	};
 }
