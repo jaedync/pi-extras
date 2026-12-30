@@ -2,6 +2,25 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Added
+
+- Swarm writers can have a check: `check: "npm test"` in `agent()` runs that
+  command in the writer's worktree when it ends, and `fixUntilPass` (0 to 5)
+  sends a failure back to it. The call gives the reply only when the last check
+  passed. Otherwise it gives `null`, or with `details: true` the exit code and
+  the output without the reply. `/swarm` and the report say how each check
+  ended. A resume reuses a writer's result only when its check passed. See
+  [docs/swarm.md](docs/swarm.md#writers-with-a-check).
+- `shell: true` now also works for a swarm writer, for its own test runs. Its
+  shell and its check run in a sandbox with no network that can write only the
+  worktree and a private `/tmp`. This needs Linux with bwrap. Without it, such a
+  call is refused.
+- Subagents: `HOST_VERSION` is now 20 because an agent record can say that a
+  swarm writer has a shell. On the first `/reload` to this version, Pi
+  interrupts running children and resumes them by default.
+
 ## 0.56.2 - 2026-12-29
 
 ### Added
