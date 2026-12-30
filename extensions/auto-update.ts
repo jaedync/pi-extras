@@ -290,6 +290,7 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 			session.start(event.reason);
 		} catch (error) {
 			// Fail-open: the session runs without auto-update, and the log says why.
+			try { session?.stop("failed start"); } catch (failure) { report("could not stop the failed session")(failure); }
 			session = undefined;
 			clearFocusWidget(context);
 			report("could not start")(error);

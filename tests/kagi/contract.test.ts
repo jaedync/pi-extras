@@ -56,6 +56,21 @@ describe('verified parsing states', () => {
     expect(() => parsePage('<title>Kagi Search</title><p>unknown</p>', 'x')).toThrow('markup');
   });
 
+  it.each([
+    ['verified-empty-2026-12.html', 'zqvxkplmtr site:example.invalid'],
+    ['verified-empty-quoted-2026-12.html', '"brindlefork quozzle 5541"'],
+  ])('answers a search with no matches as empty: %s', async (file, query) => {
+    const client = new KagiClient({ turns: new FreeTurns(), credential: async () => 'fixture-token', fetcher: (async () => response(fixture(file))) as typeof fetch });
+    await expect(client.search({ query })).resolves.toMatchObject({ resultCount: 0 });
+  });
+
+  it('does not take a page that has more results, or another message in the error box, for an empty search', () => {
+    const more = '<a id="load_more_results" class="btn" href="/html/search?q=x&batch=2">More Results</a>';
+    expect(() => parsePage(fixture('verified-empty-2026-12.html') + more, 'x')).toThrow('markup');
+    expect(() => parsePage('<div class="error-content"><div>There are no results for the given query. Showing others.</div></div>', 'x')).toThrow('markup');
+    expect(() => parsePage('<div class="error-content"><h1>Something went wrong.</h1><div>Please try again later.</div></div>', 'x')).toThrow('markup');
+  });
+
   it.each(['captcha', 'just a moment', 'sign in', 'captcha tutorial', 'just a moment in history', 'how to sign in'])('does not classify query-bearing title %s as auth or challenge', query => {
     expect(parsePage(`<title>${query} - Kagi Search</title>${card(1)}`, query).results).toHaveLength(1);
   });

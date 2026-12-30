@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import loopStallExtension, { stallThreshold, startLoopStall } from "../extensions/loop-stall.ts";
 import { appendStallLine, formatStall, inStallOrder, stallLinesWritten, loopStallWatch, SETTLE_MS, SHUTDOWN_WAIT_MS, shortPressure, stallCause, STALL_MS, threadWaits, TICK_MS, type Stall } from "../lib/loop-stall.ts";
+import { SHORT_LOCK, tryLock } from "../lib/file-lock.ts";
 import { clearSyncOps, syncOpsBetween, timedSync, type SyncOp } from "../lib/sync-ops.ts";
 
 /** A clock and timers the test moves by hand; `block` stands for main-thread work that holds every timer back. */
@@ -173,6 +174,26 @@ test("the log keeps one old copy once it passes its size", async (t) => {
 	await appendStallLine(file, "two", 10);
 	assert.equal(readFileSync(file, "utf8"), "two\n");
 	assert.equal(readFileSync(`${file}.1`, "utf8"), "x".repeat(11));
+});
+
+test("rotation waits for the lock another session holds", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "loop-stall-lock-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "loop-stall.log");
+	const full = "x".repeat(11);
+	writeFileSync(file, full);
+	const held = tryLock(`${file}.lock`, SHORT_LOCK);
+	assert.ok(held, "another session is rotating it now");
+	try {
+		await appendStallLine(file, "two", 10);
+		assert.equal(readFileSync(file, "utf8"), `${full}two\n`);
+		assert.equal(existsSync(`${file}.1`), false, "the line goes into the file that is there");
+	} finally {
+		held.release();
+	}
+	await appendStallLine(file, "three", 10);
+	assert.equal(readFileSync(`${file}.1`, "utf8"), `${full}two\n`);
+	assert.equal(readFileSync(file, "utf8"), "three\n");
 });
 
 // In a storm of stalls a slow disk must not add a blocking write to each one.

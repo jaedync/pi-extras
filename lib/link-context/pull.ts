@@ -13,7 +13,7 @@ import { pullLinkedin, pullThreads } from "./adapters/social-pages.ts";
 import { pullWeb } from "./adapters/web.ts";
 import { pullX } from "./adapters/x.ts";
 import { defang, normalize } from "./host-guard.ts";
-import { RefusedError } from "./http.ts";
+import { HttpError, RefusedError } from "./http.ts";
 import { allowedMediaUrl, fetchImages, imageLinks, isAutoFetchableImage, UNLOADABLE_IMAGE } from "./media/images.ts";
 import { pullVideo } from "./media/video.ts";
 import type { AdapterContext, Pulled } from "./types.ts";
@@ -48,11 +48,16 @@ async function route(target: Target, url: string, ctx: AdapterContext, deps: Pul
 	}
 }
 
+/** Without a login GitHub's API allows 60 requests an hour for the whole machine; its pages have no such limit. */
+const atApiLimit = (target: Target, error: unknown): boolean =>
+	(target.kind === "github" || target.kind === "gist") && error instanceof HttpError && (error.status === 403 || error.status === 429);
+
 /** Adapters whose failure means "not this kind of page" rather than "the site refused". */
 function fallsBack(target: Target, error: unknown): boolean {
 	if (error instanceof RefusedError) return false;
 	if (error instanceof NotHandled) return true;
 	if (target.kind === "mastodon") return true;
+	if (atApiLimit(target, error)) return true;
 	// Instagram photo posts and other pages yt-dlp has no video for.
 	return target.kind === "video" && target.site !== "file" && /unsupported url|no video|no media|not a video|there is no video/i.test(String((error as Error)?.message));
 }
@@ -85,7 +90,13 @@ export async function pull(raw: string, ctx: AdapterContext, deps: PullDeps = DE
 	} catch (error) {
 		ctx.signal?.throwIfAborted();
 		if (!fallsBack(target, error)) throw error;
-		pulled = await pullWeb(url.href, ctx);
+		try {
+			pulled = await pullWeb(url.href, ctx);
+		} catch (pageError) {
+			ctx.signal?.throwIfAborted();
+			// The page of a private repository says "not found", which hides that the limit was the cause.
+			throw atApiLimit(target, error) ? error : pageError;
+		}
 	}
 	const linked = LINKED_IMAGES.has(pulled.platform)
 		? imageLinks(pulled.markdown).filter((img) => isAutoFetchableImage(img, url.href, ctx.config.hostGuardAllow))

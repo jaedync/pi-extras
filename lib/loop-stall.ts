@@ -10,6 +10,7 @@
  * disk I/O pressure. `stallCause` names the part that explains the stall.
  */
 import { appendFile, rename, stat } from "node:fs/promises";
+import { SHORT_LOCK, tryLock } from "./file-lock.ts";
 import type { SyncOp } from "./sync-ops.ts";
 
 /** How often the timer should fire. */
@@ -234,7 +235,18 @@ export function appendStallLine(file: string, line: string, maxBytes = LOG_MAX_B
 		let size = 0;
 		try { size = (await stat(file)).size; }
 		catch (error) { if (!isMissing(error)) throw error; }
-		if (size > maxBytes) await rename(file, `${file}.1`);
+		if (size > maxBytes) {
+			const lock = tryLock(`${file}.lock`, SHORT_LOCK);
+			if (lock) {
+				try {
+					if ((await stat(file)).size > maxBytes) await rename(file, `${file}.1`);
+				} catch (error) {
+					if (!isMissing(error)) throw error;
+				} finally {
+					lock.release();
+				}
+			}
+		}
 		await appendFile(file, `${line}\n`, { mode: 0o600 });
 	});
 }
