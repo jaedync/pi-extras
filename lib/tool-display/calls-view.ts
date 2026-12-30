@@ -263,7 +263,7 @@ interface Columns {
 }
 
 const READ_BURST_TOOLS = new Set(["read", "grep", "find", "ls", "glob", "fetch_content", "pull_link", "web_search", "kagi_search", "gov_search"]);
-const PINNED_TOOLS = new Set(["edit", "write", "apply_patch", "bash", "shell", "subagent", "swarm", "shell_job_start", "postbox_send", "postbox_ask", "postbox_publish", "artifact_publish", "artifact_ask"]);
+const PINNED_TOOLS = new Set(["edit", "write", "apply_patch", "bash", "shell", "subagent", "swarm", "shell_job_start", "message", "publish", "postbox_send", "postbox_ask", "postbox_publish", "artifact_publish", "artifact_ask"]);
 
 /** Collapses consecutive runs of `>= 2` successful homogeneous read-only calls into one burst row. */
 function collapseReadBursts(items: readonly ListItem[]): ListItem[] {

@@ -22,7 +22,7 @@ return posts("team");`;
 const POSTS = ["one", "two https://posted.example.net", "three"];
 const textOf = (message: any): string => (typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text ?? "").join(""));
 
-for (const stopReason of ["stop", "length"]) test(`a post that comes with a worker's final reply (${stopReason}) lets it reply again, and its post tool then refuses`, { timeout: 90_000 }, async () => {
+for (const stopReason of ["stop", "length"]) test(`a post that comes with a worker's final reply (${stopReason}) lets it reply again, and its message tool then refuses`, { timeout: 90_000 }, async () => {
 	const requests = { early: 0, late: 0 };
 	const refusals: string[] = [];
 	const p = await parent(packageRoot, { answer: async ({ context }) => {
@@ -30,12 +30,12 @@ for (const stopReason of ["stop", "length"]) test(`a post that comes with a work
 		const at = ++requests[task];
 		if (task === "late") {
 			// Its post is steered in while the other one's first reply is under way; it ends only once that one is done.
-			if (at === 1) { await until("the other's reply is under way", () => requests.early === 1); return ai.fauxAssistantMessage(ai.fauxToolCall("post", { text: "news" })); }
+			if (at === 1) { await until("the other's reply is under way", () => requests.early === 1); return ai.fauxAssistantMessage(ai.fauxToolCall("message", { text: "news" })); }
 			await until("the other's last reply", () => requests.early === 3);
 			return ai.fauxAssistantMessage("Done.");
 		}
 		if (at === 1) { await until("the post is out", () => requests.late === 2); return ai.fauxAssistantMessage("First result.", { stopReason }); }
-		if (at === 2) return ai.fauxAssistantMessage(ai.fauxToolCall("post", { text: "thanks" }));
+		if (at === 2) return ai.fauxAssistantMessage(ai.fauxToolCall("message", { text: "thanks" }));
 		refusals.push(textOf(context.messages.at(-1)));
 		return ai.fauxAssistantMessage("Second result, with the news.");
 	} });
@@ -61,7 +61,7 @@ test("posts that come while a tool runs reach the model together, in order, righ
 		if (task === "writer") {
 			await until("the reader's bash runs", () => seen.has("reader"));
 			const text = POSTS[results];
-			if (text !== undefined) return ai.fauxAssistantMessage(ai.fauxToolCall("post", { text }));
+			if (text !== undefined) return ai.fauxAssistantMessage(ai.fauxToolCall("message", { text }));
 			writeFileSync(flag, "");
 			return ai.fauxAssistantMessage("Posted all.");
 		}
@@ -89,6 +89,6 @@ test("posts that come while a tool runs reach the model together, in order, righ
 		assert.match(said, /\\"writer\\": \\"task-writer\\"/);
 		assert.ok(!JSON.stringify(seen.get("alone")).includes("message board"));
 		const toolsOf = (task: string): string[] => seen.get(task)[0].toolsAdded.map((tool: any) => tool.name);
-		assert.deepEqual([toolsOf("reader").includes("post"), toolsOf("alone").includes("read"), toolsOf("alone").includes("post")], [true, true, false]);
+		assert.deepEqual([toolsOf("reader").includes("message"), toolsOf("alone").includes("read"), toolsOf("alone").includes("message")], [true, true, false]);
 	} finally { await p.close(); }
 });

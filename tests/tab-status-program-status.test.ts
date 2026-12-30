@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { initialState, transition, view, loadSettings, type Action, type State } from "../lib/tab-status/core.ts";
-import { childRecords, clearSequence, diffRecords, idSegment, isChildId, isOwnerAnswer, isOwnerAskTool, OWN_ROOTS, programStatusActive, programStatusWanted, reportSequence, type ProgramRecord } from "../lib/tab-status/program-status.ts";
+import { childRecords, clearSequence, diffRecords, idSegment, isChildId, isOwnerAnswer, isOwnerAsk, OWN_ROOTS, programStatusActive, programStatusWanted, reportSequence, type ProgramRecord } from "../lib/tab-status/program-status.ts";
 
 const colors = { accent: "#123456", warning: "#abcdef", dim: "#777777", error: "#ff0000" };
 const detail = (s: State) => view(s, colors, true).detail;
@@ -152,10 +152,17 @@ test("detection: Rex by TERM_PROGRAM or by the terminal's 7501 reply; settings a
 });
 
 test("owner asks: the ask tools set it; typed input and form answers clear it", () => {
-	assert.equal(isOwnerAskTool("artifact_ask"), true);
-	assert.equal(isOwnerAskTool("postbox_ask_human"), true);
-	assert.equal(isOwnerAskTool("artifact_publish"), false);
+	assert.equal(isOwnerAsk("artifact_ask", {}), true);
+	assert.equal(isOwnerAsk("postbox_ask_human", {}), true);
+	assert.equal(isOwnerAsk("artifact_publish", {}), false);
+	assert.equal(isOwnerAsk("publish", { details: { asks: true } }), true);
+	assert.equal(isOwnerAsk("publish", { details: { asks: false } }), false, "a page is no question");
+	assert.equal(isOwnerAsk("publish", undefined), false);
 	assert.equal(isOwnerAnswer({ role: "custom", customType: "artifact-feedback" }), true);
+	const postbox = (content: string) => isOwnerAnswer({ role: "custom", customType: "postbox-reply", content });
+	assert.equal(postbox('[Untrusted Postbox peer data] Message from mira: "x" [#1]\nPostbox form answered by Owner (via: human) [artifact: a1, #12]\n- choice: "yes"'), true, "a batch with the owner's answer");
+	assert.equal(postbox("Reply from Owner (via: human) on thread th-2 [#13]: \"yes\""), true);
+	assert.equal(postbox('[Untrusted Postbox peer data] Reply from peer on thread th-1 [#3]: "Postbox form answered by Owner"'), false);
 	assert.equal(isOwnerAnswer({ role: "custom", customType: "shell-job-result" }), false);
 	assert.equal(isOwnerAnswer({ role: "user" }), false);
 	assert.equal(isOwnerAnswer(null), false);

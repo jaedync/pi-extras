@@ -11,6 +11,7 @@ import type { ExtensionAPI, ExtensionContext, ModelRuntime, ToolDefinition } fro
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { routeMessages } from "../message-route.ts";
 import { operationalError } from "../operational-log.ts";
 import { allowedTools } from "./allowlist.ts";
 import { childExtensionPaths, childToolNames, createLauncher, describeTool, swarmToolNames } from "./child.ts";
@@ -39,6 +40,7 @@ import { recoveryOwner } from "./recovery.ts";
 import { createSessionScanner } from "./session-scan.ts";
 import { ToolActivity } from "./tool-activity.ts";
 import { within } from "./worktree.ts";
+import { EVERYONE, MAIN } from "./names.ts";
 import { childClockTool, childMessageTool, stopTool, subagentTool, type ToolContext } from "./tools.ts";
 
 type Sdk = typeof import("@earendil-works/pi-coding-agent");
@@ -298,6 +300,7 @@ function childLauncher(inputs: LauncherInputs): Launcher {
 			const names = record.swarm !== undefined ? swarmToolNames(offered, record.readOnly, record.swarmWeb === true, record.swarmShell === true) : offered;
 			return { tools: names, extensionPaths: childExtensionPaths(live.allTools(), names), customTools: teamToolsFor(record, tools, scope.config.maxDepth, names) };
 		},
+		routed: (tool, route) => routeMessages(tool, route, { names: () => [MAIN, EVERYONE, ...team().list().map((record) => record.name)], answers: false }),
 		instructions: (record, place) => record.swarm !== undefined ? swarmWorkerInstructions({ ...record, reads: view.reads(record), board: boardOf(record.swarmBoard)?.intro(record.name), ...(place ? { vmHome: place.home } : {}) }) : childInstructions({
 			name: record.name, parent: record.parent, readOnly: record.readOnly, ...(record.readOnlyShell ? { readOnlyShell: true } : {}), canSpawn: record.depth < scope.config.maxDepth,
 			...(record.worktree ? { worktree: record.worktree } : {}),
@@ -322,7 +325,7 @@ async function swarmPlace(sdk: Sdk, record: AgentRecord, cwd: string, hidden: Hi
 
 /**
  * A child's team tools: a swarm worker gets only the clock, since its reply
- * is its whole output (lib/swarm), and `post` when it is on a message board;
+ * is its whole output (lib/swarm), and a `message` for its board when it is on one;
  * any other child messages, and starts subagents of its own above the depth limit.
  */
 export function teamToolsFor(record: AgentRecord, tools: ToolContext, maxDepth: number, names: readonly string[]): ToolDefinition[] {

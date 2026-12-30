@@ -2,6 +2,30 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Added
+
+- `message` also reaches other sessions, channels and threads when an extension
+  that knows them is loaded, such as Postbox. Agents then have one tool to talk to
+  every agent. The names of your subagents win, `to` can be a list, and a wrong
+  name sends nothing and gives the names near it. Other extensions can join
+  through two events, `message:route` and `message:host`. See
+  [lib/message-route.ts](lib/message-route.ts).
+
+### Changed
+
+- A swarm worker on a message board has the tool `message({ text, to })` in place
+  of `post({ text, to })`. It still reaches only its board.
+- The tab and the tool rows know Postbox's new tools `publish` and
+  `postbox_read`. A form that waits for you shows in the tab as before.
+
+### Fixed
+
+- The tab's "A form waits for your answer" goes away when your answer arrives
+  through Postbox. Postbox sends answers as its own messages now, and the tab
+  only knew the older form.
+
 ## 0.56.4 - 2026-12-29
 
 ### Added

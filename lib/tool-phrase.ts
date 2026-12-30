@@ -14,7 +14,7 @@ const MAX_FILE = 48;
 const CALLS: ReadonlyMap<string, string> = new Map([
 	["bash", "a command"], ["shell", "a command"], ["shell_job_start", "a command"], ["codemode", "a script"],
 	["grep", "a search"], ["find", "a search"], ["web_search", "a search"], ["kagi_search", "a search"],
-	["message", "a message"], ["agent_send", "a message"], ["postbox_send", "a message"], ["subagent", "a task for an agent"],
+	["message", "a message"], ["agent_send", "a message"], ["postbox_send", "a message"], ["publish", "a page"], ["subagent", "a task for an agent"],
 ]);
 
 /** Model-supplied text with nothing that could move the cursor or reorder the line. */

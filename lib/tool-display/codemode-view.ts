@@ -49,7 +49,7 @@ const TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
 	grep: ["pattern"], find: ["pattern"], web_search: ["query"], kagi_search: ["query"], gov_search: ["query"], session_log: ["search", "sql"],
 	fetch_content: ["url", "urls"], pull_link: ["url"], subagent: ["name", "id"], message: ["to"], intercom: ["to"],
 	postbox_send: ["to"], postbox_ask: ["to"], shell_job_start: ["title", "command"], shell_job: ["id", "action"],
-	artifact_publish: ["title", "path"], artifact_ask: ["title"],
+	artifact_publish: ["title", "path"], artifact_ask: ["title"], publish: ["title", "path"], postbox_read: ["what", "search"],
 };
 const SHELLS: ReadonlySet<string> = new Set(["bash", "shell"]);
 const PATH_TOOLS = new Set(["read", "edit", "write", "ls"]);
@@ -298,6 +298,7 @@ const SUMMARY_KINDS: Readonly<Record<string, SummaryKind>> = {
 	fetch_content: FETCH_KIND,
 	pull_link: FETCH_KIND,
 	artifact_publish: PUBLISH_KIND,
+	publish: PUBLISH_KIND,
 	artifact_new: PUBLISH_KIND,
 	artifact_ask: summaryKind("artifact_ask", "asked", "asking", "form", "form"),
 	artifact_check: summaryKind("artifact_check", "checked", "checking", "page", "check"),

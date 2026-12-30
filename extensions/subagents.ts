@@ -20,7 +20,8 @@ import { GUIDE_FILE } from "../lib/subagents/config.ts";
 import { callId, type HostState, MESSAGE_TYPE, REPORT_TYPE } from "../lib/subagents/contract.ts";
 import { nextGeneration, takeParked } from "../lib/subagents/host.ts";
 import { watchMain } from "../lib/subagents/main-watch.ts";
-import { commandCompletions, MAIN, USER } from "../lib/subagents/names.ts";
+import { hostMessages, messageRoute, routeMessages, type RouteOptions } from "../lib/message-route.ts";
+import { commandCompletions, EVERYONE, MAIN, USER } from "../lib/subagents/names.ts";
 import { teamSource, type WorkerPlace } from "../lib/subagents/inspect-team.ts";
 import { type InspectorHost, openAgentInspector } from "../lib/subagents/inspector.ts";
 import { openTeamView } from "../lib/subagents/team-view.ts";
@@ -203,6 +204,11 @@ export default function subagents(pi: ExtensionAPI) {
 		return owner !== undefined && !ours(owner.sourceInfo?.path);
 	};
 
+	// Asked at a session start, when every tool is known.
+	hostMessages(pi.events, () => !foreign("subagent") && !foreign("message"));
+	/** Main's `message`, which also takes the names that another extension knows (message-route.ts). */
+	const routed = (tool: ToolDefinition, options: Omit<RouteOptions, "answers">) => routeMessages(tool, messageRoute(pi.events), { ...options, answers: true });
+
 	pi.on("session_start", async (event, ctx) => {
 		clearDrill?.();
 		clearDrill = undefined;
@@ -242,7 +248,7 @@ export default function subagents(pi: ExtensionAPI) {
 		const state: Blocked = { ctx, reason, error };
 		blocked = state;
 		ctx.ui.notify(`subagents: ${error.message}`, "warning");
-		register(ctx, blockedTools(() => state.error.message));
+		register(ctx, blockedTools(() => state.error.message).map((tool) => tool.name === "message" ? routed(tool, { names: () => [EVERYONE], blocked: () => state.error.message }) : tool));
 		if (ctx.hasUI && ctx.mode === "tui") {
 			const line = blockedLine(error);
 			try { ctx.ui.setWidget(BLOCKED_WIDGET, (_tui, theme) => new Text(theme.fg("warning", line), 1, 0)); } catch { /* stale context after a session switch */ }
@@ -291,7 +297,8 @@ export default function subagents(pi: ExtensionAPI) {
 		const current = served;
 		const spawn = subagentTool(current.tools, MAIN);
 		mainDescription = spawn.description;
-		register(ctx, [spawn, mainMessageTool(current.tools), stopTool(current.tools, MAIN)]);
+		const names = () => [MAIN, EVERYONE, ...current.host().team.list().map((record) => record.name)];
+		register(ctx, [spawn, routed(mainMessageTool(current.tools), { names }), stopTool(current.tools, MAIN)]);
 		inspectorUi = ctx.hasUI && ctx.mode === "tui" ? ctx.ui as unknown as InspectorHost : null;
 		inspectorCwd = ctx.cwd;
 		inspectorTrusted = mainTrust(ctx);

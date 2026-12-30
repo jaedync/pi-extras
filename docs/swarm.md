@@ -197,9 +197,10 @@ the `clock` tool. It works until its task is done. Your
 `subagents.maxRunMinutes` is not for swarm workers; a `subagents.maxRunCost`
 that you set holds for each of them.
 
-- It has no `message`, `subagent` or `stop_subagent` tool, and no artifact,
-  Postbox or intercom tool. Only its run can message it, unless its call names a
-  [message board](#message-boards) shared with teammates.
+- It has no `subagent` or `stop_subagent` tool, and no artifact, Postbox or
+  intercom tool. Only its run can message it, unless its call names a
+  [message board](#message-boards) shared with teammates. Then it has a `message`
+  tool that reaches only that board.
 - It is read-only by default. `shell: true` adds the read-only bash sandbox, and
   for a writer one that can also write its worktree.
 - On an Antigravity model, Google's own agent does the work with its own tools. A
@@ -346,14 +347,14 @@ use `posts()` for script logic and the final return value instead.
 - **Worker names:** Each worker uses its `label` as its board name (or
   `agent <n>` without a `label`). A second worker with the same label becomes
   `label-2`.
-- **The `post` tool:** Workers on a board get one extra tool,
-  `post({ text, to })`. Set `to` to one teammate's name for a direct post, or
+- **The `message` tool:** Workers on a board get one extra tool,
+  `message({ text, to })`. Set `to` to one teammate's name for a direct post, or
   omit `to` to post to the whole board.
 - **Teammate list:** Instructions list up to 30 teammates on the board, with the
   start of each task and posting rules.
 - **Scope:** A board belongs to one run; the same board name in another run is a
   separate board. `vote()` rejects `board` because voters must judge alone, and
-  workers without `board` get no `post` tool or board instructions.
+  workers without `board` get no `message` tool or board instructions.
 
 What happens to a post:
 
@@ -378,7 +379,7 @@ What happens to a post:
 Rare cases:
 
 - **Posts during a final reply:** After its first final reply, a worker cannot
-  post again, and `post` rejects the call. This stops two workers from looping
+  post again, and `message` rejects the call. This stops two workers from looping
   after both reply. If a post arrives while a worker writes its final reply, the
   worker continues and can reply again with its whole result. With a `schema`,
   the last reply that passes counts. If that later turn fails, the earlier reply

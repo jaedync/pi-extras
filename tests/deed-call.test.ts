@@ -41,6 +41,12 @@ test("agents, jobs, messages and the web", () => {
 	assert.equal(does("subagent", { name: "reviewer", task: "Review the diff" }), "Start agent reviewer");
 	assert.equal(does("message", { to: "reviewer", text: "Hi" }), "Message reviewer");
 	assert.equal(does("postbox_send", { to: "pi-dev-5eb6@op01", text: "x" }), "Message pi-dev-5eb6@op01");
+	assert.equal(does("message", { to: ["#infra", "mira"], text: "x" }), "Message #infra, mira");
+	assert.equal(does("publish", { title: "Load test", text: "# Load test" }), "Publish Load test");
+	assert.equal(does("publish", { title: "Deploy now?", fields: [{ label: "Deploy now?" }] }), "Ask Deploy now?");
+	assert.equal(does("postbox_read", { what: "#infra" }), "Read #infra");
+	assert.equal(does("postbox_read", { search: "certificate" }), "Search Postbox for certificate");
+	assert.equal(does("postbox_read", {}), "Read Postbox");
 	assert.equal(does("intercom", { action: "send", to: "01a2", message: "x" }), "Message 01a2");
 	assert.equal(does("intercom", { action: "pending" }), "Use intercom");
 	assert.equal(does("shell_job_start", { title: "Run touch journeys", command: "npm test" }), "Start job Run touch journeys");

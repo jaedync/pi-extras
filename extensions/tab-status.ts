@@ -7,7 +7,7 @@ import { initialState, loadSettings, passthrough, progressSequence, shouldRun, s
 import { terminalFamily } from "../lib/tab-status/terminal.ts";
 import { remember, take, forget } from "../lib/tab-status/handoff.ts";
 import { BACKGROUND_EVENT, BACKGROUND_REQUEST_EVENT, RATE_WAIT_EVENT, backgroundWork, rateWait } from "../lib/tab-status/events.ts";
-import { ASK_TEXT, OWN_ROOTS, childRecords, clearSequence, diffRecords, isOwnerAnswer, isOwnerAskTool, isOwnerInput, programStatusActive, programStatusAllowed, programStatusWanted, type Records } from "../lib/tab-status/program-status.ts";
+import { ASK_TEXT, OWN_ROOTS, childRecords, clearSequence, diffRecords, isOwnerAnswer, isOwnerAsk, isOwnerInput, programStatusActive, programStatusAllowed, programStatusWanted, type Records } from "../lib/tab-status/program-status.ts";
 
 export interface TabStatusOptions {
 	readonly env?: NodeJS.ProcessEnv;
@@ -231,7 +231,7 @@ export default function tabStatus(pi: ExtensionAPI, options: TabStatusOptions = 
 	pi.on("tool_execution_end", (event) => {
 		apply({ type: "toolEnd", id: event.toolCallId });
 		// A codemode script's nested calls arrive here too, with their own tool names.
-		if (!event.isError && isOwnerAskTool(event.toolName)) apply({ type: "ownerAsk", text: ASK_TEXT });
+		if (!event.isError && isOwnerAsk(event.toolName, event.result)) apply({ type: "ownerAsk", text: ASK_TEXT });
 	});
 	pi.on("ui_prompt_start", (event) => apply({ type: "dialogStart", title: event.title }));
 	pi.on("ui_prompt_end", () => apply({ type: "dialogEnd" }));

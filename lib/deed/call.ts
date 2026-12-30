@@ -17,6 +17,7 @@ interface Reading {
 	/** The argument as far as it is there. */
 	partial(key: string): { readonly text: string; readonly open: boolean } | undefined;
 	readonly list: (key: string) => readonly string[];
+	has(key: string): boolean;
 	/** More arguments may still come. */
 	readonly open: boolean;
 }
@@ -57,7 +58,11 @@ const fetch: Reader = (call) => {
 	const urls = url ? [url] : call.list("urls");
 	return urls.length > 0 ? [{ verb: "fetch", things: urls.map(addressOf) }] : call.open ? NONE : bare("fetch a page");
 };
-const message = about("message", "send a message", ["to"]);
+const messageOne = about("message", "send a message", ["to"]);
+const message: Reader = (call) => {
+	const names = call.list("to");
+	return names.length > 0 ? [{ verb: "message", things: names.map((name) => brief(name)) }] : messageOne(call);
+};
 const intercom: Reader = (call) => (call.text("action") === "send" && call.text("to") ? message(call) : call.open ? NONE : one("use", "intercom"));
 const job: Reader = (call) => {
 	const id = call.text("id"), op = call.text("op", "action");
@@ -74,6 +79,9 @@ const agyTool: Reader = (call) => {
 /** The names a file's path goes by, here and in Antigravity. */
 const PATH = ["path", "Path", "file_path"];
 const PUBLISH = about("publish", "publish a page", ["title", "path"], title);
+const ASK = about("ask", "ask a question", ["title"], title);
+const publish: Reader = (call) => (call.has("fields") ? ASK : PUBLISH)(call);
+const postbox: Reader = (call) => (call.text("search") ? about("search Postbox for", "search Postbox", ["search"]) : about("read", "read Postbox", ["what"], placeOf))(call);
 const READERS: Readonly<Record<string, Reader>> = {
 	bash: shell, shell, codemode: script,
 	read: about("read", "read a file", PATH, nameOf), edit: about("edit", "edit a file", PATH, nameOf), write: about("write", "write a file", PATH, nameOf),
@@ -81,7 +89,7 @@ const READERS: Readonly<Record<string, Reader>> = {
 	web_search: web, kagi_search: web, gov_search: web, search: agySearch, fetch_content: fetch, pull_link: fetch,
 	subagent: about("start agent", "start an agent", ["name", "agentRole"]), message, postbox_send: message, postbox_ask: message, agent_send: message, agent_request: message, intercom,
 	shell_job_start: about("start job", "start a background job", ["title"], title), shell_job: job,
-	artifact_publish: PUBLISH, artifact_new: PUBLISH, postbox_publish: PUBLISH, artifact_ask: about("ask", "ask a question", ["title"], title), artifact_check: about("check", "check a page", ["target"], placeOf),
+	artifact_publish: PUBLISH, artifact_new: PUBLISH, postbox_publish: PUBLISH, publish, postbox_read: postbox, artifact_ask: ASK, artifact_check: about("check", "check a page", ["target"], placeOf),
 	artifact_find: about("search artifacts for", "search the artifacts", ["query"]), session_log: about("search past sessions for", "search past sessions", ["search"]), clock: () => one("check the time"), tool: agyTool,
 };
 /** Arguments another tool's name may be shown with, most telling first. */
@@ -110,6 +118,7 @@ export function callDeeds(name: string | undefined, args: unknown, { open = fals
 		text: (...keys) => keys.filter((key) => key !== last).map(textOf).find((text) => text !== undefined),
 		partial: (key) => { const text = textOf(key); return text === undefined ? undefined : { text, open: key === last }; },
 		list: (key) => { const value = given[key]; return key !== last && Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item !== "") : []; },
+		has: (key) => given[key] !== undefined && given[key] !== null,
 		open,
 	};
 	const own = ownName(name ?? "");

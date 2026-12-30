@@ -4,7 +4,7 @@
  * desktop control, background jobs), tool-owning extensions, Cache Compaction
  * and a quota guard. Status bars, voice and other UI extensions stay out.
  */
-import type { AgentSession, InlineExtension, ModelRuntime, SettingsManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, EventBus, InlineExtension, ModelRuntime, SettingsManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import { isBlockingPeer } from "../band/glyph.ts";
 import { markChildSession } from "../child-session.ts";
 import { compactionPoint, type CompactionLimits } from "../compaction-point.ts";
 import { holdBusy } from "../idle-gc.ts";
+import { hostMessages, messageRoute, type MessageRoute } from "../message-route.ts";
 import { errorText, operationalError } from "../operational-log.ts";
 import { isVirtualModel } from "../routed-model.ts";
 import { CHILD_GUARD_NAME, CHILD_GUARD_PATH, createChildRateLimitGuard } from "../rate-limit-recovery/child.ts";
@@ -98,7 +99,7 @@ export function childExtensionPaths(all: readonly { name: string; sourceInfo?: {
 
 
 /** What a swarm never does: publish (artifacts, Postbox) or reach other sessions (intercom, peers). */
-const SWARM_REFUSED = /^(artifact_|postbox_|intercom$|contact_supervisor$|agent_send$|agent_request$|list_peers$)/;
+const SWARM_REFUSED = /^(artifact_|postbox_|publish$|intercom$|contact_supervisor$|agent_send$|agent_request$|list_peers$)/;
 
 /**
  * What a swarm writer may have: the read-only tools, and edit and write in its
@@ -238,6 +239,8 @@ export interface LauncherDeps {
 	modelAllowed?(model: string): boolean;
 	/** Tool names and custom tools for this child. */
 	toolsFor(record: AgentRecord): { tools: string[]; customTools: ToolDefinition[]; extensionPaths?: readonly string[] };
+	/** Its `message` tool with the names that an extension of the child takes (message-route.ts). */
+	routed?(tool: ToolDefinition, route: MessageRoute | undefined): ToolDefinition;
 	instructions(record: AgentRecord, place?: VmPlace): string;
 	onExtensionError?(error: unknown): void;
 	/** Before each `edit` or `write` call of the resolved `target`: takes its workspace's lock, or says why the child can't edit now. */
@@ -545,12 +548,16 @@ export function createLauncher(deps: LauncherDeps): Launcher {
 			let alone = () => false;
 			const bash = shell && hooks.rest ? restingBash(shell, hooks.rest, () => alone()) : shell;
 			const editCheck = childEditCheck(deps, record, cwd, hidden);
-			const customTools = [...listed, ...(bash ? [bash] : []), ...(place?.tools(wanted) ?? []), ...childEdits(sdk, cwd, wanted, editCheck)];
+			const ownTools = [...listed, ...(bash ? [bash] : []), ...(place?.tools(wanted) ?? []), ...childEdits(sdk, cwd, wanted, editCheck)];
 			// A check runs as the child's own bash would; a child without bash gets one made the same way when it needs it.
 			let checkBash = bash;
 			const check: ChildHandle["check"] = (command, options) => bashCheck(checkBash ??= childBash(sdk, cwd, settingsManager, record, deps, hidden, place, sandbox), command, options);
-			const loader = childLoader(deps, record, { cwd, settingsManager, guard, webGuard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
+			// Its own bus, so its Postbox answers here, and never as main.
+			const events = typeof sdk.createEventBus === "function" ? sdk.createEventBus() : undefined;
+			hostMessages(events, () => ownTools.some((tool) => tool.name === "message"));
+			const loader = childLoader(deps, record, { cwd, events, settingsManager, guard, webGuard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked: () => hooks.wrapUp?.(), allowance: (units) => hooks.update({ allowance: units }), telemetryOptions });
 			await loader.reload();
+			const customTools = ownTools.map((tool) => (tool.name === "message" ? deps.routed?.(tool, messageRoute(events)) ?? tool : tool));
 			// After the loader: it reads the settings files again, which drops every override.
 			withChildRetry(settingsManager);
 			skills = skillPlaces(loader);
@@ -639,6 +646,8 @@ export function childEditCheck(deps: Pick<LauncherDeps, "claimEdit">, record: Ag
 
 interface LoaderInputs {
 	readonly cwd: string;
+	/** The bus between its extensions; undefined on a Pi whose loader makes one. */
+	readonly events: EventBus | undefined;
 	readonly settingsManager: SettingsManager;
 	readonly guard: ReturnType<typeof createChildRateLimitGuard>;
 	/** For a child with a web tool. */
@@ -662,13 +671,13 @@ interface LoaderInputs {
 }
 
 function childLoader(deps: LauncherDeps, record: AgentRecord, inputs: LoaderInputs) {
-	const { cwd, settingsManager, guard, webGuard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked, allowance, telemetryOptions } = inputs;
+	const { cwd, events, settingsManager, guard, webGuard, wanted, loaded, editCheck, hidden, place, codemode, unreadContext, blocked, allowance, telemetryOptions } = inputs;
 	// Read at each launch, as main reads it at each session start.
 	const timeout = resolveDefaultSeconds(process.env.PI_BASH_DEFAULT_TIMEOUT);
 	const publicOnly = record.readOnlyShell === true || lacksLogins(hidden);
 	const guarded = hidden ?? (publicOnly ? NOTHING_HIDDEN : undefined);
 	return new deps.sdk.DefaultResourceLoader({
-		cwd, agentDir: deps.agentDir, settingsManager, noPromptTemplates: true, noThemes: true,
+		cwd, agentDir: deps.agentDir, settingsManager, noPromptTemplates: true, noThemes: true, ...(events ? { eventBus: events } : {}),
 		// Besides Cache Compaction, load only files that own the child's tools. Every factory is handed the
 		// child's API, and one that keeps it in module state (remote-pi does) then delivers the
 		// parent's messages to the child, even if the extension is filtered out afterwards.

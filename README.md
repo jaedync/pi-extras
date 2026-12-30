@@ -662,7 +662,7 @@ never changes Pi's record:
 | Record | State | Message |
 | --- | --- | --- |
 | `turn` | working, while a turn runs and no dialog is open | the current phase, such as `Running bash` or `Editing core.ts` |
-| `ask` | blocked, kind question, after `artifact_ask` or `postbox_ask_human` | `A form waits for your answer`, until you type in Pi, an answer arrives (an `artifact-feedback` message, a Postbox form answer, or your own reply on the Postbox thread), or Pi reloads. Other messages from extensions, such as intercom or a peer's reply, keep it |
+| `ask` | blocked, kind question, after `artifact_ask` or a Postbox `publish` with questions | `A form waits for your answer`, until you type in Pi, an answer arrives (an `artifact-feedback` message, a Postbox form answer, or your own reply on the Postbox thread), or Pi reloads. Other messages from extensions, such as intercom or a peer's reply, keep it |
 | `subagents/<name>` | working, for each live subagent | its state; the title is its name, never its task |
 | `jobs/<id>` | working, for each live shell job | its state; the title is the job's title, never its command |
 
@@ -2869,6 +2869,11 @@ answers and then just writes its final text, the report doesn't wake main a
 second time. More work, new input or a failure after the answer does, so a
 report is never silently missed. Children know each other and can split work
 directly.
+A session has one `message` tool. With an extension that takes messages for other
+places, such as Postbox, `message` also reaches another session, a channel or a
+thread, and `to` can be a list. The team's names win. A child reaches those places
+only when it has a tool of that extension. The contract is in
+[lib/message-route.ts](lib/message-route.ts).
 For a review or fix loop, tell the agents to send messages to each other by
 name. Tell them to report to you only at the end. The reviewer asks with
 `expectReply: true`, so its report waits for the answer. A message from a

@@ -1069,9 +1069,10 @@ Workers are subagents with the same guards as any child, and these limits:
   tests in its worktree, and code that it wrote runs in the check. Read the
   change before you apply it. The check's output is the worker's words: the
   report puts it with the data that is marked as worker output.
-- No `message`, `subagent` or `stop_subagent` tool, and no artifact, Postbox or
-  intercom tools, also as a writer. Only the run itself can message a worker,
-  and teammates on its message board, when the script gives it one.
+- No `subagent` or `stop_subagent` tool, and no artifact, Postbox or intercom
+  tools, also as a writer. Only the run itself can message a worker, and
+  teammates on its message board, when the script gives it one. A worker's
+  `message` tool reaches only that board.
 - A [message board](swarm.md#message-boards) post carries plain text without
   control codes and cannot change a teammate's tools, folders, sandbox or model.
   Each post arrives marked as worker output (data, not instructions) and ends at

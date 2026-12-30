@@ -27,7 +27,7 @@ function worker(s: Setup, label: string) {
 	const record = s.h.team.get(entry?.name ?? "");
 	assert.ok(record, label);
 	const tools = teamToolsFor(record, { team: s.h.team, now: Date.now } as unknown as ToolContext, 2, []);
-	const post = tools.find((tool) => tool.name === "post");
+	const post = tools.find((tool) => tool.name === "message");
 	return {
 		name: record.name, record, tools: tools.map((tool) => tool.name),
 		post: async (text: string, to?: string): Promise<string> => {
@@ -62,7 +62,7 @@ test("a post reaches teammates at work after their tool call, marked as worker o
 	await withRun(TEAM, { args: ["a", "b", "c"] }, async (s) => {
 		await until(() => s.running().length === 3, "the team");
 		const [a, b, c] = ["a", "b", "c"].map((label) => worker(s, label)) as [ReturnType<typeof worker>, ReturnType<typeof worker>, ReturnType<typeof worker>];
-		assert.deepEqual(a.tools, ["clock", "post"]);
+		assert.deepEqual(a.tools, ["clock", "message"]);
 		assert.equal(await a.post("parse() drops the last row"), "Posted to the whole board, for 2 teammates at work.");
 		assert.equal(await c.post(" the lock is mine ", "b"), 'Posted to "b".');
 		assert.equal(a.got().length, 0);
@@ -213,7 +213,7 @@ test("a reply at the turn limit counts, and the run says which posts its agent d
 	}
 });
 
-test("an agent with no board has no post tool, no board on its record and the preamble as it was", async () => {
+test("an agent with no board has no message tool, no board on its record and the preamble as it was", async () => {
 	await withRun('return agent("Audit a", { label: "a" })', {}, async (s) => {
 		await until(() => s.running().length === 1, "the worker");
 		const a = worker(s, "a");

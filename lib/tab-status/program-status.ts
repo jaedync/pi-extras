@@ -133,19 +133,27 @@ export function programStatusActive(settings: ProgramSettings, env: NodeJS.Proce
 
 /** Tools that publish a form or a question and wait for the owner's answer. */
 const OWNER_ASK_TOOLS: ReadonlySet<string> = new Set(["artifact_ask", "postbox_ask_human"]);
+/** Postbox's `publish` asks the owner when the call has questions; its result says so. */
+const PUBLISH_TOOL = "publish";
 /** Messages that bring the owner's answer to a form. */
 const OWNER_ANSWER_TYPES: ReadonlySet<string> = new Set(["artifact-feedback"]);
-export const isOwnerAskTool = (name: string): boolean => OWNER_ASK_TOOLS.has(name);
+/** pi-postbox's messages: the owner's and those of other agents. */
+const POSTBOX_TYPE = "postbox-reply";
+/** pi-postbox's labels (formatReplySummary): a form answer, or the owner's own reply on a thread. A line of a peer starts with a mark of its own. */
+const FROM_OWNER = /^(?:Postbox form answered by |Reply from Owner \(via: human\) )/m;
+export const isOwnerAsk = (name: string, result: unknown): boolean =>
+	OWNER_ASK_TOOLS.has(name) || (name === PUBLISH_TOOL && (result as { details?: { asks?: unknown } } | null | undefined)?.details?.asks === true);
 /**
  * Input that brings the owner's answer: text the owner typed, or a form answer that
  * pi-postbox delivers as a user message. Other extension and RPC input is not the owner.
  */
 export function isOwnerInput(event: { source?: unknown; text?: unknown }): boolean {
 	if (event.source === "interactive") return true;
-	// pi-postbox's labels (formatReplySummary): a form answer, or the owner's own reply on a thread; a peer's reply names the peer.
-	return event.source === "extension" && typeof event.text === "string" && (event.text.startsWith("Postbox form answered by ") || event.text.startsWith("Reply from Owner (via: human) "));
+	// An older pi-postbox sends a user message.
+	return event.source === "extension" && typeof event.text === "string" && FROM_OWNER.test(event.text.split("\n", 1).join(""));
 }
 export function isOwnerAnswer(message: unknown): boolean {
-	const m = message as { role?: unknown; customType?: unknown } | null;
-	return !!m && m.role === "custom" && typeof m.customType === "string" && OWNER_ANSWER_TYPES.has(m.customType);
+	const m = message as { role?: unknown; customType?: unknown; content?: unknown } | null;
+	if (!m || m.role !== "custom" || typeof m.customType !== "string") return false;
+	return OWNER_ANSWER_TYPES.has(m.customType) || (m.customType === POSTBOX_TYPE && typeof m.content === "string" && FROM_OWNER.test(m.content));
 }
