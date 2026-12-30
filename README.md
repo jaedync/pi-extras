@@ -3225,8 +3225,9 @@ holds for the whole process:
 - A child that writes without a worktree has no sandbox.
 
 `agy` does not follow a `tools` list. A list without `bash`, `edit` or `write` is
-refused: use `readOnly: true`, or another model. `readOnly` and worktrees need a
-pi-antigravity-thin-client that supports this, and the spawn is refused without it.
+refused: use `readOnly: true`, or another model. `readOnly`, and a child that works
+in another folder than main, need a pi-antigravity-thin-client that supports this.
+The spawn is refused without it.
 [Security and privacy](docs/security.md#children-on-antigravity-models) says what
 stays open.
 
@@ -3474,6 +3475,11 @@ and all mail is in main's transcript, a team from the new code takes over from
 `maxConcurrent`, run budgets, `batchMs` and `swapAtTurn`, stay as they were.
 Children get new code of an extension at the latest after `/reload`. They also
 get a new context file or skill at the latest after `/reload`.
+
+A `/reload` stops the `agy` process of a child on an Antigravity model, with the
+commands that it runs. The child then goes on by itself, as the same run and in the
+same `agy` conversation. If `agy` had not yet recorded the child's last message,
+the run fails.
 
 Some reloads must interrupt children:
 

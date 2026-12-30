@@ -40,6 +40,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   This needs the same version of pi-antigravity-thin-client. `agy` does not follow
   a `tools` list, so a list without `bash`, `edit` or `write` is refused on these
   models, and so is a swarm worker that writes.
+- A subagent on an Antigravity model goes on by itself after a `/reload`, in the same
+  conversation. Its run failed before, and a finished subagent could not take a new
+  message. This needs the same version of pi-antigravity-thin-client.
 - Security: read-only shells and swarm workers can no longer read the login file
   of Antigravity (`~/.gemini/antigravity-cli/antigravity-oauth-token`).
 - Long sessions no longer stop the screen. In folded mode each frame went

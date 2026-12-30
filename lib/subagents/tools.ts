@@ -17,6 +17,7 @@ import { type CallerThinking, isThinking, type ModelChoice, refOf, resolveModel,
 import { baseName, EVERYONE, MAIN } from "./names.ts";
 import { teamNow } from "./status.ts";
 import type { Delivered, HostTeam, SendResult } from "./contract.ts";
+import { startsElsewhere } from "./placement.ts";
 import { type AgentRecord, type CheckUpdate, LIVE_STATES, neverStarted, type SpawnRequest } from "./types.ts";
 import { INTENT_SCHEMA } from "../tool-feedback/intent.ts";
 
@@ -30,6 +31,8 @@ const STOP_SNIPPET = "Stop a subagent whose work is no longer needed";
 export interface ToolContext {
 	/** Read at each call: after a /reload, the team may change once it is quiet (host.ts). */
 	readonly team: HostTeam;
+	/** Main's folder. */
+	readonly cwd?: string;
 	allowed: readonly ModelChoice[];
 	/** Used when the call names no model: the configured default, else the parent's. */
 	fallbackModel: string | null;
@@ -230,7 +233,8 @@ function spawnRequest(tc: ToolContext, parent: string, params: SubagentInput, ch
 	if (problem) throw new Error(`readOnlyShell needs a sandbox (bwrap on Linux, sandbox-exec on macOS), and none runs here. ${problem} Use readOnly without a shell.`);
 	const readOnly = params.readOnly === true || shell;
 	const tools = spawnTools(tc, parent, params.tools, readOnly, shell);
-	const unconfined = agyProblem(choice.model, { readOnly, ...(tools ? { tools } : {}), ...(params.isolation === "worktree" ? { worktree: true } : {}) }, () => tc.allowed.some(({ model }) => model.provider === AGY_PROVIDER));
+	const elsewhere = startsElsewhere(params, tc.team.get(parent), tc.cwd);
+	const unconfined = agyProblem(choice.model, { readOnly, elsewhere, ...(tools ? { tools } : {}) }, () => tc.allowed.some(({ model }) => model.provider === AGY_PROVIDER));
 	if (unconfined) throw new Error(unconfined);
 	const check = checkInput(tc, parent, params);
 	const group = parent === MAIN && !member.panel ? tc.currentGroup?.() : undefined;

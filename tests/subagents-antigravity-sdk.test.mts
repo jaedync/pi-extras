@@ -77,6 +77,61 @@ test("writers in worktrees run agy each in its own, and can't write main's check
 	} finally { delete shared[AGY_REGISTRY]; await p.close(); }
 });
 
+test("a child whose agy a reload stopped goes on by itself, in the same run", { timeout: 60_000 }, async () => {
+	shared[AGY_REGISTRY] = { clients: new Set([{ release: async () => {} }]), sessions: new Map() };
+	const sessions: string[] = [];
+	const p = await parent(repo, { cwd: scratch, provider: "antigravity", answer: ({ said, sessionId }) => {
+		sessions.push(sessionId!);
+		if (sessions.length === 1) return ai.fauxAssistantMessage([], { stopReason: "error", errorMessage: "Antigravity stopped in the middle of its work, because Pi reloaded. Its conversation is kept: a new message goes on with it." });
+		return ai.fauxAssistantMessage(said.includes("Continue where you stopped") ? "went on" : "lost its place");
+	} });
+	try {
+		await p.session.agent.state.tools.find((tool: any) => tool.name === "subagent").execute("spawn-cut", { name: "cut", task: "Work", model: "antigravity/cheap" }, undefined);
+		await until("it ends", () => ["idle", "failed"].includes(p.record("cut")?.state), 20_000);
+		assert.deepEqual([p.record("cut").state, p.record("cut").report, p.record("cut").runs], ["idle", "went on", 1]);
+		assert.equal(sessions[0], sessions[1], "the client finds the conversation by the Pi session");
+	} finally { delete shared[AGY_REGISTRY]; await p.close(); }
+});
+
+test("an older client's writer is refused at its launch when it works in another folder than main", { timeout: 60_000 }, async () => {
+	extrasConfig({ maxDepth: 2 });
+	const elsewhere = join(scratch, "elsewhere");
+	mkdirSync(elsewhere);
+	const clients = new Set([{ release: async () => {} }]);
+	shared[AGY_REGISTRY] = { clients, sessions: new Map() };
+	const p = await parent(repo, { cwd: scratch, provider: "antigravity", answer: ({ name, context }) => {
+		if (name !== "outer") return ai.fauxAssistantMessage("ran");
+		if (context.messages.at(-1)?.role === "toolResult") return ai.fauxAssistantMessage("asked");
+		clients.clear();
+		return ai.fauxAssistantMessage(ai.fauxToolCall("subagent", { name: "inner", task: "Write", model: "antigravity/cheap" }));
+	} });
+	const spawn = (name: string, more: object) => p.session.agent.state.tools.find((tool: any) => tool.name === "subagent").execute(`spawn-${name}`, { name, task: "Write", model: "antigravity/cheap", ...more }, undefined);
+	try {
+		await spawn("outer", { cwd: elsewhere });
+		await until("the outer child ends", () => p.record("outer")?.state === "idle", 20_000);
+		assert.match(p.transcript("outer"), /works in the main session's folder/, "it inherits the folder, so its spawn is refused");
+		assert.equal(p.record("inner"), undefined);
+		await spawn("here", {});
+		await until("a writer in main's folder works as before", () => p.record("here")?.state === "idle", 20_000);
+	} finally { delete shared[AGY_REGISTRY]; await p.close(); }
+});
+
+test("a launch tries the worktree sandbox once", { timeout: 60_000, skip: readOnlyProgramProblem() }, async () => {
+	const project = join(scratch, "tried"), bin = join(scratch, "bin"), log = join(scratch, "bwrap.log"), saved = process.env.PATH;
+	mkdirSync(project);
+	mkdirSync(bin);
+	const real = spawnSync("/bin/sh", ["-c", "command -v bwrap"], { encoding: "utf8" }).stdout.trim();
+	writeFileSync(join(bin, "bwrap"), `#!/bin/sh\necho run >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+	for (const args of [["init", "-q"], ["config", "user.name", "Test"], ["config", "user.email", "test@example.invalid"], ["commit", "-q", "--allow-empty", "-m", "initial"]]) assert.equal(spawnSync("git", args, { cwd: project }).status, 0);
+	const p = await parent(repo, { cwd: project, answer: () => ai.fauxAssistantMessage("done") });
+	try {
+		process.env.PATH = `${bin}:${saved}`;
+		await p.session.agent.state.tools.find((tool: any) => tool.name === "subagent").execute("spawn-once", { name: "once", task: "Write", model: "faux/cheap", isolation: "worktree" }, undefined);
+		await until("it finishes", () => p.record("once")?.state === "idle", 20_000);
+		assert.equal(readFileSync(log, "utf8"), "run\n");
+	} finally { process.env.PATH = saved; await p.close(); }
+});
+
 test("a child that is read-only through its parent is refused at its launch, when the client can't confine agy", { timeout: 60_000, skip: readOnlyProgramProblem() }, async () => {
 	extrasConfig({ maxDepth: 2 });
 	const clients = new Set([{ release: async () => {} }]);
