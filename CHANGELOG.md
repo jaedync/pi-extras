@@ -2,6 +2,13 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- After the chat told a frozen session to restart Pi, the footer could still
+  say "/reload" for up to 15 seconds. Both now give the same advice at once.
+
 ## 0.56.4 - 2026-12-29
 
 ### Added

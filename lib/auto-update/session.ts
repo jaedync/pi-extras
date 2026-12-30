@@ -358,13 +358,16 @@ export class UpdateSession {
 		if (sum >= FROZEN_MS) this.frozen = { at, ms: sum };
 	}
 
-	/** A long wait for idle, or `adopt: notice`, can leave a slow session on another version for days: say it once, in the chat. */
-	private tellWhenFrozen(by: "reload" | "restart", set: UpdateSet, state: UpdateState): void {
+	/**
+	 * A long wait for idle, or `adopt: notice`, can leave a slow session on another version for days: say it once, in the chat.
+	 * True when it spoke: it looked at the files on disk again, so the decision can be another one now.
+	 */
+	private tellWhenFrozen(by: "reload" | "restart", set: UpdateSet, state: UpdateState): boolean {
 		const target = fingerprint(set);
 		// Only the terminal UI has /reload.
-		if (!this.frozen || this.host.mode !== "tui" || this.frozenToldFor === target || this.host.now() - this.frozen.at > FROZEN_WINDOW_MS) return;
+		if (!this.frozen || this.host.mode !== "tui" || this.frozenToldFor === target || this.host.now() - this.frozen.at > FROZEN_WINDOW_MS) return false;
 		const change = changeText(this.own, state, set, this.host.paths.root);
-		if (change === ONLY_REMOVALS) return;
+		if (change === ONLY_REMOVALS) return false;
 		const seconds = Math.round(this.frozen.ms / 1000);
 		this.frozenToldFor = target;
 		this.frozen = undefined;
@@ -374,13 +377,17 @@ export class UpdateSession {
 		const restart = by === "restart" || this.changedOnDisk(target).length > 0;
 		const how = !restart ? "Use /reload to get it." : this.host.sessionFile() ? "Quit Pi and open this session again to get it." : "Restart Pi to get it when you are done here: this session is not saved.";
 		this.host.notify(`This session froze for ${seconds} s within ${FROZEN_WINDOW_MS / 60_000} minutes. Another version is installed: ${change}. ${how}`, "warning");
+		return true;
 	}
 
 	/** Every 15 s: the status line, and a move to the current set when the session is idle. */
 	poll(): void {
 		if (this.phase.kind !== "active") return;
 		const state = safeState(this.host.paths);
-		const decision = this.decision(state);
+		const first = this.decision(state);
+		const told = state?.current && first.kind !== "none" && first.kind !== "wait"
+			&& this.tellWhenFrozen(first.kind === "notice" ? first.by : first.kind, state.current, state);
+		const decision = told ? this.decision(state) : first;
 		const activity = state?.activity && this.host.now() - state.activity.since < ACTIVITY_MAX_AGE_MS ? `updating: ${state.activity.text}` : undefined;
 		if (state?.launcherProblem && !this.launcherNoticeShown) {
 			this.launcherNoticeShown = true;
@@ -392,7 +399,6 @@ export class UpdateSession {
 		else if (this.waiting?.target !== decision.target) this.waiting = { target: decision.target, since: this.host.now() };
 		const long = moves && this.host.now() - this.waiting!.since >= LONG_WAIT_MS ? longWaitText(decision.kind, this.host.signals().hold) : undefined;
 		this.status(activity ?? warning ?? (decision.kind === "notice" ? decision.text : long));
-		if (state?.current && decision.kind !== "none" && decision.kind !== "wait") this.tellWhenFrozen(decision.kind === "notice" ? decision.by : decision.kind, state.current, state);
 		if (!moves) return;
 		if (!this.idle(decision.kind)) return;
 		this.host.dispatchApply();

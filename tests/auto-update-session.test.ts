@@ -622,6 +622,24 @@ test("the advice for a frozen tab fits the files on disk now, and a session that
 	assert.match(frozenTab((root) => set(root, "1.4.1", "0.29.0"), "notice", { sessionFile: () => undefined }), /Restart Pi to get it when you are done here: this session is not saved\.$/);
 });
 
+test("the footer agrees with the advice for a frozen tab in the same poll", (t) => {
+	const old = (root: string) => set(root, "1.4.0", "0.29.0");
+	const next = (root: string) => set(root, "1.4.0", "0.30.0");
+	const h = harness(t, old, next, { previous: old });
+	writeConfig(h.agentDir, { enabled: true, adopt: "notice" });
+	const session = new UpdateSession(h.host);
+	switchSettings(h, next(h.paths.root));
+	session.start("startup");
+	session.poll();
+	assert.match(h.statuses.at(-1)!, /use \/reload to use it$/);
+	h.changed = ["/x/dist/index.js"];
+	session.stalled(20_000);
+	session.poll();
+	assert.match(h.notices.at(-1)!, /Quit Pi and open this session again/);
+	assert.match(h.statuses.at(-1)!, /restart Pi to use it$/);
+	session.stop("quit");
+});
+
 test("freezes count for 10 minutes, and only while a newer version is ready", (t) => {
 	const old = (root: string) => set(root, "1.4.0", "0.29.0");
 	const next = (root: string) => set(root, "1.4.0", "0.30.0");
