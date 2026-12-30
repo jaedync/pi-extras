@@ -3021,8 +3021,8 @@ skipped: no changes since the last check.` A change by a subagent counts for
 each agent above it, also when a message resumed that subagent. The harness
 counts each call when it starts, so a compaction does not hide a change. The
 check runs again when its command changed or the last check could not run.
-After a restart, the next check always runs. The child keeps its check for its
-later runs. A `message` with `check` replaces it. A refused message leaves
+After a restart or a run that failed, the next check always runs. The child
+keeps its check for its later runs. A `message` with `check` replaces it. A refused message leaves
 the check as it was. No message removes a check; to make it pass always, set
 `check: "true"`. When that message does not
 give `fixUntilPass` or `checkTimeoutMinutes`, the old values stay. Only main,

@@ -141,6 +141,24 @@ test("a stop during the check aborts it, and a failed run skips it", async () =>
 	await h.team.close();
 });
 
+test("a stop and a close return only once the check that ran is gone", async () => {
+	for (const how of ["stop", "close"] as const) {
+		let kill = () => {};
+		const h = teamHarness({ check: () => new Promise((resolve) => { kill = () => resolve({ exitCode: null, output: "Command aborted" }); }) });
+		const name = h.spawn("long", { name: "impl", check: { command: "sleep 100", fixUntilPass: 0 } });
+		await tick();
+		h.lastCall(name).finish("Done.");
+		await settled();
+		let ended = false;
+		const end = (how === "stop" ? h.team.stop(name, { by: "main" }) : h.team.close()).then(() => { ended = true; });
+		await settled();
+		assert.equal(ended, false, `${how}: its processes still end`);
+		kill();
+		await end;
+		await h.team.close();
+	}
+});
+
 test("a run over its budget during the check has its check aborted and ends with the reply before it as its report", async () => {
 	const script = scripted();
 	const h = teamHarness({ check: script.check });
