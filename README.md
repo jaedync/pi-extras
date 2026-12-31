@@ -2873,7 +2873,7 @@ A session has one `message` tool. With an extension that takes messages for othe
 places, such as Postbox, `message` also reaches another session, a channel or a
 thread, and `to` can be a list of those. Each name of the team takes a
 message of its own. When a session has the name of a subagent, nothing is sent:
-write `team:scout` for the subagent, or the address for the session. A child reaches those places only when it has a tool of that
+write `team:scout` for the subagent, or the address for the session. When Postbox cannot say within 2 seconds who has the name, it means the subagent. A child reaches those places only when it has a tool of that
 extension, and no answer from there reaches it. The contract is in
 [lib/message-route.ts](lib/message-route.ts).
 For a review or fix loop, tell the agents to send messages to each other by

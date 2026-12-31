@@ -2,7 +2,7 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
-## Unreleased
+## 0.56.5 - 2026-12-30
 
 ### Added
 
@@ -10,8 +10,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   that knows them is loaded, such as Postbox. Agents then have one tool to talk to
   every agent. Each subagent takes a message of its own. When a session has the
   name of a subagent, nothing is sent, and the error gives both exact names
-  (`team:scout` and the address of the session). `to` can be a list for the other places. A wrong name sends nothing
-  and gives the names near it. A subagent and a `pi -p` run can post there, but
+  (`team:scout` and the address of the session). When Postbox cannot say within
+  2 seconds who has the name, it means the subagent. `to` can be a list for the
+  other places. A wrong name sends nothing and gives the names near it. A subagent and a `pi -p` run can post there, but
   get no answer, and their tool says so. Other extensions can join through two
   events, `message:route` and `message:host`. See
   [lib/message-route.ts](lib/message-route.ts). The closed row of a message
@@ -30,6 +31,9 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 - The tab's "A form waits for your answer" goes away when your answer arrives
   through Postbox. Postbox sends answers as its own messages now, and the tab
   only knew the older form.
+- After the chat told a frozen session to restart Pi, the footer could still
+  say "/reload" for up to 15 seconds, and in a session without a file it kept
+  saying so. Both now give the same advice at once.
 
 ## 0.56.4 - 2026-12-29
 
