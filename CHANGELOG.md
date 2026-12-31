@@ -13,7 +13,8 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
   and gives the names near it. A subagent and a `pi -p` run can post there, but
   get no answer, and their tool says so. Other extensions can join through two
   events, `message:route` and `message:host`. See
-  [lib/message-route.ts](lib/message-route.ts).
+  [lib/message-route.ts](lib/message-route.ts). The closed row of a message says
+  when it waits for a name that nobody has now, or when an agent did not wake.
 
 ### Changed
 

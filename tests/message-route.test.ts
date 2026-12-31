@@ -1,8 +1,9 @@
 /** One `message` tool: the team's names go to the team, and the rest goes to the extension that knows other places. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createEventBus, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { HOST_EVENT, hostMessages, messageRoute, type MessageRoute, ROUTE_EVENT, routeMessages } from "../lib/message-route.ts";
+import { messageCallRow, messageResultRow } from "../lib/subagents/render.ts";
 import { blockedTools, childMessageTool, mainMessageTool, type ToolContext } from "../lib/subagents/tools.ts";
 
 type Sent = { to: string | string[]; text: string; extra?: readonly string[] };
@@ -14,7 +15,8 @@ function fakeRoute(sent: Sent[] = []): MessageRoute {
 		async send({ to, text }, { extra }) {
 			if ([to].flat().includes("scot")) throw Object.assign(new Error(`No agent has the name "scot". Near it: ${extra.filter((name) => name.startsWith("sc")).join("; ")}.`), { code: "unknown_name" });
 			sent.push({ to, text, extra });
-			return { text: `Sent to ${[to].flat().join(" and ")}.`, details: { kind: "session" } };
+			const away = [to].flat().filter((name) => name.startsWith("nobody"));
+			return { text: `Sent to ${[to].flat().join(" and ")}.`, details: { kind: "session", ...(away.length ? { warning: `waits for ${away.join(", ")}` } : {}) } };
 		},
 	};
 }
@@ -45,6 +47,23 @@ test("a name of the team stays in the team, and another name goes to the route",
 	assert.deepEqual(other.details, { to: ["mira"], delivered: "sent", route: "postbox", sent: { kind: "session" } });
 	assert.deepEqual(sent, [{ to: "mira", text: "Hi.", extra: ["main", "all", "scout"] }]);
 	assert.deepEqual(calls.map((call) => call.to), ["scout"]);
+});
+
+test("the closed row says who has no message yet, in place of sent", async () => {
+	const tool = routeMessages(mainMessageTool(tc), fakeRoute(), { names, answers: true });
+	const paint = { fg: (color: string, text: string) => `<${color}>${text}</>`, bg: (_: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
+	const rowOf = async (to: string | string[]) => {
+		const context = { state: {}, isPartial: false, executionStarted: true, expanded: false };
+		const args = { to, text: "Hello" };
+		const call = messageCallRow(args, paint, context, () => false);
+		call.render(80); // Pi draws the call before its result.
+		const result = messageResultRow(await tool.execute("id", args as never, undefined, undefined, {} as never), paint, context);
+		return [...call.render(80), ...result.render(80)].join("\n");
+	};
+	assert.match(await rowOf("mira"), /<dim>\s*sent\s*</);
+	const waits = await rowOf(["#infra", "nobody@desk"]);
+	assert.match(waits, /<warning>\s*waits for nobody@desk\s*</);
+	assert.doesNotMatch(waits, />\s*sent\s*</);
 });
 
 test("a name of the team goes alone, and a list with one sends nothing", async () => {

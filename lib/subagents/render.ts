@@ -265,6 +265,9 @@ export function subagentResultRow(result: unknown, theme: Theme, context: RowCon
 
 const DELIVERED: Record<Delivered | "sent", string> = { sent: "sent", steered: "delivered", resumed: "resumed", queued: "queued", inbox: "for its next run", replied: "answered", main: "delivered" };
 
+/** What the result tells the call row. `warning`: a message that waits, or an agent that did not wake. */
+interface MessageState { delivered?: string; warning?: string }
+
 export function messageCallRow(args: unknown, theme: Theme, context: RowContext, streaming = ALWAYS, lookup: Lookup = NOBODY, motion: () => Motion = () => "full"): Component {
 	noteLive(context, streaming);
 	const input = (args ?? {}) as { to?: unknown; text?: unknown; expectReply?: unknown };
@@ -277,27 +280,30 @@ export function messageCallRow(args: unknown, theme: Theme, context: RowContext,
 			// While written, the text goes under the line, as its newest lines.
 			if (draft && streaming()) return draftRows(theme, draft.text ? to : spaced(to, text), draft, width, Date.now(), motion());
 			if (context?.isPartial && !context.executionStarted) return [agentLine(theme, spaced(to, text), width)];
-			const delivered = (context?.state as { delivered?: string } | undefined)?.delivered;
+			const { delivered, warning } = (context?.state ?? {}) as MessageState;
 			// Row state is untyped: any string can be there.
-			const word = (delivered && (DELIVERED as Record<string, string | undefined>)[delivered]) || "";
+			const word = warning || (delivered && (DELIVERED as Record<string, string | undefined>)[delivered]) || "";
 			// What became of it comes before the text, so a long message is what gets cut.
 			const status: Seg[] = context?.isError ? [{ text: "not delivered", color: "error" }]
-				: [...(word ? [{ text: word, color: "dim" }] : []), ...(input.expectReply ? [{ text: `${word ? " · " : ""}awaits answer`, color: "warning" }] : [])];
+				: [...(word ? [{ text: word, color: warning ? "warning" : "dim" }] : []), ...(input.expectReply ? [{ text: `${word ? " · " : ""}awaits answer`, color: "warning" }] : [])];
 			return [agentLine(theme, spaced(to, status, text), width)];
 		},
 		() => {
 			if (draft && streaming()) return undefined;
-			const delivered = (context?.state as { delivered?: string } | undefined)?.delivered ?? "";
+			const { delivered = "", warning = "" } = (context?.state ?? {}) as MessageState;
 			const model = lookup(targetName)?.model ?? "";
-			return `${context?.isPartial ? 1 : 0}|${context?.executionStarted ? 1 : 0}|${context?.isError ? 1 : 0}|${delivered}|${model}`;
+			return `${context?.isPartial ? 1 : 0}|${context?.executionStarted ? 1 : 0}|${context?.isError ? 1 : 0}|${delivered}|${warning}|${model}`;
 		},
 	);
 }
 
 export function messageResultRow(result: unknown, theme: Theme, context: RowContext): Component {
-	const details = (result as { details?: { delivered?: unknown } } | null)?.details;
-	const state = context?.state;
-	if (state && typeof state === "object" && typeof details?.delivered === "string") (state as { delivered?: string }).delivered = details.delivered;
+	const details = (result as { details?: { delivered?: unknown; warning?: unknown } } | null)?.details;
+	if (context?.state && typeof context.state === "object") {
+		const state = context.state as MessageState;
+		if (typeof details?.delivered === "string") state.delivered = details.delivered;
+		if (typeof details?.warning === "string") state.warning = oneLine(details.warning);
+	}
 	const text = ((result as { content?: Array<{ text?: string }> } | null)?.content ?? []).map((part) => part.text ?? "").join("\n");
 	return new Lines(
 		(width) => (context?.isError ? agentBody(theme, width, text, "error", null) : context?.expanded ? agentBody(theme, width, text, "muted", null) : []),

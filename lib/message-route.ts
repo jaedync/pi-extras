@@ -21,7 +21,7 @@ export interface MessageRoute {
 	readonly name: string;
 	/** Its targets, in words for the parameter `to`. */
 	readonly to: string;
-	/** Rejects with a text for the agent. `extra` are this team's names, for the list of near names. */
+	/** Rejects with a text for the agent. `extra` are this team's names, for the list of near names. `details.warning` says in a few words who has no message yet. */
 	send(input: { to: string | string[]; text: string }, context: { extra: readonly string[] }): Promise<{ text: string; details?: unknown }>;
 }
 
@@ -89,7 +89,8 @@ export function routeMessages(tool: ToolDefinition, route: MessageRoute | undefi
 			if (input["check"] !== undefined) throw new Error("Nothing was sent: a check is for one of your subagents. Send this without it.");
 			if (input["expectReply"] === true && !options.answers) throw new Error("Nothing was sent: no answer from there can reach this run. Send it without expectReply.");
 			const sent = await toOthers(route, targets, input.text, names, options.blocked);
-			return { content: [{ type: "text", text: sent.text }], details: { to: targets, delivered: "sent", route: route.name, sent: sent.details } };
+			const { warning } = (sent.details ?? {}) as { warning?: unknown };
+			return { content: [{ type: "text", text: sent.text }], details: { to: targets, delivered: "sent", route: route.name, sent: sent.details, ...(typeof warning === "string" ? { warning } : {}) } };
 		},
 	} as ToolDefinition;
 }
