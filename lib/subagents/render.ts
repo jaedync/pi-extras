@@ -265,8 +265,11 @@ export function subagentResultRow(result: unknown, theme: Theme, context: RowCon
 
 const DELIVERED: Record<Delivered | "sent", string> = { sent: "sent", steered: "delivered", resumed: "resumed", queued: "queued", inbox: "for its next run", replied: "answered", main: "delivered" };
 
-/** What the result tells the call row. `warning`: a message that waits, or an agent that did not wake. */
-interface MessageState { delivered?: string; warning?: string }
+/** What the result tells the call row. `warning`: a message that waits, or an agent that did not wake. `failed`: how far an error came. */
+interface MessageState { delivered?: string; warning?: string; failed?: string }
+
+/** An error is not always "nothing left": a part can be there, or nobody knows. */
+const failedWord = (text: string) => /^Sent to /m.test(text) ? "not sent to all" : /can be there already/.test(text) ? "not confirmed" : "not delivered";
 
 export function messageCallRow(args: unknown, theme: Theme, context: RowContext, streaming = ALWAYS, lookup: Lookup = NOBODY, motion: () => Motion = () => "full"): Component {
 	noteLive(context, streaming);
@@ -280,31 +283,33 @@ export function messageCallRow(args: unknown, theme: Theme, context: RowContext,
 			// While written, the text goes under the line, as its newest lines.
 			if (draft && streaming()) return draftRows(theme, draft.text ? to : spaced(to, text), draft, width, Date.now(), motion());
 			if (context?.isPartial && !context.executionStarted) return [agentLine(theme, spaced(to, text), width)];
-			const { delivered, warning } = (context?.state ?? {}) as MessageState;
+			const { delivered, warning, failed } = (context?.state ?? {}) as MessageState;
 			// Row state is untyped: any string can be there.
-			const word = warning || (delivered && (DELIVERED as Record<string, string | undefined>)[delivered]) || "";
-			// What became of it comes before the text, so a long message is what gets cut.
-			const status: Seg[] = context?.isError ? [{ text: "not delivered", color: "error" }]
-				: [...(word ? [{ text: word, color: warning ? "warning" : "dim" }] : []), ...(input.expectReply ? [{ text: `${word ? " · " : ""}awaits answer`, color: "warning" }] : [])];
-			return [agentLine(theme, spaced(to, status, text), width)];
+			const word = (!warning && delivered && (DELIVERED as Record<string, string | undefined>)[delivered]) || "";
+			// What became of it comes before the text, so a long message is what gets cut. A problem also comes before the names: a list of them can be long.
+			const problem: Seg[] = context?.isError ? [{ text: failed || "not delivered", color: "error" }] : warning ? [{ text: warning, color: "warning" }] : [];
+			const status: Seg[] = context?.isError ? []
+				: [...(word ? [{ text: word, color: "dim" as const }] : []), ...(input.expectReply ? [{ text: `${word ? " · " : ""}awaits answer`, color: "warning" as const }] : [])];
+			return [agentLine(theme, spaced(problem, to, status, text), width)];
 		},
 		() => {
 			if (draft && streaming()) return undefined;
-			const { delivered = "", warning = "" } = (context?.state ?? {}) as MessageState;
+			const { delivered = "", warning = "", failed = "" } = (context?.state ?? {}) as MessageState;
 			const model = lookup(targetName)?.model ?? "";
-			return `${context?.isPartial ? 1 : 0}|${context?.executionStarted ? 1 : 0}|${context?.isError ? 1 : 0}|${delivered}|${warning}|${model}`;
+			return `${context?.isPartial ? 1 : 0}|${context?.executionStarted ? 1 : 0}|${context?.isError ? 1 : 0}|${delivered}|${warning}|${failed}|${model}`;
 		},
 	);
 }
 
 export function messageResultRow(result: unknown, theme: Theme, context: RowContext): Component {
 	const details = (result as { details?: { delivered?: unknown; warning?: unknown } } | null)?.details;
+	const text = ((result as { content?: Array<{ text?: string }> } | null)?.content ?? []).map((part) => part.text ?? "").join("\n");
 	if (context?.state && typeof context.state === "object") {
 		const state = context.state as MessageState;
 		if (typeof details?.delivered === "string") state.delivered = details.delivered;
 		if (typeof details?.warning === "string") state.warning = oneLine(details.warning);
+		if (context.isError) state.failed = failedWord(text);
 	}
-	const text = ((result as { content?: Array<{ text?: string }> } | null)?.content ?? []).map((part) => part.text ?? "").join("\n");
 	return new Lines(
 		(width) => (context?.isError ? agentBody(theme, width, text, "error", null) : context?.expanded ? agentBody(theme, width, text, "muted", null) : []),
 		() => (context?.isPartial ? undefined : `${context?.isError ? 1 : 0}|${context?.expanded ? 1 : 0}`),

@@ -61,9 +61,57 @@ test("the closed row says who has no message yet, in place of sent", async () =>
 		return [...call.render(80), ...result.render(80)].join("\n");
 	};
 	assert.match(await rowOf("mira"), /<dim>\s*sent\s*</);
-	const waits = await rowOf(["#infra", "nobody@desk"]);
-	assert.match(waits, /<warning>\s*waits for nobody@desk\s*</);
+	const many = Array.from({ length: 9 }, (_, i) => `session-${i}@desk`);
+	const waits = await rowOf([...many, "nobody@desk"]);
+	assert.match(waits, /<warning>\s*waits for nobody@desk\s*<.*session-0@desk/, "before the names, so a long list does not hide it");
 	assert.doesNotMatch(waits, />\s*sent\s*</);
+});
+
+test("the closed row of an error says how far the message came, before the names", () => {
+	const paint = { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
+	for (const [text, word] of [
+		["Nothing was sent: no agent has the name.", "not delivered"],
+		["The message to mira@desk has no receipt, so it can be there already.", "not confirmed"],
+		["Sent to sally@desk. An answer comes to you as a message.\nmira@desk: The message was not sent.", "not sent to all"],
+	]) {
+		const context = { state: {}, isPartial: false, executionStarted: true, expanded: false, isError: true };
+		const call = messageCallRow({ to: ["sally@desk", "mira@desk"], text: "Hello" }, paint, context, () => false);
+		call.render(100);
+		messageResultRow({ content: [{ type: "text", text }] }, paint, context).render(100);
+		assert.match(call.render(100)[0]!, new RegExp(`^\\s*${word}\\s+→ sally@desk, mira@desk`));
+	}
+});
+
+test("a name of a subagent and a session sends nothing, and the error has both exact names", async () => {
+	calls.length = 0;
+	const sent: Sent[] = [];
+	const asked: string[] = [];
+	const find = async (name: string) => { asked.push(name); return name === "scout" ? ["scout@desk"] : []; };
+	const tool = routeMessages(mainMessageTool(tc), { ...fakeRoute(sent), find }, { names, answers: true });
+	for (const to of ["scout", " scout ", ["scout"], ["scout", "#infra"]]) {
+		await assert.rejects(run(tool, { to, text: "Hi." }), /^Error: Nothing was sent: "scout" is an agent of your team and also the session scout@desk\. Write "team:scout" for the agent of your team, or "scout@desk" for the session\.$/, String(to));
+	}
+	assert.deepEqual([calls, sent], [[], []]);
+	assert.match((await run(tool, { to: "team:scout", text: "Hi." })).said, /^Delivered/);
+	assert.equal((await run(tool, { to: " scout@desk", text: "Hi." })).said, "Sent to scout@desk.");
+	assert.deepEqual([calls.map(({ to }) => to), sent.map(({ to }) => to)], [["scout"], ["scout@desk"]]);
+	asked.length = 0;
+	await assert.rejects(run(tool, { to: ["team:scout", "#infra"], text: "Hi." }), /a name of your own team/);
+	await assert.rejects(run(tool, { to: "team:scot", text: "Hi." }), /No agent named scot\./);
+	await assert.rejects(run(tool, { to: "all", text: "Hi." }), /No agent named all\./);
+	assert.deepEqual(asked, [], "an exact name and a word of the tool need no look");
+});
+
+test("a name counts one time, without the spaces around it", async () => {
+	calls.length = 0;
+	const sent: Sent[] = [];
+	const tool = routeMessages(mainMessageTool(tc), fakeRoute(sent), { names, answers: true });
+	assert.match((await run(tool, { to: ["scout ", " scout"], text: "Hi." })).said, /^Delivered/);
+	await run(tool, { to: ["mira", " mira "], text: "Hi." });
+	assert.deepEqual([calls.map(({ to }) => to), sent.map(({ to }) => to)], [["scout"], ["mira"]]);
+	await assert.rejects(run(tool, { to: ["mira", " "], text: "Hi." }), /^Error: Nothing was sent: a name in "to" is empty\.$/);
+	const down = routeMessages(mainMessageTool(tc), { ...fakeRoute(sent), find: async () => { throw new Error("no hub"); } }, { names, answers: true });
+	assert.match((await run(down, { to: "scout", text: "Hi." })).said, /^Delivered/, "without the other side, the name is of the team");
 });
 
 test("a name of the team goes alone, and a list with one sends nothing", async () => {

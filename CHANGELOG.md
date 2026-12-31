@@ -8,13 +8,15 @@ Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
 - `message` also reaches other sessions, channels and threads when an extension
   that knows them is loaded, such as Postbox. Agents then have one tool to talk to
-  every agent. The names of your subagents win, and each one takes a message of
-  its own. `to` can be a list for the other places. A wrong name sends nothing
+  every agent. Each subagent takes a message of its own. When a session has the
+  name of a subagent, nothing is sent, and the error gives both exact names
+  (`team:scout` and the address of the session). `to` can be a list for the other places. A wrong name sends nothing
   and gives the names near it. A subagent and a `pi -p` run can post there, but
   get no answer, and their tool says so. Other extensions can join through two
   events, `message:route` and `message:host`. See
-  [lib/message-route.ts](lib/message-route.ts). The closed row of a message says
-  when it waits for a name that nobody has now, or when an agent did not wake.
+  [lib/message-route.ts](lib/message-route.ts). The closed row of a message
+  starts with a problem: a name that nobody has now, an agent that did not wake,
+  or an error, and it says if a part of the message can be there.
 
 ### Changed
 

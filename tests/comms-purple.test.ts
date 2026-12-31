@@ -102,7 +102,7 @@ test("message call rows use purple foreground without background; delivery statu
 		assert.ok(line.includes(purpleFg));
 		assert.doesNotMatch(line, /\x1b\[48;|▍/);
 		assert.equal(visibleWidth(line), 84);
-		assert.match(stripTerminalSequences(line), isError ? /^ {2}→ scout  not delivered  hello/ : /^ {2}→ scout  hello/);
+		assert.match(stripTerminalSequences(line), isError ? /^ {2}not delivered  → scout  hello/ : /^ {2}→ scout  hello/);
 		if (isError) {
 			assert.match(stripTerminalSequences(line), /not delivered/);
 			assert.ok(line.includes(base.getFgAnsi("error")));

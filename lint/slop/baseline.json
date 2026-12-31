@@ -119,7 +119,7 @@
 			}
 		},
 		"ts-catch-returns-default": {
-			"count": 138,
+			"count": 139,
 			"files": {
 				"extensions/auto-update.ts": 1,
 				"extensions/release-notes.ts": 1,
@@ -167,6 +167,7 @@
 				"lib/link-context/media/video.ts": 1,
 				"lib/link-context/page-text.ts": 1,
 				"lib/link-context/reader.ts": 1,
+				"lib/message-route.ts": 1,
 				"lib/phase-status.ts": 1,
 				"lib/provider-limits.ts": 1,
 				"lib/rate-limit-recovery/connection.ts": 1,

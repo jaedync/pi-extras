@@ -11,16 +11,21 @@
  */
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { EVERYONE, MAIN } from "./subagents/names.ts";
 
 export const ROUTE_EVENT = "message:route";
 export const HOST_EVENT = "message:host";
 const HOST = "pi-extras";
 const MAX_TARGETS = 16;
+/** Before a name: the agent of this team, also when a session elsewhere has the same name. */
+const TEAM = "team:";
 
 export interface MessageRoute {
 	readonly name: string;
 	/** Its targets, in words for the parameter `to`. */
 	readonly to: string;
+	/** The exact names of what a plain name reaches there. A subagent with the same name needs `team:` before it. */
+	find?(name: string): Promise<readonly string[]>;
 	/** Rejects with a text for the agent. `extra` are this team's names, for the list of near names. `details.warning` says in a few words who has no message yet. */
 	send(input: { to: string | string[]; text: string }, context: { extra: readonly string[] }): Promise<{ text: string; details?: unknown }>;
 }
@@ -80,9 +85,14 @@ export function routeMessages(tool: ToolDefinition, route: MessageRoute | undefi
 		async execute(id, raw, signal, onUpdate, ctx) {
 			const input = raw as Input;
 			const names = options.names();
-			const targets = [...new Set([input.to].flat())];
-			const mine = targets.find((target) => names.includes(target));
+			const targets = [...new Set([input.to].flat().map((target) => target.trim()))];
+			if (targets.includes("")) throw new Error('Nothing was sent: a name in "to" is empty.');
+			const exact = targets.find((target) => target.startsWith(TEAM));
+			const mine = exact?.slice(TEAM.length).trim() ?? targets.find((target) => names.includes(target));
 			if (mine !== undefined) {
+				// "main" and "all" are words of this tool. A name of a subagent can also be the name of a session.
+				const others = exact !== undefined || mine === MAIN || mine === EVERYONE ? [] : await sessionsNamed(route, mine);
+				if (others.length) throw new Error(`Nothing was sent: "${mine}" is an agent of your team and also the session ${others.join(", ")}. Write "${TEAM}${mine}" for the agent of your team, or "${others[0]}" for the session.`);
 				if (targets.length === 1) return tool.execute(id, { ...input, to: mine }, signal, onUpdate, ctx);
 				throw new Error(`Nothing was sent: "${mine}" is a name of your own team, and it needs a message of its own. A list is for other sessions, a channel or a thread.`);
 			}
@@ -93,6 +103,15 @@ export function routeMessages(tool: ToolDefinition, route: MessageRoute | undefi
 			return { content: [{ type: "text", text: sent.text }], details: { to: targets, delivered: "sent", route: route.name, sent: sent.details, ...(typeof warning === "string" ? { warning } : {}) } };
 		},
 	} as ToolDefinition;
+}
+
+async function sessionsNamed(route: MessageRoute, name: string): Promise<readonly string[]> {
+	try {
+		return (await route.find?.(name)) ?? [];
+	} catch {
+		// Nobody there can get a message now, so the name means the team.
+		return [];
+	}
 }
 
 async function toOthers(route: MessageRoute, others: string[], text: string, names: readonly string[], blocked?: () => string): Promise<{ text: string; details?: unknown }> {
