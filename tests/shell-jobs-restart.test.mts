@@ -392,6 +392,8 @@ test("an end time with decimals, as versions to 0.56.5 wrote it, is read", async
 	const [listed] = await list(app);
 	assert.equal(listed.id, job.id);
 	assert.equal(listed.state, "done");
+	await restart(app);
+	assert.ok(Number.isInteger(JSON.parse(readFileSync(file(), "utf8")).jobs[0].endedAt), "and written again in whole milliseconds, which 0.56.5 can read");
 });
 
 test("a restart out of a reload that does not end takes the jobs along", async (t) => {

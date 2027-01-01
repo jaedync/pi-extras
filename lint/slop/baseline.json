@@ -94,9 +94,9 @@
 			}
 		},
 		"ts-as-never": {
-			"count": 23,
+			"count": 24,
 			"files": {
-				"extensions/auto-update.ts": 1,
+				"extensions/auto-update.ts": 2,
 				"extensions/shell-jobs.ts": 1,
 				"extensions/subagents.ts": 1,
 				"formal/subagents-lifecycle/probe-pi-abort.mts": 2,
@@ -288,7 +288,7 @@
 			}
 		},
 		"ts-error-cast": {
-			"count": 109,
+			"count": 108,
 			"files": {
 				"extensions/release-notes.ts": 2,
 				"extensions/shell-jobs.ts": 5,
@@ -324,7 +324,7 @@
 				"lib/subagents/child.ts": 1,
 				"lib/subagents/fingerprint.ts": 3,
 				"lib/subagents/fresh-models.ts": 3,
-				"lib/subagents/host-state.ts": 9,
+				"lib/subagents/host-state.ts": 8,
 				"lib/subagents/host.ts": 2,
 				"lib/subagents/placement.ts": 2,
 				"lib/subagents/reports.ts": 2,

@@ -11,7 +11,6 @@ import { isLockHeld } from "../file-lock.ts";
 import { readConfig, type AutoUpdateConfig } from "./config.ts";
 import { LOCK_STALE_MS } from "./cycle.ts";
 import { processStart, removeLease, writeLease } from "./leases.ts";
-import { OWED_TURN_MS, type SessionEntry, turnOwed } from "./owed-turn.ts";
 import { loadedEntries } from "./own-set.ts";
 import { replayArgs } from "./replay.ts";
 import { isInside, type StorePaths } from "./paths.ts";
@@ -85,11 +84,7 @@ export interface SessionHost {
 	 * lease names all of them until the process quits.
 	 */
 	readonly history: Set<string>;
-	readonly branch: () => readonly SessionEntry[];
-	/** When this process started, in ms: entries from before are of the process that a restart ended. */
-	readonly startedAt: number;
-	/** Starts the turn that a restart owes (owed-turn.ts). */
-	readonly startOwedTurn: () => void;
+	readonly branch: () => readonly { type: string; customType?: string; data?: unknown }[];
 	readonly appendEntry: (data: UpdateEntryData) => void;
 	readonly notify: (text: string, level: "info" | "warning") => void;
 	readonly setStatus: (text: string | undefined) => void;
@@ -191,8 +186,6 @@ export class UpdateSession {
 	private frozen: { readonly at: number; readonly ms: number } | undefined;
 	/** The target that the message about a frozen session named. */
 	private frozenToldFor: string | undefined;
-	/** The restart left a message with no reply, and no run has started since. */
-	private owed = false;
 	/** The in-place check for one target: it walks the disk, so once per target. */
 	private onDisk: { readonly target: string; readonly files: readonly string[] } | undefined;
 
@@ -242,9 +235,6 @@ export class UpdateSession {
 			return;
 		}
 		this.writeLease();
-		// Before the "done" entry, which ends the restart. A run that goes on already has the message in its context.
-		this.owed = reason === "startup" && this.host.restarted !== undefined && this.host.signals().agentIdle && turnOwed(this.host.branch(), UPDATE_ENTRY, this.host.startedAt);
-		if (this.owed) this.payOwedTurn();
 		this.reportAdoption();
 		if (this.host.mode !== "tui" && this.host.mode !== "rpc") return;
 		if (!this.config().enabled) return;
@@ -268,20 +258,6 @@ export class UpdateSession {
 
 	activity(): void {
 		this.lastActivityAt = this.host.now();
-	}
-
-	/** A run started: it reads all that is in the session, so nothing is owed. */
-	runStarted(): void {
-		this.owed = false;
-	}
-
-	private payOwedTurn(): void {
-		this.stops.push(this.host.setOnce(() => {
-			if (!this.owed) return;
-			if (!this.host.signals().agentIdle) return this.payOwedTurn();
-			this.owed = false;
-			this.host.startOwedTurn();
-		}, OWED_TURN_MS));
 	}
 
 	private status(text: string | undefined): void {

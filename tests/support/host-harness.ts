@@ -71,9 +71,9 @@ export function hostHarness(config: Partial<SubagentsConfig> = {}) {
 		modules.push(module);
 		return module;
 	};
-	const open = (module: FakeModule, extra: { lease?: () => void; generation?: number; indexIO?: IndexIO } = {}): HostState => openHost({
+	const open = (module: FakeModule, extra: { lease?: () => void; generation?: number; indexIO?: IndexIO; branch?: readonly unknown[] } = {}): HostState => openHost({
 		generation: extra.generation ?? 1, agentDir: join(dir, "agent"), cwd: dir, sessionId: "parent-1", owner: "owner-1",
-		config: { ...DEFAULTS, batchMs: 1, ...config }, branch: () => [],
+		config: { ...DEFAULTS, batchMs: 1, ...config }, branch: () => extra.branch ?? [],
 		scanner: { branch: () => assert.fail("no transcripts on disk here"), messages: () => [] },
 		ports: module.ports,
 		...(extra.lease ? { lease: extra.lease } : {}),

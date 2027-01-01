@@ -164,10 +164,8 @@ newest versions, run `pi update --all`.
   over (see Shell Jobs).
 - Pi needs a second or more to end for a restart. A subagent's report, the end of
   a shell job or the return of a local server can come in that time. Pi then
-  starts no run for it. The restarted Pi takes it, and gives it its turn. A message
-  from another extension goes into the session, but Pi stops its run before the
-  first request. If no run starts within 2 seconds, the restarted Pi starts one
-  turn for that message.
+  starts no run for it. The restarted Pi takes it, and gives it its turn. If Pi
+  does not come back within 10 minutes, a report is a quiet note in the next one.
 - Another extension can hold a session on its set while it runs work that a
   reload or a restart would end. It emits
   `pi.events.emit("pi-extras:update-hold", { sessionId, source, waitsFor })`,

@@ -173,7 +173,7 @@ const orAbsent = (check: (value: unknown) => boolean) => (value: unknown): boole
 /** The fields of a job that need no more than a look at their own value; the refusal names the first that is wrong. */
 const JOB_FIELDS: Readonly<Record<Exclude<keyof HandoverJob, "id" | "pid" | "logPath" | "exitPath" | "state">, (value: unknown) => boolean>> = {
 	title: isTextOrNull, command: isText, cwd: isText, toolCallId: isTextOrNull, pidStart: isTextOrNull,
-	startedAt: isTime, code: isCode, signal: isTextOrNull, endedAt: (value) => value === null || isTime(value),
+	startedAt: isCount, code: isCode, signal: isTextOrNull, endedAt: (value) => value === null || isTime(value),
 	claimed: isBool, killRequested: orAbsent(isBool), attempts: isCount, delivered: isBool, deliveryFailed: isBool, cleanupError: isTextOrNull,
 	stoppedBackground: (value) => value === null || isCount(value), codeUnknown: orAbsent(isBool), memoryNote: orAbsent(isText), scope: orAbsent(isTextOrNull),
 };
@@ -214,7 +214,9 @@ function parseJob(raw: unknown, logDir: string): HandoverJob | string {
 	if (job.state !== "running" && job.state !== "done") return `${where}: the state is wrong`;
 	const wrong = Object.entries(JOB_FIELDS).find(([name, check]) => !check(job[name]))?.[0];
 	if (wrong !== undefined) return `${where}: ${wrong} is ${job[wrong] === undefined ? "missing" : "wrong"}`;
-	return job as unknown as HandoverJob;
+	const parsed = job as unknown as HandoverJob;
+	// Whole again for the next record, which an older version may read.
+	return parsed.endedAt === null ? parsed : { ...parsed, endedAt: Math.floor(parsed.endedAt) };
 }
 
 /** True when `dir` is a job log folder this user owns, so it may be adopted and later removed. */

@@ -1,31 +1,22 @@
 /**
  * An update restart for tests with a real Pi session (reload-harness.mts): the
- * old Pi, the decision, and the Pi that the launcher starts for the session,
- * all in one process. A small extension stands for another package, which
- * sends with Pi's API and keeps nothing.
+ * Pi that decides to restart, and the Pi that the launcher starts for the
+ * session after it, in one process.
  */
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UPDATE_ENTRY } from "../../lib/auto-update/session.ts";
 import { clearRestart, markRestart } from "../../lib/restart-intent.ts";
-import { type Parent, parent, scratch } from "./reload-harness.mts";
+import { type Parent, parent } from "./reload-harness.mts";
 
-const LAUNCHER_ENV = Symbol.for("pi-extras.auto-update.launcher-env.v1");
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const foreign = join(scratch, "foreign.ts");
-writeFileSync(foreign, "export default (pi) => { globalThis.sendForeign = (content) => pi.sendMessage({ customType: 'foreign', content, display: true }, { triggerTurn: true }); };\n");
-process.env.PI_EXTRAS_UPDATE_STORE = join(scratch, "store");
 
 export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export interface Pi extends Parent {
 	readonly file: string;
-	/** Requests of main to the model. */
-	requests(): number;
-	/** A message of another package that wants a turn. */
-	foreign(text: string): void;
-	/** Auto-update decides to restart this Pi: the intent, then the entry. */
+	/** The context of each request of main. */
+	readonly requests: readonly unknown[];
+	/** Auto-update decides to restart this Pi. */
 	decide(): void;
 	/** Pi's own end: it stops the run, then tells the extensions. */
 	quit(): Promise<void>;
@@ -38,30 +29,20 @@ export async function quitLast(): Promise<void> {
 	await last?.quit();
 }
 
-/** A Pi with subagents, shell jobs and auto-update; with `file`, the one that the launcher starts for that session after an update. */
-export async function startPi(file?: string, main?: () => unknown): Promise<Pi> {
-	// Each entry of the Pi that ended is older than this process.
-	for (const ended = Date.now(); Date.now() <= ended;) await pause(1);
+/** A Pi with subagents, shell jobs and `extensions`, whose model waits for `reply`; with `file`, the next one for that session. */
+export async function startPi(options: { file?: string | undefined; extensions?: readonly string[]; reply?: () => unknown } = {}): Promise<Pi> {
 	clearRestart();
-	delete (globalThis as Record<symbol, unknown>)[LAUNCHER_ENV];
-	if (file) Object.assign(process.env, { PI_EXTRAS_RESTART_COUNT: "1", PI_EXTRAS_RESTART_TARGET: "target" });
-	Object.defineProperty(performance, "timeOrigin", { value: Date.now(), configurable: true });
-	let requests = 0;
+	const requests: unknown[] = [];
 	const p = await parent(root, {
-		mode: "rpc", ...(file ? { sessionFile: file } : {}),
-		extensions: [join(root, "extensions", "shell-jobs.ts"), join(root, "extensions", "auto-update.ts"), foreign],
+		mode: "rpc", ...(options.file ? { sessionFile: options.file } : {}),
+		extensions: [join(root, "extensions", "shell-jobs.ts"), ...options.extensions ?? []],
 		ui: { setStatus() {}, setWidget() {} },
-		main: () => { requests++; return main?.(); },
+		main: (context) => { requests.push(context); return options.reply?.(); },
 	});
-	const sessions = p.session.sessionManager;
+	const file = p.session.sessionManager.getSessionFile();
 	const pi: Pi = {
-		...p, file: sessions.getSessionFile(),
-		requests: () => requests,
-		foreign: (globalThis as unknown as { sendForeign(text: string): void }).sendForeign,
-		decide() {
-			markRestart(sessions.getSessionFile());
-			sessions.appendCustomEntry(UPDATE_ENTRY, { phase: "start", target: "target", text: "Updating" });
-		},
+		...p, file, requests,
+		decide: () => markRestart(file),
 		async quit() {
 			if (last === pi) last = undefined;
 			await p.session.abort();

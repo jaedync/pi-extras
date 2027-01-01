@@ -353,6 +353,46 @@ test("a host that closes while bound hands main the mail it still holds, without
 	assert.equal(h.reports(await nextStart(h, "next"), name).length, 0);
 });
 
+/** A Pi that restarts takes no mail (serve.ts), so its close keeps the report of `name`. */
+async function reportKeptForRestart() {
+	const h = hostHarness({ batchMs: 60_000 });
+	cleanups.push(h.cleanup);
+	const first = h.portsFor("first");
+	first.ports.send = () => { throw new Error("Pi restarts"); };
+	const host = h.open(first);
+	const name = h.spawn(host, "Count files");
+	await tick();
+	h.call(name).finish("Counted 3.");
+	await host.team.whenDone(name);
+	await host.close("quit");
+	return { h, name };
+}
+
+test("a kept report wakes main in the Pi that comes soon after, and is a quiet note in one that comes much later", async (t) => {
+	for (const [minutes, wakes] of [[9, true], [11, false]] as const) {
+		const { h, name } = await reportKeptForRestart();
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + minutes * 60_000 });
+		const next = await nextStart(h, "next");
+		t.mock.timers.reset();
+		assert.deepEqual(h.reports(next, name).map(({ options }) => options.triggerTurn), [wakes], `after ${minutes} min`);
+	}
+});
+
+test("a kept report stays on disk until main's session has it, so a Pi that is killed first does not lose it", async () => {
+	const { h, name } = await reportKeptForRestart();
+	const killed = h.portsFor("killed");
+	const branch: unknown[] = [];
+	const release = () => undefined;
+	await h.open(killed, { lease: release, branch }).restore("startup");
+	const next = h.portsFor("next");
+	await h.open(next, { lease: release, branch }).restore("startup");
+	assert.equal(h.reports(next, name).length, 1, "the killed Pi had not saved it");
+	branch.push({ type: "custom_message", customType: "subagent-report", details: h.reports(killed, name)[0]!.message.details });
+	const last = h.portsFor("last");
+	await h.open(last, { lease: release, branch }).restore("startup");
+	assert.equal(h.reports(last, name).length, 0, "the session has it");
+});
+
 test("a start after a parked host timed out waits for its close to let go of the lease, so it can open the index", async () => {
 	const h = setup();
 	const first = h.portsFor("first");

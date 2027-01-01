@@ -111,9 +111,9 @@ export function extrasConfig(section: Record<string, unknown>): void {
  * A child first waits in bash for its flag, then reports which build of the
  * instructions it was launched with; main only reads what arrives.
  * `sessionFile` opens a saved session, as the Pi that a restart starts does; `mode` is print unless given.
- * `extensions` are more files to load after the subagents, `ui` what they need of Pi's UI, and `main` is called at each request of main.
+ * `extensions` are more files to load after the subagents, `ui` what they need of Pi's UI, and `main` gets the context of each request of main.
  */
-export async function parent(packageRoot: string, where: { cwd?: string; trusted?: boolean; provider?: string; mode?: string; sessionFile?: string; extensions?: readonly string[]; ui?: object; main?: () => unknown; answer?: (asked: Asked) => unknown } = {}): Promise<Parent> {
+export async function parent(packageRoot: string, where: { cwd?: string; trusted?: boolean; provider?: string; mode?: string; sessionFile?: string; extensions?: readonly string[]; ui?: object; main?: (context: any) => unknown; answer?: (asked: Asked) => unknown } = {}): Promise<Parent> {
 	const cwd = where.cwd ?? scratch;
 	const runtime = await sdk.ModelRuntime.create({ allowModelNetwork: false } as never);
 	const faux = ai.fauxProvider({ provider: where.provider ?? "faux", models: [{ id: "cheap", contextWindow: 100_000 }] });
@@ -123,7 +123,7 @@ export async function parent(packageRoot: string, where: { cwd?: string; trusted
 		const said = JSON.stringify(context);
 		const name = said.match(/You are the subagent \\"([a-z0-9-]+)\\"/)?.[1] ?? (said.includes("# You are a swarm worker") ? "worker" : undefined);
 		if (!name) {
-			await where.main?.();
+			await where.main?.(context);
 			return ai.fauxAssistantMessage("Main read it.");
 		}
 		const build = said.includes(SECOND_BUILD) ? 2 : 1;
