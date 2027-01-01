@@ -293,7 +293,11 @@ class Host implements HostState {
 		try {
 			this.index.save(this.team.list(), this.signalReason ?? reason, this.inputs.owner);
 			saved = true;
-		} catch (error) { this.notify(`subagents: could not save ${this.index.file}: ${(error as Error).message}`); }
+		} catch (error) {
+			this.notify(`subagents: could not save ${this.index.file}: ${(error as Error).message}`);
+			// The mail is nowhere now: one more try with main.
+			this.index.keepMail(handOverMail(this.index.takeMail(), live));
+		}
 		try {
 			await closing;
 			// A failed save left newer state to the background write: keep the lease until it lands.

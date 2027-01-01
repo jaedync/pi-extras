@@ -353,6 +353,28 @@ test("a host that closes while bound hands over the mail it still holds, says wh
 	assert.equal(h.reports(await nextStart(h, "next"), name).length, 0);
 });
 
+test("mail that a closing host can give neither to main nor to its index gets one more try with main", async () => {
+	const h = hostHarness({ batchMs: 60_000 });
+	cleanups.push(h.cleanup);
+	const first = h.portsFor("first"), { send } = first.ports;
+	let full = false;
+	const host = h.open({ ...first, ports: { ...first.ports, send(message, options) {
+		if (full) {
+			full = false;
+			throw new Error("ENOSPC: no space left on device, write");
+		}
+		send(message, options);
+	} } }, { indexIO: { writeDurable: async () => {}, writeDurableSync() { throw new Error("ENOSPC: no space left on device, write"); } } });
+	const name = h.spawn(host, "Count files");
+	await tick();
+	h.call(name).finish("Counted 3.");
+	await host.team.whenDone(name);
+	full = true;
+	await host.close("quit");
+	assert.equal(h.reports(first, name).length, 1);
+	assert.equal(h.reports(await nextStart(h, "next"), name).length, 0);
+});
+
 test("a start after a parked host timed out waits for its close to let go of the lease, so it can open the index", async () => {
 	const h = setup();
 	const first = h.portsFor("first");
