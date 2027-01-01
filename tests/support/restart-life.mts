@@ -40,7 +40,9 @@ export type Fact =
 	| { readonly stopped: string }
 	/** Nothing goes on and nothing waits, so main has heard all that is known. */
 	| { readonly settled: true }
-	| { readonly decided: true } | { readonly fails: string } | { readonly killed: true } | { readonly quit: true }
+	/** A write that failed; `of`: what the session does not tell of because of it. */
+	| { readonly fails: "index" | "hand-over" } | { readonly fails: "session"; readonly of: readonly string[] }
+	| { readonly decided: true } | { readonly killed: true } | { readonly quit: true }
 	/** Written by the test, between two Pis. */
 	| { readonly branch: string };
 
@@ -73,6 +75,18 @@ async function play(life: Life): Promise<void> {
 		tell({ fails: what });
 		throw Object.assign(new Error("ENOSPC: no space left on device, open"), { code: "ENOSPC" });
 	};
+	/** The next message of this type does not get into the session file. Its own numbers, so that a seed still plays what it did before. */
+	const disk = seeded(life.seed * 100 + life.n + 50);
+	let refuses: string | undefined;
+	const append = fs.appendFileSync;
+	fs.appendFileSync = ((path: string, data: string, ...rest: []) => {
+		if (refuses && String(path).endsWith(".jsonl") && String(data).startsWith("{") && JSON.parse(data).customType === refuses) {
+			refuses = undefined;
+			tell({ fails: "session", of: toldIn(data) });
+			throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+		}
+		append(path, data, ...rest);
+	}) as typeof append;
 	const { openSync } = fs, { open } = fs.promises;
 	fs.openSync = ((path: string, ...rest: [string]) => { full(path); return openSync(path, ...rest); }) as typeof openSync;
 	fs.promises.open = (async (path: string, ...rest: [string]) => { full(path); return open(path, ...rest); }) as typeof open;
@@ -162,6 +176,7 @@ async function play(life: Life): Promise<void> {
 		tell({ decided: true });
 		pi.decide();
 		if (random() < 0.4) failing = random() < 0.5 ? 1 : 0.5;
+		if (disk() < 0.5) refuses = disk() < 0.5 ? "shell-job-complete" : "subagent-report";
 		if (others && random() < 0.5) comes(upTo(300));
 		if (life.fate === "killed") setTimeout(kill, upTo(1_500));
 	};

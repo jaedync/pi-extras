@@ -337,7 +337,7 @@ test("mail held while parked reaches main once after the parked host times out",
 	assert.equal(h.reports(await nextStart(h, "later", t), name).length, 0);
 });
 
-test("a host that closes while bound hands main the mail it still holds, without waking it, and keeps none of it", async () => {
+test("a host that closes while bound hands over the mail it still holds, says what wakes main, and keeps none of it", async () => {
 	const h = hostHarness({ batchMs: 60_000 });
 	cleanups.push(h.cleanup);
 	const first = h.portsFor("first");
@@ -349,7 +349,7 @@ test("a host that closes while bound hands main the mail it still holds, without
 	assert.equal(h.reports(first, name).length, 0, "still batched");
 	await host.close("quit");
 	assert.equal(h.reports(first, name).length, 1);
-	assert.deepEqual(h.reports(first, name)[0]!.options, { triggerTurn: false }, "a session that ends starts no turn");
+	assert.deepEqual(h.reports(first, name)[0]!.options, { triggerTurn: true }, "serve.ts starts no turn for it in a session that ends");
 	assert.equal(h.reports(await nextStart(h, "next"), name).length, 0);
 });
 

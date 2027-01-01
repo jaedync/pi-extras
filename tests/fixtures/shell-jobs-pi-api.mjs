@@ -16,4 +16,6 @@ export const { truncateToVisualLines } = await import(pathToFileURL(join(agentRo
 // A job starts as Pi's bash tool does: its shell, prefix and agent directory come from Pi.
 export const { getAgentDir } = await import(pathToFileURL(join(agentRoot, "dist/config.js")).href);
 export const { getShellConfig } = await import(pathToFileURL(join(agentRoot, "dist/utils/shell.js")).href);
+// A job that ends while Pi restarts looks for its message in the session file.
+export const { parseSessionEntries } = await import(pathToFileURL(join(agentRoot, "dist/core/session-manager.js")).href);
 export const { SettingsManager } = await import(pathToFileURL(join(agentRoot, "dist/core/settings-manager.js")).href);

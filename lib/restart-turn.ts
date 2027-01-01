@@ -3,7 +3,9 @@
  * starts then ends with the process, and the next Pi takes the message as read.
  * So its sender puts it in main's session at once, with a mark and with no run.
  * The session file is then the one place that says that main has the message
- * and that it waits for its turn: no second store can lose it or repeat it.
+ * and that it waits for its turn: no second store can lose it or repeat it. A
+ * message that did not get into the file stays with its sender, which hands it
+ * to the next Pi in its own way.
  *
  * The next Pi starts one turn for all that wait, with a hidden message. So does
  * this Pi, when the restart does not come. A message waits no more once an
@@ -11,19 +13,22 @@
  * stopped. A run that the restart itself cut off does not count (`keepWaiting`).
  * Only our own senders set the mark.
  */
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { existsSync, readFileSync } from "node:fs";
+import { type ExtensionAPI, type ExtensionContext, parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { restartDecidedAt, restartPending } from "./restart-intent.ts";
 
 type Pi = Pick<ExtensionAPI, "sendMessage">;
 type Session = Pick<ExtensionContext, "isIdle" | "sessionManager">;
 type Message = Parameters<ExtensionAPI["sendMessage"]>[0];
-type Options = Parameters<ExtensionAPI["sendMessage"]>[1];
 type Entry = ReturnType<ExtensionContext["sessionManager"]["getEntries"]>[number];
 
 /** The message that starts the turn, and the entry that says which messages a restart cut off; each names them in `for`. */
 export const RESTART_TURN_TYPE = "pi-extras-restart-turn";
 /** No restart takes this long. Later, the user opened the session for something else, and what waits stays a quiet note. */
 export const WAITS_MS = 10 * 60_000;
+/** The messages that this process started a turn for: on globalThis, since each extension copy and each /reload loads this module again. */
+const STARTED = Symbol.for("pi-extras.restart-turn.started.v1");
+const started = () => ((globalThis as { [STARTED]?: Set<string> })[STARTED] ??= new Set());
 /** How often a Pi that is busy, or whose restart does not come, looks again. */
 const LOOK_MS = 1_000;
 const TEXT = "Pi restarted for an update after the last messages came, before you could reply to them. Handle them now.";
@@ -32,29 +37,38 @@ const TEXT = "Pi restarted for an update after the last messages came, before yo
 export const restarting = (ctx: Pick<Session, "sessionManager">): boolean => restartPending(ctx.sessionManager.getSessionFile?.());
 
 /**
- * Sends a message of ours, which `wakes` main or not. True when Pi restarts and
- * the message now waits in the session for its turn. Pi must be idle then.
+ * Puts a message of ours in the session of a Pi that restarts, where it waits
+ * for its turn if it `wakes` main. True when the session file has it. Otherwise
+ * the next Pi does not get it from there, and the sender must keep it.
  */
-export function sendOverRestart(pi: Pi, ctx: Session, message: Message, options: Options, wakes = options?.triggerTurn === true): boolean {
-	if (!wakes || !restarting(ctx)) {
-		pi.sendMessage(message, options);
-		return false;
-	}
-	pi.sendMessage({ ...message, details: { ...message.details as object, waitsForTurn: true } }, { triggerTurn: false });
-	startWaitingTurn(pi, ctx);
+export function keepInSession(pi: Pi, ctx: Session, message: Message, wakes: boolean): boolean {
+	const file = ctx.sessionManager.getSessionFile();
+	// Pi adds a message at the end of a run that is on, and keeps one in memory alone until the session has a file.
+	if (!ctx.isIdle() || file === undefined || !existsSync(file)) return false;
+	const details = { ...message.details as object, ...(wakes ? { waitsForTurn: true } : {}) };
+	pi.sendMessage({ ...message, details }, { triggerTurn: false });
+	if (!isInFile(file, JSON.stringify(details))) return false;
+	if (wakes) startWaitingTurn(pi, ctx);
 	return true;
+}
+
+/** Whether the next Pi reads a message with these details from the file. A full disk can cut a line off, and then the one after it joins it. */
+function isInFile(file: string, details: string): boolean {
+	const lines = readFileSync(file), at = lines.lastIndexOf(details);
+	return at >= 0 && parseSessionEntries(lines.toString("utf8", lines.lastIndexOf("\n", at) + 1, lines.indexOf("\n", at))).length > 0;
 }
 
 /**
  * Starts one turn for the messages that wait, now or when Pi is idle, if they
  * still wait then. Each sender calls it at a session start; the first one
- * starts the turn. A fork copies messages without what came after them, so
- * there it does nothing.
+ * starts the turn. Pi can hold that turn back and still say that it is idle, so
+ * the session does not show it to the others yet. A fork copies messages
+ * without what came after them, so there it does nothing.
  */
 export function startWaitingTurn(pi: Pi, ctx: Session, reason?: string): void {
 	if (reason === "fork") return;
 	try {
-		const waiting = messagesThatWait(ctx.sessionManager.getEntries());
+		const waiting = messagesThatWait(ctx.sessionManager.getEntries()).filter(({ id }) => !started().has(id));
 		if (waiting.length === 0) return;
 		if (!ctx.isIdle() || restarting(ctx)) {
 			setTimeout(() => startWaitingTurn(pi, ctx), LOOK_MS).unref();
@@ -64,6 +78,7 @@ export function startWaitingTurn(pi: Pi, ctx: Session, reason?: string): void {
 		// The user moved to another branch meanwhile: main can't see those there, so they go along.
 		const elsewhere = waiting.filter(({ id }) => !here.has(id)).map(({ content }) => content);
 		pi.sendMessage({ customType: RESTART_TURN_TYPE, content: [TEXT, ...elsewhere].join("\n\n"), display: elsewhere.length > 0, details: { for: waiting.map(({ id }) => id) } }, { triggerTurn: true });
+		for (const { id } of waiting) started().add(id);
 	} catch {
 		// Pi replaced this context. What waits is in the session file, and the next session start looks there.
 	}

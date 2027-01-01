@@ -331,13 +331,14 @@ class Host implements HostState {
 
 /**
  * Mail a closing host still holds goes to main now when a module serves the
- * session, as a quiet note in its transcript: the session is ending, so it
- * starts no turn. What can't go is kept in the index for the next start.
+ * session. That one starts no turn, since the session is ending: it makes a
+ * quiet note of it, or a message that waits for the next Pi (serve.ts). What
+ * can't go is kept in the index for the next start.
  */
 function handOverMail(items: readonly HeldMail[], live: HostPorts | undefined): HeldMail[] {
 	if (!live) return [...items];
-	return items.filter(({ message }) => {
-		try { live.send(message, { triggerTurn: false }); return false; }
+	return items.filter(({ message, wakes }) => {
+		try { live.send(message, { triggerTurn: wakes }); return false; }
 		catch { return true; }
 	});
 }

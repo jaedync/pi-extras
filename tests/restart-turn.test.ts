@@ -1,47 +1,70 @@
 /** Messages that come while Pi restarts (lib/restart-turn.ts), with Pi's own session tree and a Pi that only keeps what it is sent. */
 import assert from "node:assert/strict";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { clearRestart, markRestart, RESTART_INTENT_MS } from "../lib/restart-intent.ts";
-import { keepWaiting, sendOverRestart, startWaitingTurn, WAITS_MS } from "../lib/restart-turn.ts";
+import { parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
+import { clearRestart, markRestart, RESTART_INTENT_MS, restartPending } from "../lib/restart-intent.ts";
+import { keepInSession, keepWaiting, startWaitingTurn, WAITS_MS } from "../lib/restart-turn.ts";
 
-const FILE = "/sessions/one.jsonl";
+/** What one process keeps of the turns that it started. */
+const STARTED = Symbol.for("pi-extras.restart-turn.started.v1");
+let dir: string;
 
-beforeEach(() => { mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2027-01-01T00:00:00Z") }); });
-afterEach(() => { mock.timers.reset(); clearRestart(); });
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "restart-turn-"));
+	mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2027-01-01T00:00:00Z") });
+});
+afterEach(() => {
+	mock.timers.reset();
+	clearRestart();
+	Reflect.deleteProperty(globalThis, STARTED);
+	rmSync(dir, { recursive: true });
+});
 
 /** A session that goes on over each Pi of a test: `turns` has the content of each message that started a run. */
-function session() {
-	const manager = SessionManager.inMemory();
+function session(talked = true) {
+	const manager = SessionManager.create(dir, dir), file = manager.getSessionFile()!;
 	const turns: string[] = [];
-	const state = { idle: true };
+	/** `holds`: Pi takes a turn for later, and says that it is idle. */
+	const state = { idle: true, holds: false };
 	const reply = (stopReason = "stop") => {
 		state.idle = true;
 		return manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "Done." }], stopReason } as never);
 	};
 	const pi = { sendMessage(message: { customType: string; content: unknown; display?: boolean; details?: unknown }, options?: { triggerTurn?: boolean }) {
+		if (options?.triggerTurn) turns.push(String(message.content));
+		if (options?.triggerTurn && state.holds) return;
 		manager.appendCustomMessageEntry(message.customType, message.content as string, message.display ?? false, message.details);
-		if (!options?.triggerTurn) return;
-		turns.push(String(message.content));
-		state.idle = false;
+		if (options?.triggerTurn) state.idle = false;
 	}, appendEntry: (customType: string, data: unknown) => { manager.appendCustomEntry(customType, data); } };
-	const ctx = { isIdle: () => state.idle, sessionManager: new Proxy(manager, { get: (target, key) => key === "getSessionFile" ? () => FILE : (target[key as keyof SessionManager] as () => unknown).bind(target) }) };
-	const send = (content: string, wakes = true) => sendOverRestart(pi as never, ctx, { customType: "ours", content, display: true, details: { id: content } }, { triggerTurn: wakes });
+	const ctx = { isIdle: () => state.idle, sessionManager: manager };
+	const restart = () => markRestart(file);
+	const send = (content: string, wakes = true) => {
+		assert.ok(restartPending(file), "a sender asks first");
+		return keepInSession(pi as never, ctx, { customType: "ours", content, display: true, details: { id: content } }, wakes);
+	};
+	/** What the next Pi reads. */
+	const inFile = () => parseSessionEntries(readFileSync(file, "utf8")).flatMap((entry) => entry.type === "custom_message" ? [entry.content] : []);
 	/** Pi's end, as each sender hears of it. */
 	const end = () => { for (let sender = 0; sender < 2; sender++) keepWaiting(pi as never, ctx); };
 	/** The next Pi, in which each sender looks. */
-	const start = (reason = "startup") => { clearRestart(); for (let sender = 0; sender < 2; sender++) startWaitingTurn(pi as never, ctx, reason); };
-	manager.appendMessage({ role: "user", content: "Hello", timestamp: Date.now() });
-	reply();
-	return { manager, turns, state, reply, send, end, start };
+	const start = (reason = "startup") => { clearRestart(); Reflect.deleteProperty(globalThis, STARTED); for (let sender = 0; sender < 2; sender++) startWaitingTurn(pi as never, ctx, reason); };
+	if (talked) {
+		manager.appendMessage({ role: "user", content: "Hello", timestamp: Date.now() });
+		reply();
+	}
+	return { pi, ctx, manager, file, turns, state, reply, restart, send, inFile, end, start };
 }
 
 test("messages that wake main in a restart wait in the session, and the next Pi starts one turn for all of them", () => {
-	const { manager, turns, reply, send, start } = session();
-	markRestart(FILE);
-	assert.deepEqual([send("A report"), send("A job ended"), send("A quiet note", false)], [true, true, false]);
+	const { manager, turns, reply, restart, send, start } = session();
+	restart();
+	assert.deepEqual([send("A report"), send("A job ended"), send("A quiet note", false)], [true, true, true]);
 	assert.equal(turns.length, 0);
 	assert.deepEqual(manager.getBranch().slice(-3).map((entry) => entry.type === "custom_message" && entry.content), ["A report", "A job ended", "A quiet note"]);
+	assert.deepEqual(manager.getBranch().slice(-3).map((entry) => entry.type === "custom_message" && entry.details), [{ id: "A report", waitsForTurn: true }, { id: "A job ended", waitsForTurn: true }, { id: "A quiet note" }]);
 	start();
 	assert.equal(turns.length, 1);
 	assert.doesNotMatch(turns[0]!, /A report|A job ended/, "main has them above");
@@ -51,16 +74,48 @@ test("messages that wake main in a restart wait in the session, and the next Pi 
 	assert.equal(turns.length, 1, "answered");
 });
 
-test("with no restart a message goes as it is", () => {
-	const { manager, turns, send } = session();
-	assert.equal(send("A report"), false);
-	assert.deepEqual(turns, ["A report"]);
-	assert.equal(JSON.stringify(manager.getEntries()).includes("waitsForTurn"), false);
+test("a message that the session file does not have stays with its sender, and starts no turn", () => {
+	const empty = session(false);
+	empty.restart();
+	assert.equal(empty.send("Before the first reply"), false);
+	assert.equal(empty.manager.getEntries().length, 0, "nor is it in the memory of this Pi alone");
+
+	const { manager, file, turns, state, restart, send, inFile, start } = session();
+	restart();
+	state.idle = false;
+	assert.equal(send("In a run"), false);
+	state.idle = true;
+	const disk = manager as unknown as { _persist(entry: unknown): void }, persist = disk._persist.bind(manager);
+	// Pi tells its user of a failed write, and not the sender.
+	disk._persist = () => {};
+	assert.equal(send("Not written"), false);
+	disk._persist = (entry) => appendFileSync(file, JSON.stringify(entry).slice(0, -9));
+	assert.equal(send("Cut off"), false);
+	disk._persist = persist;
+	assert.equal(send("On the line of the one before"), false);
+	assert.deepEqual(inFile(), []);
+	assert.equal(send("Written"), true);
+	assert.deepEqual(inFile(), ["Written"]);
+	start();
+	assert.equal(turns.length, 1);
+});
+
+test("one turn for a message in a process, also when Pi holds it back and a second copy of the module asks", async () => {
+	const { pi, ctx, turns, state, restart, send, start } = session();
+	restart();
+	send("A report");
+	state.holds = true;
+	start();
+	const copy: typeof import("../lib/restart-turn.ts") = await import(`../lib/restart-turn.ts?${"copy"}`);
+	assert.notEqual(copy.startWaitingTurn, startWaitingTurn);
+	copy.startWaitingTurn(pi as never, ctx, "reload");
+	mock.timers.tick(60_000);
+	assert.equal(turns.length, 1);
 });
 
 test("a Pi whose restart does not come starts the turn itself", () => {
-	const { turns, reply, send } = session();
-	markRestart(FILE);
+	const { turns, reply, restart, send } = session();
+	restart();
 	send("A report");
 	send("A job ended");
 	mock.timers.tick(RESTART_INTENT_MS);
@@ -74,8 +129,8 @@ test("a Pi whose restart does not come starts the turn itself", () => {
 
 test("a turn starts soon after the restart only", () => {
 	for (const [after, count] of [[WAITS_MS - 1_000, 1], [WAITS_MS, 0]] as const) {
-		const { turns, send, start } = session();
-		markRestart(FILE);
+		const { turns, restart, send, start } = session();
+		restart();
 		send("A report");
 		clearRestart();
 		mock.timers.setTime(Date.now() + after);
@@ -85,8 +140,8 @@ test("a turn starts soon after the restart only", () => {
 });
 
 test("a turn that the user stopped counts, and one that a crash cut off does not", () => {
-	const { turns, state, reply, send, start } = session();
-	markRestart(FILE);
+	const { turns, state, reply, restart, send, start } = session();
+	restart();
 	send("A report");
 	start();
 	state.idle = true;
@@ -98,8 +153,8 @@ test("a turn that the user stopped counts, and one that a crash cut off does not
 });
 
 test("a run that something else started has the messages too: no second turn follows it", () => {
-	const { manager, turns, state, reply, send, start } = session();
-	markRestart(FILE);
+	const { manager, turns, state, reply, restart, send, start } = session();
+	restart();
 	send("A report");
 	// Postbox or the user is first.
 	state.idle = false;
@@ -112,8 +167,8 @@ test("a run that something else started has the messages too: no second turn fol
 });
 
 test("a run of something else that the restart cut off was no turn, and one that the user stopped was", () => {
-	const { manager, turns, reply, send, end, start } = session();
-	markRestart(FILE);
+	const { manager, turns, reply, restart, send, end, start } = session();
+	restart();
 	send("A report");
 	mock.timers.tick(1_000);
 	reply("aborted");
@@ -123,16 +178,16 @@ test("a run of something else that the restart cut off was no turn, and one that
 	assert.equal(turns.length, 1);
 	reply("aborted");
 	mock.timers.tick(1_000);
-	markRestart(FILE);
+	restart();
 	end();
 	start();
 	assert.equal(turns.length, 1, "stopped before the second restart was decided");
 });
 
 test("messages on a branch that the user left go along with the turn, once", () => {
-	const { manager, turns, reply, send, start } = session();
+	const { manager, turns, reply, restart, send, start } = session();
 	const before = manager.getLeafId()!;
-	markRestart(FILE);
+	restart();
 	send("A report");
 	const report = manager.getLeafId()!;
 	manager.branch(before);
@@ -146,8 +201,8 @@ test("messages on a branch that the user left go along with the turn, once", () 
 });
 
 test("a fork starts nothing: it has the messages without the replies that came after them", () => {
-	const { turns, send, start } = session();
-	markRestart(FILE);
+	const { turns, restart, send, start } = session();
+	restart();
 	send("A report");
 	start("fork");
 	assert.equal(turns.length, 0);

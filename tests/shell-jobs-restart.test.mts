@@ -6,12 +6,12 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { __testing, agentDir, cleanup, createFakePi, fire, jiti, loadFreshShellJobs, shellJobsModule, sleep } from "./support/shell-jobs-harness.mts";
+import { __testing, agentDir, cleanup, createFakePi, fire, jiti, loadFreshShellJobs, shellJobsModule, sleep, tempDir } from "./support/shell-jobs-harness.mts";
 
 const handover = (await jiti.import("../../lib/shell-jobs-handover.ts")) as typeof import("../lib/shell-jobs-handover.ts");
 const intent = (await jiti.import("../../lib/restart-intent.ts")) as typeof import("../lib/restart-intent.ts");
@@ -432,9 +432,15 @@ test("one job that cannot be read is named, and the others are taken over", asyn
 
 for (const record of ["written", "not written"] as const) {
 	test(`a job that ends while Pi restarts is told at once with no run, and not again, with a hand-over that is ${record}`, async () => {
-		const old = await boot();
+		const session = join(tempDir(), "session.jsonl");
+		writeFileSync(session, "");
+		const old = await boot({ sessionFile: session }), { sendMessage } = old.pi;
+		old.pi.sendMessage = (message, options) => {
+			sendMessage(message, options);
+			appendFileSync(session, `${JSON.stringify(message)}\n`);
+		};
 		const job = await gated(old, "Ends in the window", 3);
-		intent.markRestart(SESSION);
+		intent.markRestart(session);
 		job.end();
 		while ((await list(old))[0].state !== "done") await sleep(20);
 		const folder = dirname(file());
@@ -446,7 +452,7 @@ for (const record of ["written", "not written"] as const) {
 		await restart(old);
 		if (record === "not written") rmSync(folder);
 		assert.deepEqual(old.messages.map(({ message, options }) => [message.details?.id, message.details?.waitsForTurn, options]), [[job.id, true, { triggerTurn: false }]]);
-		const app = await boot();
+		const app = await boot({ sessionFile: session });
 		await fire(app.handlers, "agent_settled", app.ctx);
 		assert.equal(app.messages.length, 0, "its turn comes from the session (lib/restart-turn.ts)");
 		assert.equal((await list(app)).length, record === "written" ? 1 : 0);

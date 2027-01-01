@@ -76,7 +76,7 @@ import type { WorkGroup } from "../lib/work-memory.ts";
 import { buildHandover, claimForSession, type Ending, firstLook, jobsFromHandover, mayStop, startIdentity, stopAdoptPoll, sweepHandovers, watchAdopted } from "../lib/shell-jobs-adopt.ts";
 import { type Handover, writeHandover } from "../lib/shell-jobs-handover.ts";
 import { restartPending } from "../lib/restart-intent.ts";
-import { keepWaiting, restarting, sendOverRestart, startWaitingTurn } from "../lib/restart-turn.ts";
+import { keepInSession, keepWaiting, restarting, startWaitingTurn } from "../lib/restart-turn.ts";
 import { watchMotion } from "../lib/extras-config.ts";
 import { operationalError } from "../lib/operational-log.ts";
 import { type ClickTarget, clickToInspect, type InspectorHost, openInspector } from "../lib/shell-jobs-inspector.ts";
@@ -949,8 +949,15 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			watchAdopted(runtime, (id, ending) => finalize(runtime, id, ending.code, null, ending), logError);
 		}
 		const sendMessage: ExtensionAPI["sendMessage"] = (message, options) => {
-			// In the session already, so the hand-over does not carry it too.
-			if (sendOverRestart(pi, ctx, message, options) && message.customType === COMPLETION_CUSTOM_TYPE) acknowledgeCompletion(runtime, (message.details as { id: string }).id);
+			if (!restarting(ctx)) return pi.sendMessage(message, options);
+			const kept = keepInSession(pi, ctx, message, true);
+			// A note of a killed process is not sent again: the job's end says it too.
+			if (message.customType !== COMPLETION_CUSTOM_TYPE) return;
+			const { id } = message.details as { id: string };
+			if (kept) return acknowledgeCompletion(runtime, id);
+			// The close tries once more, and then the hand-over takes it along.
+			runtime.outbox.add(id);
+			throw new Error("The session file does not have the job's end.");
 		};
 		const delivery = attachDelivery(runtime, { sendMessage }, undefined, {
 			// The restart cuts off a run that is on now, so a completion waits for the end of it, as in a gap.

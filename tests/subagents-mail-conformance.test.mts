@@ -268,7 +268,7 @@ function makeWorld() {
 			// Host.close, host-state.ts:269-275, and handOverMail (:317-323) with no module bound.
 			const live = binding.beginClose();
 			const items = mail.drain();
-			kept = live ? items.filter(({ message }) => { try { live.send(message, { triggerTurn: false }); return false; } catch { return true; } }) : [...items];
+			kept = live ? items.filter(({ message, wakes }) => { try { live.send(message, { triggerTurn: wakes }); return false; } catch { return true; } }) : [...items];
 			binding.close();
 			served = false;
 		},

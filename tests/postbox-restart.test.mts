@@ -19,8 +19,8 @@ const MESSAGE = "postbox-reply", REPORT = "subagent-report";
 afterEach(quitLast);
 after(removeScratch);
 
-for (const [registerMs, withReport] of [[0, false], [3_000, false], [0, true], [3_000, true]] as const) {
-	test(`a Postbox message${withReport ? " and a report" : ""} in a restart: one turn each in the next Pi, which registers in ${registerMs} ms`, { skip: !postbox }, async (t) => {
+for (const [registerMs, withReport, writes] of [[0, false, true], [3_000, false, true], [0, true, true], [3_000, true, true], [0, false, false]] as const) {
+	test(`a Postbox message${withReport ? " and a report" : ""} in a restart${writes ? "" : " that does not get into the session file"}: one turn each in the next Pi, which registers in ${registerMs} ms`, { skip: !postbox }, async (t) => {
 		const { startFakeHub, fakeClient } = await import(pathToFileURL(join(postbox!, "test/helpers/fake_hub.mjs")).href);
 		const hub = await startFakeHub();
 		t.after(() => hub.close());
@@ -38,10 +38,17 @@ for (const [registerMs, withReport] of [[0, false], [3_000, false], [0, true], [
 		await until("Postbox listens", () => hub.streams.size === 1);
 		await old.spawn("worker", "Wait for the flag.");
 		await waitingInBash(old, "worker");
+		const manager = old.session.sessionManager, persist = manager._persist.bind(manager);
+		let refused = 0;
+		if (!writes) manager._persist = (entry: { customType?: string; message?: { customType?: string } }) => {
+			if ((entry.customType ?? entry.message?.customType) !== MESSAGE) return persist(entry);
+			refused++;
+			throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+		};
 		old.decide();
 		if (withReport) old.release("worker");
 		hub.emit({ kind: "peer_message", to: "dev-2", from: "peer-x", text: "The build is red." });
-		await until("Postbox hands it to Pi", () => told(old, MESSAGE).messages === 1);
+		await until("Postbox hands it to Pi", () => writes ? told(old, MESSAGE).messages === 1 : refused > 0);
 		if (withReport) await until("the worker ends", () => old.record("worker")?.state === "idle");
 		await old.quit();
 		assert.deepEqual([told(old, MESSAGE).replies, told(old, REPORT).replies], [0, 0], "the restart cut the run of the message off");
