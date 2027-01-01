@@ -26,6 +26,16 @@ test("a turn that is missing is a fault", () => {
 	assert.throws(() => check(ledger({ late: true, told: false }), session(false)), fault, "the next Pi had it from the hand-over");
 });
 
+test("a report that comes during a run that the user stops needs no turn, and one that comes after the stop does", () => {
+	const life = (events: readonly Fact[]): Fact[] => [
+		{ start: 0, fate: "restarts", late: false, file: "session.jsonl", told: [] }, { request: "0.1", has: [], others: true }, ...events, { known: JOB }, { settled: true }, { quit: true },
+		{ start: 1, fate: "restarts", late: false, file: "session.jsonl", told: [JOB] }, { settled: true }, { quit: true },
+	];
+	check(life([{ ends: JOB }, { stopped: "0.1" }]), session(false));
+	assert.throws(() => check(life([{ stopped: "0.1" }, { ends: JOB }]), session(false)), /no turn for job-0-0/);
+	assert.throws(() => check(life([{ ends: JOB }, { stopped: "0.1" }]), session(true)), /no turn for job-0-0/, "it came after a decision to restart");
+});
+
 test("a message that the session does not have at the end is a fault", () => {
 	assert.throws(() => check(ledger({ late: true, told: true }), []), /job-0-0 is in the session 0 times/);
 });

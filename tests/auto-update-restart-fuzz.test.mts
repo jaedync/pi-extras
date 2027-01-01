@@ -16,10 +16,10 @@
  * nothing on its own. A request that the restart cut off does not count. In a
  * session that the user opens much later, what waits there for its turn gets
  * none; what the next Pi has from elsewhere still does.
- * After a stop, Pi keeps the messages that came during the run in its queue, in
- * memory, for the user's next one: they need no turn, and a SIGKILL or a plain
- * quit loses them, in any version. A SIGKILL also loses what did not get into
- * the session file.
+ * After a stop, the messages that came during the run are for the user's next
+ * one, in any version, and need no turn. Pi has a job's end in memory until
+ * then, so a SIGKILL or a plain quit loses it. A SIGKILL also loses what did not
+ * get into the session file.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";

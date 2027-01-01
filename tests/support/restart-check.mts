@@ -11,13 +11,14 @@ export function check(facts: readonly Fact[], entries: readonly unknown[]): void
 	const waits = new Set(messages.filter(({ details }) => details?.waitsForTurn).flatMap((entry) => toldIn(JSON.stringify(entry))));
 	const replies = new Set<string>(messages.filter(({ message }) => message?.role === "assistant").flatMap((entry) => JSON.stringify(entry).match(/(?<=Reply )\d+\.\d+/g) ?? []));
 	const faults: string[] = [];
-	const known = new Set<string>(), asked = new Set<string>(), answered = new Set<string>(), unwritten = new Set<string>();
+	const known = new Set<string>(), asked = new Set<string>(), answered = new Set<string>(), unwritten = new Set<string>(), ended = new Set<string>(), stoppedWith = new Set<string>();
 	let jobs: readonly string[] = [], failed = false, decided = false, stopped = false, queued = false, handedOver: readonly string[] = [], last: readonly string[] = [];
 	const notIn = (names: Iterable<string>, others: ReadonlySet<string>) => [...names].filter((name) => !others.has(name));
 	const story = facts.map((fact) => {
 		const wrong: string[] = [];
 		if ("known" in fact) known.add(fact.known);
 		else if ("started" in fact) jobs = [...jobs, fact.started];
+		else if ("ends" in fact) ended.add(fact.ends);
 		else if ("decided" in fact) decided = true;
 		else if ("fails" in fact && fact.fails === "session") for (const name of fact.of) unwritten.add(name);
 		else if ("fails" in fact) failed ||= fact.fails === "hand-over";
@@ -29,7 +30,9 @@ export function check(facts: readonly Fact[], entries: readonly unknown[]): void
 		} else if ("start" in fact) {
 			jobs = [];
 			for (const name of notIn(notIn(known, asked), new Set(fact.told))) if (queued || unwritten.has(name)) known.delete(name);
+			for (const name of fact.told) if (stoppedWith.has(name) && !waits.has(name) && !asked.has(name)) { asked.add(name); answered.add(name); }
 			unwritten.clear();
+			stoppedWith.clear();
 			failed = decided = stopped = queued = false;
 			// Too late for a turn: what waits in the session stays a quiet note.
 			if (fact.late) for (const name of fact.told) if (waits.has(name) && !asked.has(name)) { asked.add(name); answered.add(name); }
@@ -47,6 +50,7 @@ export function check(facts: readonly Fact[], entries: readonly unknown[]): void
 			last = fact.has;
 		} else if ("stopped" in fact) {
 			stopped = true;
+			for (const name of ended) stoppedWith.add(name);
 			for (const name of last) answered.add(name);
 		} else if ("settled" in fact && !stopped) {
 			const unheard = notIn(known, asked);
