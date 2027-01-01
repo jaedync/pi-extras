@@ -2,6 +2,21 @@
 
 Versioning rules are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning).
 
+## 0.56.6 - 2027-01-01
+
+### Fixed
+
+- A subagent's report, or the end of a shell job, that came in the second in
+  which Pi restarted for an update could be left without a turn, and the session
+  then stood still. Such a message now goes into the session at once, and the
+  restarted Pi starts one turn for all of them. When the session file cannot be
+  written, the sender keeps the message and gives it to the next Pi.
+- One shell job whose record could not be read made the restarted Pi refuse all
+  jobs of the session. It now takes over the others and names that job. Records
+  from 0.56.5 and before, whose end time can have decimals, are read.
+- A session that closed while the disk was full could lose messages that
+  subagents had sent to it. It now tries once more to put them in the session.
+
 ## 0.56.5 - 2026-12-30
 
 ### Added
