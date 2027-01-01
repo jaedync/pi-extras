@@ -21,6 +21,7 @@ import { callId, type HostState, MESSAGE_TYPE, REPORT_TYPE } from "../lib/subage
 import { nextGeneration, takeParked } from "../lib/subagents/host.ts";
 import { watchMain } from "../lib/subagents/main-watch.ts";
 import { hostMessages, messageRoute, routeMessages, type RouteOptions } from "../lib/message-route.ts";
+import { startWaitingTurn } from "../lib/restart-turn.ts";
 import { commandCompletions, EVERYONE, MAIN, USER } from "../lib/subagents/names.ts";
 import { teamSource, type WorkerPlace } from "../lib/subagents/inspect-team.ts";
 import { type InspectorHost, openAgentInspector } from "../lib/subagents/inspector.ts";
@@ -226,6 +227,7 @@ export default function subagents(pi: ExtensionAPI) {
 			return;
 		}
 		await serveFor(ctx, event.reason, parked);
+		startWaitingTurn(pi, ctx, event.reason);
 	});
 
 	const register = (ctx: ExtensionContext, tools: readonly ToolDefinition[]) => {

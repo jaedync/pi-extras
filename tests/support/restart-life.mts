@@ -84,17 +84,21 @@ async function play(life: Life): Promise<void> {
 	const long = life.work === "some" && life.fate === "restarts" && random() < 0.5;
 	writeFileSync(join(agentDir, "pi-extras.json"), JSON.stringify({ subagents: long ? { batchMs: 30_000 } : { batchMs: 20, groupWaitMs: 1 }, shellMemory: { reserveGB: 0 } }));
 	const replyMs = upTo(random() < 0.5 ? 40 : 400);
-	// Something else can start a run first, or during the start: a prompt, or a message of another package.
-	const others = life.n === 0 || life.work === "none" ? undefined : ([undefined, undefined, "prompt", "message"] as const)[upTo(3)];
+	// Something else can start a run first, or during the start, or after the decision: a prompt, or a message of another package.
+	const others = life.work === "none" ? undefined : ([undefined, undefined, "prompt", "message"] as const)[upTo(3)];
+	let comes: (after: number) => void = () => {};
 	let stops = life.n > 0 && life.work !== "none" && random() < 0.25, requests = 0;
 	const pi = await startPi({
 		file: life.file,
 		starting(session) {
+			comes = (after) => {
+				setTimeout(() => others === "prompt" ? session.prompt(OTHERS, { streamingBehavior: "followUp" })
+					: session.sendCustomMessage({ customType: "other-package", content: OTHERS, display: true }, { triggerTurn: true, deliverAs: "steer" }), after);
+			};
 			const file = session.sessionManager.getSessionFile();
 			tell({ start: life.n, fate: life.fate, late: life.late, file, told: life.file ? toldIn(readFileSync(file, "utf8")) : [] });
 			if (life.fate === "killed early") setTimeout(kill, upTo(1_500));
-			if (others) setTimeout(() => others === "prompt" ? session.prompt(OTHERS, { streamingBehavior: "followUp" })
-				: session.sendCustomMessage({ customType: "other-package", content: OTHERS, display: true }, { triggerTurn: true, deliverAs: "steer" }), upTo(60));
+			if (others && life.n > 0) comes(upTo(60));
 		},
 		reply: async (context) => {
 			const request = `${life.n}.${++requests}`, { messages } = context as { messages: Array<{ role: string }> };
@@ -136,7 +140,7 @@ async function play(life: Life): Promise<void> {
 
 	if (life.n === 0) await pi.session.prompt(OTHERS);
 	else if (life.work !== "some" || random() < 0.6) await settled(false);
-	if (life.fate === "killed early") await pause(60_000);
+	if (life.fate === "killed early") await new Promise(() => {});
 	const running = before.filter(({ state }) => state === "running").map(({ id }) => id);
 	for (let n = 0; n < (life.work === "some" ? 3 : life.work === "ends" ? 1 : 0); n++) {
 		const name = `job-${life.n}-${n}`;
@@ -158,6 +162,7 @@ async function play(life: Life): Promise<void> {
 		tell({ decided: true });
 		pi.decide();
 		if (random() < 0.4) failing = random() < 0.5 ? 1 : 0.5;
+		if (others && random() < 0.5) comes(upTo(300));
 		if (life.fate === "killed") setTimeout(kill, upTo(1_500));
 	};
 	const restartAt = life.work === "some" ? upTo(events.length) : -1;
@@ -167,7 +172,7 @@ async function play(life: Life): Promise<void> {
 		await pause(upTo(60));
 	}
 	if (restartAt === events.length) await decide();
-	if (life.fate === "killed") await pause(60_000);
+	if (life.fate === "killed") await new Promise(() => {});
 	if (life.work === "some") {
 		// An update does not stop a subagent that works: a restart waits for it.
 		while (!workers.every((name) => (seen.get(name) ?? 0) > 3)) await pause(5);

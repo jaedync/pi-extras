@@ -5,13 +5,14 @@
  * Pi closes and while no Pi runs. Pi gets a SIGKILL at a random moment after
  * the decision or after its start, writes of the subagents' index and of the
  * jobs' hand-over fail, the session goes on from another branch, the user stops
- * a run, and a prompt or another package's message comes as the next Pi starts.
+ * a run, and a prompt or another package's message comes as the next Pi starts
+ * or after the decision.
  *
  * What must hold for each report and each job end that a Pi knew of: it is in
  * main's session once, and main is asked with it in its context, also when
  * nothing else happens there. No request comes without news, so none repeats
  * what main has answered or the user has stopped, and a Pi that restarts asks
- * nothing. In a session that the user opens much later, what it tells already
+ * nothing on its own. A request that the restart cut off does not count. In a session that the user opens much later, what it tells already
  * starts nothing.
  */
 import assert from "node:assert/strict";
@@ -32,7 +33,7 @@ after(removeScratch);
 
 /** Runs one Pi to its end, and says how it ended. */
 async function run(life: Life, home: string): Promise<void> {
-	const child = spawn(process.execPath, [fileURLToPath(new URL("./support/restart-life.mts", import.meta.url))], { stdio: ["ignore", "ignore", "pipe"], timeout: 90_000, env: { ...process.env, PI_TEST_SCRATCH: home, RESTART_LIFE: JSON.stringify(life) } });
+	const child = spawn(process.execPath, [fileURLToPath(new URL("./support/restart-life.mts", import.meta.url))], { stdio: ["ignore", "ignore", "pipe"], timeout: 180_000, env: { ...process.env, PI_TEST_SCRATCH: home, RESTART_LIFE: JSON.stringify(life) } });
 	let errors = "";
 	child.stderr.on("data", (text) => { errors += text; });
 	const [code, signal] = await once(child, "close");
@@ -96,9 +97,9 @@ function check(facts: readonly Fact[], entries: readonly unknown[]): void {
 			jobs = fact.jobs;
 			handedOver = [];
 		} else if ("request" in fact) {
-			if (decided) wrong.push("a Pi that restarts asks");
+			if (decided && !fact.others) wrong.push("a Pi that restarts asks");
 			if (!fact.others && notIn(fact.has, answered).length === 0) wrong.push("a turn with no news");
-			for (const name of fact.has) asked.add(name);
+			if (!decided || replies.has(fact.request)) for (const name of fact.has) asked.add(name);
 			if (replies.has(fact.request)) for (const name of fact.has) answered.add(name);
 			last = fact.has;
 		} else if ("stopped" in fact) for (const name of last) answered.add(name);

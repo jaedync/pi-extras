@@ -30,9 +30,12 @@ export function clearRestart(): void {
 	delete holder()[SLOT];
 }
 
-/** True while a restart of this session is under way. */
-export function restartPending(sessionFile: string | undefined, now = Date.now()): boolean {
+/** When the restart of this session that is under way was decided; undefined when there is none. */
+export function restartDecidedAt(sessionFile: string | undefined, now = Date.now()): number | undefined {
 	const intent = holder()[SLOT];
-	if (intent === undefined || sessionFile === undefined) return false;
-	return intent.sessionFile === sessionFile && now - intent.at >= 0 && now - intent.at <= RESTART_INTENT_MS;
+	if (intent === undefined || sessionFile === undefined) return undefined;
+	return intent.sessionFile === sessionFile && now - intent.at >= 0 && now - intent.at <= RESTART_INTENT_MS ? intent.at : undefined;
 }
+
+/** True while a restart of this session is under way. */
+export const restartPending = (sessionFile: string | undefined, now = Date.now()): boolean => restartDecidedAt(sessionFile, now) !== undefined;

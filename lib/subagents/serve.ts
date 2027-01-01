@@ -12,7 +12,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { routeMessages } from "../message-route.ts";
-import { restartPending } from "../restart-intent.ts";
+import { keepWaiting, restarting, sendOverRestart } from "../restart-turn.ts";
 import { operationalError } from "../operational-log.ts";
 import { allowedTools } from "./allowlist.ts";
 import { childExtensionPaths, childToolNames, createLauncher, describeTool, swarmToolNames } from "./child.ts";
@@ -456,10 +456,9 @@ class Service implements Served {
 		this.tools = mainToolContext(ctx.cwd, scope, live, team, () => this.current.ports.models(), options.currentGroup);
 		this.ports = {
 			send: (message, sendOptions) => {
-				// A run started now would end with this process, and the next Pi would take the mail as read. What this
-				// refuses stays in the mail; the close keeps it in the index (host-state.ts), and the next Pi sends it.
-				if (restartPending(ctx.sessionManager.getSessionFile())) throw new Error("Pi restarts for an update.");
-				pi.sendMessage(message as Parameters<ExtensionAPI["sendMessage"]>[0], sendOptions);
+				// A run of something else would take it along, and the restart cuts that run off. What this refuses stays in the mail.
+				if (restarting(ctx) && !ctx.isIdle()) throw new Error("Pi restarts for an update.");
+				sendOverRestart(pi, ctx, message, sendOptions);
 			},
 			route: options.route,
 			notify: (message, level) => ctx.ui.notify(message, level),
@@ -537,6 +536,13 @@ class Service implements Served {
 
 	async close(reason?: string): Promise<void> {
 		this.stop();
+		const { pi, ctx } = this.options;
+		if (restarting(ctx)) {
+			// What the host still holds when it closes is a quiet note, with no turn.
+			const { messages, wakes } = this.current.mail.takeAll();
+			for (const message of messages) sendOverRestart(pi, ctx, message, { triggerTurn: false }, wakes);
+			keepWaiting(pi, ctx);
+		}
 		await this.current.close(reason);
 	}
 

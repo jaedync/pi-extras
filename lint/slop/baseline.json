@@ -288,7 +288,7 @@
 			}
 		},
 		"ts-error-cast": {
-			"count": 108,
+			"count": 109,
 			"files": {
 				"extensions/release-notes.ts": 2,
 				"extensions/shell-jobs.ts": 5,
@@ -324,7 +324,7 @@
 				"lib/subagents/child.ts": 1,
 				"lib/subagents/fingerprint.ts": 3,
 				"lib/subagents/fresh-models.ts": 3,
-				"lib/subagents/host-state.ts": 8,
+				"lib/subagents/host-state.ts": 9,
 				"lib/subagents/host.ts": 2,
 				"lib/subagents/placement.ts": 2,
 				"lib/subagents/reports.ts": 2,
@@ -714,7 +714,7 @@
 			}
 		},
 		"ts-swallowed-catch": {
-			"count": 93,
+			"count": 94,
 			"files": {
 				"extensions/auto-update.ts": 1,
 				"extensions/cache-compaction.ts": 5,
@@ -751,6 +751,7 @@
 				"lib/link-context/text.ts": 1,
 				"lib/operational-log.ts": 1,
 				"lib/rate-limit-recovery/local.ts": 1,
+				"lib/restart-turn.ts": 1,
 				"lib/shell-jobs-adopt.ts": 1,
 				"lib/shell-jobs-handover.ts": 1,
 				"lib/shell-jobs-inspector.ts": 1,

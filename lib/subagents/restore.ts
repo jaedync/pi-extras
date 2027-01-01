@@ -49,8 +49,6 @@ interface IndexData {
 	workspaceNotice?: string;
 	/** Mail a closing host could not hand to main; the next start posts it once (host-state.ts). */
 	mail?: HeldMail[];
-	/** When the last of it was kept. */
-	mailAt?: number;
 }
 
 /** Every kind of mail main gets (`MailDetails`). */
@@ -453,7 +451,7 @@ export class ChildIndex {
 
 	/** Keeps mail for the next start, after any kept before it; written by the next `save`. */
 	keepMail(items: readonly HeldMail[]): void {
-		if (items.length > 0) this.data = { ...this.data, mail: [...(this.data.mail ?? []), ...items], mailAt: Date.now() };
+		if (items.length > 0) this.data = { ...this.data, mail: [...(this.data.mail ?? []), ...items] };
 	}
 
 	/** Takes the kept mail out; the next `save` writes the index without it. */
@@ -468,7 +466,6 @@ export class ChildIndex {
 		this.data = { ...this.data, workspaceNotice: cwd };
 		return true;
 	}
-	get mailAt(): number | undefined { return this.data.mailAt; }
 	get shutdown(): string | undefined { return this.data.shutdown; }
 	get shutdownOwner(): string | undefined { return this.data.shutdownOwner; }
 	get cwd(): string { return this.data.cwd; }

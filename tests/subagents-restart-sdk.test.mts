@@ -55,7 +55,8 @@ for (const when of ["before Pi's shutdown event", "with the shutdown event"] as 
 		if (when === "before Pi's shutdown event") await pause(batchMs + 100);
 		assert.equal(old.session.isIdle, true, "the Pi that ends starts no run");
 		await quit(old);
-		assert.equal(old.reports("worker done"), 0, "and takes no report");
+		assert.equal(old.reports("worker done"), 1, "the session has the report");
+		assert.deepEqual(said(old, "worker done"), []);
 		clearRestart();
 
 		const next = await start(file);

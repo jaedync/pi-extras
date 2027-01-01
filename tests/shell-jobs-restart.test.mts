@@ -6,7 +6,7 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -430,36 +430,25 @@ test("one job that cannot be read is named, and the others are taken over", asyn
 	assert.match(app.messages[0].message.content, new RegExp(`^Job ${good.id} finished: exit 0 after`));
 });
 
-test("a job that ends while Pi restarts starts no run there, and reports once in the next process", async () => {
-	const old = await boot();
-	const job = await gated(old, "Ends in the window", 3);
-	intent.markRestart(SESSION);
-	job.end();
-	while ((await list(old))[0].state !== "done") await sleep(20);
-	await restart(old);
-	assert.equal(old.messages.length, 0, "the process that ends starts no run");
-	const app = await boot();
-	assert.equal(app.messages.length, 1);
-	assert.match(app.messages[0].message.content, new RegExp(`^Job ${job.id} finished: exit 3 after`));
-	await land(app);
-	await fire(app.handlers, "agent_settled", app.ctx);
-	assert.equal(app.messages.length, 1);
-});
-
-test("a job end that no restart lets through is never given up: a wait is no attempt", async () => {
-	let app = await boot({ shared: true });
-	const job = await gated(app, "Waits through restarts");
-	intent.markRestart(SESSION);
-	job.end();
-	await until(() => existsSync(job.logPath.replace(/log$/, "exit")) && !alive(job.pid));
-	for (let i = 0; i < 5; i++) {
-		await restart(app);
-		// The next restart is decided before the process could send.
+for (const record of ["written", "not written"] as const) {
+	test(`a job that ends while Pi restarts is told at once with no run, and not again, with a hand-over that is ${record}`, async () => {
+		const old = await boot();
+		const job = await gated(old, "Ends in the window", 3);
 		intent.markRestart(SESSION);
-		app = await boot({ shared: true });
-		assert.equal(app.messages.length, 0);
-	}
-	await restart(app);
-	app = await boot({ shared: true });
-	assert.equal(app.messages.length, 1);
-});
+		job.end();
+		while ((await list(old))[0].state !== "done") await sleep(20);
+		const folder = dirname(file());
+		if (record === "not written") {
+			rmSync(folder, { recursive: true, force: true });
+			mkdirSync(dirname(folder), { recursive: true });
+			writeFileSync(folder, "");
+		}
+		await restart(old);
+		if (record === "not written") rmSync(folder);
+		assert.deepEqual(old.messages.map(({ message, options }) => [message.details?.id, message.details?.waitsForTurn, options]), [[job.id, true, { triggerTurn: false }]]);
+		const app = await boot();
+		await fire(app.handlers, "agent_settled", app.ctx);
+		assert.equal(app.messages.length, 0, "its turn comes from the session (lib/restart-turn.ts)");
+		assert.equal((await list(app)).length, record === "written" ? 1 : 0);
+	});
+}

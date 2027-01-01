@@ -44,7 +44,8 @@ for (const [registerMs, withReport] of [[0, false], [3_000, false], [0, true], [
 		await until("Postbox hands it to Pi", () => told(old, MESSAGE).messages === 1);
 		if (withReport) await until("the worker ends", () => old.record("worker")?.state === "idle");
 		await old.quit();
-		assert.deepEqual([told(old, MESSAGE).replies, told(old, REPORT).messages], [0, 0], "the restart cut the run of the message off, and the report waits");
+		assert.deepEqual([told(old, MESSAGE).replies, told(old, REPORT).replies], [0, 0], "the restart cut the run of the message off");
+		assert.equal(told(old, REPORT, "worker done").messages, withReport ? 1 : 0, "the session has the report");
 
 		serve(registerMs);
 		const next = await startPi({ file: old.file, extensions: [extension] });

@@ -164,8 +164,11 @@ newest versions, run `pi update --all`.
   over (see Shell Jobs).
 - Pi needs a second or more to end for a restart. A subagent's report, the end of
   a shell job or the return of a local server can come in that time. Pi then
-  starts no run for it. The restarted Pi takes it, and gives it its turn. If Pi
-  does not come back within 10 minutes, a report is a quiet note in the next one.
+  starts no run for it. A report or a job end goes into the session at once, and
+  the restarted Pi starts one turn for all of them. It starts none when a turn
+  already had them, or when you open the session more than 10 minutes later.
+  If a report and a Postbox message come in the same restart, the agent can get
+  the Postbox message in two requests.
 - Another extension can hold a session on its set while it runs work that a
   reload or a restart would end. It emits
   `pi.events.emit("pi-extras:update-hold", { sessionId, source, waitsFor })`,

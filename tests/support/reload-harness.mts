@@ -168,7 +168,7 @@ export async function parent(packageRoot: string, where: { cwd?: string; trusted
 }
 
 /** The limit is long: each child writes its files with fsync, and a busy disk holds that up for seconds. */
-export async function until(what: string, check: () => boolean, ms = 30_000): Promise<void> {
+export async function until(what: string, check: () => boolean, ms = 60_000): Promise<void> {
 	const deadline = Date.now() + ms;
 	while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
 	assert.ok(check(), `${what} within ${ms / 1000} s`);

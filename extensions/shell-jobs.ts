@@ -76,6 +76,7 @@ import type { WorkGroup } from "../lib/work-memory.ts";
 import { buildHandover, claimForSession, type Ending, firstLook, jobsFromHandover, mayStop, startIdentity, stopAdoptPoll, sweepHandovers, watchAdopted } from "../lib/shell-jobs-adopt.ts";
 import { type Handover, writeHandover } from "../lib/shell-jobs-handover.ts";
 import { restartPending } from "../lib/restart-intent.ts";
+import { keepWaiting, restarting, sendOverRestart, startWaitingTurn } from "../lib/restart-turn.ts";
 import { watchMotion } from "../lib/extras-config.ts";
 import { operationalError } from "../lib/operational-log.ts";
 import { type ClickTarget, clickToInspect, type InspectorHost, openInspector } from "../lib/shell-jobs-inspector.ts";
@@ -586,14 +587,10 @@ async function stopEverything(runtime: Runtime): Promise<void> {
  * the record cannot be written, the jobs stop as at any other shutdown.
  */
 async function handOver(runtime: Runtime, session: { file: string; id: string | null }): Promise<void> {
-	const unsent = new Set(runtime.outbox);
+	// What already ended goes into the session, so it does not depend on the record.
+	await runtime.delivery?.flush();
 	if (!(await beginClosing(runtime))) return;
 	await stopPendingSpawns(runtime);
-	// The next process counts an attempt when it sends these; the wait here was none.
-	for (const id of unsent) {
-		const job = runtime.jobs.get(id);
-		if (job?.state === "done" && !job.delivered && job.attempts > 0) runtime.jobs.set(id, { ...job, attempts: job.attempts - 1 });
-	}
 	const logDir = runtime.logDir;
 	// Finished jobs go too: the next process lists them, reads their logs, and sends a completion still owed.
 	if (logDir === null || runtime.jobs.size === 0) {
@@ -951,12 +948,15 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			// Re-attach adopted-job polling to this module's finalize closure after parkForReload stopped the old one.
 			watchAdopted(runtime, (id, ending) => finalize(runtime, id, ending.code, null, ending), logError);
 		}
-		// A Pi that ends for a restart starts no run: a completion waits as in a gap, and the hand-over takes it along.
-		const restarting = () => restartPending(sessionFacts(ctx).sessionFile);
-		const delivery = attachDelivery(runtime, pi, undefined, {
-			signal: () => restarting() ? undefined : ctx.signal,
+		const sendMessage: ExtensionAPI["sendMessage"] = (message, options) => {
+			// In the session already, so the hand-over does not carry it too.
+			if (sendOverRestart(pi, ctx, message, options) && message.customType === COMPLETION_CUSTOM_TYPE) acknowledgeCompletion(runtime, (message.details as { id: string }).id);
+		};
+		const delivery = attachDelivery(runtime, { sendMessage }, undefined, {
+			// The restart cuts off a run that is on now, so a completion waits for the end of it, as in a gap.
+			signal: () => restarting(ctx) ? undefined : ctx.signal,
 			// Older cores have no isIdle; they get no gap wait.
-			idle: () => !restarting() && (typeof ctx.isIdle !== "function" || ctx.isIdle()),
+			idle: () => typeof ctx.isIdle !== "function" || ctx.isIdle(),
 		}, retryScheduler);
 		inspectorUi = ctx.hasUI && ctx.mode === "tui" ? ctx.ui : null;
 		if (ctx.hasUI) {
@@ -980,6 +980,7 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			if (attachEpoch !== token || attachment.kind !== "attached") return;
 			await delivery.flush();
 		}
+		startWaitingTurn(pi, ctx, event.reason);
 	});
 
 	// Completion messages render like a bash tool result rather than a label and blob.
@@ -1036,6 +1037,8 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			});
 			return;
 		}
-		await (event.reason === "quit" ? end() : shutdown(runtime));
+		if (event.reason !== "quit") return shutdown(runtime);
+		await end();
+		keepWaiting(pi, ctx);
 	});
 }

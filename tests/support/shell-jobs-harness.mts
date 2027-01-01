@@ -202,7 +202,7 @@ export function createFakePi(existingToolNames: string[] = [], mode = "rpc") {
 				return Promise.resolve(selectAnswers.shift());
 			},
 		},
-		sessionManager: { getBranch: () => [] as Array<Record<string, unknown>> },
+		sessionManager: { getBranch: () => [] as Array<Record<string, unknown>>, getEntries: () => [] as Array<Record<string, unknown>> },
 	};
 	return { pi, tools, messages, handlers, commands, notices, widgets, renderers, overlays, selects, selectAnswers, ctx, run };
 }

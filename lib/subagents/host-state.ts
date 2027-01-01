@@ -271,10 +271,10 @@ class Host implements HostState {
 	}
 
 	async restore(reason: string): Promise<void> {
-		const { team, index, place, ports, inputs: { config, owner, branch } } = this;
+		const { team, index, place, ports, inputs: { config, owner } } = this;
 		await restoreInterrupted({ team, index, config, owner, ports, place, previousShutdown: this.previous.shutdown, previousOwner: this.previous.owner }, reason);
 		// After the restore, which says which children it resumed: a kept question depends on what became of its asker.
-		postKeptMail(index, team, this.mail, config.resumePolicy, branch);
+		postKeptMail(index, team, this.mail, config.resumePolicy, (message) => this.notify(message));
 	}
 
 	async close(reason = "quit"): Promise<void> {
@@ -332,8 +332,7 @@ class Host implements HostState {
 /**
  * Mail a closing host still holds goes to main now when a module serves the
  * session, as a quiet note in its transcript: the session is ending, so it
- * starts no turn. What can't go is kept in the index for the next start, with
- * its turn: all of it when Pi restarts for an update (serve.ts `send`).
+ * starts no turn. What can't go is kept in the index for the next start.
  */
 function handOverMail(items: readonly HeldMail[], live: HostPorts | undefined): HeldMail[] {
 	if (!live) return [...items];
@@ -343,22 +342,13 @@ function handOverMail(items: readonly HeldMail[], live: HostPorts | undefined): 
 	});
 }
 
-/** Kept mail older than this starts no turn: no restart takes so long, and the user opened the session for something else. */
-const KEPT_TURN_MS = 10 * 60_000;
-
-/**
- * Posts the mail an earlier host kept for main, once. The file forgets it with its next write, not before the mail
- * goes: a Pi that is killed first leaves it for the next start, which skips what main's session has.
- */
-function postKeptMail(index: ChildIndex, team: Team, mail: MainMail, policy: SubagentsConfig["resumePolicy"], branch: () => readonly unknown[]): void {
-	const kept = index.takeMail();
+/** Posts the mail an earlier host kept for main, once: the index forgets it before it goes. */
+function postKeptMail(index: ChildIndex, team: Team, mail: MainMail, policy: SubagentsConfig["resumePolicy"], notify: (message: string) => void): void {
+	const kept = index.takeMail().map((item) => keptForNow(item, team, policy));
 	if (kept.length === 0) return;
-	const told = new Set(branch().map((entry) => (entry as { details?: { id?: unknown } }).details?.id));
-	const late = Date.now() - (index.mailAt ?? Date.now()) > KEPT_TURN_MS;
-	mail.resend(kept.filter(({ message }) => !told.has(message.details.id)).map((item) => {
-		const now = keptForNow(item, team, policy);
-		return late ? { ...now, wakes: false } : now;
-	}));
+	try { index.save(team.list()); }
+	catch (error) { notify(`subagents: could not save ${index.file}; mail it kept for main may come twice: ${(error as Error).message}`); }
+	mail.resend(kept);
 }
 
 /**

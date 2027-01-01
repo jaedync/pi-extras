@@ -11,6 +11,7 @@ const COMMAND_PREVIEW_BYTES = 120;
 /** How soon a send that waited in a gap of a run tries again. */
 export const GAP_RETRY_MS = 500;
 
+type Sender = Pick<ExtensionAPI, "sendMessage">;
 type BranchLookup = "in" | "out" | "unknown";
 
 /** Runtime tokens distinguish this process's jobs from earlier sessions' j1. */
@@ -98,7 +99,7 @@ export function acknowledgeCompletion(runtime: Runtime, id: string): void {
  * flush later after a gap wait; the agent_start handler flushes too.
  */
 export function attachDelivery(
-	runtime: Runtime, pi: ExtensionAPI, readTail = readLogTail, probe: SessionProbe = NO_SESSION,
+	runtime: Runtime, pi: Sender, readTail = readLogTail, probe: SessionProbe = NO_SESSION,
 	scheduleRetry: (flush: () => void) => void = retryLater,
 ): Delivery {
 	const inFlight = new Map<string, Promise<void>>();
@@ -137,7 +138,7 @@ export function attachDelivery(
  * that Pi drops is not sent again, since the completion says it too. False when
  * it must wait for the end of a gap.
  */
-function sendKills(runtime: Runtime, pi: ExtensionAPI, probe: SessionProbe): boolean {
+function sendKills(runtime: Runtime, pi: Sender, probe: SessionProbe): boolean {
 	for (const id of runtime.killed ?? []) {
 		if (sendPlace(probe) === "gap") return false;
 		runtime.killed?.delete(id);
@@ -153,7 +154,7 @@ function sendKills(runtime: Runtime, pi: ExtensionAPI, probe: SessionProbe): boo
 }
 
 async function sendCompletion(
-	runtime: Runtime, binding: Delivery, pi: ExtensionAPI, job: Job, readTail: typeof readLogTail,
+	runtime: Runtime, binding: Delivery, pi: Sender, job: Job, readTail: typeof readLogTail,
 	probe: SessionProbe, waitForGap: () => void,
 ): Promise<void> {
 	// Wait before the tail read too: each retry would read a large log again.
