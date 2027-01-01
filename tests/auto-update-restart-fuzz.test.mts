@@ -1,123 +1,118 @@
 /**
  * Update restarts under random orders of events, with Pi's own session, shell
- * jobs and subagents. Subagents and jobs end at any moment around the decision
- * to restart, while Pi closes, while no Pi runs (jobs only), and after the next
- * Pi started. What must hold: a Pi that restarts takes none of it and asks the
- * model nothing. The next Pi knows each job, and has each report and job end in
- * the session once, with a reply after it, also when nothing else happens there.
+ * jobs and subagents, and each Pi in a process of its own (restart-life.mts).
+ * Subagents and jobs end at any moment around the decision to restart, while
+ * Pi closes and while no Pi runs. Pi gets a SIGKILL at a random moment after
+ * the decision or after its start, writes of the subagents' index and of the
+ * jobs' hand-over fail, the session goes on from another branch, the user stops
+ * a run, and a prompt or another package's message comes as the next Pi starts.
+ *
+ * What must hold for each report and each job end that a Pi knew of: it is in
+ * main's session once, and main is asked with it in its context, also when
+ * nothing else happens there. No request comes without news, so none repeats
+ * what main has answered or the user has stopped, and a Pi that restarts asks
+ * nothing. In a session that the user opens much later, what it tells already
+ * starts nothing.
  */
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
-import { writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { after, test } from "node:test";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentDir, removeScratch, scratch, until, waitingInBash } from "./support/reload-harness.mts";
-import { pause, type Pi, quitLast, startPi, told } from "./support/update-restart.mts";
+import { fileURLToPath } from "node:url";
+import { removeScratch, scratch, sdk } from "./support/reload-harness.mts";
+import { type Fact, type Fate, type Life, toldIn } from "./support/restart-life.mts";
 import { seeded } from "./support/virtual-loop.ts";
 
-/** RESTART_FUZZ_RUNS=50 plays more orders than a test run has time for. */
-const RUNS = Number(process.env.RESTART_FUZZ_RUNS ?? 4), LIVES = 3;
-const REPORT = "subagent-report", JOB = "shell-job-complete";
+/** RESTART_FUZZ_RUNS=50 plays more orders than a test run has time for; RESTART_FUZZ_FIRST=7 starts at seed 7. */
+const RUNS = Number(process.env.RESTART_FUZZ_RUNS ?? 4), FIRST = Number(process.env.RESTART_FUZZ_FIRST ?? 1), LIVES = 5;
 
-afterEach(quitLast);
 after(removeScratch);
 
-for (let seed = 1; seed <= RUNS; seed++) {
-	test(`each report and job end gets its turn once over ${LIVES - 1} restarts (seed ${seed})`, { timeout: 180_000 }, async () => {
-		const random = seeded(seed), story: string[] = [];
-		const upTo = (most: number) => Math.floor(random() * (most + 1));
-		const shuffled = <T,>(list: readonly T[]) => list.map((item) => ({ item, at: random() })).sort((a, b) => a.at - b.at).map(({ item }) => item);
-		const sofar = (what: string) => `${what}\n${story.join("\n")}\n`;
-		/** What happened so far that main must hear: a message of this type with this text. */
-		const due: Array<{ readonly type: string; readonly text: string }> = [];
-		/** All of it got its turn, with no help from a later event. */
-		const settled = (pi: Pi) => until(sofar("main hears all and replies"), () => pi.session.isIdle && due.every(({ type, text }) => told(pi, type, text).replies > 0));
-		let running: Array<() => void> = [], jobs = 0, file: string | undefined;
-		const call = (pi: Pi, tool: string, input: object) => pi.session.agent.state.tools.find(({ name }: { name: string }) => name === tool).execute(tool, input, undefined);
+/** Runs one Pi to its end, and says how it ended. */
+async function run(life: Life, home: string): Promise<void> {
+	const child = spawn(process.execPath, [fileURLToPath(new URL("./support/restart-life.mts", import.meta.url))], { stdio: ["ignore", "ignore", "pipe"], timeout: 90_000, env: { ...process.env, PI_TEST_SCRATCH: home, RESTART_LIFE: JSON.stringify(life) } });
+	let errors = "";
+	child.stderr.on("data", (text) => { errors += text; });
+	const [code, signal] = await once(child, "close");
+	assert.ok(life.fate === "restarts" ? code === 0 : signal === "SIGKILL", `Pi ${life.n} (${life.fate}) ended with ${code ?? signal}\n${errors}`);
+}
 
-		const startJob = async (pi: Pi, name: string) => {
-			const gate = join(scratch, `gate-${seed}-${name}`);
-			await call(pi, "shell_job_start", { command: `while [ -d '${scratch}' ] && [ ! -e '${gate}' ]; do sleep 0.02; done`, title: name });
-			jobs++;
-			running.push(() => {
-				story.push(`${name} ends`);
-				due.push({ type: JOB, text: name });
-				writeFileSync(gate, "");
-			});
-		};
-		/** Takes some of the running jobs, to end them. */
-		const take = (count: number) => {
-			const mixed = shuffled(running);
-			running = mixed.slice(count);
-			return mixed.slice(0, count);
-		};
-
-		for (let life = 0; life < LIVES; life++) {
-			const last = life === LIVES - 1;
-			// A report waits this long for others to go with it, so the long one is still held when Pi closes.
-			const batchMs = last || random() < 0.5 ? 20 : 30_000;
-			writeFileSync(join(agentDir, "pi-extras.json"), JSON.stringify({ subagents: { batchMs }, shellMemory: { reserveGB: 0 } }));
-			story.push(`Pi ${life} starts, batch ${batchMs}`);
-			const replyMs = upTo(40);
-			const pi = await startPi({ file, reply: () => pause(replyMs) });
-			file = pi.file;
-			assert.equal((await call(pi, "shell_job", { op: "list" })).details.jobs.length, jobs, sofar("each job is still known"));
-			// A session file exists from the first reply on.
-			if (life === 0) await pi.session.prompt("Hello");
-			else if (random() < 0.7) await settled(pi);
-			for (let n = 0; n < (last ? 1 : 3); n++) await startJob(pi, `job-${life}-${n}`);
-			const workers = [0, 1].map((n) => `worker-${life}-${n}`);
-			for (const name of workers) {
-				await pi.spawn(name, "Wait for the flag.");
-				await waitingInBash(pi, name);
-			}
-
-			const busy = new Set(workers);
-			const taken = () => [pi.requests.length, told(pi, REPORT).messages, told(pi, JOB).messages];
-			let before: number[] | undefined;
-			const decide = async () => {
-				if (batchMs === 20 && random() < 0.7) await settled(pi);
-				// Auto-update restarts only an idle Pi.
-				while (!pi.session.isIdle) await pause(5);
-				story.push("restart decided");
-				pi.decide();
-				before = taken();
-			};
-			const events = shuffled([
-				...workers.map((name) => () => {
-					story.push(`${name} ends`);
-					busy.delete(name);
-					// The first report waits for the other, as both subagents came in one turn. It names that one too, so look for its own text.
-					if (busy.size === 0) due.push(...workers.map((worker) => ({ type: REPORT, text: `${worker} done` })));
-					pi.release(name);
-				}),
-				...take(last ? running.length : 2),
-			]);
-			const restartAt = last ? Number.POSITIVE_INFINITY : upTo(events.length);
-			for (const [index, event] of events.entries()) {
-				if (index === restartAt) await decide();
-				event();
-				await pause(upTo(60));
-			}
-			if (last) {
-				await settled(pi);
-				await pause(700);
-				for (const { type, text } of due) assert.equal(told(pi, type, text).messages, 1, sofar(`${text} is told once`));
-				await pi.quit();
-				break;
-			}
-			if (before === undefined) await decide();
-			await until("the subagents end", () => workers.every((name) => pi.record(name)?.state === "idle"));
-			await pause(upTo(300));
-			if (random() < 0.5) take(1).forEach((end) => end());
-			story.push("Pi closes");
-			await pi.quit();
-			assert.deepEqual(taken(), before, sofar("a Pi that restarts asks nothing, and takes no report and no job end"));
-			if (random() < 0.5) take(1).forEach((end) => end());
-			await pause(upTo(100));
+for (let seed = FIRST; seed < FIRST + RUNS; seed++) {
+	test(`each report and job end reaches main once over ${LIVES - 1} restarts (seed ${seed})`, { timeout: 400_000 }, async () => {
+		const random = seeded(seed);
+		const home = mkdtempSync(join(scratch, "home-")), ledger = join(home, "ledger.jsonl");
+		const facts = () => readFileSync(ledger, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Fact);
+		const note = (fact: Fact) => writeFileSync(ledger, `${JSON.stringify(fact)}\n`, { flag: "a" });
+		let file: string | undefined, clockMs = 0;
+		for (let n = 0; n < LIVES; n++) {
+			const some = n < LIVES - 2, chance = random();
+			const fate: Fate = !some || chance < 0.4 ? "restarts" : chance < 0.65 || n === 0 ? "killed" : "killed early";
+			const late = n > 0 && random() < 0.2;
+			if (late) clockMs += 11 * 60_000;
+			await run({ seed, n, fate, work: some ? "some" : n < LIVES - 1 ? "ends" : "none", ledger, clockMs, late, ...(file ? { file } : {}) }, home);
+			file ??= facts().flatMap((fact) => "file" in fact ? [fact.file] : [])[0]!;
+			if (random() < (fate === "killed early" ? 0.7 : 0.3)) note({ branch: moveBack(file, random()) });
 		}
-		const after = await startPi({ file });
-		await pause(300);
-		assert.equal(after.requests.length, 0, "nothing is told again");
-		await after.quit();
+		check(facts(), sdk.SessionManager.open(file!).getEntries());
 	});
+}
+
+/** The session goes on from an earlier point, as after /tree. */
+function moveBack(file: string, where: number): string {
+	const session = sdk.SessionManager.open(file), branch = session.getBranch();
+	const replies = branch.flatMap(({ type, id }, index) => type === "message" && index > 1 ? [id] : []);
+	const id = replies[Math.floor(where * replies.length)]!;
+	session.branchWithSummary(id, "The user went back.");
+	return id;
+}
+
+/** Plays the ledger back against the rules above, and fails with each fact that broke one. */
+function check(facts: readonly Fact[], entries: readonly unknown[]): void {
+	const messages = entries as ReadonlyArray<{ type: string; customType?: string; message?: { role: string } }>;
+	const replies = new Set<string>(messages.filter(({ message }) => message?.role === "assistant").flatMap((entry) => JSON.stringify(entry).match(/(?<=Reply )\d+\.\d+/g) ?? []));
+	const faults: string[] = [];
+	const known = new Set<string>(), asked = new Set<string>(), answered = new Set<string>();
+	let jobs: readonly string[] = [], failed = false, decided = false, handedOver: readonly string[] = [], last: readonly string[] = [];
+	const notIn = (names: Iterable<string>, others: ReadonlySet<string>) => [...names].filter((name) => !others.has(name));
+	const story = facts.map((fact) => {
+		const wrong: string[] = [];
+		if ("known" in fact) known.add(fact.known);
+		else if ("started" in fact) jobs = [...jobs, fact.started];
+		else if ("decided" in fact) decided = true;
+		else if ("fails" in fact) failed ||= fact.fails === "hand-over";
+		else if ("quit" in fact && decided && !failed) handedOver = jobs;
+		else if ("killed" in fact) handedOver = [];
+		else if ("start" in fact) {
+			jobs = [];
+			failed = decided = false;
+			// Too late for a turn: what the session tells of stays a quiet note.
+			if (fact.late) for (const name of fact.told) if (!asked.has(name)) answered.add(name);
+			if (fact.late) for (const name of known) asked.add(name);
+		} else if ("jobs" in fact) {
+			const lost = notIn(handedOver, new Set(fact.jobs));
+			if (lost.length > fact.more) wrong.push(`Pi lost track of ${lost}`);
+			jobs = fact.jobs;
+			handedOver = [];
+		} else if ("request" in fact) {
+			if (decided) wrong.push("a Pi that restarts asks");
+			if (!fact.others && notIn(fact.has, answered).length === 0) wrong.push("a turn with no news");
+			for (const name of fact.has) asked.add(name);
+			if (replies.has(fact.request)) for (const name of fact.has) answered.add(name);
+			last = fact.has;
+		} else if ("stopped" in fact) for (const name of last) answered.add(name);
+		else if ("settled" in fact) {
+			const unheard = notIn(known, asked);
+			if (unheard.length > 0) wrong.push(`no turn for ${unheard}`);
+			for (const name of unheard) asked.add(name);
+		}
+		faults.push(...wrong);
+		return [JSON.stringify(fact), ...wrong.map((what) => `^^^ ${what}`)].join("\n");
+	});
+	for (const name of known) {
+		const copies = messages.filter((entry) => (entry.customType === "subagent-report" || entry.customType === "shell-job-complete") && toldIn(JSON.stringify(entry)).includes(name)).length;
+		if (copies !== 1) faults.push(`${name} is in the session ${copies} times`);
+	}
+	assert.ok(faults.length === 0, `${faults.map((fault) => `FAULT ${fault}`).join("\n")}\n${story.join("\n")}\n`);
 }

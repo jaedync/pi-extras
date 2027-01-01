@@ -30,14 +30,14 @@ export async function quitLast(): Promise<void> {
 }
 
 /** A Pi with subagents, shell jobs and `extensions`, whose model waits for `reply`; with `file`, the next one for that session. */
-export async function startPi(options: { file?: string | undefined; extensions?: readonly string[]; reply?: () => unknown } = {}): Promise<Pi> {
+export async function startPi(options: { file?: string | undefined; extensions?: readonly string[]; starting?: (session: any) => void; reply?: (context: unknown) => unknown } = {}): Promise<Pi> {
 	clearRestart();
 	const requests: unknown[] = [];
 	const p = await parent(root, {
 		mode: "rpc", ...(options.file ? { sessionFile: options.file } : {}),
 		extensions: [join(root, "extensions", "shell-jobs.ts"), ...options.extensions ?? []],
-		ui: { setStatus() {}, setWidget() {} },
-		main: (context) => { requests.push(context); return options.reply?.(); },
+		ui: { setStatus() {}, setWidget() {} }, ...(options.starting ? { starting: options.starting } : {}),
+		main: (context) => { requests.push(context); return options.reply?.(context); },
 	});
 	const file = p.session.sessionManager.getSessionFile();
 	const pi: Pi = {
