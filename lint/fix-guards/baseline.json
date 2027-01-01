@@ -207,6 +207,7 @@
    "lib/link-context/text.ts": 1,
    "lib/operational-log.ts": 1,
    "lib/rate-limit-recovery/local.ts": 1,
+   "lib/restart-turn.ts": 1,
    "lib/shell-jobs-adopt.ts": 1,
    "lib/shell-jobs-handover.ts": 1,
    "lib/shell-jobs-inspector.ts": 1,

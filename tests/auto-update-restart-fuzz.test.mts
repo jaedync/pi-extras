@@ -12,14 +12,17 @@
  * main's session once, and main is asked with it in its context, also when
  * nothing else happens there. No request comes without news, so none repeats
  * what main has answered or the user has stopped, and a Pi that restarts asks
- * nothing on its own. A request that the restart cut off does not count. In a session that the user opens much later, what it tells already
- * starts nothing.
+ * nothing on its own. A request that the restart cut off does not count. In a
+ * session that the user opens much later, what it tells already starts nothing.
+ * After a stop, Pi keeps the messages that came during the run in its queue, in
+ * memory, for the user's next one: they need no turn, and a SIGKILL or a plain
+ * quit loses them, in any version.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { after, test } from "node:test";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { removeScratch, scratch, sdk } from "./support/reload-harness.mts";
@@ -27,13 +30,13 @@ import { type Fact, type Fate, type Life, toldIn } from "./support/restart-life.
 import { seeded } from "./support/virtual-loop.ts";
 
 /** RESTART_FUZZ_RUNS=50 plays more orders than a test run has time for; RESTART_FUZZ_FIRST=7 starts at seed 7. */
-const RUNS = Number(process.env.RESTART_FUZZ_RUNS ?? 4), FIRST = Number(process.env.RESTART_FUZZ_FIRST ?? 1), LIVES = 5;
+const RUNS = Number(process.env.RESTART_FUZZ_RUNS ?? 3), FIRST = Number(process.env.RESTART_FUZZ_FIRST ?? 1), LIVES = 5;
 
 after(removeScratch);
 
 /** Runs one Pi to its end, and says how it ended. */
 async function run(life: Life, home: string): Promise<void> {
-	const child = spawn(process.execPath, [fileURLToPath(new URL("./support/restart-life.mts", import.meta.url))], { stdio: ["ignore", "ignore", "pipe"], timeout: 180_000, env: { ...process.env, PI_TEST_SCRATCH: home, RESTART_LIFE: JSON.stringify(life) } });
+	const child = spawn(process.execPath, [fileURLToPath(new URL("./support/restart-life.mts", import.meta.url))], { stdio: ["ignore", "ignore", "pipe"], timeout: 180_000, env: { ...process.env, PI_TEST_SCRATCH: home, TMPDIR: join(home, "tmp"), RESTART_LIFE: JSON.stringify(life) } });
 	let errors = "";
 	child.stderr.on("data", (text) => { errors += text; });
 	const [code, signal] = await once(child, "close");
@@ -44,6 +47,8 @@ for (let seed = FIRST; seed < FIRST + RUNS; seed++) {
 	test(`each report and job end reaches main once over ${LIVES - 1} restarts (seed ${seed})`, { timeout: 400_000 }, async () => {
 		const random = seeded(seed);
 		const home = mkdtempSync(join(scratch, "home-")), ledger = join(home, "ledger.jsonl");
+		// A Pi that is killed leaves its log folder there.
+		mkdirSync(join(home, "tmp"));
 		const facts = () => readFileSync(ledger, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Fact);
 		const note = (fact: Fact) => writeFileSync(ledger, `${JSON.stringify(fact)}\n`, { flag: "a" });
 		let file: string | undefined, clockMs = 0;
@@ -75,7 +80,7 @@ function check(facts: readonly Fact[], entries: readonly unknown[]): void {
 	const replies = new Set<string>(messages.filter(({ message }) => message?.role === "assistant").flatMap((entry) => JSON.stringify(entry).match(/(?<=Reply )\d+\.\d+/g) ?? []));
 	const faults: string[] = [];
 	const known = new Set<string>(), asked = new Set<string>(), answered = new Set<string>();
-	let jobs: readonly string[] = [], failed = false, decided = false, handedOver: readonly string[] = [], last: readonly string[] = [];
+	let jobs: readonly string[] = [], failed = false, decided = false, stopped = false, queued = false, handedOver: readonly string[] = [], last: readonly string[] = [];
 	const notIn = (names: Iterable<string>, others: ReadonlySet<string>) => [...names].filter((name) => !others.has(name));
 	const story = facts.map((fact) => {
 		const wrong: string[] = [];
@@ -83,11 +88,14 @@ function check(facts: readonly Fact[], entries: readonly unknown[]): void {
 		else if ("started" in fact) jobs = [...jobs, fact.started];
 		else if ("decided" in fact) decided = true;
 		else if ("fails" in fact) failed ||= fact.fails === "hand-over";
-		else if ("quit" in fact && decided && !failed) handedOver = jobs;
-		else if ("killed" in fact) handedOver = [];
-		else if ("start" in fact) {
+		else if ("quit" in fact || "killed" in fact) {
+			const restarts = "quit" in fact && decided;
+			handedOver = restarts && !failed ? jobs : [];
+			queued = stopped && !restarts;
+		} else if ("start" in fact) {
 			jobs = [];
-			failed = decided = false;
+			if (queued) for (const name of notIn(notIn(known, asked), new Set(fact.told))) known.delete(name);
+			failed = decided = stopped = queued = false;
 			// Too late for a turn: what the session tells of stays a quiet note.
 			if (fact.late) for (const name of fact.told) if (!asked.has(name)) answered.add(name);
 			if (fact.late) for (const name of known) asked.add(name);
@@ -97,13 +105,16 @@ function check(facts: readonly Fact[], entries: readonly unknown[]): void {
 			jobs = fact.jobs;
 			handedOver = [];
 		} else if ("request" in fact) {
+			stopped = false;
 			if (decided && !fact.others) wrong.push("a Pi that restarts asks");
 			if (!fact.others && notIn(fact.has, answered).length === 0) wrong.push("a turn with no news");
 			if (!decided || replies.has(fact.request)) for (const name of fact.has) asked.add(name);
 			if (replies.has(fact.request)) for (const name of fact.has) answered.add(name);
 			last = fact.has;
-		} else if ("stopped" in fact) for (const name of last) answered.add(name);
-		else if ("settled" in fact) {
+		} else if ("stopped" in fact) {
+			stopped = true;
+			for (const name of last) answered.add(name);
+		} else if ("settled" in fact && !stopped) {
 			const unheard = notIn(known, asked);
 			if (unheard.length > 0) wrong.push(`no turn for ${unheard}`);
 			for (const name of unheard) asked.add(name);

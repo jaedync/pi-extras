@@ -132,7 +132,7 @@ export async function parent(packageRoot: string, where: { cwd?: string; trusted
 		const own = where.answer?.({ context, said, name, build, flags, sessionId: options?.sessionId });
 		if (own) return own;
 		if (context.messages.at(-1)?.role !== "toolResult") {
-			return ai.fauxAssistantMessage(ai.fauxToolCall("bash", { command: `echo ${name}-on-build-${build}; until [ -f ${join(flags, name)} ]; do sleep 0.05; done; echo released` }));
+			return ai.fauxAssistantMessage(ai.fauxToolCall("bash", { command: `echo ${name}-on-build-${build}; until [ -f ${join(flags, name)} ] || [ ! -d ${flags} ]; do sleep 0.05; done; echo released` }));
 		}
 		// What a child got from a project's .pi/ shows in its report, for the tests that set one up.
 		const project = ["PROJECT-SYSTEM", "PROJECT-APPEND", "PROJECT-PREFIX"].filter((marker) => said.includes(`${marker}-SEEN`));
