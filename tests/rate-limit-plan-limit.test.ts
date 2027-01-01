@@ -114,7 +114,7 @@ function controller(t: { after(fn: () => void): void }, config: Record<string, u
 		mode, hasUI: mode === "tui", get signal() { return controller.signal; },
 		model: { provider: "openai", api: "openai-responses", id: "gpt-6.2-sol" },
 		modelRegistry: { getProvider: () => provider, getRegisteredNativeProvider: () => provider, getRegisteredProviderConfig: () => undefined, registerProvider() {}, unregisterProvider() {} },
-		sessionManager: { getBranch: () => [] },
+		sessionManager: { getBranch: () => [], getSessionFile: () => undefined },
 		abort() { controller.abort(); },
 		ui: { notify() {}, setWidget() {}, getEditorText: () => "", onTerminalInput: () => () => {} },
 	};

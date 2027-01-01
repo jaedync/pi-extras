@@ -12,6 +12,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { routeMessages } from "../message-route.ts";
+import { restartPending } from "../restart-intent.ts";
 import { operationalError } from "../operational-log.ts";
 import { allowedTools } from "./allowlist.ts";
 import { childExtensionPaths, childToolNames, createLauncher, describeTool, swarmToolNames } from "./child.ts";
@@ -454,7 +455,12 @@ class Service implements Served {
 		const team = (): HostTeam => this.current.team;
 		this.tools = mainToolContext(ctx.cwd, scope, live, team, () => this.current.ports.models(), options.currentGroup);
 		this.ports = {
-			send: (message, sendOptions) => pi.sendMessage(message as Parameters<ExtensionAPI["sendMessage"]>[0], sendOptions),
+			send: (message, sendOptions) => {
+				// A run started now would end with this process, and the next Pi would take the mail as read. What this
+				// refuses stays in the mail; the close keeps it in the index (host-state.ts), and the next Pi sends it.
+				if (restartPending(ctx.sessionManager.getSessionFile())) throw new Error("Pi restarts for an update.");
+				pi.sendMessage(message as Parameters<ExtensionAPI["sendMessage"]>[0], sendOptions);
+			},
 			route: options.route,
 			notify: (message, level) => ctx.ui.notify(message, level),
 			teamChanged: () => { options.teamChanged(); this.lookForQuiet(); },

@@ -151,6 +151,8 @@ function createAutoUpdateHarness(
 			loadedPaths: () => [],
 			history: new Set(),
 			branch: () => branch,
+			startedAt: 0,
+			startOwedTurn: () => {},
 			appendEntry: (data) => {
 				entries.push(data);
 				branch.push({ type: "custom", customType: UPDATE_ENTRY, data });

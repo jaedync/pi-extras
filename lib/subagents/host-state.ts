@@ -332,7 +332,8 @@ class Host implements HostState {
 /**
  * Mail a closing host still holds goes to main now when a module serves the
  * session, as a quiet note in its transcript: the session is ending, so it
- * starts no turn. What can't go is kept in the index for the next start.
+ * starts no turn. What can't go is kept in the index for the next start, with
+ * its turn: all of it when Pi restarts for an update (serve.ts `send`).
  */
 function handOverMail(items: readonly HeldMail[], live: HostPorts | undefined): HeldMail[] {
 	if (!live) return [...items];

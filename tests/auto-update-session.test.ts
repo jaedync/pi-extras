@@ -19,6 +19,7 @@ import { emptyState, readState, writeState, type UpdateSet, type UpdateState } f
 import { collectGarbage } from "../lib/auto-update/gc.ts";
 import { readLiveLeases } from "../lib/auto-update/leases.ts";
 import { flipPiCurrent } from "../lib/auto-update/switch.ts";
+import { OWED_TURN_MS } from "../lib/auto-update/owed-turn.ts";
 import { clearRestart, restartPending } from "../lib/restart-intent.ts";
 import { removeTree } from "./support/auto-update-fixtures.ts";
 
@@ -128,7 +129,7 @@ interface Harness {
 	readonly calls: string[];
 	clock: number;
 	signals: Omit<IdleSignals, "now" | "lastActivityAt">;
-	readonly branch: { type: string; customType?: string; data?: unknown }[];
+	readonly branch: { type: string; customType?: string; timestamp?: string; data?: unknown; message?: unknown }[];
 	loaded: string[];
 	readonly history: Set<string>;
 	readonly levels: string[];
@@ -186,6 +187,8 @@ function harness(t: test.TestContext, own: (root: string) => UpdateSet, current:
 		loadedPaths: () => h.loaded,
 		history: h.history,
 		branch: () => h.branch,
+		startedAt: h.clock,
+		startOwedTurn: () => h.calls.push("turn"),
 		appendEntry: (data) => {
 			h.entries.push(data);
 			h.branch.push({ type: "custom", customType: UPDATE_ENTRY, data });
@@ -291,6 +294,69 @@ test("a Pi update restarts through the launcher: the request file names the sess
 	assert.equal(h.entries[0]!.text, "Updating Pi 1.4.0 → 1.4.1: restarting");
 	assert.equal(h.entries[0]!.after, "Updated Pi 1.4.0 → 1.4.1");
 	assert.equal(new Set(JSON.parse(readFileSync(join(h.paths.leases, readdirSync(h.paths.leases)[0]!), "utf8")).releases).size, 1, "no path twice in the lease");
+});
+
+/** A Pi that the launcher started again for `next`, whose session holds a report that came after the decision. */
+function restarted(t: test.TestContext) {
+	const old = (root: string) => set(root, "1.4.0", "0.29.0");
+	const next = (root: string) => set(root, "1.4.1", "0.29.0");
+	const h = harness(t, next, next, { previous: old });
+	const target = JSON.stringify(["1.4.1", next(h.paths.root).packages["npm-pi-extras"]!.entry]);
+	const timestamp = new Date(h.clock - 7_000).toISOString();
+	h.branch.push({ type: "custom", customType: UPDATE_ENTRY, timestamp, data: { phase: "start", target, text: "Updating", after: "Updated" } }, { type: "custom_message", customType: "subagent-report", timestamp });
+	return { h, session: new UpdateSession({ ...h.host, restarted: { count: 1, target } }) };
+}
+
+test("a message that the ended Pi left with no reply gets one turn, and the restart still reports itself", (t) => {
+	const { h, session } = restarted(t);
+	session.start("startup");
+	assert.equal(h.entries.at(-1)?.phase, "done");
+	assert.deepEqual(h.calls, [], "a source that sends its own message again goes first");
+	advance(h, OWED_TURN_MS);
+	assert.deepEqual(h.calls, ["turn"]);
+	advance(h, 10 * OWED_TURN_MS);
+	assert.deepEqual(h.calls, ["turn"], "once");
+});
+
+test("the owed turn waits while Pi compacts, and does not come when a run started, a run goes on, or the session ends", (t) => {
+	const busy = restarted(t);
+	busy.session.start("startup");
+	busy.h.signals = { ...busy.h.signals, agentIdle: false };
+	advance(busy.h, 3 * OWED_TURN_MS);
+	assert.deepEqual(busy.h.calls, []);
+	busy.h.signals = { ...busy.h.signals, agentIdle: true };
+	advance(busy.h, OWED_TURN_MS);
+	assert.deepEqual(busy.h.calls, ["turn"]);
+
+	const other = restarted(t);
+	other.session.start("startup");
+	other.session.runStarted();
+	advance(other.h, 3 * OWED_TURN_MS);
+	assert.deepEqual(other.h.calls, [], "the run that started has the message in its context");
+
+	const running = restarted(t);
+	running.h.signals = { ...running.h.signals, agentIdle: false };
+	running.session.start("startup");
+	running.h.signals = { ...running.h.signals, agentIdle: true };
+	advance(running.h, 3 * OWED_TURN_MS);
+	assert.deepEqual(running.h.calls, [], "a run from before this extension started has it too");
+
+	const ended = restarted(t);
+	ended.session.start("startup");
+	ended.session.stop("quit");
+	advance(ended.h, 3 * OWED_TURN_MS);
+	assert.deepEqual(ended.h.calls, []);
+});
+
+test("only a Pi that the launcher started again owes a turn: not a reload, and not a session that the user opens later", (t) => {
+	const reload = restarted(t);
+	reload.session.start("reload");
+	advance(reload.h, 3 * OWED_TURN_MS);
+	assert.deepEqual(reload.h.calls, []);
+	const byHand = restarted(t);
+	new UpdateSession(byHand.h.host).start("startup");
+	advance(byHand.h, 3 * OWED_TURN_MS);
+	assert.deepEqual(byHand.h.calls, []);
 });
 
 test("a restart whose shutdown throws leaves no restart intent behind, so shell jobs stop at the next quit", async (t) => {

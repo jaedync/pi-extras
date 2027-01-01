@@ -3,8 +3,9 @@
  * across a Pi restart. The old process writes it at shutdown (atomically,
  * mode 0600, in a 0700 folder under the agent dir), and the next process for
  * the same session claims it once at session start. The file holds commands,
- * so a file that others could read, or that does not parse to exactly the
- * expected shape, is refused and removed. No Pi API lives here.
+ * so a file that others could read, or whose session part does not parse to
+ * exactly the expected shape, is refused and removed. A job that does not
+ * parse is refused alone, and the others are taken over. No Pi API lives here.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, chmodSync } from "node:fs";
@@ -61,9 +62,14 @@ export interface Handover {
 	readonly jobs: readonly HandoverJob[];
 }
 
+/** A record as it was read: its jobs are the ones that parsed, and `refused` says why each other one did not. */
+export interface ReadHandover extends Handover {
+	readonly refused: readonly string[];
+}
+
 export type Claimed =
 	| { readonly kind: "none" }
-	| { readonly kind: "ok"; readonly record: Handover }
+	| { readonly kind: "ok"; readonly record: Handover; readonly refused: readonly string[] }
 	| { readonly kind: "stale"; readonly record: Handover }
 	/** Only from a stale-only claim: the record was fresh and is back in place. */
 	| { readonly kind: "fresh" }
@@ -137,8 +143,9 @@ export function claimHandover(agentDir: string, sessionFile: string, now: number
 		if (!stat.isFile()) return { kind: "bad", reason: "it is not a regular file" };
 		if (me !== undefined && stat.uid !== me) return { kind: "bad", reason: "it belongs to another user" };
 		if ((stat.mode & 0o077) !== 0) return { kind: "bad", reason: "others can read it" };
-		const record = parseHandover(readFileSync(claimed, "utf8"));
-		if (typeof record === "string") return { kind: "bad", reason: record };
+		const read = parseHandover(readFileSync(claimed, "utf8"));
+		if (typeof read === "string") return { kind: "bad", reason: read };
+		const { refused, ...record } = read;
 		if (record.sessionFile !== sessionFile) return { kind: "bad", reason: "it names another session" };
 		if (now - record.writtenAt > HANDOVER_MAX_AGE_MS) return { kind: "stale", record };
 		if (staleOnly) {
@@ -146,7 +153,7 @@ export function claimHandover(agentDir: string, sessionFile: string, now: number
 			try { linkSync(claimed, path); } catch { /* a newer record is in place, or the folder is gone */ }
 			return { kind: "fresh" };
 		}
-		return { kind: "ok", record };
+		return { kind: "ok", record, refused };
 	} catch (error) {
 		return { kind: "bad", reason: (error as Error).message };
 	} finally {
@@ -159,9 +166,20 @@ const isTextOrNull = (value: unknown): value is string | null => value === null 
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const isCode = (value: unknown): value is number | null => value === null || (isCount(value) && value <= 255);
 const isBool = (value: unknown): value is boolean => typeof value === "boolean";
+/** Milliseconds, with or without decimals: versions to 0.56.5 wrote an end time as the file system gave it (mtimeMs). */
+const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const orAbsent = (check: (value: unknown) => boolean) => (value: unknown): boolean => value === undefined || check(value);
 
-/** The parsed record, or the reason it was refused. */
-export function parseHandover(text: string): Handover | string {
+/** The fields of a job that need no more than a look at their own value; the refusal names the first that is wrong. */
+const JOB_FIELDS: Readonly<Record<Exclude<keyof HandoverJob, "id" | "pid" | "logPath" | "exitPath" | "state">, (value: unknown) => boolean>> = {
+	title: isTextOrNull, command: isText, cwd: isText, toolCallId: isTextOrNull, pidStart: isTextOrNull,
+	startedAt: isTime, code: isCode, signal: isTextOrNull, endedAt: (value) => value === null || isTime(value),
+	claimed: isBool, killRequested: orAbsent(isBool), attempts: isCount, delivered: isBool, deliveryFailed: isBool, cleanupError: isTextOrNull,
+	stoppedBackground: (value) => value === null || isCount(value), codeUnknown: orAbsent(isBool), memoryNote: orAbsent(isText), scope: orAbsent(isTextOrNull),
+};
+
+/** The record with the jobs that parsed, or the reason that the whole of it was refused. */
+export function parseHandover(text: string): ReadHandover | string {
 	let value: Record<string, unknown>;
 	try {
 		value = JSON.parse(text) as Record<string, unknown>;
@@ -175,13 +193,12 @@ export function parseHandover(text: string): Handover | string {
 	if (!isText(runtimeId) || !/^[A-Za-z0-9]{1,64}$/.test(runtimeId)) return "the runtime id is wrong";
 	if (!isText(logDir) || !isAbsolute(logDir) || !basename(logDir).startsWith(LOG_DIR_PREFIX) || logDir.includes("\0")) return "the log folder is not a job log folder";
 	if (!Array.isArray(jobs) || jobs.length > 1024) return "the job list is wrong";
-	const parsed: HandoverJob[] = [];
-	for (const raw of jobs) {
-		const job = parseJob(raw, logDir);
-		if (typeof job === "string") return job;
-		parsed.push(job);
-	}
-	return { version: 1, writtenAt, sessionFile, sessionId, runtimeId, logDir, counter, abandoned, jobs: parsed };
+	const parsed = jobs.map((raw: unknown) => parseJob(raw, logDir));
+	return {
+		version: 1, writtenAt, sessionFile, sessionId, runtimeId, logDir, counter, abandoned,
+		jobs: parsed.filter((job) => typeof job !== "string"),
+		refused: parsed.filter((job) => typeof job === "string"),
+	};
 }
 
 function parseJob(raw: unknown, logDir: string): HandoverJob | string {
@@ -195,12 +212,8 @@ function parseJob(raw: unknown, logDir: string): HandoverJob | string {
 	if (job.logPath !== join(logDir, `${id}.log`)) return `${where}: the log is outside its folder`;
 	if (job.exitPath !== null && job.exitPath !== join(logDir, `${id}.exit`)) return `${where}: the exit file is outside its folder`;
 	if (job.state !== "running" && job.state !== "done") return `${where}: the state is wrong`;
-	const fields = isTextOrNull(job.title) && isText(job.command) && isText(job.cwd) && isTextOrNull(job.toolCallId) && isTextOrNull(job.pidStart) &&
-		isCount(job.startedAt) && isCode(job.code) && isTextOrNull(job.signal) && (job.endedAt === null || isCount(job.endedAt)) &&
-		isBool(job.claimed) && (job.killRequested === undefined || isBool(job.killRequested)) && isCount(job.attempts) && isBool(job.delivered) && isBool(job.deliveryFailed) && isTextOrNull(job.cleanupError) &&
-		(job.stoppedBackground === null || isCount(job.stoppedBackground)) && (job.codeUnknown === undefined || isBool(job.codeUnknown)) &&
-		(job.memoryNote === undefined || isText(job.memoryNote)) && (job.scope === undefined || isTextOrNull(job.scope));
-	if (!fields) return `${where}: a field is missing or wrong`;
+	const wrong = Object.entries(JOB_FIELDS).find(([name, check]) => !check(job[name]))?.[0];
+	if (wrong !== undefined) return `${where}: ${wrong} is ${job[wrong] === undefined ? "missing" : "wrong"}`;
 	return job as unknown as HandoverJob;
 }
 

@@ -340,7 +340,7 @@ function sessionHarness(t: test.TestContext, restartToken: string | undefined = 
 	const host: SessionHost = {
 		mode: "tui", paths, agentDir, piVersion: "1.4.0", piDir: oldSet.pi.dir, extrasDir: "/dev/pi-extras", extrasVersion: "0.55.1",
 		sessionFile: () => "/sessions/a.jsonl", argv: ["--model", "sonnet"], restarted: undefined, loadedPaths: () => [], history: new Set(),
-		branch: () => [], appendEntry: () => {}, notify: () => {}, setStatus: () => {},
+		branch: () => [], startedAt: 0, startOwedTurn: () => {}, appendEntry: () => {}, notify: () => {}, setStatus: () => {},
 		signals: () => ({ agentIdle: true, pendingMessages: false, compacting: false, promptOpen: false, subagentRun: false, background: false, editorEmpty: true, userBash: false }),
 		dispatchApply: () => {}, spawnCycle: () => {}, restartToken, updateNote: undefined, launchedByLauncher: true,
 		now: () => clock, random: () => 0.5, setTimer: () => () => {}, setOnce: () => () => {}, log: () => {}, exit: () => {},

@@ -83,12 +83,8 @@ test("a corrupt, partial or forged hand-over file is refused with a reason and r
 		["partial", JSON.stringify(good).slice(0, 40)],
 		["wrong version", JSON.stringify({ ...good, version: 2 })],
 		["other session", JSON.stringify({ ...good, sessionFile: "/sessions/other.jsonl" })],
-		["bad id", JSON.stringify({ ...good, jobs: [{ ...good.jobs[0], id: "../x" }] })],
-		["log outside its folder", JSON.stringify({ ...good, jobs: [{ ...good.jobs[0], logPath: "/etc/passwd" }] })],
-		["exit file outside its folder", JSON.stringify({ ...good, jobs: [{ ...good.jobs[0], exitPath: "/tmp/x.exit" }] })],
 		["folder not a job folder", JSON.stringify({ ...good, logDir: "/home" })],
-		["bad pid", JSON.stringify({ ...good, jobs: [{ ...good.jobs[0], pid: -1 }] })],
-		["pid 1", JSON.stringify({ ...good, jobs: [{ ...good.jobs[0], pid: 1 }] })],
+		["jobs not a list", JSON.stringify({ ...good, jobs: {} })],
 	];
 	for (const [what, text] of bad) {
 		const path = handoverPath(agentDir, good.sessionFile);
@@ -98,6 +94,35 @@ test("a corrupt, partial or forged hand-over file is refused with a reason and r
 		assert.equal(claimed.kind, "bad", what);
 		assert.equal(typeof (claimed as { reason?: unknown }).reason, "string", what);
 		assert.equal(existsSync(path), false, `${what}: the file is removed`);
+	}
+});
+
+test("a job with any wrong field is refused alone, and its reason names the field", () => {
+	const agentDir = temp();
+	const good = record();
+	const [job] = good.jobs;
+	const bad: Array<[unknown, RegExp]> = [
+		[null, /not an object/],
+		[{ ...job, id: "../x" }, /a job id is wrong/],
+		[{ ...job, logPath: "/etc/passwd" }, /^job run-tests: the log is outside its folder/],
+		[{ ...job, exitPath: "/tmp/x.exit" }, /^job run-tests: the exit file is outside its folder/],
+		[{ ...job, pid: -1 }, /^job run-tests: the pid is wrong/],
+		[{ ...job, pid: 1 }, /^job run-tests: the pid is wrong/],
+		[{ ...job, state: "paused" }, /^job run-tests: the state is wrong/],
+		[{ ...job, endedAt: "now" }, /^job run-tests: endedAt is wrong/],
+		[{ ...job, code: 256 }, /^job run-tests: code is wrong/],
+		[{ ...job, command: undefined }, /^job run-tests: command is missing/],
+	];
+	for (const [raw, reason] of bad) {
+		const path = handoverPath(agentDir, good.sessionFile);
+		mkdirSync(join(agentDir, "shell-jobs", "handover"), { recursive: true, mode: 0o700 });
+		writeFileSync(path, JSON.stringify({ ...good, jobs: [raw, job] }), { mode: 0o600 });
+		const claimed = claimHandover(agentDir, good.sessionFile, Date.now());
+		assert.ok(claimed.kind === "ok", String(reason));
+		assert.deepEqual(claimed.record.jobs, good.jobs, "the good job is there");
+		assert.equal(claimed.refused.length, 1);
+		assert.match(claimed.refused[0], reason);
+		assert.equal(existsSync(path), false, "the file is removed");
 	}
 });
 

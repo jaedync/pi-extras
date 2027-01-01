@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { __testing, agentDir, cleanup, createFakePi, fire, jiti, loadFreshShellJobs, sleep } from "./support/shell-jobs-harness.mts";
+import { __testing, agentDir, cleanup, createFakePi, fire, jiti, loadFreshShellJobs, shellJobsModule, sleep } from "./support/shell-jobs-harness.mts";
 
 const handover = (await jiti.import("../../lib/shell-jobs-handover.ts")) as typeof import("../lib/shell-jobs-handover.ts");
 const intent = (await jiti.import("../../lib/restart-intent.ts")) as typeof import("../lib/restart-intent.ts");
@@ -41,15 +41,15 @@ afterEach(async () => {
 	cleanup();
 });
 
-/** A new Pi process for `sessionFile`: a fresh module, as a restarted Pi loads it. */
-async function boot(options: { sessionFile?: string; sessionId?: string; reason?: string } = {}) {
+/** A new Pi process for `sessionFile`: a fresh module, as a restarted Pi loads it, or with `shared` the one of the harness, which needs no load. */
+async function boot(options: { sessionFile?: string; sessionId?: string; reason?: string; shared?: boolean } = {}) {
 	const app = createFakePi();
 	Object.assign(app.ctx.sessionManager, {
 		getSessionFile: () => options.sessionFile ?? SESSION,
 		getSessionId: () => options.sessionId ?? "restart-session",
 	});
 	apps.push(app);
-	(await loadFreshShellJobs()).default(app.pi as any);
+	(options.shared ? shellJobsModule : await loadFreshShellJobs()).default(app.pi as any);
 	await fire(app.handlers, "session_start", app.ctx, { reason: options.reason ?? "startup" });
 	return app;
 }
@@ -350,4 +350,114 @@ test("kill does not retry the cleanup of an adopted finished job: its group cann
 	assert.equal(killed.isError, true);
 	assert.match(killed.content[0].text, /not signalled/);
 	assert.equal(alive(job.pid), true);
+});
+
+/** Each completion of this app that Pi takes into the session, as message_end tells the extension. */
+async function land(app: App, from = 0) {
+	for (const { message } of app.messages.slice(from)) await fire(app.handlers, "message_end", app.ctx, { message: { ...message, role: "custom" } });
+}
+
+/** A job that ends with `code` once the returned function writes its gate file. */
+async function gated(app: App, title: string, code = 0) {
+	const gate = join(app.ctx.cwd, title.replaceAll(" ", "-"));
+	const job = await start(app, `while [ ! -e '${gate}' ]; do sleep 0.02; done; exit ${code}`, title);
+	return { ...job, end: () => writeFileSync(gate, "") };
+}
+
+test("a job that ended in the process that took it over does not block the next restart", async () => {
+	const first = await boot();
+	const ends = await gated(first, "Ends between two restarts");
+	const stays = await gated(first, "Runs through both restarts", 5);
+	await restart(first);
+	const second = await boot();
+	ends.end();
+	await until(() => second.messages.length === 1);
+	await land(second);
+	await restart(second);
+	// The cause in use (2026-12-31): the end time came from the exit file's mtime, which has decimals, and the next process refused the whole record.
+	assert.ok(JSON.parse(readFileSync(file(), "utf8")).jobs.every((job: { endedAt: number | null }) => job.endedAt === null || Number.isInteger(job.endedAt)), "times are whole milliseconds");
+	const third = await boot();
+	assert.deepEqual((await list(third)).map(({ id, state }) => [id, state]), [[stays.id, "running"], [ends.id, "done"]]);
+	stays.end();
+	await until(() => third.messages.length === 1);
+	assert.match(third.messages[0].message.content, new RegExp(`^Job ${stays.id} finished: exit 5 after`));
+});
+
+test("an end time with decimals, as versions to 0.56.5 wrote it, is read", async () => {
+	const old = await boot();
+	const job = await start(old, "sleep 30");
+	await restart(old);
+	editHandover((record) => { Object.assign(record.jobs[0], { state: "done", code: 1, endedAt: record.jobs[0].startedAt + 1234.5607, attempts: 1, delivered: true }); });
+	const app = await boot();
+	const [listed] = await list(app);
+	assert.equal(listed.id, job.id);
+	assert.equal(listed.state, "done");
+});
+
+test("a restart out of a reload that does not end takes the jobs along", async (t) => {
+	const old = await boot();
+	const job = await gated(old, "Runs through a stuck reload", 4);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	// Another extension's shutdown step hangs: no new module claims the jobs, and after 60 s auto-update restarts Pi.
+	await fire(old.handlers, "session_shutdown", old.ctx, { reason: "reload" });
+	intent.markRestart(SESSION);
+	t.mock.timers.tick(60_000);
+	t.mock.timers.reset();
+	await until(() => existsSync(file()));
+	await restart(old);
+	assert.equal(alive(job.pid), true);
+	const app = await boot();
+	assert.deepEqual((await list(app)).map(({ id, state }) => [id, state]), [[job.id, "running"]]);
+	job.end();
+	await until(() => app.messages.length === 1);
+	assert.match(app.messages[0].message.content, new RegExp(`^Job ${job.id} finished: exit 4 after`));
+});
+
+test("one job that cannot be read is named, and the others are taken over", async () => {
+	const old = await boot();
+	const bad = await start(old, "sleep 30", "Bad job");
+	const good = await gated(old, "Good job");
+	await restart(old);
+	editHandover((record) => { record.jobs[0].startedAt = "yesterday"; });
+	const app = await boot();
+	assert.deepEqual((await list(app)).map(({ id }) => id), [good.id]);
+	assert.match(readFileSync(join(agentDir, "shell-jobs.log"), "utf8"), new RegExp(`job ${bad.id}: startedAt is wrong`));
+	assert.ok(app.notices.some(({ text, level }) => level === "warning" && text.includes(bad.id)), "the user hears which job is lost");
+	good.end();
+	await until(() => app.messages.length === 1);
+	assert.match(app.messages[0].message.content, new RegExp(`^Job ${good.id} finished: exit 0 after`));
+});
+
+test("a job that ends while Pi restarts starts no run there, and reports once in the next process", async () => {
+	const old = await boot();
+	const job = await gated(old, "Ends in the window", 3);
+	intent.markRestart(SESSION);
+	job.end();
+	while ((await list(old))[0].state !== "done") await sleep(20);
+	await restart(old);
+	assert.equal(old.messages.length, 0, "the process that ends starts no run");
+	const app = await boot();
+	assert.equal(app.messages.length, 1);
+	assert.match(app.messages[0].message.content, new RegExp(`^Job ${job.id} finished: exit 3 after`));
+	await land(app);
+	await fire(app.handlers, "agent_settled", app.ctx);
+	assert.equal(app.messages.length, 1);
+});
+
+test("a job end that no restart lets through is never given up: a wait is no attempt", async () => {
+	let app = await boot({ shared: true });
+	const job = await gated(app, "Waits through restarts");
+	intent.markRestart(SESSION);
+	job.end();
+	await until(() => existsSync(job.logPath.replace(/log$/, "exit")) && !alive(job.pid));
+	for (let i = 0; i < 5; i++) {
+		await restart(app);
+		// The next restart is decided before the process could send.
+		intent.markRestart(SESSION);
+		app = await boot({ shared: true });
+		assert.equal(app.messages.length, 0);
+	}
+	await restart(app);
+	app = await boot({ shared: true });
+	assert.equal(app.messages.length, 1);
 });

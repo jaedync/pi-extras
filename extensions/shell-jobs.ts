@@ -586,8 +586,14 @@ async function stopEverything(runtime: Runtime): Promise<void> {
  * the record cannot be written, the jobs stop as at any other shutdown.
  */
 async function handOver(runtime: Runtime, session: { file: string; id: string | null }): Promise<void> {
+	const unsent = new Set(runtime.outbox);
 	if (!(await beginClosing(runtime))) return;
 	await stopPendingSpawns(runtime);
+	// The next process counts an attempt when it sends these; the wait here was none.
+	for (const id of unsent) {
+		const job = runtime.jobs.get(id);
+		if (job?.state === "done" && !job.delivered && job.attempts > 0) runtime.jobs.set(id, { ...job, attempts: job.attempts - 1 });
+	}
 	const logDir = runtime.logDir;
 	// Finished jobs go too: the next process lists them, reads their logs, and sends a completion still owed.
 	if (logDir === null || runtime.jobs.size === 0) {
@@ -915,7 +921,9 @@ export default function shellJobs(pi: ExtensionAPI): void {
 		if (attachment.kind !== "detached") return;
 		const token = ++attachEpoch;
 		const retained = event.reason === "reload" ? takeReload(ctx.sessionManager) : undefined;
-		const handedOver = retained ? undefined : claimForSession(getAgentDir(), event.reason, sessionFacts(ctx), logError);
+		const handedOver = retained ? undefined : claimForSession(getAgentDir(), event.reason, sessionFacts(ctx), logError, (why) => {
+			ctx.ui.notify(`Lost track of background jobs from before the restart (${why}). Pi can't report when they end.`, "warning");
+		});
 		// Jobs that a failed restart left with no owner stop here, a day later, as a quit would have stopped them.
 		if (!retained) sweepHandovers(getAgentDir(), Date.now(), logError).catch((error: unknown) => logError("hand-over sweep failed", error));
 		const runtime = retained ?? createRuntime(jobsWidget(motion), handedOver?.runtimeId);
@@ -943,10 +951,12 @@ export default function shellJobs(pi: ExtensionAPI): void {
 			// Re-attach adopted-job polling to this module's finalize closure after parkForReload stopped the old one.
 			watchAdopted(runtime, (id, ending) => finalize(runtime, id, ending.code, null, ending), logError);
 		}
+		// A Pi that ends for a restart starts no run: a completion waits as in a gap, and the hand-over takes it along.
+		const restarting = () => restartPending(sessionFacts(ctx).sessionFile);
 		const delivery = attachDelivery(runtime, pi, undefined, {
-			signal: () => ctx.signal,
+			signal: () => restarting() ? undefined : ctx.signal,
 			// Older cores have no isIdle; they get no gap wait.
-			idle: () => typeof ctx.isIdle !== "function" || ctx.isIdle(),
+			idle: () => !restarting() && (typeof ctx.isIdle !== "function" || ctx.isIdle()),
 		}, retryScheduler);
 		inspectorUi = ctx.hasUI && ctx.mode === "tui" ? ctx.ui : null;
 		if (ctx.hasUI) {
@@ -1014,18 +1024,18 @@ export default function shellJobs(pi: ExtensionAPI): void {
 		shellSettings = undefined;
 		inspectorUi = null;
 		inspected = undefined;
+		const facts = sessionFacts(ctx);
+		// Pi reports a restart as a quit; auto-update's intent tells the two apart.
+		const end = () => facts.sessionFile !== undefined && restartPending(facts.sessionFile)
+			? handOver(runtime, { file: facts.sessionFile, id: facts.sessionId ?? null })
+			: shutdown(runtime);
 		if (event.reason === "reload") {
+			// Auto-update restarts Pi when its reload does not end, just before an unclaimed runtime comes to its end here.
 			parkForReload(ctx.sessionManager, runtime, () => {
-				shutdown(runtime).catch((error: unknown) => logError("parked runtime shutdown failed", error));
+				end().catch((error: unknown) => logError("parked runtime shutdown failed", error));
 			});
 			return;
 		}
-		// Pi reports a restart as a quit; auto-update's intent tells the two apart.
-		const facts = sessionFacts(ctx);
-		if (event.reason === "quit" && facts.sessionFile !== undefined && restartPending(facts.sessionFile)) {
-			await handOver(runtime, { file: facts.sessionFile, id: facts.sessionId ?? null });
-			return;
-		}
-		await shutdown(runtime);
+		await (event.reason === "quit" ? end() : shutdown(runtime));
 	});
 }

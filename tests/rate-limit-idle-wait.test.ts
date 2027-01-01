@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dropOldResumes, IDLE_CHECK_MS, LOCAL_RESUME_TYPE, LocalIdleWait, openWait, RESTORE_MAX_AGE_MS, resumeText, type LocalWaitEntry } from "../lib/rate-limit-recovery/idle-wait.ts";
 import { FALLBACK_RESEND_MS } from "../lib/rate-limit-recovery/local.ts";
+import { clearRestart, markRestart } from "../lib/restart-intent.ts";
 
 function fixture(answers: boolean[] = [true], fault: "ui" | "tick" | undefined = undefined) {
 	let clock = 1_000_000;
@@ -201,6 +202,27 @@ test("a server that answers while Pi is busy (a /tree summary) resumes only when
 	assert.deepEqual(f.resumed, [resumeText("fw01/qwen")]);
 	assert.equal(f.records.at(-1)!.state, "closed");
 	assert.equal(f.idle.waiting, false);
+});
+
+test("a server that answers while Pi restarts for an update starts the run in the next Pi, once", async (t) => {
+	t.after(clearRestart);
+	const old = fixture([true]);
+	// Asked just before the wait for idle: hold that one, as its second is a real one in use.
+	const session = { isIdle: () => true, sessionManager: { getSessionFile: () => { old.hold(); return "/sessions/a.jsonl"; } } } as never;
+	markRestart("/sessions/a.jsonl");
+	old.idle.start(session, WAIT);
+	for (let i = 0; i < 10; i++) await old.settle();
+	assert.deepEqual(old.resumed, [], "the process that ends starts no run");
+	old.idle.stop(true);
+	for (let i = 0; i < 10; i++) await old.settle();
+	assert.deepEqual(old.resumed, []);
+	const open = openWait(old.records.map((data) => ({ type: "custom", customType: "rate-limit-recovery", data })), "rate-limit-recovery", old.now());
+	assert.ok(open, "the next Pi finds the wait open");
+	clearRestart();
+	const next = fixture([true]);
+	next.idle.restore(session, open);
+	for (let i = 0; i < 10; i++) await next.settle();
+	assert.equal(next.resumed.length, 1);
 });
 
 test("a cancel while the wait waits for Pi to be idle starts nothing", async () => {

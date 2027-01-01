@@ -128,7 +128,7 @@ function makeWorld() {
 		// AgentSession.isIdle: no run, no compaction and no /tree summary (agent-session.js:1072-1074, :1224-1227).
 		// In the agent_settled gap Pi is already idle (agent-session.js:685).
 		isIdle: () => (pi.phase === "idle" || pi.phase === "settling") && !treeBusy,
-		sessionManager: { getBranch: () => branch },
+		sessionManager: { getBranch: () => branch, getSessionFile: () => undefined },
 		abort: abortRun,
 		ui: {
 			notify() {}, setWidget() {}, getEditorText: () => "",

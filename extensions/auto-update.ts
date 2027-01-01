@@ -29,10 +29,12 @@ import { changedInPlace } from "../lib/auto-update/in-place.ts";
 import { readSettingsPackages, settingsFile } from "../lib/auto-update/settings.ts";
 import { classify, entrySource } from "../lib/auto-update/sources.ts";
 import { EXTRAS_DIR, isInside, storePaths, storeRootFrom } from "../lib/auto-update/paths.ts";
+import { OWED_TURN_TEXT, OWED_TURN_TYPE } from "../lib/auto-update/owed-turn.ts";
 import { processReloadGuard, RELOAD_GUARD_MS } from "../lib/auto-update/reload-guard.ts";
 import { APPLY_COMMAND, STATUS_KEY, UPDATE_ENTRY, UpdateSession, type UpdateEntryData } from "../lib/auto-update/session.ts";
 import { spawnCycle } from "../lib/auto-update/spawn.ts";
 import { updateCommand } from "../lib/auto-update/slash.ts";
+import { restartPending } from "../lib/restart-intent.ts";
 
 function realOr(path: string): string {
 	try {
@@ -235,7 +237,9 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 				restarted: launcher.restarted,
 				loadedPaths: () => loadedPaths(pi),
 				history: processHistory(),
-				branch: () => context.sessionManager.getBranch() as never,
+				branch: () => context.sessionManager.getBranch(),
+				startedAt: performance.timeOrigin,
+				startOwedTurn: () => pi.sendMessage({ customType: OWED_TURN_TYPE, content: OWED_TURN_TEXT, display: false }, { triggerTurn: true }),
 				appendEntry: (data) => pi.appendEntry<UpdateEntryData>(UPDATE_ENTRY, data),
 				notify: (text, level) => context.ui.notify(text, level),
 				setStatus: (text) => context.ui.setStatus(STATUS_KEY, text),
@@ -348,8 +352,14 @@ export default function autoUpdate(pi: ExtensionAPI): void {
 		active();
 		bashStarts.push({ command: event.command, at: Date.now() });
 	});
+	// This Pi ends in a moment, and a run that starts now would end in its first request. Its message stays in the
+	// session, and the next Pi starts the turn (owed-turn.ts).
+	pi.on("before_agent_start", (_event, context) => {
+		if (restartPending(context.sessionManager.getSessionFile())) context.abort();
+	});
 	pi.on("agent_start", () => {
 		clearCompacting();
+		session?.runStarted();
 		active();
 	});
 	pi.on("agent_settled", () => {

@@ -162,6 +162,12 @@ newest versions, run `pi update --all`.
   editor has text. A restart also waits for subagents to end. A reload
   keeps them. Shell jobs do not stop a restart: the restarted Pi takes them
   over (see Shell Jobs).
+- Pi needs a second or more to end for a restart. A subagent's report, the end of
+  a shell job or the return of a local server can come in that time. Pi then
+  starts no run for it. The restarted Pi takes it, and gives it its turn. A message
+  from another extension goes into the session, but Pi stops its run before the
+  first request. If no run starts within 2 seconds, the restarted Pi starts one
+  turn for that message.
 - Another extension can hold a session on its set while it runs work that a
   reload or a restart would end. It emits
   `pi.events.emit("pi-extras:update-hold", { sessionId, source, waitsFor })`,
@@ -2169,7 +2175,9 @@ does to install a new Pi. At a restart, the old Pi writes the session's jobs
 to a hand-over file (mode 0600, in `<agent dir>/shell-jobs/handover/`). The
 next Pi for the same session takes them over. They show in the widget and in
 `shell_job list`, `logs` and `kill`. Each job sends its completion one time.
-A job that ended while no Pi ran reports when the new Pi starts. A small
+A job that ended while no Pi ran reports when the new Pi starts. If the new Pi
+cannot read the record of a job, it takes over the others and shows a warning
+that names that job. A small
 `/bin/sh` wrapper writes each job's exit code to a file next to its log. If
 that file is missing and the process is gone, the completion says "ended,
 exit code unknown". The new Pi signals a job only while its process has the

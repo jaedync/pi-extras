@@ -5,6 +5,7 @@
  * update restart picks it up where it stopped.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { restartPending } from "../restart-intent.ts";
 import { waitUntilAnswering, type LocalWaitEnd, type Probe } from "./local.ts";
 import type { Wait } from "./wait.ts";
 
@@ -262,11 +263,13 @@ export class LocalIdleWait {
 	}
 
 	/**
-	 * Whether Pi has no run, compaction or /tree summary in progress. A context that fails (stale
-	 * after a session change) is reported and counts as idle, so the wait cannot hang on it.
+	 * Whether Pi has no run, compaction or /tree summary in progress. A Pi that ends for an update
+	 * restart is not idle: the entry stays open, and the next Pi goes on with the wait. A context that
+	 * fails (stale after a session change) is reported and counts as idle, so the wait cannot hang on it.
 	 */
 	private sessionIdle(ctx: ExtensionContext): boolean {
-		try { return (ctx as Partial<Pick<ExtensionContext, "isIdle">>).isIdle?.() ?? true; }
+		const session = ctx as Partial<Pick<ExtensionContext, "isIdle" | "sessionManager">>;
+		try { return !restartPending(session.sessionManager?.getSessionFile()) && (session.isIdle?.() ?? true); }
 		catch (error) {
 			this.deps.onFailure?.(error);
 			return true;

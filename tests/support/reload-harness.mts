@@ -110,17 +110,22 @@ export function extrasConfig(section: Record<string, unknown>): void {
  * The parent and its children share the faux queue in whatever order they ask.
  * A child first waits in bash for its flag, then reports which build of the
  * instructions it was launched with; main only reads what arrives.
+ * `sessionFile` opens a saved session, as the Pi that a restart starts does; `mode` is print unless given.
+ * `extensions` are more files to load after the subagents, `ui` what they need of Pi's UI, and `main` is called at each request of main.
  */
-export async function parent(packageRoot: string, where: { cwd?: string; trusted?: boolean; provider?: string; answer?: (asked: Asked) => unknown } = {}): Promise<Parent> {
+export async function parent(packageRoot: string, where: { cwd?: string; trusted?: boolean; provider?: string; mode?: string; sessionFile?: string; extensions?: readonly string[]; ui?: object; main?: () => unknown; answer?: (asked: Asked) => unknown } = {}): Promise<Parent> {
 	const cwd = where.cwd ?? scratch;
 	const runtime = await sdk.ModelRuntime.create({ allowModelNetwork: false } as never);
 	const faux = ai.fauxProvider({ provider: where.provider ?? "faux", models: [{ id: "cheap", contextWindow: 100_000 }] });
 	runtime.registerNativeProvider(faux.provider);
 	const flags = mkdtempSync(join(scratch, "flags-"));
-	const answer = (context: any, options?: { sessionId?: string }) => {
+	const answer = async (context: any, options?: { sessionId?: string }) => {
 		const said = JSON.stringify(context);
 		const name = said.match(/You are the subagent \\"([a-z0-9-]+)\\"/)?.[1] ?? (said.includes("# You are a swarm worker") ? "worker" : undefined);
-		if (!name) return ai.fauxAssistantMessage("Main read it.");
+		if (!name) {
+			await where.main?.();
+			return ai.fauxAssistantMessage("Main read it.");
+		}
 		const build = said.includes(SECOND_BUILD) ? 2 : 1;
 		const own = where.answer?.({ context, said, name, build, flags, sessionId: options?.sessionId });
 		if (own) return own;
@@ -134,14 +139,14 @@ export async function parent(packageRoot: string, where: { cwd?: string; trusted
 	faux.setResponses(Array.from({ length: 80 }, () => answer));
 	const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false } }, { projectTrusted: where.trusted ?? true });
 	const loader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true,
-		noPromptTemplates: true, noThemes: true, noContextFiles: true, additionalExtensionPaths: [join(packageRoot, "extensions", "subagents.ts")] });
+		noPromptTemplates: true, noThemes: true, noContextFiles: true, additionalExtensionPaths: [join(packageRoot, "extensions", "subagents.ts"), ...where.extensions ?? []] });
 	await loader.reload();
 	assert.deepEqual(loader.getExtensions().errors, []);
 	const { session } = await sdk.createAgentSession({ cwd, agentDir, modelRuntime: runtime, model: faux.getModel("cheap"),
 		scopedModels: [{ model: faux.getModel("cheap") }], settingsManager, resourceLoader: loader,
-		sessionManager: sdk.SessionManager.create(cwd, join(scratch, "parents")) });
+		sessionManager: where.sessionFile ? sdk.SessionManager.open(where.sessionFile) : sdk.SessionManager.create(cwd, join(scratch, "parents")) });
 	const notices: string[] = [];
-	await session.bindExtensions({ mode: "print", uiContext: { notify: (text: string) => notices.push(text) } } as never);
+	await session.bindExtensions({ mode: where.mode ?? "print", uiContext: { ...where.ui, notify: (text: string) => notices.push(text) } } as never);
 	const dir = join(agentDir, "sessions", "subagents", session.sessionManager.getSessionId());
 	const record = (name: string) => readChildIndex(join(dir, "index.json")).records.find((r: any) => r.name === name);
 	const tool = (name: string) => session.agent.state.tools.find((t: any) => t.name === name)!;
@@ -159,7 +164,8 @@ export async function parent(packageRoot: string, where: { cwd?: string; trusted
 	};
 }
 
-export async function until(what: string, check: () => boolean, ms = 10_000): Promise<void> {
+/** The limit is long: each child writes its files with fsync, and a busy disk holds that up for seconds. */
+export async function until(what: string, check: () => boolean, ms = 30_000): Promise<void> {
 	const deadline = Date.now() + ms;
 	while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
 	assert.ok(check(), `${what} within ${ms / 1000} s`);
@@ -192,5 +198,8 @@ export function projectWithPi(): string {
 /** Removes this process's scratch home; each test file calls it once its tests are done. */
 export const removeScratch = (): void => {
 	dropTransforms(scratch);
-	rmSync(scratch, { recursive: true, force: true });
+	const remove = () => rmSync(scratch, { recursive: true, force: true });
+	remove();
+	// A Pi that a test closed early can still write its model list.
+	process.once("exit", remove);
 };

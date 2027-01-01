@@ -55,7 +55,7 @@ function fixture(config: Record<string, unknown> = { autoWait: true }, mode = "t
 	};
 	const ctx = {
 		mode, hasUI: mode === "tui", signal: controller.signal, modelRegistry,
-		sessionManager: { getBranch: () => branch },
+		sessionManager: { getBranch: () => branch, getSessionFile: () => undefined },
 		get model() { return selected; },
 		abort() { controller.abort(); },
 		ui: {

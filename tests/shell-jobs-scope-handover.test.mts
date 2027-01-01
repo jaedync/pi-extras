@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { newScope, reapScope, scopeSupported, scopeSlice } from "../lib/process-tree.ts";
 import { registry, scopeOf, stopGroup, type Job } from "../lib/shell-jobs-process.ts";
 import { jobsFromHandover, toHandoverJob } from "../lib/shell-jobs-adopt.ts";
-import { type Handover, parseHandover } from "../lib/shell-jobs-handover.ts";
+import { type Handover, parseHandover, type ReadHandover } from "../lib/shell-jobs-handover.ts";
 import { killMarked, marked, marker as mark, survivors } from "./support/process-marks.ts";
 
 const scope = scopeSupported();
@@ -31,10 +31,10 @@ function handover(jobs: Handover["jobs"]): Handover {
 }
 
 /** Round trip through the file format, as a restart does. */
-function reread(record: Handover): Handover {
+function reread(record: Handover): ReadHandover {
 	const parsed = parseHandover(JSON.stringify(record));
 	assert.notEqual(typeof parsed, "string", String(parsed));
-	return parsed as Handover;
+	return parsed as ReadHandover;
 }
 
 test("an adopted job's setsid child ends when the job's shell has ended", { skip: scope ? false : "no systemd user scope here", timeout: 20_000 }, async () => {
@@ -96,5 +96,6 @@ test("a hand-over scope that is not a shell-jobs scope under this user's slice i
 		jobsFromHandover(saved, "r2", 1);
 		assert.equal(scopeOf(pid), undefined, dir);
 	}
-	assert.equal(typeof parseHandover(JSON.stringify(handover([{ ...toHandoverJob(job(2 ** 22 + 200)), scope: 7 as unknown as string }]))), "string");
+	const read = reread(handover([{ ...toHandoverJob(job(2 ** 22 + 200)), scope: 7 as unknown as string }]));
+	assert.deepEqual([read.jobs, read.refused], [[], ["job tree: scope is wrong"]]);
 });

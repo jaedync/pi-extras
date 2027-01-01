@@ -94,9 +94,9 @@
 			}
 		},
 		"ts-as-never": {
-			"count": 24,
+			"count": 23,
 			"files": {
-				"extensions/auto-update.ts": 2,
+				"extensions/auto-update.ts": 1,
 				"extensions/shell-jobs.ts": 1,
 				"extensions/subagents.ts": 1,
 				"formal/subagents-lifecycle/probe-pi-abort.mts": 2,

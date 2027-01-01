@@ -71,7 +71,8 @@ function exitEnding(job: Job, now: number, touchGroup: boolean): Ending | null {
 	if (code === undefined) return null;
 	let endedAt = now;
 	try {
-		endedAt = Math.min(now, statSync(job.exitPath).mtimeMs);
+		// Whole milliseconds, as Date.now() gives every other time of a job.
+		endedAt = Math.min(now, Math.floor(statSync(job.exitPath).mtimeMs));
 	} catch {
 		// Gone between the two reads; the time of this check stands in.
 	}
@@ -210,30 +211,30 @@ type Log = (what: string, error: unknown) => void;
  * restart ended: a restart starts `pi --session <file>` ("startup"), and a
  * /resume of that file is the same session too; a new session or a fork
  * never adopts. Problems are logged, never thrown, so a session always starts.
+ * `lost` hears why each job, or the whole record, could not be taken over.
  */
-export function claimForSession(agentDir: string, reason: unknown, session: { sessionFile?: string; sessionId?: string }, log: Log): Handover | undefined {
+export function claimForSession(agentDir: string, reason: unknown, session: { sessionFile?: string; sessionId?: string }, log: Log, lost: (reason: string) => void = () => {}): Handover | undefined {
+	const refuse = (why: string): undefined => {
+		log("hand-over file refused", new Error(why));
+		lost(why);
+	};
 	if (reason !== "startup" && reason !== "resume") return undefined;
 	if (session.sessionFile === undefined) return undefined;
 	try {
 		const claimed = claimHandover(agentDir, session.sessionFile, Date.now());
 		if (claimed.kind === "none" || claimed.kind === "fresh") return undefined;
-		if (claimed.kind === "bad") {
-			log("hand-over file refused", new Error(claimed.reason));
-			return undefined;
-		}
+		if (claimed.kind === "bad") return refuse(claimed.reason);
 		if (claimed.kind === "stale") {
 			stopUnclaimed(claimed.record, log);
 			log("hand-over dropped", new Error(`older than 24 h; its jobs that still run were stopped`));
 			return undefined;
 		}
 		const record = claimed.record;
-		if (record.sessionId !== null && session.sessionId !== undefined && record.sessionId !== session.sessionId) {
-			log("hand-over file refused", new Error("it names another session id"));
-			return undefined;
-		}
-		if (!ownLogDir(record.logDir)) {
-			log("hand-over file refused", new Error("its log folder is gone or not this user's"));
-			return undefined;
+		if (record.sessionId !== null && session.sessionId !== undefined && record.sessionId !== session.sessionId) return refuse("it names another session id");
+		if (!ownLogDir(record.logDir)) return refuse("its log folder is gone or not this user's");
+		for (const why of claimed.refused) {
+			log("hand-over job refused", new Error(why));
+			lost(why);
 		}
 		return record;
 	} catch (error) {
@@ -279,15 +280,15 @@ export async function sweepHandovers(agentDir: string, now: number, log: Log): P
 			}
 			if (!name.endsWith(".json")) continue;
 			// The age is the record's own; the claim below checks owner and mode, and only the file named for its session counts.
-			const parsed = parseHandover(readFileSync(path, "utf8"));
-			if (typeof parsed === "string" || now - parsed.writtenAt <= HANDOVER_MAX_AGE_MS) continue;
+			const read = parseHandover(readFileSync(path, "utf8"));
+			if (typeof read === "string" || now - read.writtenAt <= HANDOVER_MAX_AGE_MS) continue;
 			// A file under another name than its session's is not a hand-over any restart reads: remove it, and claim nothing.
-			if (name !== basename(handoverPath(agentDir, parsed.sessionFile))) {
+			if (name !== basename(handoverPath(agentDir, read.sessionFile))) {
 				rmSync(path, { force: true });
 				continue;
 			}
 			// Stale only: a restart may have written a fresh record since the read above, and that one stays.
-			const claimed = claimHandover(agentDir, parsed.sessionFile, now, true);
+			const claimed = claimHandover(agentDir, read.sessionFile, now, true);
 			if (claimed.kind !== "stale") continue;
 			await stopUnclaimed(claimed.record, log);
 			ended++;
