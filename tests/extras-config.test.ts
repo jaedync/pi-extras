@@ -134,7 +134,16 @@ test("Pi sessions that save at the same time keep each other's changes", async (
 	const writes = 40;
 	const script = `const { writeSection } = await import(${JSON.stringify(module)});
 const [file, name, count] = process.argv.slice(1);
-for (let i = 0; i < Number(count); i++) writeSection(name, { ["k" + i]: i }, file);`;
+for (let i = 0, refused = 0; i < Number(count);) {
+	try {
+		writeSection(name, { ["k" + i]: i }, file);
+		i++;
+	} catch (error) {
+		// On a slow disk a save can wait out its 3 seconds: a writer in a loop takes the lock again at once. The save
+		// then tells its caller to try again. That loses nothing, so the writer does it.
+		if (!error.message.endsWith("Try again.") || ++refused > 10) throw error;
+	}
+}`;
 	const results = await Promise.all(Array.from({ length: writers }, (_, index) =>
 		run(process.execPath, ["--input-type=module", "-e", script, file, `s${index}`, String(writes)])));
 	for (const result of results) assert.equal(result.code, 0, result.stderr);
